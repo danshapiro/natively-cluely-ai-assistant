@@ -117,6 +117,9 @@ web_modules/
 .env.production.local
 .env.local
 
+# Local-only npm config (e.g. onnxruntime_node_install=skip on WSL/Linux)
+.npmrc
+
 evinresume.pdf
 TPA Campus JD - SalesCode.pdf
 
