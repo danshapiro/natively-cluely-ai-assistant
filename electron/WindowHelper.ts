@@ -702,7 +702,8 @@ export class WindowHelper {
     // Click-through whenever stealth passthrough is on, OR (in interactive mode)
     // the pointer is not over the painted content. forward:true keeps pointer
     // events flowing to the OS layer beneath in either click-through case.
-    const ignoreMouse = passthrough || !this.overlayHoverInteractive;
+    const ignoreMouse =
+      passthrough || (process.platform !== 'win32' && !this.overlayHoverInteractive);
 
     if (ignoreMouse) {
       // forward: true — pointer events are still delivered to the OS layer beneath.
