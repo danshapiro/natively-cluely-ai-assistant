@@ -2135,6 +2135,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.toggleVisibility}
                                                         onSave={(keys) => updateShortcut('toggleVisibility', keys)}
+                                                        onClear={() => updateShortcut('toggleVisibility', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2145,6 +2146,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.toggleMousePassthrough}
                                                         onSave={(keys) => updateShortcut('toggleMousePassthrough', keys)}
+                                                        onClear={() => updateShortcut('toggleMousePassthrough', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2155,6 +2157,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.processScreenshots}
                                                         onSave={(keys) => updateShortcut('processScreenshots', keys)}
+                                                        onClear={() => updateShortcut('processScreenshots', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2165,6 +2168,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.captureAndProcess}
                                                         onSave={(keys) => updateShortcut('captureAndProcess', keys)}
+                                                        onClear={() => updateShortcut('captureAndProcess', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2175,6 +2179,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.capturePage}
                                                         onSave={(keys) => updateShortcut('capturePage', keys)}
+                                                        onClear={() => updateShortcut('capturePage', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2185,6 +2190,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.resetCancel}
                                                         onSave={(keys) => updateShortcut('resetCancel', keys)}
+                                                        onClear={() => updateShortcut('resetCancel', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2195,6 +2201,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.takeScreenshot}
                                                         onSave={(keys) => updateShortcut('takeScreenshot', keys)}
+                                                        onClear={() => updateShortcut('takeScreenshot', [])}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between py-1.5 group">
@@ -2205,6 +2212,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     <KeyRecorder
                                                         currentKeys={shortcuts.selectiveScreenshot}
                                                         onSave={(keys) => updateShortcut('selectiveScreenshot', keys)}
+                                                        onClear={() => updateShortcut('selectiveScreenshot', [])}
                                                     />
                                                 </div>
                                             </div>
@@ -2238,6 +2246,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <KeyRecorder
                                                             currentKeys={shortcuts[item.id as keyof typeof shortcuts]}
                                                             onSave={(keys) => updateShortcut(item.id as any, keys)}
+                                                            onClear={() => updateShortcut(item.id as any, [])}
                                                         />
                                                     </div>
                                                 ))}
@@ -2262,6 +2271,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <KeyRecorder
                                                             currentKeys={shortcuts[item.id as keyof typeof shortcuts]}
                                                             onSave={(keys) => updateShortcut(item.id as any, keys)}
+                                                            onClear={() => updateShortcut(item.id as any, [])}
                                                         />
                                                     </div>
                                                 ))}

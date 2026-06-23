@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Check } from 'lucide-react';
+import { X, Check, Trash2 } from 'lucide-react';
 
 interface KeyRecorderProps {
     currentKeys: string[];
     onSave: (keys: string[]) => void;
+    onClear?: () => void;
     className?: string;
 }
 
-export const KeyRecorder: React.FC<KeyRecorderProps> = ({ currentKeys, onSave, className }) => {
+export const KeyRecorder: React.FC<KeyRecorderProps> = ({ currentKeys, onSave, onClear, className }) => {
     const [isRecording, setIsRecording] = useState(false);
     const [recordedKeys, setRecordedKeys] = useState<string[]>([]);
     const inputRef = useRef<HTMLDivElement>(null);
@@ -75,19 +76,38 @@ export const KeyRecorder: React.FC<KeyRecorderProps> = ({ currentKeys, onSave, c
                 </div>
             ) : (
                 <div className="flex items-center gap-1">
-                    {currentKeys.map((k, i) => {
-                        let displayKey = k;
-                        if (k === 'ArrowUp') displayKey = '↑';
-                        else if (k === 'ArrowDown') displayKey = '↓';
-                        else if (k === 'ArrowLeft') displayKey = '←';
-                        else if (k === 'ArrowRight') displayKey = '→';
+                    {currentKeys.length > 0 ? (
+                        <>
+                            {currentKeys.map((k, i) => {
+                                let displayKey = k;
+                                if (k === 'ArrowUp') displayKey = '↑';
+                                else if (k === 'ArrowDown') displayKey = '↓';
+                                else if (k === 'ArrowLeft') displayKey = '←';
+                                else if (k === 'ArrowRight') displayKey = '→';
 
-                        return (
-                            <span key={i} className="bg-bg-input text-text-secondary h-6 min-w-[26px] px-1.5 rounded-md text-xs font-sans flex items-center justify-center shadow-sm border border-border-subtle group-hover:border-text-tertiary transition-colors">
-                                {displayKey}
-                            </span>
-                        );
-                    })}
+                                return (
+                                    <span key={i} className="bg-bg-input text-text-secondary h-6 min-w-[26px] px-1.5 rounded-md text-xs font-sans flex items-center justify-center shadow-sm border border-border-subtle group-hover:border-text-tertiary transition-colors">
+                                        {displayKey}
+                                    </span>
+                                );
+                            })}
+                            {onClear && (
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onClear();
+                                    }}
+                                    className="ml-1 text-text-tertiary hover:text-red-400 transition-colors p-0.5"
+                                    title="Clear shortcut"
+                                >
+                                    <Trash2 size={13} strokeWidth={2} />
+                                </button>
+                            )}
+                        </>
+                    ) : (
+                        <span className="text-text-tertiary text-xs italic px-1">None</span>
+                    )}
                 </div>
             )}
         </div>
