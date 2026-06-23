@@ -2,7 +2,7 @@ import { BrowserWindow, screen, app } from "electron"
 import { WindowHelper } from "./WindowHelper"
 import path from "node:path"
 
-const isDev = process.env.NODE_ENV === "development"
+const isDev = process.env.NODE_ENV === "development" && !app.isPackaged
 
 const startUrl = isDev
     ? "http://localhost:5180"
