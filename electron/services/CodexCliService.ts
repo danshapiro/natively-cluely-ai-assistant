@@ -78,6 +78,12 @@ export class CodexCliService {
     return args;
   }
 
+  public static spawnCmd(binPath: string): string {
+    return process.platform === 'win32' && binPath.includes(' ')
+      ? `"${binPath}"`
+      : binPath;
+  }
+
   public static normalizeConfig(config: Partial<CodexCliConfig> = {}): CodexCliConfig {
     const timeoutMs = Number(config.timeoutMs);
     const sandboxMode = (config.sandboxMode && (CODEX_SANDBOX_MODES as readonly string[]).includes(config.sandboxMode))
@@ -114,6 +120,7 @@ export class CodexCliService {
         path.join(programs, 'Codex', 'codex.exe'),
         path.join(home, '.cargo', 'bin', 'codex.exe'),
         path.join(home, 'AppData', 'Roaming', 'npm', 'codex.cmd'),
+        path.join(programs, 'nodejs', 'codex.cmd'),
       ];
     }
     return [
@@ -150,7 +157,7 @@ export class CodexCliService {
   // Returns the resolved path on success so callers can persist it.
   public static async validateExecutable(input: string, timeoutMs = 10_000): Promise<{ success: boolean; error?: string; resolvedPath?: string }> {
     const tryOne = (binPath: string): Promise<{ success: boolean; error?: string }> => new Promise((resolve) => {
-      const child = spawn(binPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(this.spawnCmd(binPath), ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' });
       let stderr = '';
       const timer = setTimeout(() => {
         child.kill('SIGTERM');
@@ -195,7 +202,7 @@ export class CodexCliService {
     if (options.signal?.aborted) throw new Error('Codex CLI request aborted before start.');
 
     const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort);
-    const child = spawn(path, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.spawnCmd(path), args, { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
     let stdout = '';
     let stderr = '';
     let lineBuffer = '';
@@ -309,7 +316,7 @@ export class CodexCliService {
     if (options.signal?.aborted) throw new Error('Codex CLI request aborted before start.');
 
     return new Promise((resolve, reject) => {
-      const child = spawn(path, this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort), { stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(this.spawnCmd(path), this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort), { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
       let stdout = '';
       let stderr = '';
       let settled = false;
