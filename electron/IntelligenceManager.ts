@@ -300,4 +300,8 @@ export class IntelligenceManager extends EventEmitter {
         this.session.reset();
         this.engine.reset();
     }
+
+    reloadTriggerConfig(): void {
+        this.engine.loadTriggerConfig();
+    }
 }

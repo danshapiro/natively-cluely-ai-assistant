@@ -123,7 +123,54 @@ export interface AppSettings {
     sttMaxSampleRate?: number;
     sttMaxChannels?: number;
     sttAllowDualStream?: boolean;
+
+    // ── Configurable trigger system ──────────────────────────────────────
+    // Per-mode trigger configuration for auto-suggestions.
+    triggerConfigs?: Record<string, TriggerConfig>;
 }
+
+export interface TriggerCriterion {
+    id: string;
+    type: 'silence' | 'punctuation' | 'interval' | 'wordCount' | 'confidence' | 'questionSignal';
+    threshold: number;
+    enabled: boolean;
+}
+
+export interface TriggerConfig {
+    enabled: boolean;
+    criteria: TriggerCriterion[];
+    fastModelGate: {
+        enabled: boolean;
+        model: string;
+        gatePrompt: string;
+        transcriptWindow: number;
+    };
+    bigModel: {
+        transcriptWindow: number;
+        cooldown: number;
+    };
+    debounceMs: number;
+}
+
+export const DEFAULT_TRIGGER_CONFIG: TriggerConfig = {
+    enabled: true,
+    criteria: [
+        { id: 'c1', type: 'punctuation', threshold: 1, enabled: true },
+        { id: 'c2', type: 'silence', threshold: 5, enabled: true },
+        { id: 'c3', type: 'questionSignal', threshold: 0, enabled: true },
+    ],
+    fastModelGate: {
+        enabled: true,
+        model: 'groq/llama-3.1-8b-instant',
+        gatePrompt: 'You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {"shouldRespond": true/false}',
+        transcriptWindow: 60,
+    },
+    bigModel: {
+        transcriptWindow: 180,
+        cooldown: 5000,
+    },
+    debounceMs: 500,
+};
 
 export const VALID_SCREEN_UNDERSTANDING_MODES = ['vision_first', 'vision_only', 'private_vision'] as const;
 export type ScreenUnderstandingMode = typeof VALID_SCREEN_UNDERSTANDING_MODES[number];

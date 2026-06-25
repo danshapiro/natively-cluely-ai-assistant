@@ -28,6 +28,7 @@ import { DynamicActionEngine } from './services/dynamic-actions/DynamicActionEng
 import { DynamicAction } from './services/dynamic-actions/DynamicAction';
 import { ScreenContext } from './services/screen/ScreenContextService';
 import { buildPreparedTranscriptContext as assemblePreparedTranscriptContext } from './utils/preparedTranscriptContext';
+import { TriggerConfig, DEFAULT_TRIGGER_CONFIG } from './services/SettingsManager';
 import { PiLatencyTrace } from './services/telemetry/PiLatencyTracer';
 import { beginTrace, commitTrace } from './intelligence/IntelligenceTrace';
 import { isDurableMemoryWindowEnabled, isIntelligenceFlagEnabled } from './intelligence/intelligenceFlags';
@@ -164,17 +165,20 @@ export class IntelligenceEngine extends EventEmitter {
     // Timestamps for tracking
     private lastTranscriptTime: number = 0;
     private lastTriggerTime: number = 0;
-    private readonly triggerCooldown: number = 3000; // 3 seconds
+
+    // Configurable trigger system
+    private triggerConfig: TriggerConfig = DEFAULT_TRIGGER_CONFIG;
+    private silenceTimer: ReturnType<typeof setInterval> | null = null;
+    private gateInProgress: boolean = false;
 
     // Speculative inference: start LLM on high-confidence interviewer partials
     private speculativeTimer: ReturnType<typeof setTimeout> | null = null;
     private speculativeText: string | null = null;
     // epoch ms after which speculativeText is stale; Infinity while stream is still running
     private speculativeTextExpiry: number = Infinity;
-    private readonly SPECULATIVE_DEBOUNCE_MS = 350;
-    private readonly SPECULATIVE_MIN_WORDS = 7;
-    private readonly SPECULATIVE_MIN_CONFIDENCE = 0.75;
     private readonly SPECULATIVE_SIMILARITY_THRESHOLD = 0.75;
+
+    private get triggerCooldown(): number { return this.triggerConfig.bigModel.cooldown; }
 
     // Phase 3 dynamic actions — engine state. Created lazily on first
     // setSessionContext call (or per-test injection). Null while engine has no
@@ -278,13 +282,50 @@ export class IntelligenceEngine extends EventEmitter {
         this.llmHelper = llmHelper;
         this.session = session;
         this.initializeLLMs();
+        this.loadTriggerConfig();
 
-        // Dedicated channel: LLMHelper invokes this when KnowledgeOrchestrator
-        // produces a live-negotiation-coaching payload. We forward it on the
-        // typed 'negotiation_coaching' event — no in-band JSON sentinels.
         this.llmHelper.setNegotiationCoachingHandler((payload) => {
             this.emit('negotiation_coaching', payload);
         });
+        this.startSilenceTimer();
+    }
+
+    loadTriggerConfig(): void {
+        try {
+            const { SettingsManager } = require('./services/SettingsManager');
+            const sm = SettingsManager.getInstance();
+            const configs = sm.get('triggerConfigs') || {};
+            const { ModesManager } = require('./services/ModesManager');
+            const activeMode = ModesManager.getInstance().getActiveMode();
+            const modeId = activeMode?.id || '_global';
+            this.triggerConfig = configs[modeId] || DEFAULT_TRIGGER_CONFIG;
+        } catch {
+            this.triggerConfig = DEFAULT_TRIGGER_CONFIG;
+        }
+    }
+
+    startSilenceTimer(): void {
+        this.stopSilenceTimer();
+        this.silenceTimer = setInterval(() => {
+            if (!this.triggerConfig.enabled) return;
+            if (this.activeMode !== 'idle' && this.activeMode !== 'assist') return;
+            const silenceCriterion = this.triggerConfig.criteria.find(c => c.enabled && c.type === 'silence');
+            if (!silenceCriterion) return;
+            if (Date.now() - this.lastTranscriptTime < silenceCriterion.threshold * 1000) return;
+            if (Date.now() - this.lastTriggerTime < this.triggerCooldown) return;
+            if (this.speculativeText !== null || this.gateInProgress) return;
+            const lastItem = this.session.getContext(1)[0];
+            if (!lastItem) return;
+            this.evaluateTrigger({ speaker: 'interviewer', text: lastItem.text, timestamp: Date.now(), final: true, confidence: 0.8 });
+        }, 2000);
+        if (this.silenceTimer.unref) this.silenceTimer.unref();
+    }
+
+    stopSilenceTimer(): void {
+        if (this.silenceTimer) {
+            clearInterval(this.silenceTimer);
+            this.silenceTimer = null;
+        }
     }
 
     getLLMHelper(): LLMHelper {
@@ -352,36 +393,84 @@ export class IntelligenceEngine extends EventEmitter {
         return /\b(what|how|why|where|when|which|who|can you|could you|tell me|explain|describe|walk me through|talk me through)\b/i.test(text);
     }
 
-    // Fires speculative LLM inference on a stable high-confidence interviewer partial.
-    // Debounced so rapid word-by-word partials don't spawn multiple streams.
-    private maybeSpeculate(segment: TranscriptSegment): void {
+    private evaluateTrigger(segment: TranscriptSegment): void {
+        if (!this.triggerConfig.enabled) return;
         if (this.activeMode !== 'idle' && this.activeMode !== 'assist') return;
+        if (this.speculativeText !== null) return;
+        if (this.gateInProgress) return;
 
-        // Snapshot values now — STT adapters may mutate the same segment object in place.
+        const now = Date.now();
         const text = segment.text;
         const confidence = segment.confidence ?? 0;
         const words = text.trim().split(/\s+/).filter(Boolean);
-        if (
-            confidence < this.SPECULATIVE_MIN_CONFIDENCE ||
-            words.length < this.SPECULATIVE_MIN_WORDS ||
-            !IntelligenceEngine.hasQuestionSignal(text)
-        ) return;
 
-        if (this.speculativeTimer !== null) {
-            clearTimeout(this.speculativeTimer);
-        }
+        const shouldTrigger = this.triggerConfig.criteria.some(criterion => {
+            if (!criterion.enabled) return false;
+            switch (criterion.type) {
+                case 'silence':
+                    return now - this.lastTranscriptTime > criterion.threshold * 1000;
+                case 'punctuation':
+                    return segment.final && /[.!?]$/.test(text.trim());
+                case 'interval':
+                    return now - this.lastTriggerTime > criterion.threshold * 1000;
+                case 'wordCount':
+                    return words.length >= criterion.threshold;
+                case 'confidence':
+                    return confidence >= criterion.threshold;
+                case 'questionSignal':
+                    return IntelligenceEngine.hasQuestionSignal(text);
+                default:
+                    return false;
+            }
+        });
+
+        if (!shouldTrigger) return;
+        if (now - this.lastTriggerTime < this.triggerCooldown) return;
+
+        if (this.speculativeTimer !== null) clearTimeout(this.speculativeTimer);
 
         this.speculativeTimer = setTimeout(() => {
             this.speculativeTimer = null;
-            // Re-check mode: a high-priority mode may have started during the debounce window.
             if (this.activeMode !== 'idle' && this.activeMode !== 'assist') return;
-            // Don't overwrite a speculative stream that is already in flight.
             if (this.speculativeText !== null) return;
+            if (this.gateInProgress) return;
             if (Date.now() - this.lastTriggerTime < this.triggerCooldown) return;
-            console.log(`[IntelligenceEngine] Speculative inference fired on interim`, { length: text.length, confidence });
-            this.runWhatShouldISay(text, confidence || 0.8, undefined, { speculative: true })
-                .catch(err => console.error('[IntelligenceEngine] Speculative run error:', err));
-        }, this.SPECULATIVE_DEBOUNCE_MS);
+
+            if (this.triggerConfig.fastModelGate.enabled) {
+                this.runFastModelGate().then(shouldRespond => {
+                    if (shouldRespond) {
+                        this.runWhatShouldISay(text, confidence || 0.8, undefined, { speculative: true })
+                            .catch(err => console.error('[IntelligenceEngine] Gate-confirmed run error:', err));
+                    }
+                }).catch(err => console.error('[IntelligenceEngine] Gate error:', err));
+            } else {
+                this.runWhatShouldISay(text, confidence || 0.8, undefined, { speculative: true })
+                    .catch(err => console.error('[IntelligenceEngine] Speculative run error:', err));
+            }
+        }, this.triggerConfig.debounceMs);
+    }
+
+    private async runFastModelGate(): Promise<boolean> {
+        try {
+            this.gateInProgress = true;
+            const windowSec = this.triggerConfig.fastModelGate.transcriptWindow;
+            const context = this.session.getFormattedContext(windowSec);
+            if (!context) return false;
+
+            const gatePrompt = this.triggerConfig.fastModelGate.gatePrompt;
+            const response = await this.llmHelper.chat(context, undefined, undefined, gatePrompt, true);
+            const match = response.match(/\{[^}]*\}/);
+            if (match) {
+                const result = JSON.parse(match[0]);
+                return result.shouldRespond === true;
+            }
+            return false;
+        } catch (err) {
+            console.error('[IntelligenceEngine] Fast-model gate error:', err);
+            return false;
+        } finally {
+            this.gateInProgress = false;
+        }
     }
 
     /**
@@ -392,10 +481,8 @@ export class IntelligenceEngine extends EventEmitter {
         this.lastTranscriptTime = Date.now();
 
         if (segment.speaker === 'interviewer') {
-            if (!segment.final) {
-                this.maybeSpeculate(segment);
-            } else if (this.speculativeTimer !== null) {
-                // Final arrived — cancel debounce; handleSuggestionTrigger will do Jaccard check
+            this.evaluateTrigger(segment);
+            if (segment.final && this.speculativeTimer !== null) {
                 clearTimeout(this.speculativeTimer);
                 this.speculativeTimer = null;
             }

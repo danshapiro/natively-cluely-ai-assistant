@@ -2216,6 +2216,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesRemoveAllNoteSections: (modeId: string) =>
     ipcRenderer.invoke('modes:remove-all-note-sections', modeId),
 
+  // Trigger config
+  triggerGetConfig: (modeId?: string) =>
+    ipcRenderer.invoke('trigger:get-config', modeId),
+  triggerSetConfig: (modeId: string, config: any) =>
+    ipcRenderer.invoke('trigger:set-config', modeId, config),
+
   // Meeting interface theme — see ElectronAPI interface for rationale.
   setMeetingInterfaceTheme: (theme: string) => {
     ipcRenderer.send('interface-theme:set', theme);

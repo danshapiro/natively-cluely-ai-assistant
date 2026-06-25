@@ -14,7 +14,7 @@ import { sanitizeContextEnvelope } from './services/browser-context/sanitize';
 import { formatEnvelopeForPrompt } from './services/browser-context/formatEnvelopeForPrompt';
 import { BrowserMetadataClassifierService } from './services/browser-context/BrowserMetadataClassifierService';
 import type { BrowserContextCategory, SafeWebsiteMetadata } from './services/browser-context/types';
-import { SettingsManager } from './services/SettingsManager';
+import { SettingsManager, DEFAULT_TRIGGER_CONFIG } from './services/SettingsManager';
 import { SkillsManager } from './services/SkillsManager';
 
 import { TRIAL_SENTINEL_KEY, DOM_CONTEXT_MAX_CHARS } from './config/constants';
@@ -75,31 +75,9 @@ export function initializeIpcHandlers(appState: AppState): void {
   };
 
   /**
-   * Returns true if the user has an active premium license OR an unexpired free trial.
-   * Used to gate profile intelligence features (resume upload, JD upload, company research, etc.).
+   * Returns true — all premium features are unlocked in this fork.
    */
-  const isProOrTrialActive = (): boolean => {
-    // 1. Full premium license (Dodo / Gumroad / Natively API subscription)
-    try {
-      const { LicenseManager } = require('../premium/electron/services/LicenseManager');
-      if (LicenseManager.getInstance().isPremium()) return true;
-    } catch {
-      /* premium module not available */
-    }
-
-    // 2. Active free trial (token present and not expired)
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const cm = CredentialsManager.getInstance();
-      const token = cm.getTrialToken();
-      if (!token) return false;
-      const expiresAt = cm.getTrialExpiresAt();
-      if (!expiresAt) return false;
-      return new Date(expiresAt).getTime() > Date.now();
-    } catch {
-      return false;
-    }
-  };
+  const isProOrTrialActive = (): boolean => true;
 
   // Clears premium-only context when the pro license is lost.
   const clearActiveModeOnLicenseLoss = (): void => {
@@ -6612,6 +6590,11 @@ export function initializeIpcHandlers(appState: AppState): void {
       } catch {
         /* non-fatal */
       }
+      // Reload trigger config for the new active mode
+      try {
+        const appStateIntMgr = appState.getIntelligenceManager();
+        appStateIntMgr?.reloadTriggerConfig?.();
+      } catch { /* non-fatal */ }
       // Phase 6 — mode_switched telemetry (no PII).
       try {
         const { telemetryService } = require('./services/telemetry/TelemetryService');
@@ -6945,8 +6928,33 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  // -----------------------------------------------------------------------
-  // Phone Mirror — stream live AI responses to a paired phone over WS.
+  // ==========================================
+  // Trigger Config — configurable auto-suggestion system
+  // ==========================================
+
+  safeHandle('trigger:get-config', async (_, modeId?: string) => {
+    try {
+      const sm = SettingsManager.getInstance();
+      const configs = sm.get('triggerConfigs') || {};
+      const config = (modeId && configs[modeId]) || DEFAULT_TRIGGER_CONFIG;
+      return { success: true, config };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('trigger:set-config', async (_, modeId: string, config: any) => {
+    try {
+      const sm = SettingsManager.getInstance();
+      const configs = sm.get('triggerConfigs') || {};
+      configs[modeId] = config;
+      sm.set('triggerConfigs', configs);
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
   // -----------------------------------------------------------------------
 
   // Push status updates to the renderer whenever the service starts/stops

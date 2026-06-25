@@ -543,7 +543,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     const [premiumPlan, setPremiumPlan] = useState<string>(cachedPremium.plan);
     const [isTrialActive, setIsTrialActive] = useState(false);
     const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
-    const hasProfileAccess = isPremium || isTrialActive;
+    const hasProfileAccess = true;
     const isLight = useResolvedTheme() === 'light';
 
     // Profile Engine State

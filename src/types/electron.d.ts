@@ -241,6 +241,10 @@ export interface ElectronAPI {
   modesDeleteNoteSection: (id: string) => Promise<{ success: boolean; error?: string }>
   modesRemoveAllNoteSections: (modeId: string) => Promise<{ success: boolean; error?: string }>
 
+  // Trigger config
+  triggerGetConfig: (modeId?: string) => Promise<{ success: boolean; config?: any; error?: string }>
+  triggerSetConfig: (modeId: string, config: any) => Promise<{ success: boolean; error?: string }>
+
   // Meeting Lifecycle
   startMeeting: (metadata?: any) => Promise<{ success: boolean; error?: string; code?: string }>
   endMeeting: () => Promise<{ success: boolean; error?: string }>
