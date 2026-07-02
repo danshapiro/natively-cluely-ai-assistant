@@ -26,7 +26,7 @@ The load-bearing evaluation falsified the earlier assumption that one persisted 
 Keep source-of-truth boundaries strict:
 
 - `ModeSettings.ts` is pure types/validation/normalization and must not import `SettingsManager`, `DatabaseManager`, or `factoryModePresets.ts`. Callers pass fallback settings/presets into the normalizer. This avoids circular imports and keeps tests runnable outside Electron app startup.
-- `ModeKind.ts` is the only place that normalizes legacy identifiers such as `team_meeting`, `team-meet`, `technical_interview`, and `technical-interview`. Do not spread string cleanup across call sites.
+- `ModeKind.ts` is the only place that normalizes legacy identifiers such as `team_meeting`, `team-meet`, `technical_interview`, `technical-interview`, and dynamic-action-only pack ids such as `interview`. Do not spread string cleanup across call sites.
 - `ModeRuntimeAdapter.ts` is pure composition: it accepts a mode row, optional saved settings, note-section rows, preset fallback, and legacy trigger config; it returns `ModeRuntimeSnapshot` with `modeKind`, compatibility `templateType`, prompt settings, trigger policy, dynamic-action triggers, routing profile, premium policy, and summary sections. It must not import Electron app singletons.
 - `DatabaseManager.runMigrations()` may add columns/tables and expose CRUD, but it must not import `SettingsManager` or mode factory data. The one-time saved-settings backfill runs in `ModePresetService.ensureSeeded()` after app startup, where legacy electron-store settings can be read safely.
 - `FACTORY_MODE_PRESETS` may import prompt constants and default trigger constants, but no runtime answer, trigger, summary, or renderer path may read factory presets directly.
@@ -36,15 +36,15 @@ The risky boundaries are:
 - Existing user data: `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, `mode_note_sections`, and existing `modes` rows must survive unchanged.
 - Existing behavior: built-in modes must continue to route, prompt, retrieve reference files, generate summaries, and gate premium intercepts the same way after migration unless a user edits them.
 - Transcript window semantics: do not rely on one existing `bigModel.transcriptWindow` field until tests prove which paths consume it. Add an explicit `transcriptPolicy` with separate `fastGateWindowSeconds`, `answerContextWindowSeconds`, and `retrievalQueryWindowSeconds`. The user-facing "Advice considers last N minutes" control writes `answerContextWindowSeconds`; retrieval can default to the same value but remains separately clamped and tested.
-- Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards. Add a saved-pattern compiler with parity tests before removing runtime use of existing trigger packs.
-- Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`. Normalize these through `ModeKind.ts` and keep `templateType` as a compatibility mirror until final verification proves no legacy caller is broken.
+- Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards. Add a saved-pattern compiler with parity tests before removing runtime use of existing trigger packs. Every legacy `MODE_TRIGGERS` pack must be accounted for by a conversion audit: mapped into exactly one factory mode preset, retained only as an explicit legacy-import fallback, or removed with proof that it is unreachable and not part of user-visible behavior.
+- Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`, `team_meeting`, and `interview`. Normalize these through `ModeKind.ts` and keep `templateType` as a compatibility mirror until final verification proves no legacy caller is broken. The current `negotiation` dynamic-action pack is not a built-in mode template; do not silently drop it. Either attach it to an existing legacy `template_type = 'negotiation'` row during backfill as a custom saved mode, or document it in the conversion audit as unreachable runtime code before deleting the runtime dependency.
 - Secondary routing/assembly surfaces: `ContextRouter`, `ProfileIntelligenceRouter`, `LiveMomentRouter`, and `PromptAssemblerV2` all have their own hard-coded mode or answer-contract maps today. Add DM Helper and neutral custom contracts behind pure-router tests before wiring the preset/UI, so a missing DM route cannot silently fall into interview/candidate behavior.
 
 ## Load-Bearing Corrections
 
 - LB1 / LB3: Do not make `ModesManager` a magical single source of truth. Add `ModeRuntimeAdapter` and `ModeRuntimeRefreshCoordinator` so persistence, runtime snapshots, and refresh side effects are explicit and testable. Runtime consumers may only switch after a failing test proves their old table read.
 - LB2: Treat data migration as a two-phase operation: schema-only migration, then post-startup idempotent backfill with before/after fixture snapshots. Legacy `triggerConfigs` remain in electron-store and are not deleted. Backfill must not overwrite valid `settings_json`, custom note sections, reference files, recordings, transcripts, or interaction rows.
-- LB4: Add `ModeKind.ts` and tests for every legacy/canonical identifier pair before adding `dnd-dm-helper` and `custom` to runtime contracts.
+- LB4: Add `ModeKind.ts` and tests for every legacy/canonical identifier pair before adding `dnd-dm-helper` and `custom` to runtime contracts. Include dynamic-action pack ids, especially `team_meeting`, `technical_interview`, `interview`, and the non-template `negotiation` pack, so saved-setting conversion cannot lose hard-coded jump-in behavior by string drift.
 - LB5: Replace the single-window assumption with `transcriptPolicy`, path inventory, and tests for WTA planning, manual WTA, fallback answer context, retrieval query context, and any intentionally retained hard-coded windows.
 - LB6: Add saved dynamic-action pattern validation/compilation and parity tests against current trigger packs before deleting static runtime trigger use.
 - LB7: Add a dedicated DM routing/prompt-contract task before UI work. If `dm_advice_answer` cannot be threaded through the pure routers with localized changes, use a DM-specific `mode_advice_answer` contract only if it still proves saved prompt + reference documents + live transcript reach the answer and candidate/resume/JD context is forbidden.
@@ -327,9 +327,17 @@ test('mode kind normalization covers legacy and canonical ids', async () => {
   assert.equal(normalizeModeKind('team_meeting'), 'team-meet');
   assert.equal(normalizeModeKind('team-meet'), 'team-meet');
   assert.equal(normalizeModeKind('technical_interview'), 'technical-interview');
+  assert.equal(normalizeModeKind('interview'), 'looking-for-work');
   assert.equal(normalizeModeKind('dnd-dm-helper'), 'dnd-dm-helper');
   assert.equal(normalizeModeKind('unknown-user-mode'), 'custom');
   assert.equal(toTemplateTypeMirror('dnd-dm-helper'), 'dnd-dm-helper');
+});
+
+test('legacy dynamic action pack ids are explicitly accounted for', async () => {
+  assert.deepEqual(dynamicActionPackTargetForLegacyId('team_meeting'), { kind: 'mode', modeKind: 'team-meet' });
+  assert.deepEqual(dynamicActionPackTargetForLegacyId('technical_interview'), { kind: 'mode', modeKind: 'technical-interview' });
+  assert.deepEqual(dynamicActionPackTargetForLegacyId('interview'), { kind: 'mode', modeKind: 'looking-for-work' });
+  assert.deepEqual(dynamicActionPackTargetForLegacyId('negotiation'), { kind: 'legacy-only', modeKind: 'custom' });
 });
 
 test('runtime adapter composes saved settings without mutating legacy rows', async () => {
@@ -371,7 +379,7 @@ Expected: FAIL because the adapter, normalization, and transcript policy modules
 
 Implement:
 
-- `ModeKind.ts` with canonical mode kinds, alias normalization, and `templateType` mirror helpers.
+- `ModeKind.ts` with canonical mode kinds, alias normalization, `templateType` mirror helpers, and a `dynamicActionPackTargetForLegacyId` helper used only by preset conversion/backfill tests.
 - `TranscriptPolicy.ts` with clamping:
   - `fastGateWindowSeconds`: 10-300.
   - `answerContextWindowSeconds`: 30-900.
@@ -444,6 +452,24 @@ test('dnd dm helper preset is grounded as a DM advisor', async () => {
   assert.ok(preset.settings.transcriptPolicy.answerContextWindowSeconds >= 300);
   assert.ok(preset.settings.dynamicActions.triggers.some(t => /rules|ruling/i.test(`${t.type} ${t.label}`)));
 });
+
+test('every legacy dynamic action pack is converted or explicitly legacy-only', async () => {
+  const { FACTORY_MODE_PRESETS, LEGACY_DYNAMIC_ACTION_PACK_AUDIT } = await import(pathToFileURL(path.join(distRoot, 'services/modes/factoryModePresets.js')).href);
+  const presetByKind = new Map(FACTORY_MODE_PRESETS.map(p => [p.settings.modeKind, p]));
+  const audit = Object.fromEntries(LEGACY_DYNAMIC_ACTION_PACK_AUDIT.map(row => [row.legacyPackId, row]));
+
+  for (const legacyPackId of ['general', 'sales', 'recruiting', 'team_meeting', 'interview', 'lecture', 'technical_interview', 'negotiation']) {
+    assert.ok(audit[legacyPackId], `${legacyPackId} must be audited`);
+    if (audit[legacyPackId].target === 'mode-preset') {
+      const preset = presetByKind.get(audit[legacyPackId].modeKind);
+      assert.ok(preset, `${legacyPackId} maps to an existing preset`);
+      assert.ok(preset.settings.dynamicActions.triggers.length > 0, `${legacyPackId} trigger pack must not be dropped`);
+    } else {
+      assert.equal(audit[legacyPackId].target, 'legacy-only');
+      assert.match(audit[legacyPackId].reason, /not a built-in mode|legacy/i);
+    }
+  }
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -479,6 +505,12 @@ Create `factoryModePresets.ts`:
   - Existing dynamic actions from `DynamicActionDetector.ts`.
   - Existing trigger config defaults from `ModeSettings.ts`.
 - Add `dnd-dm-helper` with a DM-specific system prompt and summary sections.
+- Export `LEGACY_DYNAMIC_ACTION_PACK_AUDIT` from `factoryModePresets.ts` and use `ModeKind.dynamicActionPackTargetForLegacyId` while building presets:
+  - `general`, `sales`, `recruiting`, and `lecture` map directly to their matching factory presets.
+  - `team_meeting` maps to `team-meet`.
+  - `technical_interview` maps to `technical-interview`.
+  - `interview` maps to `looking-for-work`, preserving the existing interview-help trigger pack as saved editable settings for that mode.
+  - `negotiation` is `legacy-only` unless an existing persisted mode row has `template_type = 'negotiation'`; in that backfill case, preserve its triggers in that row's saved `custom` settings. Do not create a new user-visible Negotiation mode unless a real persisted mode already exists.
 
 Use an explicit prompt for D&D:
 
@@ -662,6 +694,7 @@ Important implementation details:
   - Existing `custom_context`.
   - Existing legacy trigger config for `mode.id` if available.
   - Existing note sections are not overwritten.
+- For an existing mode whose legacy `template_type` is not a built-in mode kind but matches a legacy dynamic-action pack audit row, such as `negotiation`, normalize the saved settings to `modeKind: 'custom'`, preserve the user's name/custom context/note sections/reference files, and copy that legacy trigger pack into `settings.dynamicActions.triggers` as a rollback-safe best effort. Log only the mode id and legacy pack id.
 - For every existing mode with valid `settings_json`, do not overwrite it even if the app-state marker is missing.
 - Seed missing editable built-in modes for all factory presets, including D&D DM Helper, without deleting or replacing user-created modes. Use stable IDs such as `mode_builtin_dnd_dm_helper`.
 - If an existing active mode exists, keep it active; otherwise set General active.
@@ -983,12 +1016,22 @@ test('dynamic action engine detects saved custom trigger patterns', async () => 
 
 test('saved pattern compiler preserves current factory trigger behavior', async () => {
   const { compileSavedDynamicActionTriggers } = await importCompiled('services/dynamic-actions/DynamicActionPatternCompiler.js');
-  const legacy = detectWithLegacyModeTriggers('technical_interview', 'Can you solve this in O(n)?');
-  const saved = detectWithCompiledTriggers(
-    compileSavedDynamicActionTriggers(factoryTechnicalInterviewPreset.settings.dynamicActions.triggers),
-    'Can you solve this in O(n)?'
-  );
-  assert.equal(saved[0]?.type, legacy[0]?.type);
+  const parityCases = [
+    ['sales', factorySalesPreset, 'The price is too high.'],
+    ['team_meeting', factoryTeamMeetPreset, 'Who owns this by Friday?'],
+    ['interview', factoryLookingForWorkPreset, 'Tell me about yourself.'],
+    ['technical_interview', factoryTechnicalInterviewPreset, 'Can you solve this in O(n)?'],
+    ['lecture', factoryLecturePreset, 'Can you explain the theorem?'],
+  ];
+
+  for (const [legacyPackId, preset, transcript] of parityCases) {
+    const legacy = detectWithLegacyModeTriggers(legacyPackId, transcript);
+    const saved = detectWithCompiledTriggers(
+      compileSavedDynamicActionTriggers(preset.settings.dynamicActions.triggers),
+      transcript
+    );
+    assert.equal(saved[0]?.type, legacy[0]?.type, `${legacyPackId} should preserve trigger type`);
+  }
 });
 
 test('invalid saved regex is skipped without crashing detection', async () => {
