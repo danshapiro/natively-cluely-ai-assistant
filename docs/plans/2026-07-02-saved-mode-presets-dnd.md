@@ -64,6 +64,7 @@ The risky boundaries are:
 - A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup.
 - If a mode has invalid JSON/settings, log a warning and use a normalized factory fallback for that mode only; do not crash and do not mutate user settings unless the user saves/reset.
 - Mode switch must reload trigger settings, dynamic action settings, routing prior, and prompt settings immediately.
+- Saving, resetting, or importing settings for the active mode must also invalidate the active-mode cache and refresh the live IntelligenceEngine trigger/dynamic-action context immediately. Do not require a mode switch or app restart for edited prompt, routing, transcript-window, or jump-in rules to take effect.
 - `ActiveModeInfo` should expose the canonical `modeKind` and a compatibility `templateType` mirror during this cutover, because existing hot paths still pass `templateType` to screen, memory, and telemetry helpers. New routing logic should prefer `modeKind`.
 - Manual hotkey/button triggers must continue to bypass cooldown. Only automatic speculative triggers are rate limited.
 - UI validation must clamp dangerous values: transcript windows, cooldown, debounce, priority, regex length, pattern count, prompt sizes.
@@ -98,6 +99,7 @@ The risky boundaries are:
   - Keep exported compatibility types during transition where tests/callers expect them, but implement them through factory preset data or persisted settings as appropriate.
   - Add `ensureSeeded()` logic that delegates to `ModePresetService`.
   - Add APIs for preset library, reset, export/import, dynamic action triggers, prompt update, and settings update.
+  - Invalidate cached active-mode info on any settings, prompt, reset, import, or metadata write that can affect active runtime behavior.
 
 - Modify `electron/services/SettingsManager.ts`
   - Keep `DEFAULT_TRIGGER_CONFIG` only as a fallback and migration source.
@@ -481,6 +483,7 @@ Create `ModePresetService.ts`:
 - `exportMode(modeId)`
 - `importMode(payload)`
 - `getPresetLibrary()`
+- `updateModeSettings(modeId, settings)` / section-specific update helpers that normalize input and return whether the active mode was changed.
 
 Important implementation details:
 
@@ -598,6 +601,7 @@ In `ModesManager`:
 - Change `getActiveModeInfo` to include `modeKind`, `routingProfile`, and `isCustom`.
 - Keep `getActiveModeInfo().templateType` as a compatibility mirror of `modeKind` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
 - Change `isPremiumKnowledgeInterceptAllowed` to read `settings.routingProfile.premiumKnowledgeInterceptAllowed`.
+- Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService`, synchronize legacy mirror fields such as `custom_context` and `template_type`, and invalidate `_activeModeInfoCache` whenever the changed mode is active.
 - Keep `MODE_TEMPLATES` as a compatibility export backed by factory preset metadata until renderer is migrated.
 
 In `modeProfiles.ts`:
@@ -1009,6 +1013,37 @@ test('mode preset IPC rejects oversized import payloads before service delegatio
   assert.equal(result.success, false);
   assert.match(result.error, /too large/i);
 });
+
+test('active mode settings writes refresh live trigger and dynamic-action runtime state', async () => {
+  const calls = [];
+  const fakeModesManager = {
+    getActiveMode: () => ({ id: 'mode_dm', name: 'Campaign DM', templateType: 'dnd-dm-helper' }),
+    getModeSettings: () => ({ ...validDmSettings, dynamicActions: { enabled: true, triggers: [validDmTrigger] } }),
+    updateModeSettings: (modeId, settings) => {
+      calls.push(['settings', modeId, settings.triggerConfig.bigModel.transcriptWindow]);
+      return { activeModeChanged: true };
+    },
+  };
+  const fakeIntelligenceManager = {
+    reloadTriggerConfig: () => calls.push(['reload-trigger']),
+    setDynamicActionContext: (ctx) => calls.push(['dynamic-context', ctx.modeId, ctx.modeTemplateType]),
+  };
+  const fakeWindows = captureWebContentsSends();
+  const ipc = await installIpcHandlersWithFakes({
+    modesManager: fakeModesManager,
+    intelligenceManager: fakeIntelligenceManager,
+    browserWindows: fakeWindows,
+  });
+
+  const result = await ipc.invoke('modes:update-settings', 'mode_dm', {
+    ...validDmSettings,
+    triggerConfig: { ...validTriggerConfig, bigModel: { transcriptWindow: 420, cooldown: 9000 } },
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(calls.map(c => c[0]), ['settings', 'reload-trigger', 'dynamic-context']);
+  assert.ok(fakeWindows.sent.some(event => event.channel === 'mode-settings-changed' && event.payload.modeId === 'mode_dm'));
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1037,6 +1072,11 @@ Validation:
 - Reject import payloads above a reasonable size, e.g. 512 KB without reference files.
 - Export metadata and settings only; do not embed uploaded document contents by default. Include document names and counts. This prevents accidental leakage and keeps imports small.
 - Add or reuse an IPC test harness that stubs `ipcMain.handle` and invokes registered handlers directly. The test should verify return shapes, service calls, and validation failures, not merely scan source for channel names.
+- After `modes:update-settings`, `modes:reset-to-preset`, `modes:import` for an active mode, or compatibility `trigger:set-config`, refresh live runtime state:
+  - call `intelligenceManager.reloadTriggerConfig()`;
+  - rebind dynamic action context with the active mode's saved triggers;
+  - broadcast a lightweight `mode-settings-changed` event to renderer windows so open settings panels and overlays can reload derived state;
+  - keep prompt/routing cache invalidation inside `ModesManager`, not in renderer code.
 
 Update `preload.ts` and `electron.d.ts` with typed methods.
 
@@ -1076,6 +1116,7 @@ Add a lightweight source test if the repo has a renderer test pattern; otherwise
 - Trigger sliders save into saved mode settings.
 - Dynamic action editor saves triggers.
 - D&D preset appears from IPC data, not hard-coded renderer constants.
+- Open settings panels respond to `mode-settings-changed` by reloading the selected mode settings instead of showing stale trigger/prompt/dynamic-action state.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -1109,6 +1150,7 @@ Refactor `ModesSettings.tsx`:
   - Reset note sections
   - Reset all
 - Add import/export buttons.
+- Subscribe to `mode-settings-changed` in addition to `mode-changed`; when the selected mode id matches the event payload, reload mode settings, trigger controls, and dynamic-action rows from IPC.
 
 Design constraints:
 
