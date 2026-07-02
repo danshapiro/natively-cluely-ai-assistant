@@ -4,7 +4,7 @@
 
 **Goal:** Convert hard-coded mode/template/trigger behavior into editable saved mode settings and ship a first-class D&D Dungeon Master Helper mode that uses the user's prompt, campaign documents, recent transcript window, and jump-in rules.
 
-**Architecture:** Add a persisted `ModeSettings` model that becomes the runtime source of truth for mode prompt, trigger config, dynamic action triggers, summary sections, routing prior, premium-intercept policy, icon/description, and preset provenance. Keep a small code-level `FACTORY_MODE_PRESETS` catalog only for first-run seeding, "reset to recommended", and corrupt/missing-settings fallback; runtime consumers load normalized settings from the database through `ModesManager`. Preserve existing modes, recordings, note sections, reference files, and electron-store trigger configs with additive migrations and one-time backfills.
+**Architecture:** Add a persisted `ModeSettings` model that becomes the runtime source of truth for mode prompt, trigger config, dynamic action triggers, summary sections, routing prior, premium-intercept policy, icon/description, and preset provenance. Keep a small code-level `FACTORY_MODE_PRESETS` catalog only for first-run seeding, "reset to recommended", and corrupt/missing-settings fallback; runtime consumers load normalized settings from the database through `ModesManager`. Keep `DatabaseManager` migrations schema-only; `ModePresetService` owns seeding/backfill after it can safely read both the database and legacy `SettingsManager` trigger configs. Preserve existing modes, recordings, note sections, reference files, and electron-store trigger configs with additive migrations and one-time backfills.
 
 **Tech Stack:** Electron main process, React/TypeScript renderer, SQLite via `better-sqlite3`, `electron-store` settings migration, existing LLM prompt/retrieval services, Node test runner.
 
@@ -15,6 +15,12 @@
 The user's real request is not only "add a D&D mode"; it is to make mode behavior editable and saved so future specialized helpers do not require code changes. The clean steady state is therefore: a mode is a saved settings bundle; presets are factory/user snapshots used to create or reset modes; mode runtime code consumes saved settings rather than switching on hard-coded template tables.
 
 Do not replace every literal in the codebase with database rows. Keep a minimal factory catalog in source because a first run, corrupted database, or deleted preset library still needs safe defaults. That catalog must not be used directly by prompt/runtime paths except through a normalizer fallback when a persisted mode is absent or invalid.
+
+Keep source-of-truth boundaries strict:
+
+- `ModeSettings.ts` is pure types/validation/normalization and must not import `SettingsManager`, `DatabaseManager`, or `factoryModePresets.ts`. Callers pass fallback settings/presets into the normalizer. This avoids circular imports and keeps tests runnable outside Electron app startup.
+- `DatabaseManager.runMigrations()` may add columns/tables and expose CRUD, but it must not import `SettingsManager` or mode factory data. The one-time saved-settings backfill runs in `ModePresetService.ensureSeeded()` after app startup, where legacy electron-store settings can be read safely.
+- `FACTORY_MODE_PRESETS` may import prompt constants and default trigger constants, but no runtime answer, trigger, summary, or renderer path may read factory presets directly.
 
 The risky boundaries are:
 
@@ -54,6 +60,7 @@ The risky boundaries are:
 - Reference documents remain in `mode_reference_files` and `mode_reference_chunks`; no migration deletes or rewrites file content.
 - Existing note sections remain in `mode_note_sections`. New recommended sections are inserted only for new seeded modes or when the user explicitly resets a section.
 - Existing per-mode trigger configs in `SettingsManager.triggerConfigs` are migrated into saved mode settings, then left in electron-store as harmless legacy data for rollback safety.
+- A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup.
 - If a mode has invalid JSON/settings, log a warning and use a normalized factory fallback for that mode only; do not crash and do not mutate user settings unless the user saves/reset.
 - Mode switch must reload trigger settings, dynamic action settings, routing prior, and prompt settings immediately.
 - Manual hotkey/button triggers must continue to bypass cooldown. Only automatic speculative triggers are rate limited.
@@ -65,6 +72,7 @@ The risky boundaries are:
 - Create `electron/services/modes/ModeSettings.ts`
   - Owns TypeScript interfaces, schema version, normalizer, validators, clone helpers, and safe JSON parse/stringify for saved mode settings.
   - Exports `ModeSettings`, `ModePreset`, `ModeRoutingProfile`, `ModeTriggerConfig`, `ModeDynamicActionTrigger`, `normalizeModeSettings`, `normalizeModePreset`, and `clonePresetToModeSettings`.
+  - Must stay dependency-light and must not import factory presets, `SettingsManager`, or the database.
 
 - Create `electron/services/modes/factoryModePresets.ts`
   - Owns the minimal built-in preset catalog used only by migrations, seeding, reset-to-recommended, and fallback.
@@ -74,13 +82,14 @@ The risky boundaries are:
 - Create `electron/services/modes/ModePresetService.ts`
   - Owns seed/reseed, create-from-preset, reset sections, export/import JSON, and `getPresetLibrary`.
   - Calls `DatabaseManager` for persisted presets and modes.
+  - Owns all one-time data backfill from existing mode rows and legacy `SettingsManager.triggerConfigs`.
 
 - Modify `electron/db/DatabaseManager.ts`
   - Add additive schema migration v18 -> v19.
   - Add mode columns: `settings_json`, `preset_id`, `preset_version`, `is_builtin`, `description`, `icon`, `updated_at`.
   - Add `mode_presets` table.
   - Add CRUD helpers for mode settings and presets.
-  - Backfill existing modes with settings copied from factory presets and existing electron-store trigger configs.
+  - Do not import factory presets or `SettingsManager`; only add schema and persistence helpers.
 
 - Modify `electron/services/ModesManager.ts`
   - Replace hard-coded runtime tables with saved settings accessors.
@@ -107,11 +116,19 @@ The risky boundaries are:
 
 - Modify `electron/llm/modeProfiles.ts`
   - Replace static `MODE_CONTEXT_PROFILES` with a pure helper that accepts saved `routingProfile`.
-  - Add `dnd_dm_advice` routing behavior if the existing `AnswerType` model needs a distinct type; otherwise route ambiguous DM turns to `general_meeting_answer` with DM prompt/context and document grounding.
+  - Route DM Helper fallthroughs to the dedicated `dm_advice_answer` type.
 
 - Modify `electron/llm/AnswerPlanner.ts`, `electron/llm/WhatToAnswerLLM.ts`, and prompt assembly callers as needed
   - Thread active saved mode settings where the planner currently only sees `templateType`.
   - Ensure custom prompt and retrieved documents feed live advice.
+  - Add `dm_advice_answer` with a DM-facing template and context-layer contract.
+
+- Modify `electron/llm/index.ts`
+  - Stop exporting `MODE_CONTEXT_PROFILES` as a runtime table. Export only pure helpers/types needed by tests/callers.
+
+- Modify `electron/MeetingPersistence.ts`
+  - Replace fallback reads from `TEMPLATE_NOTE_SECTIONS` with saved mode note sections / saved recommended summary settings through `ModesManager`.
+  - Keep existing `mode_note_sections` rows as the persisted summary source.
 
 - Modify `electron/ipcHandlers.ts`, `electron/preload.ts`, `src/types/electron.d.ts`
   - Add IPC for preset library, create-from-preset, update settings, reset sections/all, export/import, and dynamic action trigger validation.
@@ -175,6 +192,18 @@ export interface ModeDynamicActionTrigger {
 }
 ```
 
+Extend `electron/llm/AnswerPlanner.ts` with `dm_advice_answer` and make the D&D preset's saved routing profile use it for both live and manual fallthroughs:
+
+```ts
+routingProfile: {
+  fallbackLiveAnswerType: 'dm_advice_answer',
+  fallbackManualAnswerType: 'dm_advice_answer',
+  premiumKnowledgeInterceptAllowed: false,
+}
+```
+
+`dm_advice_answer` requires `live_transcript`, `custom_context`, `reference_files`, and `active_mode`; forbids `resume`, `jd`, and `negotiation`; uses neutral assistant explanation voice; and must not enter candidate/interview templates.
+
 Add columns/tables:
 
 ```sql
@@ -220,7 +249,7 @@ test('factory presets normalize into complete saved mode settings', async () => 
   const { normalizeModeSettings } = await import(pathToFileURL(path.join(distRoot, 'services/modes/ModeSettings.js')).href);
 
   for (const preset of FACTORY_MODE_PRESETS) {
-    const settings = normalizeModeSettings(JSON.parse(JSON.stringify(preset.settings)), preset.id);
+    const settings = normalizeModeSettings(JSON.parse(JSON.stringify(preset.settings)), preset.settings);
     assert.equal(settings.schemaVersion, 1);
     assert.ok(settings.systemPrompt.trim().length > 200);
     assert.ok(settings.triggerConfig.bigModel.transcriptWindow >= 30);
@@ -233,6 +262,8 @@ test('dnd dm helper preset is grounded as a DM advisor', async () => {
   const preset = FACTORY_MODE_PRESETS.find(p => p.id === 'dnd-dm-helper');
   assert.ok(preset);
   assert.equal(preset.settings.modeKind, 'dnd-dm-helper');
+  assert.equal(preset.settings.routingProfile.fallbackLiveAnswerType, 'dm_advice_answer');
+  assert.equal(preset.settings.routingProfile.fallbackManualAnswerType, 'dm_advice_answer');
   assert.equal(preset.settings.routingProfile.premiumKnowledgeInterceptAllowed, false);
   assert.ok(preset.settings.triggerConfig.bigModel.transcriptWindow >= 300);
   assert.ok(preset.settings.dynamicActions.triggers.some(t => /rules|ruling/i.test(`${t.type} ${t.label}`)));
@@ -250,10 +281,10 @@ Expected: FAIL because `services/modes/ModeSettings.js` and `factoryModePresets.
 Create `ModeSettings.ts` with:
 
 - Type definitions above.
-- `DEFAULT_TRIGGER_CONFIG` re-export or import-safe clone.
-- `normalizeModeSettings(input, fallbackPresetId)` that:
+- A local, import-safe `DEFAULT_MODE_TRIGGER_CONFIG` clone of the current trigger defaults. Do not import `SettingsManager` from this module.
+- `normalizeModeSettings(input, fallbackSettings)` that:
   - Parses unknown JSON safely.
-  - Fills missing sections from the matching factory preset or General fallback.
+  - Fills missing sections from the caller-provided fallback settings or General-safe defaults.
   - Clamps `fastModelGate.transcriptWindow` to 10-300 seconds.
   - Clamps `bigModel.transcriptWindow` to 30-900 seconds.
   - Clamps `bigModel.cooldown` to 1000-60000 ms.
@@ -269,7 +300,7 @@ Create `factoryModePresets.ts`:
   - Existing routing priors from `MODE_CONTEXT_PROFILES`.
   - Existing premium intercept allow/block logic.
   - Existing dynamic actions from `DynamicActionDetector.ts`.
-  - Existing trigger config defaults from `SettingsManager.ts`.
+  - Existing trigger config defaults from `ModeSettings.ts`.
 - Add `dnd-dm-helper` with a DM-specific system prompt and summary sections.
 
 Use an explicit prompt for D&D:
@@ -378,14 +409,8 @@ In `DatabaseManager.runMigrations()` append v19:
 
 - Add mode columns with `try { ALTER TABLE ... } catch {}` style used in existing migrations.
 - Create `mode_presets`.
-- Insert or update factory presets with stable IDs and versions.
-- For every existing mode with missing/invalid `settings_json`, build settings from:
-  - Factory preset matching `template_type`.
-  - Existing `custom_context`.
-  - Existing `SettingsManager.get('triggerConfigs')?.[mode.id]` if available.
-  - Existing note sections are not overwritten.
-- Seed missing editable built-in modes for all factory presets, including D&D DM Helper, without deleting or replacing user-created modes. Use stable IDs such as `mode_builtin_dnd_dm_helper`.
-- If an existing active mode exists, keep it active; otherwise set General active.
+- Do not import `SettingsManager`, `ModePresetService`, or `factoryModePresets.ts` from the migration. Schema migration must be safe in tests and during early database initialization.
+- Do not seed/backfill data inside `runMigrations()` beyond schema-compatible defaults required by SQLite `ALTER TABLE`.
 
 In `DatabaseManager` add:
 
@@ -401,6 +426,7 @@ Create `ModePresetService.ts`:
 
 - `ensureFactoryPresetsSeeded()`
 - `ensureBuiltinModesSeeded()`
+- `backfillLegacyModesToSettings(legacyTriggerConfigs)`
 - `createModeFromPreset({ presetId, name })`
 - `resetModeToPreset(modeId, scope)`
 - `exportMode(modeId)`
@@ -409,6 +435,16 @@ Create `ModePresetService.ts`:
 
 Important implementation details:
 
+- `ensureSeeded()` reads `SettingsManager.getInstance().get('triggerConfigs') || {}` once and passes that plain object into pure backfill helpers. Do not make pure helpers import `SettingsManager`.
+- Insert or update factory presets with stable IDs and versions through `ModePresetService`, not through `DatabaseManager.runMigrations()`.
+- For every existing mode with missing/invalid `settings_json`, build settings from:
+  - Factory preset matching `template_type`.
+  - Existing `custom_context`.
+  - Existing legacy trigger config for `mode.id` if available.
+  - Existing note sections are not overwritten.
+- Seed missing editable built-in modes for all factory presets, including D&D DM Helper, without deleting or replacing user-created modes. Use stable IDs such as `mode_builtin_dnd_dm_helper`.
+- If an existing active mode exists, keep it active; otherwise set General active.
+- Write an app-state marker after the backfill succeeds. The backfill must remain idempotent and must not overwrite valid user-edited `settings_json` if the marker is missing.
 - Wrap multi-row seed/backfill in a transaction.
 - Do not delete legacy `triggerConfigs`.
 - Do not mutate existing reference files.
@@ -440,8 +476,11 @@ git commit -m "feat: persist saved mode presets"
 **Files:**
 - Modify: `electron/services/ModesManager.ts`
 - Modify: `electron/llm/modeProfiles.ts`
+- Modify: `electron/llm/index.ts`
+- Modify: `electron/MeetingPersistence.ts`
 - Test: `electron/services/__tests__/ModesManager.test.mjs`
 - Test: `electron/services/__tests__/ModePinnedInstructions.test.mjs`
+- Test: `electron/services/__tests__/MeetingPersistenceModeSections.test.mjs` or extend the nearest existing MeetingPersistence summary test
 
 - [ ] **Step 1: Identify or write the failing test**
 
@@ -470,6 +509,23 @@ test('active mode info exposes mode kind and custom name without relying on temp
   const info = ModesManager.getInstance().getActiveModeInfo();
   assert.equal(info.modeKind, 'dnd-dm-helper');
   assert.equal(info.name, 'Campaign DM');
+  assert.equal(info.routingProfile.fallbackLiveAnswerType, 'dm_advice_answer');
+});
+
+test('meeting summary fallback reads saved note sections instead of template constants', () => {
+  installDb(makeDb({
+    modes: [modeRow({
+      id: 'dm-mode',
+      template_type: 'dnd-dm-helper',
+      is_active: 1,
+      settings_json: JSON.stringify(validDmSettings)
+    })],
+    noteSections: [
+      { id: 'ns1', mode_id: 'dm-mode', title: 'Campaign continuity', description: 'Important lore continuity', sort_order: 0 }
+    ]
+  }));
+  const sections = loadSummarySectionsForMode('dm-mode');
+  assert.deepEqual(sections.map(s => s.title), ['Campaign continuity']);
 });
 ```
 
@@ -477,7 +533,7 @@ test('active mode info exposes mode kind and custom name without relying on temp
 
 Run: `npm run build:electron && node --test electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs`
 
-Expected: FAIL because `ModesManager` still uses static prompt/profile tables.
+Expected: FAIL because `ModesManager` still uses static prompt/profile tables and `MeetingPersistence` still has a template-section fallback.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -499,15 +555,30 @@ In `modeProfiles.ts`:
 - Accept `activeMode.routingProfile` and use it instead of `MODE_CONTEXT_PROFILES[templateType]`.
 - Treat unknown/missing profile as neutral fallback.
 
+In `electron/llm/index.ts`:
+
+- Stop exporting `MODE_CONTEXT_PROFILES`. Update tests to assert routing through saved `routingProfile` instead of table membership.
+
+In `MeetingPersistence.ts`:
+
+- Remove fallback reads from `TEMPLATE_NOTE_SECTIONS`.
+- Ask `ModesManager`/`DatabaseManager` for saved `mode_note_sections` first.
+- If a mode has zero saved note sections, use `mode.settings_json.summary.recommendedSections` as the fallback.
+- If settings are invalid or missing, use the normalized factory fallback returned by `ModesManager.getModeSettings(modeId)`.
+
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs electron/services/__tests__/MeetingPersistenceModeSections.test.mjs`
 
 Expected: PASS.
 
 - [ ] **Step 5: Refactor and verify**
 
-Remove direct runtime references to `TEMPLATE_SYSTEM_PROMPTS` and `TEMPLATE_NOTE_SECTIONS` from `ModesManager`, except compatibility exports that read the factory catalog.
+Remove direct runtime references to `TEMPLATE_SYSTEM_PROMPTS` and `TEMPLATE_NOTE_SECTIONS` from `ModesManager`, except compatibility exports that read the factory catalog. Remove runtime references to `TEMPLATE_NOTE_SECTIONS` from `MeetingPersistence`.
+
+Run: `rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES" electron/MeetingPersistence.ts electron/services/ModesManager.ts electron/llm`
+
+Expected: no runtime use; only compatibility exports/tests/factory data if consciously retained.
 
 Run: `npm run typecheck:electron`
 
@@ -516,7 +587,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/services/ModesManager.ts electron/llm/modeProfiles.ts electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs
+git add electron/services/ModesManager.ts electron/llm/modeProfiles.ts electron/llm/index.ts electron/MeetingPersistence.ts electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs electron/services/__tests__/MeetingPersistenceModeSections.test.mjs
 git commit -m "feat: read active mode behavior from saved settings"
 ```
 
@@ -539,6 +610,13 @@ test('what-to-answer uses saved big-model transcript window', async () => {
   await engine.runWhatShouldISay('What should happen next?', 0.9, undefined, { skipCooldown: true });
   assert.ok(session.getContextCalls.includes(420));
   assert.ok(session.temporalContextCalls.includes(420));
+});
+
+test('auto trigger planning uses the same saved answer transcript window', async () => {
+  const engine = makeEngineWithSessionSpy();
+  engine.reloadTriggerConfig();
+  await engine.handleSuggestionTrigger({ lastQuestion: 'The table goes quiet. What should I do?', confidence: 0.9 });
+  assert.ok(session.getContextCalls.includes(420));
 });
 ```
 
@@ -570,11 +648,13 @@ private getAnswerTranscriptWindowSeconds(): number {
 ```
 
 - Replace WTA-specific `180` constants used for:
+  - `planSuggestionTrigger()` context loading and transcript preparation.
   - `this.session.getContext(180)`
   - `buildTemporalContext(..., 180)`
   - `this.session.getFormattedContext(180)` fallback path
   - `buildRetrievedActiveModeContextBlockHybrid(... preparedTranscript ...)` transcript/query window dependencies where applicable
   - live transcript brain `getCurrentQuestion(180)`
+- Keep `triggerCooldown` reading from the saved `bigModel.cooldown` getter; verify no separate stale cooldown cache remains.
 - Do not replace unrelated recap/follow-up/assist windows unless they are part of auto-suggestion/What-to-Answer behavior.
 - Preserve `shouldThrottleTrigger` behavior exactly for manual skip and speculative bypass.
 
@@ -727,6 +807,28 @@ test('dm helper advice includes saved prompt and retrieved campaign document con
   assert.match(packet.userContent, /dawnflower/);
   assert.doesNotMatch(packet.userContent, /resume|candidate/i);
 });
+
+test('dm helper routes ambiguous turns to dm_advice_answer with safe context layers', async () => {
+  const plan = planNextAssistantAction({
+    triggerQuestion: 'The player asks about the chapel door inscription.',
+    source: 'what_to_answer',
+    activeMode: {
+      id: 'dm-mode',
+      modeKind: 'dnd-dm-helper',
+      name: 'Campaign DM',
+      routingProfile: {
+        fallbackLiveAnswerType: 'dm_advice_answer',
+        fallbackManualAnswerType: 'dm_advice_answer',
+        premiumKnowledgeInterceptAllowed: false
+      }
+    }
+  });
+  assert.equal(plan.answerType, 'dm_advice_answer');
+  assert.ok(plan.requiredContextLayers.includes('reference_files'));
+  assert.ok(plan.requiredContextLayers.includes('custom_context'));
+  assert.ok(plan.forbiddenContextLayers.includes('resume'));
+  assert.ok(plan.forbiddenContextLayers.includes('jd'));
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -742,12 +844,15 @@ Ensure:
 - D&D mode uses saved `systemPrompt` through `getActiveModeSystemPromptSuffix`.
 - D&D `customContext` is pinned through `getActiveModePinnedInstructions`.
 - Campaign documents are retrieved through `buildRetrievedActiveModeContextBlockHybrid`.
+- Add `dm_advice_answer` to `AnswerType`.
+- Add a DM-facing response template. It should produce concise advice for the Dungeon Master, not player-facing narration unless explicitly requested.
+- Make the D&D preset routing profile use `dm_advice_answer` for both live and manual fallthroughs.
+- Required layers: `live_transcript`, `custom_context`, `reference_files`, `active_mode`.
+- Forbidden layers: `resume`, `jd`, `negotiation`.
+- Profile context policy: `forbidden`.
+- Voice: neutral assistant explanation / DM-facing advice.
 - Answer planner does not route DM questions to interview/profile/candidate answer types due to stray words like "character", "background", "campaign", or "challenge".
-- If a new answer type is needed, add `dm_advice_answer` with:
-  - allowed layers: transcript, custom context, reference files.
-  - forbidden layers: resume/JD/profile candidate identity.
-  - voice: DM-facing advice, not player-facing speech unless explicitly requested.
-- If reusing `general_meeting_answer`, add mode-aware prompt instructions so DM Helper still speaks as a DM advisor.
+- Do not reuse `general_meeting_answer` for DM Helper fallthrough; use it only for explicit generic meeting/recap asks outside DM mode.
 
 - [ ] **Step 4: Run test to verify it passes**
 
