@@ -4,7 +4,7 @@
 
 **Goal:** Convert hard-coded mode/template/trigger behavior into editable saved mode settings and ship a first-class D&D Dungeon Master Helper mode that uses the user's prompt, campaign documents, recent transcript window, and jump-in rules.
 
-**Architecture:** Add a persisted `ModeSettings` model that becomes the runtime source of truth for mode prompt, trigger config, dynamic action triggers, summary sections, routing prior, premium-intercept policy, icon/description, and preset provenance. Keep a small code-level `FACTORY_MODE_PRESETS` catalog only for first-run seeding, "reset to recommended", and corrupt/missing-settings fallback; runtime consumers load normalized settings from the database through `ModesManager`. Keep `DatabaseManager` migrations schema-only; `ModePresetService` owns seeding/backfill after it can safely read both the database and legacy `SettingsManager` trigger configs. Preserve existing modes, recordings, note sections, reference files, and electron-store trigger configs with additive migrations and one-time backfills.
+**Architecture:** Add a persisted `ModeSettings` model as the canonical saved configuration, plus a small tested runtime adapter that composes saved settings with compatibility mirrors for legacy mode identity, note-section rows, trigger configs, and router contracts until each hot path is proven migrated. Keep a code-level `FACTORY_MODE_PRESETS` catalog only for first-run seeding, reset-to-recommended, and corrupt/missing-settings fallback; runtime consumers must go through `ModeRuntimeAdapter`/`ModesManager` accessors rather than importing factory tables directly. Keep `DatabaseManager` migrations schema-only, then run an idempotent, fixture-tested `ModePresetService` backfill after startup so existing modes, recordings, note sections, reference files, and legacy electron-store trigger configs remain intact.
 
 **Tech Stack:** Electron main process, React/TypeScript renderer, SQLite via `better-sqlite3`, `electron-store` settings migration, existing LLM prompt/retrieval services, Node test runner.
 
@@ -12,13 +12,22 @@
 
 ## Strategy Gate
 
-The user's real request is not only "add a D&D mode"; it is to make mode behavior editable and saved so future specialized helpers do not require code changes. The clean steady state is therefore: a mode is a saved settings bundle; presets are factory/user snapshots used to create or reset modes; mode runtime code consumes saved settings rather than switching on hard-coded template tables.
+The user's real request is not only "add a D&D mode"; it is to make mode behavior editable and saved so future specialized helpers do not require code changes. The target steady state is therefore: a mode is a saved settings bundle; presets are factory/user snapshots used to create or reset modes; mode runtime code consumes saved settings through a narrow adapter rather than switching on hard-coded template tables.
 
 Do not replace every literal in the codebase with database rows. Keep a minimal factory catalog in source because a first run, corrupted database, or deleted preset library still needs safe defaults. That catalog must not be used directly by prompt/runtime paths except through a normalizer fallback when a persisted mode is absent or invalid.
+
+The load-bearing evaluation falsified the earlier assumption that one persisted object could immediately become the single runtime source of truth. This plan now takes a compatibility-adapter cutover:
+
+- `ModeSettings` is the canonical saved model, not the only runtime object.
+- `ModeRuntimeAdapter` builds a fully normalized runtime snapshot from saved settings plus legacy-safe mirrors: `template_type`, existing `mode_note_sections`, legacy `SettingsManager.triggerConfigs` during backfill, and pure router/dynamic-action compatibility registries.
+- Each runtime hot path gets a failing test before it stops reading hard-coded tables. If a hot path has no safe test seam, add the seam first instead of guessing.
+- The old constants stay available only to the factory catalog, compatibility exports, and migration tests until the final search proves no prompt, routing, trigger, dynamic-action, summary, or renderer UI path reads them directly.
 
 Keep source-of-truth boundaries strict:
 
 - `ModeSettings.ts` is pure types/validation/normalization and must not import `SettingsManager`, `DatabaseManager`, or `factoryModePresets.ts`. Callers pass fallback settings/presets into the normalizer. This avoids circular imports and keeps tests runnable outside Electron app startup.
+- `ModeKind.ts` is the only place that normalizes legacy identifiers such as `team_meeting`, `team-meet`, `technical_interview`, and `technical-interview`. Do not spread string cleanup across call sites.
+- `ModeRuntimeAdapter.ts` is pure composition: it accepts a mode row, optional saved settings, note-section rows, preset fallback, and legacy trigger config; it returns `ModeRuntimeSnapshot` with `modeKind`, compatibility `templateType`, prompt settings, trigger policy, dynamic-action triggers, routing profile, premium policy, and summary sections. It must not import Electron app singletons.
 - `DatabaseManager.runMigrations()` may add columns/tables and expose CRUD, but it must not import `SettingsManager` or mode factory data. The one-time saved-settings backfill runs in `ModePresetService.ensureSeeded()` after app startup, where legacy electron-store settings can be read safely.
 - `FACTORY_MODE_PRESETS` may import prompt constants and default trigger constants, but no runtime answer, trigger, summary, or renderer path may read factory presets directly.
 
@@ -26,10 +35,21 @@ The risky boundaries are:
 
 - Existing user data: `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, `mode_note_sections`, and existing `modes` rows must survive unchanged.
 - Existing behavior: built-in modes must continue to route, prompt, retrieve reference files, generate summaries, and gate premium intercepts the same way after migration unless a user edits them.
-- Transcript window semantics: `triggerConfig.bigModel.transcriptWindow` must affect the actual What-to-Answer context window, not only the fast gate slider already present in the UI.
-- Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards.
-- Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`. The cutover should normalize these into one saved setting contract and leave only compatibility shims at boundaries.
-- Secondary routing/assembly surfaces: `ContextRouter`, `ProfileIntelligenceRouter`, `LiveMomentRouter`, and `PromptAssemblerV2` all have their own hard-coded mode or answer-contract maps today. DM Helper and neutral custom modes must be added to those maps and, where practical, those maps should consume normalized active mode info instead of silently falling back to generic assistant behavior.
+- Transcript window semantics: do not rely on one existing `bigModel.transcriptWindow` field until tests prove which paths consume it. Add an explicit `transcriptPolicy` with separate `fastGateWindowSeconds`, `answerContextWindowSeconds`, and `retrievalQueryWindowSeconds`. The user-facing "Advice considers last N minutes" control writes `answerContextWindowSeconds`; retrieval can default to the same value but remains separately clamped and tested.
+- Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards. Add a saved-pattern compiler with parity tests before removing runtime use of existing trigger packs.
+- Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`. Normalize these through `ModeKind.ts` and keep `templateType` as a compatibility mirror until final verification proves no legacy caller is broken.
+- Secondary routing/assembly surfaces: `ContextRouter`, `ProfileIntelligenceRouter`, `LiveMomentRouter`, and `PromptAssemblerV2` all have their own hard-coded mode or answer-contract maps today. Add DM Helper and neutral custom contracts behind pure-router tests before wiring the preset/UI, so a missing DM route cannot silently fall into interview/candidate behavior.
+
+## Load-Bearing Corrections
+
+- LB1 / LB3: Do not make `ModesManager` a magical single source of truth. Add `ModeRuntimeAdapter` and `ModeRuntimeRefreshCoordinator` so persistence, runtime snapshots, and refresh side effects are explicit and testable. Runtime consumers may only switch after a failing test proves their old table read.
+- LB2: Treat data migration as a two-phase operation: schema-only migration, then post-startup idempotent backfill with before/after fixture snapshots. Legacy `triggerConfigs` remain in electron-store and are not deleted. Backfill must not overwrite valid `settings_json`, custom note sections, reference files, recordings, transcripts, or interaction rows.
+- LB4: Add `ModeKind.ts` and tests for every legacy/canonical identifier pair before adding `dnd-dm-helper` and `custom` to runtime contracts.
+- LB5: Replace the single-window assumption with `transcriptPolicy`, path inventory, and tests for WTA planning, manual WTA, fallback answer context, retrieval query context, and any intentionally retained hard-coded windows.
+- LB6: Add saved dynamic-action pattern validation/compilation and parity tests against current trigger packs before deleting static runtime trigger use.
+- LB7: Add a dedicated DM routing/prompt-contract task before UI work. If `dm_advice_answer` cannot be threaded through the pure routers with localized changes, use a DM-specific `mode_advice_answer` contract only if it still proves saved prompt + reference documents + live transcript reach the answer and candidate/resume/JD context is forbidden.
+- LB8: Keep `mode_note_sections` as the canonical persisted note-section source. `ModeSettings.summary.recommendedSections` is recommendation/fallback data only for new seeding and explicit reset.
+- LB10: Add a first task for test seams and fixture helpers. Do not begin destructive migration or runtime cutover work until compiled-module tests can exercise the adapter, migration fixture, IPC handler delegation, and prompt/routing contracts.
 
 ## User-Visible Behavior
 
@@ -41,7 +61,7 @@ The risky boundaries are:
   - Editable system prompt / real-time prompt instructions.
   - Reference documents upload/delete, still indexed and retrieved only for that mode.
   - Note sections.
-  - Auto-suggestion controls: enabled, criteria, debounce, cooldown, fast-gate transcript window, answer transcript window.
+  - Auto-suggestion controls: enabled, criteria, debounce, cooldown, fast-gate transcript window, answer transcript window, and document-search transcript window.
   - Dynamic action triggers: enabled prompt-action cards with phrase/regex patterns, label, priority, prompt instruction, and answer style.
   - Reset section to recommended for prompt, note sections, triggers, dynamic actions, or the whole mode.
   - Export mode JSON and import mode JSON.
@@ -54,18 +74,20 @@ The risky boundaries are:
 
 ## Important Contracts and Invariants
 
-- Runtime prompt assembly must call `ModesManager.getActiveModeSettings()` or a narrower accessor derived from it. It must not read `TEMPLATE_SYSTEM_PROMPTS`, `TEMPLATE_NOTE_SECTIONS`, `MODE_CONTEXT_PROFILES`, or `MODE_TRIGGERS` directly.
+- Runtime prompt assembly, trigger loading, dynamic actions, premium gating, and routing must call `ModesManager.getActiveRuntimeSnapshot()` or a narrower accessor derived from `ModeRuntimeAdapter`. They must not read `TEMPLATE_SYSTEM_PROMPTS`, `TEMPLATE_NOTE_SECTIONS`, `MODE_CONTEXT_PROFILES`, or `MODE_TRIGGERS` directly.
 - `FACTORY_MODE_PRESETS` is allowed for seeding/reset/fallback only.
 - Saved `systemPrompt` is editable and is stored per mode. Existing hard-coded `MODE_*_PROMPT` values are copied into the database during seeding/migration.
 - Saved `customContext` remains the user-authored pinned "Real-time prompt"; it continues to be capped for prompt injection and excluded from reference retrieval to avoid duplication.
 - Reference documents remain in `mode_reference_files` and `mode_reference_chunks`; no migration deletes or rewrites file content.
-- Existing note sections remain in `mode_note_sections`. New recommended sections are inserted only for new seeded modes or when the user explicitly resets a section.
-- Existing per-mode trigger configs in `SettingsManager.triggerConfigs` are migrated into saved mode settings, then left in electron-store as harmless legacy data for rollback safety.
-- A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup.
+- Existing note sections remain in `mode_note_sections` and are the canonical saved note-section source. New recommended sections are inserted only for new seeded modes or when the user explicitly resets a section.
+- Existing per-mode trigger configs in `SettingsManager.triggerConfigs` are copied into saved mode settings only when a mode has no valid saved trigger settings, then left in electron-store as rollback-safe legacy data.
+- A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup and must be covered by a before/after data-preservation fixture.
 - If a mode has invalid JSON/settings, log a warning and use a normalized factory fallback for that mode only; do not crash and do not mutate user settings unless the user saves/reset.
-- Mode switch must reload trigger settings, dynamic action settings, routing prior, and prompt settings immediately.
-- Saving, resetting, or importing settings for the active mode must also invalidate the active-mode cache and refresh the live IntelligenceEngine trigger/dynamic-action context immediately. Do not require a mode switch or app restart for edited prompt, routing, transcript-window, or jump-in rules to take effect.
+- Mode switch must reload trigger settings, dynamic action settings, routing prior, transcript policy, and prompt settings immediately through `ModeRuntimeRefreshCoordinator`.
+- Saving, resetting, or importing settings for the active mode must also invalidate the active runtime snapshot and refresh the live IntelligenceEngine trigger/dynamic-action context immediately. Do not require a mode switch or app restart for edited prompt, routing, transcript-window, or jump-in rules to take effect.
 - `ActiveModeInfo` should expose the canonical `modeKind` and a compatibility `templateType` mirror during this cutover, because existing hot paths still pass `templateType` to screen, memory, and telemetry helpers. New routing logic should prefer `modeKind`.
+- `ModeSettings.transcriptPolicy.answerContextWindowSeconds` drives generated WTA/auto-advice context. `fastGateWindowSeconds` drives cheap trigger gating. `retrievalQueryWindowSeconds` drives retrieval query construction when that path uses transcript-derived search text. Any remaining hard-coded transcript window must be named, tested, and documented as unrelated to "advice considers last N minutes".
+- Saved dynamic-action regex patterns must be validated and compiled through one helper. Invalid patterns are skipped with a safe warning; they must never crash live detection.
 - Manual hotkey/button triggers must continue to bypass cooldown. Only automatic speculative triggers are rate limited.
 - UI validation must clamp dangerous values: transcript windows, cooldown, debounce, priority, regex length, pattern count, prompt sizes.
 - All logs for migration or settings normalization should use structured JSONL-style objects with severity and safe identifiers only; never log prompt contents, uploaded document contents, transcript text, or secrets.
@@ -77,6 +99,20 @@ The risky boundaries are:
   - Exports `ModeSettings`, `ModePreset`, `ModeRoutingProfile`, `ModeTriggerConfig`, `ModeDynamicActionTrigger`, `normalizeModeSettings`, `normalizeModePreset`, and `clonePresetToModeSettings`.
   - Must stay dependency-light and must not import factory presets, `SettingsManager`, or the database.
 
+- Create `electron/services/modes/ModeKind.ts`
+  - Owns canonical mode-kind strings, legacy identifier normalization, `templateType` compatibility mirroring, and tests for all built-in/current aliases.
+
+- Create `electron/services/modes/ModeRuntimeAdapter.ts`
+  - Purely composes mode rows, saved settings JSON, preset fallback, note-section rows, and optional legacy trigger config into a `ModeRuntimeSnapshot`.
+  - Owns missing/invalid-settings fallback behavior without mutating the database.
+
+- Create `electron/services/modes/ModeRuntimeRefreshCoordinator.ts`
+  - Owns refresh notifications after mode switch, settings save, reset, import, and trigger compatibility updates.
+  - Calls existing live runtime refresh hooks without importing renderer code.
+
+- Create `electron/services/modes/TranscriptPolicy.ts`
+  - Owns transcript-window normalization and path-specific accessors for fast gate, answer context, retrieval query context, and intentionally retained legacy windows.
+
 - Create `electron/services/modes/factoryModePresets.ts`
   - Owns the minimal built-in preset catalog used only by migrations, seeding, reset-to-recommended, and fallback.
   - Imports existing prompt constants from `electron/llm/prompts.ts`.
@@ -85,7 +121,7 @@ The risky boundaries are:
 - Create `electron/services/modes/ModePresetService.ts`
   - Owns seed/reseed, create-from-preset, reset sections, export/import JSON, and `getPresetLibrary`.
   - Calls `DatabaseManager` for persisted presets and modes.
-  - Owns all one-time data backfill from existing mode rows and legacy `SettingsManager.triggerConfigs`.
+  - Owns one-time data backfill from existing mode rows and legacy `SettingsManager.triggerConfigs`, using `ModeRuntimeAdapter` pure helpers and fixture-tested preservation checks.
 
 - Modify `electron/db/DatabaseManager.ts`
   - Add additive schema migration v18 -> v19.
@@ -95,19 +131,19 @@ The risky boundaries are:
   - Do not import factory presets or `SettingsManager`; only add schema and persistence helpers.
 
 - Modify `electron/services/ModesManager.ts`
-  - Replace hard-coded runtime tables with saved settings accessors.
+  - Replace hard-coded runtime tables with runtime snapshot accessors backed by saved settings and explicit compatibility mirrors.
   - Keep exported compatibility types during transition where tests/callers expect them, but implement them through factory preset data or persisted settings as appropriate.
   - Add `ensureSeeded()` logic that delegates to `ModePresetService`.
   - Add APIs for preset library, reset, export/import, dynamic action triggers, prompt update, and settings update.
-  - Invalidate cached active-mode info on any settings, prompt, reset, import, or metadata write that can affect active runtime behavior.
+  - Invalidate cached active runtime snapshots on any settings, prompt, reset, import, or metadata write that can affect active runtime behavior.
 
 - Modify `electron/services/SettingsManager.ts`
   - Keep `DEFAULT_TRIGGER_CONFIG` only as a fallback and migration source.
   - Export validation helpers or move trigger config types into `ModeSettings.ts` and re-export for compatibility.
 
 - Modify `electron/IntelligenceEngine.ts`
-  - Load active mode trigger config from `ModesManager`, not `SettingsManager.triggerConfigs`.
-  - Use saved `bigModel.transcriptWindow` in `getContext`, `prepareTranscriptForWhatToAnswer`, `buildTemporalContext`, retrieval query context, and fallback `answerLLM` context.
+  - Load active mode trigger config and transcript policy from `ModesManager.getActiveRuntimeSnapshot()`, not `SettingsManager.triggerConfigs`.
+  - Use path-specific saved transcript policy in WTA/manual advice context, auto-trigger context, and retrieval query construction where tests prove those paths contribute to generated advice.
   - Bind dynamic actions with active mode settings, not only template type.
 
 - Modify `electron/services/dynamic-actions/DynamicActionDetector.ts`
@@ -149,6 +185,9 @@ The risky boundaries are:
   - Include D&D DM Helper icon/label and help text only where it labels fields, not as a marketing page.
 
 - Modify tests:
+  - `electron/services/__tests__/ModeKind.test.mjs`
+  - `electron/services/__tests__/ModeRuntimeAdapter.test.mjs`
+  - `electron/services/__tests__/TranscriptPolicy.test.mjs`
   - `electron/services/__tests__/ModesManager.test.mjs`
   - `electron/services/__tests__/CustomModes.test.mjs`
   - `electron/services/__tests__/ModePinnedInstructions.test.mjs`
@@ -174,6 +213,11 @@ export interface ModeSettings {
   systemPrompt: string;
   customContext: string;
   triggerConfig: TriggerConfig;
+  transcriptPolicy: {
+    fastGateWindowSeconds: number;
+    answerContextWindowSeconds: number;
+    retrievalQueryWindowSeconds: number;
+  };
   dynamicActions: {
     enabled: boolean;
     triggers: ModeDynamicActionTrigger[];
@@ -203,6 +247,8 @@ export interface ModeDynamicActionTrigger {
   };
 }
 ```
+
+`triggerConfig.fastModelGate.transcriptWindow` and `triggerConfig.bigModel.transcriptWindow` remain compatibility mirrors during the cutover. Normalization must keep them synchronized with `transcriptPolicy.fastGateWindowSeconds` and `transcriptPolicy.answerContextWindowSeconds` when reading old data or serving old IPC. New runtime code reads `transcriptPolicy`.
 
 Extend `electron/llm/AnswerPlanner.ts` with `dm_advice_answer` and make the D&D preset's saved routing profile use it for both live and manual fallthroughs:
 
@@ -261,11 +307,110 @@ CREATE TABLE IF NOT EXISTS mode_presets (
 
 The old `template_type` column stays for compatibility and sorting during this pass, but new logic should treat it as `modeKind` mirror data. Do not delete or rename it in this cutover.
 
+## Task 0: Prove Test Seams and Compatibility Adapters
+
+**Files:**
+- Create: `electron/services/modes/ModeKind.ts`
+- Create: `electron/services/modes/ModeRuntimeAdapter.ts`
+- Create: `electron/services/modes/ModeRuntimeRefreshCoordinator.ts`
+- Create: `electron/services/modes/TranscriptPolicy.ts`
+- Test: `electron/services/__tests__/ModeRuntimeAdapter.test.mjs`
+- Test: `electron/services/__tests__/ModeKind.test.mjs`
+- Test: `electron/services/__tests__/TranscriptPolicy.test.mjs`
+
+- [ ] **Step 1: Identify or write the failing tests**
+
+Add tests that prove the assumptions the rest of the plan depends on:
+
+```js
+test('mode kind normalization covers legacy and canonical ids', async () => {
+  assert.equal(normalizeModeKind('team_meeting'), 'team-meet');
+  assert.equal(normalizeModeKind('team-meet'), 'team-meet');
+  assert.equal(normalizeModeKind('technical_interview'), 'technical-interview');
+  assert.equal(normalizeModeKind('dnd-dm-helper'), 'dnd-dm-helper');
+  assert.equal(normalizeModeKind('unknown-user-mode'), 'custom');
+  assert.equal(toTemplateTypeMirror('dnd-dm-helper'), 'dnd-dm-helper');
+});
+
+test('runtime adapter composes saved settings without mutating legacy rows', async () => {
+  const row = modeRow({ id: 'm1', template_type: 'sales', custom_context: 'Pinned legacy context' });
+  const snapshot = buildModeRuntimeSnapshot({
+    modeRow: row,
+    settingsJson: null,
+    presetFallback: salesPreset.settings,
+    noteSections: [{ title: 'Existing section', description: 'Do not replace me' }],
+    legacyTriggerConfig: legacySalesTriggerConfig,
+  });
+  assert.equal(snapshot.modeKind, 'sales');
+  assert.equal(snapshot.templateType, 'sales');
+  assert.equal(snapshot.settings.customContext, 'Pinned legacy context');
+  assert.equal(snapshot.noteSections[0].title, 'Existing section');
+  assert.equal(snapshot.triggerConfig.bigModel.cooldown, legacySalesTriggerConfig.bigModel.cooldown);
+  assert.equal(row.custom_context, 'Pinned legacy context');
+});
+
+test('transcript policy separates gate, answer, and retrieval windows', async () => {
+  const policy = normalizeTranscriptPolicy({
+    fastGateWindowSeconds: 45,
+    answerContextWindowSeconds: 420,
+    retrievalQueryWindowSeconds: 180,
+  });
+  assert.equal(policy.fastGateWindowSeconds, 45);
+  assert.equal(policy.answerContextWindowSeconds, 420);
+  assert.equal(policy.retrievalQueryWindowSeconds, 180);
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npm run build:electron && node --test electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModeKind.test.mjs electron/services/__tests__/TranscriptPolicy.test.mjs`
+
+Expected: FAIL because the adapter, normalization, and transcript policy modules do not exist.
+
+- [ ] **Step 3: Write minimal implementation**
+
+Implement:
+
+- `ModeKind.ts` with canonical mode kinds, alias normalization, and `templateType` mirror helpers.
+- `TranscriptPolicy.ts` with clamping:
+  - `fastGateWindowSeconds`: 10-300.
+  - `answerContextWindowSeconds`: 30-900.
+  - `retrievalQueryWindowSeconds`: 30-900.
+  - Old `triggerConfig.fastModelGate.transcriptWindow` and `triggerConfig.bigModel.transcriptWindow` are read as fallback values only.
+- `ModeRuntimeAdapter.ts` with a pure `buildModeRuntimeSnapshot(input)` that:
+  - Normalizes mode identity through `ModeKind.ts`.
+  - Parses saved settings safely.
+  - Applies preset fallback only for missing/invalid saved settings.
+  - Copies legacy trigger config only when saved trigger config is missing/invalid.
+  - Preserves passed note-section rows as canonical note sections.
+  - Returns safe fallback settings without writing to the database.
+- `ModeRuntimeRefreshCoordinator.ts` with no-op-safe hooks that can be injected/stubbed by tests, plus methods for `modeSwitched`, `settingsChanged`, `triggerConfigChanged`, and `dynamicActionsChanged`.
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npm run build:electron && node --test electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModeKind.test.mjs electron/services/__tests__/TranscriptPolicy.test.mjs`
+
+Expected: PASS.
+
+- [ ] **Step 5: Refactor and verify**
+
+Run: `npm run typecheck:electron`
+
+Expected: PASS.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add electron/services/modes/ModeKind.ts electron/services/modes/ModeRuntimeAdapter.ts electron/services/modes/ModeRuntimeRefreshCoordinator.ts electron/services/modes/TranscriptPolicy.ts electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModeKind.test.mjs electron/services/__tests__/TranscriptPolicy.test.mjs
+git commit -m "feat: add mode runtime compatibility adapters"
+```
+
 ## Task 1: Add Saved Mode Settings Model and Factory Presets
 
 **Files:**
 - Create: `electron/services/modes/ModeSettings.ts`
 - Create: `electron/services/modes/factoryModePresets.ts`
+- Modify: `electron/services/modes/TranscriptPolicy.ts`
 - Modify: `electron/services/SettingsManager.ts`
 - Test: `electron/services/__tests__/ModePresetService.test.mjs`
 
@@ -282,7 +427,8 @@ test('factory presets normalize into complete saved mode settings', async () => 
     const settings = normalizeModeSettings(JSON.parse(JSON.stringify(preset.settings)), preset.settings);
     assert.equal(settings.schemaVersion, 1);
     assert.ok(settings.systemPrompt.trim().length > 200);
-    assert.ok(settings.triggerConfig.bigModel.transcriptWindow >= 30);
+    assert.ok(settings.transcriptPolicy.answerContextWindowSeconds >= 30);
+    assert.equal(settings.triggerConfig.bigModel.transcriptWindow, settings.transcriptPolicy.answerContextWindowSeconds);
     assert.ok(settings.dynamicActions.triggers.every(t => t.id && t.label && t.promptInstruction));
   }
 });
@@ -295,7 +441,7 @@ test('dnd dm helper preset is grounded as a DM advisor', async () => {
   assert.equal(preset.settings.routingProfile.fallbackLiveAnswerType, 'dm_advice_answer');
   assert.equal(preset.settings.routingProfile.fallbackManualAnswerType, 'dm_advice_answer');
   assert.equal(preset.settings.routingProfile.premiumKnowledgeInterceptAllowed, false);
-  assert.ok(preset.settings.triggerConfig.bigModel.transcriptWindow >= 300);
+  assert.ok(preset.settings.transcriptPolicy.answerContextWindowSeconds >= 300);
   assert.ok(preset.settings.dynamicActions.triggers.some(t => /rules|ruling/i.test(`${t.type} ${t.label}`)));
 });
 ```
@@ -315,8 +461,9 @@ Create `ModeSettings.ts` with:
 - `normalizeModeSettings(input, fallbackSettings)` that:
   - Parses unknown JSON safely.
   - Fills missing sections from the caller-provided fallback settings or General-safe defaults.
-  - Clamps `fastModelGate.transcriptWindow` to 10-300 seconds.
-  - Clamps `bigModel.transcriptWindow` to 30-900 seconds.
+  - Calls `normalizeTranscriptPolicy`.
+  - Mirrors `transcriptPolicy.fastGateWindowSeconds` into `triggerConfig.fastModelGate.transcriptWindow` for old IPC compatibility.
+  - Mirrors `transcriptPolicy.answerContextWindowSeconds` into `triggerConfig.bigModel.transcriptWindow` for old IPC compatibility.
   - Clamps `bigModel.cooldown` to 1000-60000 ms.
   - Clamps debounce to 100-5000 ms.
   - Drops invalid dynamic action patterns.
@@ -394,6 +541,7 @@ git commit -m "feat: define saved mode settings presets"
 **Files:**
 - Modify: `electron/db/DatabaseManager.ts`
 - Create: `electron/services/modes/ModePresetService.ts`
+- Modify: `electron/services/modes/ModeRuntimeAdapter.ts`
 - Test: `electron/services/__tests__/ModePresetService.test.mjs`
 - Test: `electron/services/__tests__/ModesManager.test.mjs`
 
@@ -422,6 +570,7 @@ test('migration backfill preserves existing mode fields and copies trigger confi
 
   const settings = backfillModeSettingsFromLegacy(existingMode, triggerConfigs);
   assert.equal(settings.customContext, 'Use Acme proof points.');
+  assert.equal(settings.transcriptPolicy.answerContextWindowSeconds, 420);
   assert.equal(settings.triggerConfig.bigModel.transcriptWindow, 420);
   assert.equal(existingMode.name, 'My Sales');
 });
@@ -436,15 +585,33 @@ test('saved settings migration preserves meetings, transcripts, interactions, re
     noteSections: [{ id: 'ns1', mode_id: 'sales-mode', title: 'Objections', description: 'Customer objections', sort_order: 0 }]
   });
 
+  const before = snapshotDataSafetyTables(db);
   runSavedSettingsBackfill(db, { triggerConfigs: {} });
+  const after = snapshotDataSafetyTables(db);
 
-  assert.deepEqual(db.all('SELECT id, title, start_time, duration_ms, summary_json FROM meetings'), [
-    { id: 'm1', title: 'Old session', start_time: 1000, duration_ms: 60000, summary_json: '{"ok":true}' }
-  ]);
-  assert.equal(db.get('SELECT content FROM transcripts WHERE meeting_id = ?', 'm1').content, 'The door has old runes.');
-  assert.equal(db.get('SELECT ai_response FROM ai_interactions WHERE meeting_id = ?', 'm1').ai_response, 'hint');
-  assert.equal(db.get('SELECT content FROM mode_reference_files WHERE id = ?', 'ref1').content, 'Do not rewrite me.');
-  assert.equal(db.get('SELECT title FROM mode_note_sections WHERE id = ?', 'ns1').title, 'Objections');
+  assert.deepEqual(after.meetings, before.meetings);
+  assert.deepEqual(after.transcripts, before.transcripts);
+  assert.deepEqual(after.aiInteractions, before.aiInteractions);
+  assert.deepEqual(after.referenceFiles, before.referenceFiles);
+  assert.deepEqual(after.noteSections, before.noteSections);
+  assert.ok(db.get('SELECT settings_json FROM modes WHERE id = ?', 'sales-mode').settings_json);
+});
+
+test('saved settings backfill is idempotent and does not overwrite valid user settings', () => {
+  const db = openMigratedFixture({
+    modes: [modeRow({
+      id: 'dm-mode',
+      template_type: 'dnd-dm-helper',
+      name: 'My Campaign',
+      settings_json: JSON.stringify({ ...validDmSettings, systemPrompt: 'USER EDITED PROMPT' })
+    })]
+  });
+
+  runSavedSettingsBackfill(db, { triggerConfigs: {} });
+  runSavedSettingsBackfill(db, { triggerConfigs: { 'dm-mode': legacyDmTriggerConfig } });
+
+  const settings = JSON.parse(db.get('SELECT settings_json FROM modes WHERE id = ?', 'dm-mode').settings_json);
+  assert.equal(settings.systemPrompt, 'USER EDITED PROMPT');
 });
 ```
 
@@ -477,7 +644,8 @@ Create `ModePresetService.ts`:
 
 - `ensureFactoryPresetsSeeded()`
 - `ensureBuiltinModesSeeded()`
-- `backfillLegacyModesToSettings(legacyTriggerConfigs)`
+- `backfillLegacyModesToSettings(legacyTriggerConfigs)` using `ModeRuntimeAdapter` rather than direct table constants.
+- `previewLegacyModeBackfill(legacyTriggerConfigs)` returning counts and warnings without writes; tests use this to prove old rows can be represented before mutation.
 - `createModeFromPreset({ presetId, name })`
 - `resetModeToPreset(modeId, scope)`
 - `exportMode(modeId)`
@@ -489,11 +657,12 @@ Important implementation details:
 
 - `ensureSeeded()` reads `SettingsManager.getInstance().get('triggerConfigs') || {}` once and passes that plain object into pure backfill helpers. Do not make pure helpers import `SettingsManager`.
 - Insert or update factory presets with stable IDs and versions through `ModePresetService`, not through `DatabaseManager.runMigrations()`.
-- For every existing mode with missing/invalid `settings_json`, build settings from:
+- For every existing mode with missing/invalid `settings_json`, build settings through `buildModeRuntimeSnapshot` from:
   - Factory preset matching `template_type`.
   - Existing `custom_context`.
   - Existing legacy trigger config for `mode.id` if available.
   - Existing note sections are not overwritten.
+- For every existing mode with valid `settings_json`, do not overwrite it even if the app-state marker is missing.
 - Seed missing editable built-in modes for all factory presets, including D&D DM Helper, without deleting or replacing user-created modes. Use stable IDs such as `mode_builtin_dnd_dm_helper`.
 - If an existing active mode exists, keep it active; otherwise set General active.
 - Write an app-state marker after the backfill succeeds. The backfill must remain idempotent and must not overwrite valid user-edited `settings_json` if the marker is missing.
@@ -502,6 +671,7 @@ Important implementation details:
 - Do not mutate existing reference files.
 - Do not overwrite custom note sections unless user calls reset for note sections.
 - Add a migration/backfill regression fixture that snapshots `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, and `mode_note_sections` before and after `ensureSeeded()`/backfill. The test must fail on any deleted, rewritten, or duplicated recording/history row.
+- Add structured safe logs for backfill start/finish/warnings using only mode ids, preset ids, counts, and severity. Do not log prompts, transcripts, document contents, or secrets.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -524,10 +694,12 @@ git add electron/db/DatabaseManager.ts electron/services/modes/ModePresetService
 git commit -m "feat: persist saved mode presets"
 ```
 
-## Task 3: Make ModesManager the Runtime Source of Saved Settings
+## Task 3: Route Runtime Mode Reads Through the Adapter
 
 **Files:**
 - Modify: `electron/services/ModesManager.ts`
+- Modify: `electron/services/modes/ModeRuntimeAdapter.ts`
+- Modify: `electron/services/modes/ModeRuntimeRefreshCoordinator.ts`
 - Modify: `electron/llm/modeProfiles.ts`
 - Modify: `electron/llm/index.ts`
 - Modify: `electron/MeetingPersistence.ts`
@@ -558,9 +730,10 @@ test('active mode system prompt suffix comes from saved mode settings', () => {
   assert.match(suffix, /DM SAVED PROMPT SENTINEL/);
 });
 
-test('active mode info exposes mode kind and custom name without relying on template tables', () => {
-  const info = ModesManager.getInstance().getActiveModeInfo();
+test('active runtime snapshot exposes mode kind, compatibility template type, and routing profile', () => {
+  const info = ModesManager.getInstance().getActiveRuntimeSnapshot();
   assert.equal(info.modeKind, 'dnd-dm-helper');
+  assert.equal(info.templateType, 'dnd-dm-helper');
   assert.equal(info.name, 'Campaign DM');
   assert.equal(info.routingProfile.fallbackLiveAnswerType, 'dm_advice_answer');
 });
@@ -586,28 +759,31 @@ test('meeting summary fallback reads saved note sections instead of template con
 
 Run: `npm run build:electron && node --test electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs`
 
-Expected: FAIL because `ModesManager` still uses static prompt/profile tables and `MeetingPersistence` still has a template-section fallback.
+Expected: FAIL because `ModesManager` still uses static prompt/profile tables, has no runtime snapshot accessor, and `MeetingPersistence` still has a template-section fallback.
 
 - [ ] **Step 3: Write minimal implementation**
 
 In `ModesManager`:
 
 - Add `getModeSettings(modeId): ModeSettings`.
-- Add `getActiveModeSettings(pinnedModeId?)`.
+- Add `getModeRuntimeSnapshot(modeId): ModeRuntimeSnapshot`.
+- Add `getActiveRuntimeSnapshot(pinnedModeId?)`.
+- Keep `getActiveModeSettings(pinnedModeId?)` as a compatibility wrapper that returns `snapshot.settings`.
 - Change `createMode` to call `ModePresetService.createModeFromPreset` or clone default General preset.
 - Change `ensureSeeded` to call preset seeding.
 - Change `getActiveModeSystemPromptSuffix` to strip shared prefix from saved `settings.systemPrompt`.
 - Change `getActiveModePinnedInstructions` to use saved settings `customContext` synchronized with legacy `mode.customContext`.
-- Change `getActiveModeInfo` to include `modeKind`, `routingProfile`, and `isCustom`.
-- Keep `getActiveModeInfo().templateType` as a compatibility mirror of `modeKind` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
-- Change `isPremiumKnowledgeInterceptAllowed` to read `settings.routingProfile.premiumKnowledgeInterceptAllowed`.
-- Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService`, synchronize legacy mirror fields such as `custom_context` and `template_type`, and invalidate `_activeModeInfoCache` whenever the changed mode is active.
+- Change `getActiveModeInfo` to derive from `getActiveRuntimeSnapshot()` and include `modeKind`, `routingProfile`, and `isCustom`.
+- Keep `getActiveModeInfo().templateType` as a compatibility mirror supplied by `ModeKind.ts` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
+- Change `isPremiumKnowledgeInterceptAllowed` to read `snapshot.routingProfile.premiumKnowledgeInterceptAllowed`.
+- Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService`, synchronize legacy mirror fields such as `custom_context` and `template_type`, and invalidate runtime snapshot caches whenever the changed mode is active.
+- Use `ModeRuntimeRefreshCoordinator` after active settings updates; do not make callers know which live hooks need refresh.
 - Keep `MODE_TEMPLATES` as a compatibility export backed by factory preset metadata until renderer is migrated.
 
 In `modeProfiles.ts`:
 
 - Keep `applyModeFallback` pure.
-- Accept `activeMode.routingProfile` and use it instead of `MODE_CONTEXT_PROFILES[templateType]`.
+- Accept `activeMode.routingProfile` and use it instead of `MODE_CONTEXT_PROFILES[templateType]` when present.
 - Treat unknown/missing profile as neutral fallback.
 
 In `electron/llm/index.ts`:
@@ -619,7 +795,7 @@ In `MeetingPersistence.ts`:
 - Remove fallback reads from `TEMPLATE_NOTE_SECTIONS`.
 - Ask `ModesManager`/`DatabaseManager` for saved `mode_note_sections` first.
 - If a mode has zero saved note sections, use `mode.settings_json.summary.recommendedSections` as the fallback.
-- If settings are invalid or missing, use the normalized factory fallback returned by `ModesManager.getModeSettings(modeId)`.
+- If settings are invalid or missing, use the normalized factory fallback returned by `ModesManager.getModeRuntimeSnapshot(modeId)`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -633,7 +809,7 @@ Remove direct runtime references to `TEMPLATE_SYSTEM_PROMPTS` and `TEMPLATE_NOTE
 
 Run: `rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES" electron/MeetingPersistence.ts electron/services/ModesManager.ts electron/llm`
 
-Expected: no runtime use; only compatibility exports/tests/factory data if consciously retained.
+Expected: no runtime use; only compatibility exports/tests/factory data if consciously retained and routed through adapter helpers.
 
 Run: `npm run typecheck:electron`
 
@@ -642,24 +818,25 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/services/ModesManager.ts electron/llm/modeProfiles.ts electron/llm/index.ts electron/MeetingPersistence.ts electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs electron/services/__tests__/MeetingPersistenceModeSections.test.mjs
-git commit -m "feat: read active mode behavior from saved settings"
+git add electron/services/ModesManager.ts electron/services/modes/ModeRuntimeAdapter.ts electron/services/modes/ModeRuntimeRefreshCoordinator.ts electron/llm/modeProfiles.ts electron/llm/index.ts electron/MeetingPersistence.ts electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModePinnedInstructions.test.mjs electron/services/__tests__/MeetingPersistenceModeSections.test.mjs
+git commit -m "feat: route active mode behavior through saved snapshots"
 ```
 
-## Task 4: Apply Saved Transcript Windows and Trigger Configs in IntelligenceEngine
+## Task 4: Apply Saved Transcript Policy and Trigger Configs in IntelligenceEngine
 
 **Files:**
 - Modify: `electron/IntelligenceEngine.ts`
+- Modify: `electron/services/modes/TranscriptPolicy.ts`
 - Modify: `electron/ipcHandlers.ts`
 - Test: `electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs`
 - Test: `electron/llm/__tests__/TriggerGate.test.mjs`
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add/extend a test that stubs a mode with `bigModel.transcriptWindow = 420` and verifies the WTA path requests a 420-second session window:
+Add/extend tests that stub a mode with `transcriptPolicy.answerContextWindowSeconds = 420` and `transcriptPolicy.retrievalQueryWindowSeconds = 240`, then verify each generated-advice path uses the correct window:
 
 ```js
-test('what-to-answer uses saved big-model transcript window', async () => {
+test('manual what-to-answer uses saved answer transcript window', async () => {
   const engine = makeEngineWithSessionSpy();
   engine.reloadTriggerConfig();
   await engine.runWhatShouldISay('What should happen next?', 0.9, undefined, { skipCooldown: true });
@@ -667,11 +844,23 @@ test('what-to-answer uses saved big-model transcript window', async () => {
   assert.ok(session.temporalContextCalls.includes(420));
 });
 
-test('auto trigger planning uses the same saved answer transcript window', async () => {
+test('auto trigger planning uses saved answer transcript window', async () => {
   const engine = makeEngineWithSessionSpy();
   engine.reloadTriggerConfig();
   await engine.handleSuggestionTrigger({ lastQuestion: 'The table goes quiet. What should I do?', confidence: 0.9 });
   assert.ok(session.getContextCalls.includes(420));
+});
+
+test('reference retrieval query uses saved retrieval transcript window when query text is transcript-derived', async () => {
+  const engine = makeEngineWithSessionSpy();
+  await engine.runWhatShouldISay('', 0.9, undefined, { skipCooldown: true });
+  assert.ok(session.getFormattedContextCalls.includes(240));
+});
+
+test('fast gate keeps its separate saved transcript window', async () => {
+  const engine = makeEngineWithSessionSpy({ fastGateWindowSeconds: 45 });
+  await engine.handleSuggestionTrigger({ lastQuestion: 'Should I help?', confidence: 0.9 });
+  assert.ok(fastGate.calls.some(call => call.transcriptWindowSeconds === 45));
 });
 ```
 
@@ -681,7 +870,7 @@ Keep existing manual cooldown tests intact.
 
 Run: `npm run build:electron && node --test electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs electron/llm/__tests__/TriggerGate.test.mjs`
 
-Expected: FAIL because WTA still hard-codes 180 seconds in key paths.
+Expected: FAIL because WTA still hard-codes 180 seconds in key paths and does not expose separate answer/retrieval/gate policy accessors.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -690,34 +879,43 @@ In `IntelligenceEngine`:
 - Replace `loadTriggerConfig` internals:
 
 ```ts
-const mm = ModesManager.getInstance();
-this.triggerConfig = mm.getActiveModeSettings()?.triggerConfig ?? DEFAULT_TRIGGER_CONFIG;
+const snapshot = ModesManager.getInstance().getActiveRuntimeSnapshot();
+this.triggerConfig = snapshot.triggerConfig ?? DEFAULT_TRIGGER_CONFIG;
+this.transcriptPolicy = snapshot.transcriptPolicy;
 ```
 
-- Add helper:
+- Add helpers:
 
 ```ts
 private getAnswerTranscriptWindowSeconds(): number {
-  return this.triggerConfig.bigModel.transcriptWindow || DEFAULT_TRIGGER_CONFIG.bigModel.transcriptWindow;
+  return this.transcriptPolicy.answerContextWindowSeconds;
+}
+
+private getRetrievalQueryWindowSeconds(): number {
+  return this.transcriptPolicy.retrievalQueryWindowSeconds;
+}
+
+private getFastGateTranscriptWindowSeconds(): number {
+  return this.transcriptPolicy.fastGateWindowSeconds;
 }
 ```
 
-- Replace WTA-specific `180` constants used for:
+- Replace WTA/generated-advice `180` constants used for:
   - `planSuggestionTrigger()` context loading and transcript preparation.
   - `this.session.getContext(180)`
   - `buildTemporalContext(..., 180)`
   - `this.session.getFormattedContext(180)` fallback path
   - `buildRetrievedActiveModeContextBlockHybrid(... preparedTranscript ...)` transcript/query window dependencies where applicable
   - live transcript brain `getCurrentQuestion(180)`
+- Build an inventory comment or test fixture for every remaining transcript window in `IntelligenceEngine`; retained constants must be recap/follow-up/session-retention paths that do not control the user's "Advice considers last N minutes" setting.
 - Keep `triggerCooldown` reading from the saved `bigModel.cooldown` getter; verify no separate stale cooldown cache remains.
-- Do not replace unrelated recap/follow-up/assist windows unless they are part of auto-suggestion/What-to-Answer behavior.
 - Preserve `shouldThrottleTrigger` behavior exactly for manual skip and speculative bypass.
 
 In `ipcHandlers.ts`:
 
 - Make `trigger:get-config` return `ModesManager.getModeSettings(modeId).triggerConfig`.
-- Make `trigger:set-config` validate/clamp and save into `mode.settings_json`.
-- After saving trigger config for the active mode, call `intelligenceManager.reloadTriggerConfig()`.
+- Make `trigger:set-config` validate/clamp, update both the compatibility trigger config and `transcriptPolicy` mirrors, then save into `mode.settings_json`.
+- After saving trigger config for the active mode, call `ModeRuntimeRefreshCoordinator.triggerConfigChanged(modeId)` instead of hand-calling only one runtime hook.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -727,11 +925,11 @@ Expected: PASS.
 
 - [ ] **Step 5: Refactor and verify**
 
-Search for hard-coded WTA transcript windows:
+Search for hard-coded generated-advice transcript windows:
 
 Run: `rg -n "getContext\\(180\\)|getFormattedContext\\(180\\)|buildTemporalContext\\([^\\n]+180|CurrentQuestion\\(180\\)" electron/IntelligenceEngine.ts`
 
-Expected: no remaining WTA-path hard-coded 180s; unrelated legacy windows must be consciously documented if left.
+Expected: no remaining WTA/generated-advice hard-coded 180s; unrelated legacy windows must be named in tests or comments as non-advice paths.
 
 Run: `npm run typecheck:electron`
 
@@ -740,8 +938,8 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/IntelligenceEngine.ts electron/ipcHandlers.ts electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs electron/llm/__tests__/TriggerGate.test.mjs
-git commit -m "feat: honor saved transcript windows"
+git add electron/IntelligenceEngine.ts electron/services/modes/TranscriptPolicy.ts electron/ipcHandlers.ts electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs electron/llm/__tests__/TriggerGate.test.mjs
+git commit -m "feat: honor saved transcript policy"
 ```
 
 ## Task 5: Move Dynamic Action Triggers to Saved Mode Settings
@@ -749,10 +947,12 @@ git commit -m "feat: honor saved transcript windows"
 **Files:**
 - Modify: `electron/services/dynamic-actions/DynamicActionDetector.ts`
 - Modify: `electron/services/dynamic-actions/DynamicActionEngine.ts`
+- Create: `electron/services/dynamic-actions/DynamicActionPatternCompiler.ts`
 - Modify: `electron/IntelligenceEngine.ts`
 - Modify: `electron/ipcHandlers.ts`
 - Test: `electron/services/__tests__/DynamicActionEngine.test.mjs`
 - Test: `electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs`
+- Test: `electron/services/__tests__/DynamicActionPatternCompiler.test.mjs`
 - Test: `electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs`
 
 - [ ] **Step 1: Identify or write the failing test**
@@ -780,22 +980,45 @@ test('dynamic action engine detects saved custom trigger patterns', async () => 
   });
   assert.equal(actions[0].promptInstruction, trigger.promptInstruction);
 });
+
+test('saved pattern compiler preserves current factory trigger behavior', async () => {
+  const { compileSavedDynamicActionTriggers } = await importCompiled('services/dynamic-actions/DynamicActionPatternCompiler.js');
+  const legacy = detectWithLegacyModeTriggers('technical_interview', 'Can you solve this in O(n)?');
+  const saved = detectWithCompiledTriggers(
+    compileSavedDynamicActionTriggers(factoryTechnicalInterviewPreset.settings.dynamicActions.triggers),
+    'Can you solve this in O(n)?'
+  );
+  assert.equal(saved[0]?.type, legacy[0]?.type);
+});
+
+test('invalid saved regex is skipped without crashing detection', async () => {
+  const trigger = { ...validDmTrigger, patterns: [{ kind: 'regex', value: '[invalid' }] };
+  const compiled = compileSavedDynamicActionTriggers([trigger]);
+  assert.deepEqual(detectWithCompiledTriggers(compiled, 'anything'), []);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DynamicActionPatternCompiler.test.mjs electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs`
 
-Expected: FAIL because engine still reads static `MODE_TRIGGERS`.
+Expected: FAIL because engine still reads static `MODE_TRIGGERS` and there is no saved-pattern compiler.
 
 - [ ] **Step 3: Write minimal implementation**
 
-In `DynamicActionDetector`:
+In `DynamicActionPatternCompiler.ts`:
 
-- Convert saved patterns into RegExp at detection time or precompile safely.
+- Convert saved patterns into RegExp safely.
 - Phrase pattern matching should escape user text and match case-insensitively.
 - Regex pattern matching should catch invalid regex and skip the pattern.
 - Only enabled triggers are considered.
+- Clamp pattern count, regex length, priority, answer-style max words, and prompt-instruction length before compile.
+- Export `compileSavedDynamicActionTriggers` and a pure detection helper used by tests.
+
+In `DynamicActionDetector`:
+
+- Accept compiled trigger definitions from `DynamicActionPatternCompiler`.
+- Keep legacy static trigger detection available only in tests/factory comparison until parity is proven.
 
 In `DynamicActionEngine`:
 
@@ -806,7 +1029,7 @@ In `DynamicActionEngine`:
 In `IntelligenceEngine.setDynamicActionContext`:
 
 - Fetch active mode settings.
-- Pass `settings.dynamicActions.enabled ? settings.dynamicActions.triggers : []` to the engine.
+- Pass `snapshot.settings.dynamicActions.enabled ? snapshot.settings.dynamicActions.triggers : []` to the engine.
 
 In `ipcHandlers.ts`:
 
@@ -814,13 +1037,13 @@ In `ipcHandlers.ts`:
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DynamicActionPatternCompiler.test.mjs electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs`
 
 Expected: PASS.
 
 - [ ] **Step 5: Refactor and verify**
 
-Remove exported `MODE_TRIGGERS` from runtime use. If tests still need factory triggers, import them from `factoryModePresets.ts`.
+Remove exported `MODE_TRIGGERS` from runtime use only after the compiler parity test passes. If tests still need factory triggers, import them from `factoryModePresets.ts`.
 
 Run: `rg -n "MODE_TRIGGERS|SALES_TRIGGERS|TECHNICAL_TRIGGERS|LECTURE_TRIGGERS" electron src tests`
 
@@ -829,7 +1052,7 @@ Expected: only factory preset definitions and tests remain.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/services/dynamic-actions/DynamicActionDetector.ts electron/services/dynamic-actions/DynamicActionEngine.ts electron/IntelligenceEngine.ts electron/ipcHandlers.ts electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs
+git add electron/services/dynamic-actions/DynamicActionPatternCompiler.ts electron/services/dynamic-actions/DynamicActionDetector.ts electron/services/dynamic-actions/DynamicActionEngine.ts electron/IntelligenceEngine.ts electron/ipcHandlers.ts electron/services/__tests__/DynamicActionPatternCompiler.test.mjs electron/services/__tests__/DynamicActionEngine.test.mjs electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs electron/services/__tests__/DynamicActionPromptInstructionWiring.test.mjs
 git commit -m "feat: save dynamic action triggers per mode"
 ```
 
@@ -852,9 +1075,20 @@ git commit -m "feat: save dynamic action triggers per mode"
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add tests:
+Add tests that first prove the pure routing/prompt contract before any UI or preset wiring:
 
 ```js
+test('dm advice contract forbids candidate context and requires DM context layers', () => {
+  const contract = getAnswerTypeContract('dm_advice_answer');
+  assert.ok(contract.requiredContextLayers.includes('live_transcript'));
+  assert.ok(contract.requiredContextLayers.includes('custom_context'));
+  assert.ok(contract.requiredContextLayers.includes('reference_files'));
+  assert.ok(contract.requiredContextLayers.includes('active_mode'));
+  assert.ok(contract.forbiddenContextLayers.includes('resume'));
+  assert.ok(contract.forbiddenContextLayers.includes('jd'));
+  assert.equal(contract.profileContextPolicy, 'forbidden');
+});
+
 test('dm helper advice includes saved prompt and retrieved campaign document context', async () => {
   const packet = await buildWhatToAnswerPromptForMode({
     modeKind: 'dnd-dm-helper',
@@ -924,12 +1158,13 @@ test('dm helper is recognized by pure routing and v2 prompt contracts', () => {
 
 Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
-Expected: FAIL because no D&D mode exists and prompt/routing assembly does not know it.
+Expected: FAIL because no D&D mode exists, `dm_advice_answer` has no contract, and prompt/routing assembly does not know it.
 
 - [ ] **Step 3: Write minimal implementation**
 
 Ensure:
 
+- Add the DM contract and pure-router behavior before changing mode creation or renderer code.
 - D&D mode uses saved `systemPrompt` through `getActiveModeSystemPromptSuffix`.
 - D&D `customContext` is pinned through `getActiveModePinnedInstructions`.
 - Campaign documents are retrieved through `buildRetrievedActiveModeContextBlockHybrid`.
@@ -946,6 +1181,7 @@ Ensure:
 - Add `dm_advice` to `ContextRouter.AnswerContract` and `PromptAssemblerV2.CONTRACT_INSTRUCTIONS`.
 - Update `LiveMomentRouter.actionForAnswerType()` so `dm_advice_answer` does not fall into generic direct-answer telemetry; it should produce a DM advice/help classification and keep the required context-layer hints.
 - Ensure the PromptAssemblerV2 shadow path in `WhatToAnswerLLM.ts` chooses `dm_advice` for `dm_advice_answer`, not the current coding/interview fallback split.
+- If a pure router cannot support `dm_advice_answer` without a broad rewrite, do not silently route DM Helper to interview/general paths. Add a localized `mode_advice_answer` contract with the same required/forbidden context rules, update the D&D preset to use it, and keep the tests above asserting DM prompt + reference documents + no candidate/resume/JD context. Document the substitution in the task commit message.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -1028,20 +1264,29 @@ test('active mode settings writes refresh live trigger and dynamic-action runtim
     reloadTriggerConfig: () => calls.push(['reload-trigger']),
     setDynamicActionContext: (ctx) => calls.push(['dynamic-context', ctx.modeId, ctx.modeTemplateType]),
   };
+  const fakeRefreshCoordinator = {
+    settingsChanged: (modeId) => {
+      calls.push(['settings-refresh', modeId]);
+      fakeIntelligenceManager.reloadTriggerConfig();
+      fakeIntelligenceManager.setDynamicActionContext({ modeId, modeTemplateType: 'dnd-dm-helper' });
+    },
+  };
   const fakeWindows = captureWebContentsSends();
   const ipc = await installIpcHandlersWithFakes({
     modesManager: fakeModesManager,
+    refreshCoordinator: fakeRefreshCoordinator,
     intelligenceManager: fakeIntelligenceManager,
     browserWindows: fakeWindows,
   });
 
   const result = await ipc.invoke('modes:update-settings', 'mode_dm', {
     ...validDmSettings,
+    transcriptPolicy: { fastGateWindowSeconds: 45, answerContextWindowSeconds: 420, retrievalQueryWindowSeconds: 240 },
     triggerConfig: { ...validTriggerConfig, bigModel: { transcriptWindow: 420, cooldown: 9000 } },
   });
 
   assert.equal(result.success, true);
-  assert.deepEqual(calls.map(c => c[0]), ['settings', 'reload-trigger', 'dynamic-context']);
+  assert.deepEqual(calls.map(c => c[0]), ['settings', 'settings-refresh', 'reload-trigger', 'dynamic-context']);
   assert.ok(fakeWindows.sent.some(event => event.channel === 'mode-settings-changed' && event.payload.modeId === 'mode_dm'));
 });
 ```
@@ -1073,8 +1318,8 @@ Validation:
 - Export metadata and settings only; do not embed uploaded document contents by default. Include document names and counts. This prevents accidental leakage and keeps imports small.
 - Add or reuse an IPC test harness that stubs `ipcMain.handle` and invokes registered handlers directly. The test should verify return shapes, service calls, and validation failures, not merely scan source for channel names.
 - After `modes:update-settings`, `modes:reset-to-preset`, `modes:import` for an active mode, or compatibility `trigger:set-config`, refresh live runtime state:
-  - call `intelligenceManager.reloadTriggerConfig()`;
-  - rebind dynamic action context with the active mode's saved triggers;
+  - call `ModeRuntimeRefreshCoordinator.settingsChanged(modeId)` or the narrower trigger/dynamic-action method;
+  - the coordinator calls `intelligenceManager.reloadTriggerConfig()` and rebinds dynamic action context with the active mode's saved triggers;
   - broadcast a lightweight `mode-settings-changed` event to renderer windows so open settings panels and overlays can reload derived state;
   - keep prompt/routing cache invalidation inside `ModesManager`, not in renderer code.
 
@@ -1136,8 +1381,9 @@ Refactor `ModesSettings.tsx`:
 - Rename "Real-time Prompt" to keep the existing user-facing concept, and add "System Prompt" as an advanced editable textarea.
 - Keep reference documents and note sections.
 - Improve Auto-Suggestions:
-  - Show "Advice considers last N minutes" for `bigModel.transcriptWindow`.
-  - Keep fast-gate transcript window separately named "Fast gate checks last N seconds".
+  - Show "Advice considers last N minutes" for `transcriptPolicy.answerContextWindowSeconds`.
+  - Keep fast-gate transcript window separately named "Fast gate checks last N seconds" for `transcriptPolicy.fastGateWindowSeconds`.
+  - Show "Document search uses last N minutes" as an advanced control for `transcriptPolicy.retrievalQueryWindowSeconds`, defaulting to the advice window when unchanged.
   - Keep cooldown and criteria controls.
 - Add Dynamic Actions advanced section:
   - List saved triggers with enabled checkbox, label, pattern text, prompt instruction, priority, answer style.
@@ -1192,11 +1438,15 @@ Run:
 
 ```bash
 npm run build:electron && node --test \
+  electron/services/__tests__/ModeKind.test.mjs \
+  electron/services/__tests__/ModeRuntimeAdapter.test.mjs \
+  electron/services/__tests__/TranscriptPolicy.test.mjs \
   electron/services/__tests__/ModesManager.test.mjs \
   electron/services/__tests__/ModePresetService.test.mjs \
   electron/services/__tests__/DmHelperMode.test.mjs \
   electron/services/__tests__/ModePinnedInstructions.test.mjs \
   electron/services/__tests__/ModeContextRetriever.test.mjs \
+  electron/services/__tests__/DynamicActionPatternCompiler.test.mjs \
   electron/services/__tests__/DynamicActionEngine.test.mjs \
   electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs \
   electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs \
@@ -1227,7 +1477,7 @@ Expected: PASS.
 Run:
 
 ```bash
-rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES|MODE_TRIGGERS|triggerConfigs" electron src tests
+rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES|MODE_TRIGGERS|triggerConfigs|getContext\\(180\\)|getFormattedContext\\(180\\)" electron src tests
 ```
 
 Expected:
@@ -1235,6 +1485,7 @@ Expected:
 - `factoryModePresets.ts` may define factory data.
 - Migration/backfill tests may mention legacy `triggerConfigs`.
 - Compatibility exports/tests may mention old names while delegating through saved settings.
+- Transcript-window tests may mention old hard-coded values only to prove they are gone or intentionally unrelated to generated advice.
 - No runtime prompt, trigger, routing, dynamic action, or renderer UI path should read these old constants directly.
 
 - [ ] **Step 4: Manual data-safety smoke in a throwaway profile**
