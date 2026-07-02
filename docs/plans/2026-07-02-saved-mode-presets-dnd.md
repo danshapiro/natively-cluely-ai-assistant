@@ -29,6 +29,7 @@ The risky boundaries are:
 - Transcript window semantics: `triggerConfig.bigModel.transcriptWindow` must affect the actual What-to-Answer context window, not only the fast gate slider already present in the UI.
 - Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards.
 - Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`. The cutover should normalize these into one saved setting contract and leave only compatibility shims at boundaries.
+- Secondary routing/assembly surfaces: `ContextRouter`, `ProfileIntelligenceRouter`, `LiveMomentRouter`, and `PromptAssemblerV2` all have their own hard-coded mode or answer-contract maps today. DM Helper and neutral custom modes must be added to those maps and, where practical, those maps should consume normalized active mode info instead of silently falling back to generic assistant behavior.
 
 ## User-Visible Behavior
 
@@ -63,6 +64,7 @@ The risky boundaries are:
 - A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup.
 - If a mode has invalid JSON/settings, log a warning and use a normalized factory fallback for that mode only; do not crash and do not mutate user settings unless the user saves/reset.
 - Mode switch must reload trigger settings, dynamic action settings, routing prior, and prompt settings immediately.
+- `ActiveModeInfo` should expose the canonical `modeKind` and a compatibility `templateType` mirror during this cutover, because existing hot paths still pass `templateType` to screen, memory, and telemetry helpers. New routing logic should prefer `modeKind`.
 - Manual hotkey/button triggers must continue to bypass cooldown. Only automatic speculative triggers are rate limited.
 - UI validation must clamp dangerous values: transcript windows, cooldown, debounce, priority, regex length, pattern count, prompt sizes.
 - All logs for migration or settings normalization should use structured JSONL-style objects with severity and safe identifiers only; never log prompt contents, uploaded document contents, transcript text, or secrets.
@@ -123,6 +125,11 @@ The risky boundaries are:
   - Ensure custom prompt and retrieved documents feed live advice.
   - Add `dm_advice_answer` with a DM-facing template and context-layer contract.
 
+- Modify `electron/intelligence/ContextRouter.ts`, `electron/llm/ProfileIntelligenceRouter.ts`, `electron/intelligence/LiveMomentRouter.ts`, and `electron/intelligence/PromptAssemblerV2.ts`
+  - Add `dnd-dm-helper` and `custom` to mode normalization and saved-routing fallbacks. `custom` should behave as neutral/general unless its saved routing profile says otherwise.
+  - Add a dedicated `dm_advice` answer contract and live-moment category where those modules need one.
+  - Keep these pure modules free of database imports; they accept already-normalized active mode info from callers.
+
 - Modify `electron/llm/index.ts`
   - Stop exporting `MODE_CONTEXT_PROFILES` as a runtime table. Export only pure helpers/types needed by tests/callers.
 
@@ -147,6 +154,9 @@ The risky boundaries are:
   - `electron/services/__tests__/DynamicActionEngine.test.mjs`
   - `electron/services/__tests__/IntelligenceEngineDynamicActions.test.mjs`
   - `electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs`
+  - `electron/intelligence/__tests__/ContextRouter.test.mjs`
+  - `electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+  - Add `electron/intelligence/__tests__/DmHelperRouting.test.mjs`
   - Add `electron/services/__tests__/ModePresetService.test.mjs`
   - Add `electron/services/__tests__/DmHelperMode.test.mjs`
   - Add/extend renderer-level tests only if the repo has a compatible source-test pattern; otherwise cover renderer behavior with TypeScript type checks and IPC/service tests.
@@ -203,6 +213,24 @@ routingProfile: {
 ```
 
 `dm_advice_answer` requires `live_transcript`, `custom_context`, `reference_files`, and `active_mode`; forbids `resume`, `jd`, and `negotiation`; uses neutral assistant explanation voice; and must not enter candidate/interview templates.
+
+Also add the matching pure-router contract:
+
+```ts
+export type AnswerContract =
+  | 'interview_short'
+  | 'interview_detailed'
+  | 'coding_answer'
+  | 'sales_reply'
+  | 'lecture_notes'
+  | 'lecture_revision'
+  | 'lecture_diagram'
+  | 'team_meeting_summary'
+  | 'dm_advice'
+  | 'general_assistant';
+```
+
+`ContextRouter.answerContractFor('dm_advice_answer', 'dnd-dm-helper')` must return `dm_advice`. `PromptAssemblerV2.CONTRACT_INSTRUCTIONS.dm_advice` should instruct concise Dungeon Master advice, no player-facing control, and no candidate/resume/JD framing. `LiveMomentRouter` should classify `dm_advice_answer` as a dedicated DM advice/help action or, if keeping the action taxonomy minimal, as `WHAT_TO_SAY` with `contextLayersHint` including `live_transcript`, `custom_context`, `reference_files`, and `active_mode`.
 
 Add columns/tables:
 
@@ -395,6 +423,27 @@ test('migration backfill preserves existing mode fields and copies trigger confi
   assert.equal(settings.triggerConfig.bigModel.transcriptWindow, 420);
   assert.equal(existingMode.name, 'My Sales');
 });
+
+test('saved settings migration preserves meetings, transcripts, interactions, reference files, and note sections', () => {
+  const db = openMigratedFixture({
+    meetings: [{ id: 'm1', title: 'Old session', start_time: 1000, duration_ms: 60000, summary_json: '{"ok":true}' }],
+    transcripts: [{ meeting_id: 'm1', speaker: 'DM', content: 'The door has old runes.', timestamp_ms: 1200 }],
+    aiInteractions: [{ meeting_id: 'm1', type: 'assist', timestamp: 1300, user_query: 'help', ai_response: 'hint', metadata_json: '{}' }],
+    modes: [modeRow({ id: 'sales-mode', template_type: 'sales', name: 'My Sales', custom_context: 'Use Acme proof points.' })],
+    referenceFiles: [{ id: 'ref1', mode_id: 'sales-mode', file_name: 'playbook.md', content: 'Do not rewrite me.' }],
+    noteSections: [{ id: 'ns1', mode_id: 'sales-mode', title: 'Objections', description: 'Customer objections', sort_order: 0 }]
+  });
+
+  runSavedSettingsBackfill(db, { triggerConfigs: {} });
+
+  assert.deepEqual(db.all('SELECT id, title, start_time, duration_ms, summary_json FROM meetings'), [
+    { id: 'm1', title: 'Old session', start_time: 1000, duration_ms: 60000, summary_json: '{"ok":true}' }
+  ]);
+  assert.equal(db.get('SELECT content FROM transcripts WHERE meeting_id = ?', 'm1').content, 'The door has old runes.');
+  assert.equal(db.get('SELECT ai_response FROM ai_interactions WHERE meeting_id = ?', 'm1').ai_response, 'hint');
+  assert.equal(db.get('SELECT content FROM mode_reference_files WHERE id = ?', 'ref1').content, 'Do not rewrite me.');
+  assert.equal(db.get('SELECT title FROM mode_note_sections WHERE id = ?', 'ns1').title, 'Objections');
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -449,6 +498,7 @@ Important implementation details:
 - Do not delete legacy `triggerConfigs`.
 - Do not mutate existing reference files.
 - Do not overwrite custom note sections unless user calls reset for note sections.
+- Add a migration/backfill regression fixture that snapshots `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, and `mode_note_sections` before and after `ensureSeeded()`/backfill. The test must fail on any deleted, rewritten, or duplicated recording/history row.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -546,6 +596,7 @@ In `ModesManager`:
 - Change `getActiveModeSystemPromptSuffix` to strip shared prefix from saved `settings.systemPrompt`.
 - Change `getActiveModePinnedInstructions` to use saved settings `customContext` synchronized with legacy `mode.customContext`.
 - Change `getActiveModeInfo` to include `modeKind`, `routingProfile`, and `isCustom`.
+- Keep `getActiveModeInfo().templateType` as a compatibility mirror of `modeKind` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
 - Change `isPremiumKnowledgeInterceptAllowed` to read `settings.routingProfile.premiumKnowledgeInterceptAllowed`.
 - Keep `MODE_TEMPLATES` as a compatibility export backed by factory preset metadata until renderer is migrated.
 
@@ -783,10 +834,17 @@ git commit -m "feat: save dynamic action triggers per mode"
 **Files:**
 - Modify: `electron/llm/WhatToAnswerLLM.ts`
 - Modify: `electron/llm/AnswerPlanner.ts`
+- Modify: `electron/llm/modeProfiles.ts`
+- Modify: `electron/llm/ProfileIntelligenceRouter.ts`
+- Modify: `electron/intelligence/ContextRouter.ts`
+- Modify: `electron/intelligence/PromptAssemblerV2.ts`
+- Modify: `electron/intelligence/LiveMomentRouter.ts`
 - Modify: `electron/services/ModesManager.ts`
 - Test: `electron/services/__tests__/DmHelperMode.test.mjs`
 - Test: `electron/services/__tests__/ModeContextRetriever.test.mjs`
 - Test: `electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
+- Test: `electron/intelligence/__tests__/DmHelperRouting.test.mjs`
+- Test: `electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 - [ ] **Step 1: Identify or write the failing test**
 
@@ -809,11 +867,12 @@ test('dm helper advice includes saved prompt and retrieved campaign document con
 });
 
 test('dm helper routes ambiguous turns to dm_advice_answer with safe context layers', async () => {
-  const plan = planNextAssistantAction({
-    triggerQuestion: 'The player asks about the chapel door inscription.',
+  const plan = planAnswer({
+    question: 'The player asks about the chapel door inscription.',
     source: 'what_to_answer',
     activeMode: {
       id: 'dm-mode',
+      templateType: 'dnd-dm-helper',
       modeKind: 'dnd-dm-helper',
       name: 'Campaign DM',
       routingProfile: {
@@ -829,13 +888,39 @@ test('dm helper routes ambiguous turns to dm_advice_answer with safe context lay
   assert.ok(plan.forbiddenContextLayers.includes('resume'));
   assert.ok(plan.forbiddenContextLayers.includes('jd'));
 });
+
+test('dm helper is recognized by pure routing and v2 prompt contracts', () => {
+  const decision = routeContext({
+    userQuery: 'The player asks about the chapel inscription.',
+    source: 'what_to_answer',
+    mode: 'dnd-dm-helper',
+    hasLiveTranscript: true,
+    referenceFilesAvailable: true,
+    profileAvailable: true,
+    jdAvailable: true
+  });
+
+  assert.equal(decision.answerType, 'dm_advice_answer');
+  assert.equal(decision.answerContract, 'dm_advice');
+  assert.equal(decision.useProfileTree, false);
+  assert.equal(decision.useReferenceFiles, true);
+
+  const contract = toPromptContextContract(fuseContext([
+    { source: 'mode_instructions', content: 'DM SAVED PROMPT SENTINEL' },
+    { source: 'reference_files', content: 'campaign secret: dawnflower' },
+    { source: 'live_transcript_current', content: 'Player searches the chapel door.' }
+  ]));
+  const packet = assemblePromptV2({ contract, answerContract: 'dm_advice', mode: 'dnd-dm-helper', query: 'chapel inscription' });
+  assert.match(packet.contractInstruction, /Dungeon Master|DM/i);
+  assert.doesNotMatch(packet.contractInstruction, /candidate|resume|JD/i);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
-Expected: FAIL because no D&D mode exists and prompt assembly does not know it.
+Expected: FAIL because no D&D mode exists and prompt/routing assembly does not know it.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -853,10 +938,14 @@ Ensure:
 - Voice: neutral assistant explanation / DM-facing advice.
 - Answer planner does not route DM questions to interview/profile/candidate answer types due to stray words like "character", "background", "campaign", or "challenge".
 - Do not reuse `general_meeting_answer` for DM Helper fallthrough; use it only for explicit generic meeting/recap asks outside DM mode.
+- Update `ModeTemplateType` / mode normalization in `modeProfiles.ts`, `ProfileIntelligenceRouter.ts`, and `ContextRouter.ts` to accept `dnd-dm-helper` and `custom`, preferably by reading `activeMode.modeKind` when available and falling back to `templateType`. Unknown custom/user modes should normalize to neutral saved routing, not throw and not force candidate/profile behavior.
+- Add `dm_advice` to `ContextRouter.AnswerContract` and `PromptAssemblerV2.CONTRACT_INSTRUCTIONS`.
+- Update `LiveMomentRouter.actionForAnswerType()` so `dm_advice_answer` does not fall into generic direct-answer telemetry; it should produce a DM advice/help classification and keep the required context-layer hints.
+- Ensure the PromptAssemblerV2 shadow path in `WhatToAnswerLLM.ts` chooses `dm_advice` for `dm_advice_answer`, not the current coding/interview fallback split.
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
@@ -864,14 +953,14 @@ Expected: PASS.
 
 Run mode-related tests:
 
-Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs
+git add electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/modeProfiles.ts electron/llm/ProfileIntelligenceRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/LiveMomentRouter.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs
 git commit -m "feat: add dungeon master helper mode"
 ```
 
@@ -885,21 +974,40 @@ git commit -m "feat: add dungeon master helper mode"
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add IPC source/handler tests that assert the channels exist and delegate to `ModesManager`/`ModePresetService`:
+Add IPC bridge tests that prove the channels are exposed and delegate to `ModesManager`/`ModePresetService`. Do not stop at a test that only checks `ipcHandlers.ts` contains channel-name strings.
 
 ```js
-test('mode preset IPC channels are registered', () => {
-  const source = fs.readFileSync(path.join(root, 'electron/ipcHandlers.ts'), 'utf8');
-  for (const channel of [
-    'modes:get-presets',
-    'modes:create-from-preset',
-    'modes:update-settings',
-    'modes:reset-to-preset',
-    'modes:export',
-    'modes:import'
-  ]) {
-    assert.match(source, new RegExp(`safeHandle\\('${channel}'`));
-  }
+test('mode preset IPC delegates to saved settings services', async () => {
+  const calls = [];
+  const fakeModesManager = {
+    getPresetLibrary: () => [{ id: 'dnd-dm-helper', name: 'D&D DM Helper' }],
+    createModeFromPreset: (input) => { calls.push(['create', input]); return { id: 'mode_dm', name: input.name }; },
+    getModeSettings: (modeId) => ({ modeKind: 'dnd-dm-helper', systemPrompt: 'prompt', triggerConfig: validTriggerConfig }),
+    updateModeSettings: (modeId, settings) => { calls.push(['update', modeId, settings.modeKind]); return { success: true }; },
+    resetModeToPreset: (modeId, scope) => { calls.push(['reset', modeId, scope]); return { success: true }; },
+    exportMode: (modeId) => ({ version: 1, mode: { id: modeId }, settings: validDmSettings }),
+    importMode: (payload) => { calls.push(['import', payload.mode?.name]); return { id: 'mode_imported' }; }
+  };
+
+  const ipc = await installIpcHandlersWithFakes({ modesManager: fakeModesManager });
+
+  assert.deepEqual(await ipc.invoke('modes:get-presets'), [{ id: 'dnd-dm-helper', name: 'D&D DM Helper' }]);
+  assert.equal((await ipc.invoke('modes:create-from-preset', { presetId: 'dnd-dm-helper', name: 'Curse of Strahd' })).mode.id, 'mode_dm');
+  assert.equal((await ipc.invoke('modes:get-settings', 'mode_dm')).settings.modeKind, 'dnd-dm-helper');
+  assert.equal((await ipc.invoke('modes:update-settings', 'mode_dm', validDmSettings)).success, true);
+  assert.equal((await ipc.invoke('modes:reset-to-preset', 'mode_dm', 'triggers')).success, true);
+  assert.equal((await ipc.invoke('modes:export', 'mode_dm')).settings.modeKind, 'dnd-dm-helper');
+  assert.equal((await ipc.invoke('modes:import', { mode: { name: 'Imported DM' }, settings: validDmSettings })).mode.id, 'mode_imported');
+
+  assert.deepEqual(calls.map(c => c[0]), ['create', 'update', 'reset', 'import']);
+});
+
+test('mode preset IPC rejects oversized import payloads before service delegation', async () => {
+  const fakeModesManager = { importMode: () => { throw new Error('should not delegate'); } };
+  const ipc = await installIpcHandlersWithFakes({ modesManager: fakeModesManager });
+  const result = await ipc.invoke('modes:import', { mode: { name: 'Huge' }, settings: validDmSettings, filler: 'x'.repeat(600 * 1024) });
+  assert.equal(result.success, false);
+  assert.match(result.error, /too large/i);
 });
 ```
 
@@ -907,7 +1015,7 @@ test('mode preset IPC channels are registered', () => {
 
 Run: `npm run build:electron && node --test electron/services/__tests__/ModesPresetIpc.test.mjs`
 
-Expected: FAIL because channels do not exist.
+Expected: FAIL because channels and delegation seams do not exist.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -928,6 +1036,7 @@ Validation:
 - Normalize settings server-side before save.
 - Reject import payloads above a reasonable size, e.g. 512 KB without reference files.
 - Export metadata and settings only; do not embed uploaded document contents by default. Include document names and counts. This prevents accidental leakage and keeps imports small.
+- Add or reuse an IPC test harness that stubs `ipcMain.handle` and invokes registered handlers directly. The test should verify return shapes, service calls, and validation failures, not merely scan source for channel names.
 
 Update `preload.ts` and `electron.d.ts` with typed methods.
 
@@ -1052,7 +1161,10 @@ npm run build:electron && node --test \
   electron/llm/__tests__/TriggerGate.test.mjs \
   electron/llm/__tests__/modePrompts.test.mjs \
   electron/llm/__tests__/ContextLeakGuards.test.mjs \
-  electron/llm/__tests__/suggestionPromptAssembly.test.mjs
+  electron/llm/__tests__/suggestionPromptAssembly.test.mjs \
+  electron/intelligence/__tests__/DmHelperRouting.test.mjs \
+  electron/intelligence/__tests__/PromptAssemblerV2.test.mjs \
+  electron/intelligence/__tests__/ContextRouter.test.mjs
 ```
 
 Expected: PASS.
@@ -1080,6 +1192,7 @@ Expected:
 
 - `factoryModePresets.ts` may define factory data.
 - Migration/backfill tests may mention legacy `triggerConfigs`.
+- Compatibility exports/tests may mention old names while delegating through saved settings.
 - No runtime prompt, trigger, routing, dynamic action, or renderer UI path should read these old constants directly.
 
 - [ ] **Step 4: Manual data-safety smoke in a throwaway profile**
