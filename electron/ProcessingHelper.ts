@@ -10,7 +10,7 @@ if (!app.isPackaged) {
   require("dotenv").config()
 }
 
-const isDev = process.env.NODE_ENV === "development"
+const isDev = process.env.NODE_ENV === "development" && !app.isPackaged
 const isDevTest = process.env.IS_DEV_TEST === "true"
 const MOCK_API_WAIT_TIME = Number(process.env.MOCK_API_WAIT_TIME) || 500
 
