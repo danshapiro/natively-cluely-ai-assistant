@@ -79,7 +79,7 @@
   },
   "build": {
     "generateUpdatesFilesForAllChannels": true,
-    "appId": "com.electron.meeting-notes",
+    "appId": "com.iago.assistant",
     "afterPack": "./scripts/ad-hoc-sign.js",
     "productName": "Iago",
     "files": [
