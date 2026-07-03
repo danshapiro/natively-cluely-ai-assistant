@@ -1,0 +1,21 @@
+﻿{
+    "sourceCommit":  "548085a",
+    "repo":  "C:\\src\\natively-trycycle-saved-mode-presets-dnd-548085a",
+    "installer":  "C:\\src\\natively-trycycle-saved-mode-presets-dnd-548085a\\release\\Iago-Setup-2.8.0.exe",
+    "installedExe":  "C:\\Users\\dan\\AppData\\Local\\Programs\\Iago\\Iago.exe",
+    "oldNativelyProgramDirExists":  false,
+    "iagoProgramDirExists":  true,
+    "legacyUserDataPath":  "C:\\Users\\dan\\AppData\\Roaming\\Natively",
+    "legacyUserDataPreserved":  true,
+    "iagoProcessIds":  [
+                           5456,
+                           9984,
+                           28252,
+                           47748,
+                           50900,
+                           55476,
+                           56912,
+                           62868
+                       ],
+    "completedAt":  "2026-07-03T13:20:27.2362626-07:00"
+}
