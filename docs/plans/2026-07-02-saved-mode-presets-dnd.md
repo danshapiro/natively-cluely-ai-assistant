@@ -190,6 +190,10 @@ This section records the facts the implementation must treat as proven, so later
   - Ensure custom prompt and retrieved documents feed live advice.
   - Add `dm_advice_answer` with a DM-facing template and context-layer contract.
 
+- Modify `electron/LLMHelper.ts` and `electron/llm/streamContextPolicy.ts`
+  - Replace the current hard-coded mode-scoped manual-chat whitelist with a route-aware helper so saved mode answer types that require `active_mode`, `custom_context`, or `reference_files` do not silently skip active-mode prompt/context injection.
+  - Ensure `dm_advice_answer` manual chat and legacy suggestion paths use the saved DM prompt plus campaign reference documents, not the generic meeting fallback.
+
 - Modify `electron/intelligence/ContextRouter.ts`, `electron/llm/ProfileIntelligenceRouter.ts`, `electron/intelligence/LiveMomentRouter.ts`, and `electron/intelligence/PromptAssemblerV2.ts`
   - Add `dnd-dm-helper` and `custom` to mode normalization and saved-routing fallbacks. `custom` should behave as neutral/general unless its saved routing profile says otherwise.
   - Add a dedicated `dm_advice` answer contract and live-moment category where those modules need one.
@@ -1419,7 +1423,9 @@ git commit -m "feat: save dynamic action triggers per mode"
 
 **Files:**
 - Modify: `electron/llm/WhatToAnswerLLM.ts`
+- Modify: `electron/LLMHelper.ts`
 - Modify: `electron/llm/AnswerPlanner.ts`
+- Modify: `electron/llm/streamContextPolicy.ts`
 - Modify: `electron/llm/modeProfiles.ts`
 - Modify: `electron/llm/ProfileIntelligenceRouter.ts`
 - Modify: `electron/intelligence/ContextRouter.ts`
@@ -1429,6 +1435,7 @@ git commit -m "feat: save dynamic action triggers per mode"
 - Test: `electron/services/__tests__/DmHelperMode.test.mjs`
 - Test: `electron/services/__tests__/ModeContextRetriever.test.mjs`
 - Test: `electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
+- Test: `electron/llm/__tests__/StreamContextPolicy.test.mjs`
 - Test: `electron/intelligence/__tests__/DmHelperRouting.test.mjs`
 - Test: `electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
@@ -1511,13 +1518,62 @@ test('dm helper is recognized by pure routing and v2 prompt contracts', () => {
   assert.match(packet.contractInstruction, /Dungeon Master|DM/i);
   assert.doesNotMatch(packet.contractInstruction, /candidate|resume|JD/i);
 });
+
+test('manual chat keeps active DM mode prompt and documents for dm_advice_answer', async () => {
+  const route = {
+    answerType: 'dm_advice_answer',
+    requiredContextLayers: ['live_transcript', 'custom_context', 'reference_files', 'active_mode'],
+    forbiddenContextLayers: ['resume', 'jd', 'negotiation'],
+  };
+  const helper = makeLLMHelperStreamStub({
+    modesManager: {
+      getActiveModeSystemPromptSuffix: () => '<mode_definition>DM SAVED PROMPT SENTINEL</mode_definition>',
+      getActiveModePinnedInstructions: () => 'Keep Strahd subtle.',
+      buildRetrievedActiveModeContextBlock: (_query, _transcript, _budget, answerType, excludeCustomContext) => {
+        assert.equal(answerType, 'dm_advice_answer');
+        assert.equal(excludeCustomContext, true);
+        return '<mode_reference_files>campaign secret: dawnflower</mode_reference_files>';
+      },
+    },
+  });
+
+  const packet = await captureManualStreamPacket(helper, {
+    message: 'What should I do with the chapel inscription?',
+    systemPromptOverride: CHAT_MODE_PROMPT,
+    route,
+  });
+
+  assert.match(packet.systemPrompt, /DM SAVED PROMPT SENTINEL/);
+  assert.match(packet.systemPrompt, /Keep Strahd subtle/);
+  assert.match(packet.userContent, /dawnflower/);
+  assert.doesNotMatch(packet.userContent, /resume|candidate/i);
+});
+
+test('legacy generateSuggestion scopes mode retrieval through active saved routing profile', async () => {
+  const calls = [];
+  const helper = makeLLMHelperSuggestionStub({
+    modesManager: {
+      getActiveRuntimeSnapshot: () => ({
+        routingProfile: { fallbackLiveAnswerType: 'dm_advice_answer' },
+      }),
+      getActiveModeSystemPromptSuffix: () => '<mode_definition>DM SAVED PROMPT SENTINEL</mode_definition>',
+      buildRetrievedActiveModeContextBlock: (_lastQuestion, _context, _budget, answerType) => {
+        calls.push(answerType);
+        return '<mode_reference_files>chapel password: dawnflower</mode_reference_files>';
+      },
+    },
+  });
+
+  await helper.generateSuggestion('Player searches the chapel door.', 'What inscription is here?');
+  assert.deepEqual(calls, ['dm_advice_answer']);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
-Expected: FAIL because no D&D mode exists, `dm_advice_answer` has no contract, and prompt/routing assembly does not know it.
+Expected: FAIL because no D&D mode exists, `dm_advice_answer` has no contract, prompt/routing assembly does not know it, and `LLMHelper` still skips active-mode injection for `CHAT_MODE_PROMPT` unless the answer type is in its old mode-scoped whitelist.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -1535,6 +1591,13 @@ Ensure:
 - Profile context policy: `forbidden`.
 - Voice: neutral assistant explanation / DM-facing advice.
 - Answer planner does not route DM questions to interview/profile/candidate answer types due to stray words like "character", "background", "campaign", or "challenge".
+- Extend `StreamRouteOptions` in `streamContextPolicy.ts` with `requiredContextLayers?: ContextLayer[]` and export a pure `modeInjectionRequiredByRoute(route)` helper.
+  - It returns true when `requiredContextLayers` includes `active_mode`, `custom_context`, or `reference_files`.
+  - It also returns true for compatibility answer types that were previously hard-coded as mode-scoped (`sales_answer`, `product_candidate_mix_answer`, `lecture_answer`) and for `dm_advice_answer`.
+  - Existing callers that pass no route options keep legacy behavior.
+- In `LLMHelper._streamChatInner`, replace the local `isModeScopedAnswer` whitelist with `modeInjectionRequiredByRoute(routeOptions)`. A manual DM advice stream using `CHAT_MODE_PROMPT` must append the saved mode prompt, pinned real-time prompt, and reference-file context even though the system prompt is a universal override.
+- When manual chat and WTA callers pass an `AnswerPlan` into `streamChat` / `generateStream`, include both `requiredContextLayers` and `forbiddenContextLayers` in the route options so the injection policy is derived from the answer contract, not a second hard-coded list.
+- In `LLMHelper.generateSuggestion`, resolve the active runtime snapshot and scope `buildRetrievedActiveModeContextBlock(...)` with `snapshot.routingProfile.fallbackLiveAnswerType ?? 'general_meeting_answer'`. This keeps the legacy suggestion IPC compatible while allowing DM Helper suggestions to use `dm_advice_answer` routing and campaign documents.
 - Do not reuse `general_meeting_answer` for DM Helper fallthrough; use it only for explicit generic meeting/recap asks outside DM mode.
 - Update `ModeTemplateType` / mode normalization in `modeProfiles.ts`, `ProfileIntelligenceRouter.ts`, and `ContextRouter.ts` to accept `dnd-dm-helper` and `custom`, preferably by reading `activeMode.modeKind` when available and falling back to `templateType`. Unknown custom/user modes should normalize to neutral saved routing, not throw and not force candidate/profile behavior.
 - Add `dm_advice` to `ContextRouter.AnswerContract` and `PromptAssemblerV2.CONTRACT_INSTRUCTIONS`.
@@ -1544,7 +1607,7 @@ Ensure:
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
@@ -1552,14 +1615,14 @@ Expected: PASS.
 
 Run mode-related tests:
 
-Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/modeProfiles.ts electron/llm/ProfileIntelligenceRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/LiveMomentRouter.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs
+git add electron/LLMHelper.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/ProfileIntelligenceRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/LiveMomentRouter.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs
 git commit -m "feat: add dungeon master helper mode"
 ```
 
@@ -1928,6 +1991,7 @@ npm run build:electron && node --test \
   electron/llm/__tests__/TriggerGate.test.mjs \
   electron/llm/__tests__/modePrompts.test.mjs \
   electron/llm/__tests__/ContextLeakGuards.test.mjs \
+  electron/llm/__tests__/StreamContextPolicy.test.mjs \
   electron/llm/__tests__/suggestionPromptAssembly.test.mjs \
   electron/intelligence/__tests__/DmHelperRouting.test.mjs \
   electron/intelligence/__tests__/PromptAssemblerV2.test.mjs \
@@ -1952,7 +2016,7 @@ Expected: PASS.
 Run:
 
 ```bash
-rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES|MODE_TRIGGERS|triggerConfigs|getContext\\(180\\)|getFormattedContext\\(180\\)" electron src tests
+rg -n "TEMPLATE_SYSTEM_PROMPTS|TEMPLATE_NOTE_SECTIONS|MODE_CONTEXT_PROFILES|MODE_TRIGGERS|triggerConfigs|isModeScopedAnswer|getContext\\(180\\)|getFormattedContext\\(180\\)" electron src tests
 ```
 
 Expected:
@@ -1961,6 +2025,7 @@ Expected:
 - Migration/backfill tests may mention legacy `triggerConfigs`.
 - Compatibility exports/tests may mention old names while delegating through saved settings.
 - Transcript-window tests may mention old hard-coded values only to prove they are gone or intentionally unrelated to generated advice.
+- Manual-chat route-policy tests may mention the removed `isModeScopedAnswer` name only to prove the local whitelist is gone.
 - No runtime prompt, trigger, routing, dynamic action, or renderer UI path should read these old constants directly.
 
 - [ ] **Step 4: Manual data-safety smoke in a throwaway profile**
