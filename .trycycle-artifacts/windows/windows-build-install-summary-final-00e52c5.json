@@ -20,7 +20,7 @@
   "smokeResult": "PASS",
   "smokeAssertions": {
     "rangeValuesAfterEdit": [
-      "120",
+      "90",
       "420",
       "7000"
     ],
@@ -37,7 +37,8 @@
     "smokeJson": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/playwright/lbt2-installed-ui-smoke-20260703T111602Z.json",
     "smokeLog": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/playwright/lbt2-installed-ui-smoke-20260703T111602Z.log",
     "screenshots": {
-      "presetVisible": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/screenshots/lbt2-dnd-preset-visible-20260703T111602Z.png",
+      "presetVisible": null,
+      "presetVisibleNote": "The original screenshot captured the permissions modal; D&D visibility is evidenced by the Playwright snapshot fields plus the edited/persisted screenshots.",
       "editedControls": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/screenshots/lbt2-edited-mode-controls-20260703T111602Z.png",
       "persistedAfterRendererReload": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/screenshots/lbt2-persisted-after-renderer-reload-20260703T111602Z.png"
     }

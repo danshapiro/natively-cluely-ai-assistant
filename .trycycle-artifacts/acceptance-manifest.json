@@ -74,13 +74,8 @@
       "producedBy": "ModeDmHelperRuntime.test.mjs"
     },
     {
-      "path": ".trycycle-artifacts/screenshots/lbt2-dnd-preset-visible-20260703T111602Z.png",
-      "demonstrates": "Final-commit installed UI shows D&D preset discoverability",
-      "producedBy": "Windows installed UI smoke against isolated profile at 00e52c5"
-    },
-    {
       "path": ".trycycle-artifacts/screenshots/lbt2-edited-mode-controls-20260703T111602Z.png",
-      "demonstrates": "Final-commit installed UI exposes edited mode prompt/transcript/jump-in controls",
+      "demonstrates": "Final-commit installed UI exposes D&D preset selection plus edited mode prompt/transcript/jump-in controls",
       "producedBy": "Windows installed UI smoke against isolated profile at 00e52c5"
     },
     {
