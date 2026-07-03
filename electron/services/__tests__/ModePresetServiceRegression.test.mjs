@@ -1,0 +1,144 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const servicePath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModePresetService.js');
+
+const { ModePresetService } = await import(pathToFileURL(servicePath).href);
+
+function makeDb() {
+  const db = {
+    modes: [],
+    sections: [],
+    presets: [],
+    mutations: [],
+    getModes() {
+      return this.modes;
+    },
+    getModePresets() {
+      return this.presets;
+    },
+    upsertModePreset(preset) {
+      const existing = this.presets.find(row => row.id === preset.id);
+      if (existing) Object.assign(existing, preset);
+      else this.presets.push({
+        id: preset.id,
+        version: preset.version,
+        mode_kind: preset.modeKind,
+        label: preset.label,
+        description: preset.description,
+        icon: preset.icon,
+        category: preset.category,
+        settings_json: preset.settingsJson,
+      });
+    },
+    createMode(mode) {
+      this.modes.push({
+        id: mode.id,
+        name: mode.name,
+        template_type: mode.templateType,
+        mode_kind: mode.modeKind ?? mode.templateType,
+        custom_context: mode.customContext ?? '',
+        settings_json: mode.settingsJson ?? null,
+        settings_revision: 0,
+        preset_id: mode.presetId ?? null,
+        preset_version: mode.presetVersion ?? 0,
+        is_builtin: mode.isBuiltin ? 1 : 0,
+        description: mode.description ?? '',
+        icon: mode.icon ?? '',
+        is_active: 0,
+        created_at: '2026-07-03T00:00:00.000Z',
+      });
+    },
+    applyModeSettingsMutation(params) {
+      const mode = this.modes.find(row => row.id === params.modeId);
+      if (!mode) return { success: false, error: 'mode_not_found' };
+      mode.settings_json = params.settingsJson;
+      if (params.customContext !== undefined) mode.custom_context = params.customContext;
+      if (params.templateType !== undefined) mode.template_type = params.templateType;
+      if (params.modeKind !== undefined) mode.mode_kind = params.modeKind;
+      if (params.name !== undefined) mode.name = params.name;
+      if (params.description !== undefined) mode.description = params.description;
+      if (params.icon !== undefined) mode.icon = params.icon;
+      if (params.presetId !== undefined) mode.preset_id = params.presetId;
+      if (params.presetVersion !== undefined) mode.preset_version = params.presetVersion;
+      mode.settings_revision = Number(mode.settings_revision ?? 0) + 1;
+      this.mutations.push({ ...params });
+      return { success: true, revision: mode.settings_revision };
+    },
+    addNoteSection(section) {
+      this.sections.push(section);
+    },
+    deleteAllNoteSections(modeId) {
+      this.sections = this.sections.filter(section => section.modeId !== modeId);
+    },
+    getNoteSections(modeId) {
+      return this.sections.filter(section => section.modeId === modeId);
+    },
+    getReferenceFiles() {
+      return [];
+    },
+  };
+  return db;
+}
+
+describe('ModePresetService regression coverage', () => {
+  test('trigger config updates persist matching transcript policy windows', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+
+    const result = service.updateSettings(mode.id, {
+      triggerConfig: {
+        enabled: true,
+        criteria: [],
+        fastModelGate: {
+          enabled: true,
+          model: 'local/test',
+          gatePrompt: 'gate',
+          transcriptWindow: 123,
+        },
+        bigModel: {
+          transcriptWindow: 456,
+          cooldown: 7777,
+        },
+        debounceMs: 250,
+      },
+    });
+
+    assert.equal(result.success, true);
+    const saved = JSON.parse(db.modes.find(row => row.id === mode.id).settings_json);
+    assert.equal(saved.triggerConfig.fastModelGate.transcriptWindow, 123);
+    assert.equal(saved.triggerConfig.bigModel.transcriptWindow, 456);
+    assert.equal(saved.transcriptPolicy.fastGateWindowSeconds, 123);
+    assert.equal(saved.transcriptPolicy.answerContextWindowSeconds, 456);
+  });
+
+  test('changing template applies the selected preset settings and note sections', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' });
+    db.sections.push({ id: 'old-section', modeId: mode.id, title: 'Old', description: 'Old notes', sortOrder: 0 });
+
+    const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
+
+    assert.equal(result.success, true);
+    const row = db.modes.find(item => item.id === mode.id);
+    const saved = JSON.parse(row.settings_json);
+    assert.equal(row.template_type, 'dnd-dm-helper');
+    assert.equal(row.mode_kind, 'dnd-dm-helper');
+    assert.equal(row.preset_id, 'dnd-dm-helper');
+    assert.equal(saved.modeKind, 'dnd-dm-helper');
+    assert.match(saved.systemPrompt, /Dungeon Master Helper mode/);
+    assert.equal(saved.transcriptPolicy.answerContextWindowSeconds, 420);
+    assert.ok(saved.dynamicActions.some(action => action.type === 'dm_rules_question'));
+    assert.deepEqual(db.sections.map(section => section.title), [
+      'Scene state',
+      'Rulings and consequences',
+      'NPCs and secrets',
+      'Pacing and next beats',
+    ]);
+  });
+});

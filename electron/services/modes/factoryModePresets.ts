@@ -10,6 +10,7 @@ import {
 } from '../../llm/prompts';
 import { DM_HELPER_TRANSCRIPT_POLICY, DEFAULT_TRANSCRIPT_POLICY } from './TranscriptPolicy';
 import { DEFAULT_MODE_TRIGGER_CONFIG, normalizeModePreset, type ModeDynamicActionTrigger, type ModePreset, type ModeSummarySection } from './ModeSettings';
+import { MODE_TRIGGERS } from '../dynamic-actions/DynamicActionDetector';
 
 export const FACTORY_MODE_PRESET_VERSION = 1;
 
@@ -101,6 +102,30 @@ const DM_DYNAMIC_ACTIONS: ModeDynamicActionTrigger[] = [
     },
 ];
 
+const LEGACY_DYNAMIC_ACTION_MODE_MAP: Record<string, string> = {
+    general: 'general',
+    sales: 'sales',
+    recruiting: 'recruiting',
+    'team-meet': 'team_meeting',
+    'looking-for-work': 'interview',
+    lecture: 'lecture',
+    'technical-interview': 'technical_interview',
+};
+
+function legacyDynamicActionsFor(modeId: string): ModeDynamicActionTrigger[] {
+    const triggers = MODE_TRIGGERS[LEGACY_DYNAMIC_ACTION_MODE_MAP[modeId] ?? modeId] ?? [];
+    return triggers.map(trigger => ({
+        id: trigger.type,
+        enabled: true,
+        type: trigger.type,
+        label: trigger.label,
+        priority: trigger.priority,
+        promptInstruction: trigger.promptInstruction,
+        patterns: trigger.patterns.map(pattern => ({ kind: 'regex' as const, value: pattern.source })),
+        answerStyle: trigger.answerStyle,
+    }));
+}
+
 function dmPrompt(): string {
     return `${SHARED_MODE_PREFIX_SHORT}
 <mode_definition>
@@ -144,7 +169,7 @@ function makePreset(params: {
             customContext: params.customContext ?? '',
             triggerConfig: DEFAULT_MODE_TRIGGER_CONFIG,
             transcriptPolicy: params.transcriptPolicy ?? DEFAULT_TRANSCRIPT_POLICY,
-            dynamicActions: params.dynamicActions ?? [],
+            dynamicActions: params.dynamicActions ?? legacyDynamicActionsFor(params.id),
             routingProfile: params.routingProfile ?? { fallbackLiveAnswerType: null, fallbackManualAnswerType: null },
             summarySections: FACTORY_NOTE_SECTIONS[params.id] ?? FACTORY_NOTE_SECTIONS.general,
         },

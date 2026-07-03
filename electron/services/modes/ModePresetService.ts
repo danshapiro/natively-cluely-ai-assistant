@@ -180,7 +180,15 @@ export class ModePresetService {
         if (!row) return { success: false, error: 'mode_not_found' };
         const fallback = this.findPresetForRow(row);
         const parsed = safeParseModeSettingsJson(row.settings_json);
-        const settings = normalizeModeSettings({ ...(parsed.settings ?? fallback.settings), ...updates }, fallback.settings);
+        const current = parsed.settings ?? fallback.settings;
+        const transcriptPolicy = updates.transcriptPolicy ?? (updates.triggerConfig
+            ? {
+                ...(current as any).transcriptPolicy,
+                fastGateWindowSeconds: updates.triggerConfig.fastModelGate?.transcriptWindow,
+                answerContextWindowSeconds: updates.triggerConfig.bigModel?.transcriptWindow,
+            }
+            : undefined);
+        const settings = normalizeModeSettings({ ...current, ...updates, ...(transcriptPolicy ? { transcriptPolicy } : {}) }, fallback.settings);
         return this.db.applyModeSettingsMutation({
             modeId,
             settingsJson: JSON.stringify(settings),
@@ -197,20 +205,32 @@ export class ModePresetService {
         const fallback = this.findPresetForRow(row);
         const parsed = safeParseModeSettingsJson(row.settings_json);
         const nextKind = normalizeModeKind(updates.templateType ?? row.mode_kind ?? row.template_type);
-        const settings = normalizeModeSettings({
-            ...(parsed.settings ?? fallback.settings),
-            modeKind: nextKind,
-            templateType: modeKindToTemplateType(nextKind),
-            customContext: updates.customContext ?? row.custom_context ?? '',
-        }, fallback.settings);
-        return this.db.applyModeSettingsMutation({
+        const templateChanged = updates.templateType !== undefined && nextKind !== normalizeModeKind(row.mode_kind ?? row.template_type);
+        const nextPreset = templateChanged ? this.getPresetForKind(nextKind) : fallback;
+        const settings = templateChanged
+            ? clonePresetToModeSettings(nextPreset, updates.customContext !== undefined ? { customContext: updates.customContext } : {})
+            : normalizeModeSettings({
+                ...(parsed.settings ?? fallback.settings),
+                modeKind: nextKind,
+                templateType: modeKindToTemplateType(nextKind),
+                customContext: updates.customContext ?? row.custom_context ?? '',
+            }, fallback.settings);
+        const result = this.db.applyModeSettingsMutation({
             modeId: id,
             settingsJson: JSON.stringify(settings),
             customContext: settings.customContext,
             templateType: settings.templateType,
             modeKind: settings.modeKind,
             name: updates.name,
+            description: templateChanged ? nextPreset.description : undefined,
+            icon: templateChanged ? nextPreset.icon : undefined,
+            presetId: templateChanged ? nextPreset.id : undefined,
+            presetVersion: templateChanged ? nextPreset.version : undefined,
         });
+        if (result.success && templateChanged) {
+            this.replaceNoteSections(id, settings.summarySections);
+        }
+        return result;
     }
 
     public resetToPreset(modeId: string, presetId?: string): { success: boolean; revision?: number; error?: string } {
@@ -304,6 +324,24 @@ export class ModePresetService {
     private findPresetForRow(row: any): ModePreset {
         const kind = normalizeModeKind(row.mode_kind ?? row.template_type);
         return getFactoryPresetLibrary().find(p => p.id === kind || p.modeKind === kind) ?? getFactoryPreset('general');
+    }
+
+    private getPresetForKind(modeKind: string): ModePreset {
+        const kind = normalizeModeKind(modeKind);
+        return getFactoryPresetLibrary().find(p => p.id === kind || p.modeKind === kind) ?? getFactoryPreset('general');
+    }
+
+    private replaceNoteSections(modeId: string, sections: ModeSettings['summarySections']): void {
+        this.db.deleteAllNoteSections(modeId);
+        sections.forEach((section, i) => {
+            this.db.addNoteSection({
+                id: `ns_${crypto.randomUUID()}`,
+                modeId,
+                title: section.title,
+                description: section.description,
+                sortOrder: i,
+            });
+        });
     }
 
     private getLegacyTriggerConfigForRow(row: any): Partial<ModeTriggerConfig> | null {

@@ -243,7 +243,16 @@ export class ModesManager {
     }
 
     private getPresetService(): ModePresetService {
-        if (!this.presetService) this.presetService = new ModePresetService();
+        if (!this.presetService) {
+            this.presetService = new ModePresetService(undefined, () => {
+                try {
+                    const { SettingsManager } = require('./SettingsManager');
+                    return SettingsManager.getInstance().get('triggerConfigs');
+                } catch {
+                    return undefined;
+                }
+            });
+        }
         return this.presetService;
     }
 
@@ -357,7 +366,17 @@ export class ModesManager {
     }
 
     public setTriggerConfig(modeId: string, config: any): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
-        return this.updateModeSettings(modeId, { triggerConfig: config });
+        const currentPolicy = this.getRuntimeSnapshot(modeId)?.transcriptPolicy;
+        const transcriptPolicy = {
+            ...currentPolicy,
+            ...(config?.fastModelGate?.transcriptWindow !== undefined
+                ? { fastGateWindowSeconds: config.fastModelGate.transcriptWindow }
+                : {}),
+            ...(config?.bigModel?.transcriptWindow !== undefined
+                ? { answerContextWindowSeconds: config.bigModel.transcriptWindow }
+                : {}),
+        };
+        return this.updateModeSettings(modeId, { triggerConfig: config, transcriptPolicy });
     }
 
     public getActiveDynamicActionTriggers(): ReturnType<typeof compileSavedDynamicActionTriggers> {

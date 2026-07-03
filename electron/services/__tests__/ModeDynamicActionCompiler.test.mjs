@@ -5,9 +5,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const settingsPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeSettings.js');
+const factoryPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/factoryModePresets.js');
 const detectorPath = path.resolve(__dirname, '../../../dist-electron/electron/services/dynamic-actions/DynamicActionDetector.js');
 const enginePath = path.resolve(__dirname, '../../../dist-electron/electron/services/dynamic-actions/DynamicActionEngine.js');
 const settings = await import(pathToFileURL(settingsPath).href);
+const factory = await import(pathToFileURL(factoryPath).href);
 const detectorMod = await import(pathToFileURL(detectorPath).href);
 const engineMod = await import(pathToFileURL(enginePath).href);
 
@@ -52,5 +54,21 @@ describe('saved dynamic action compiler', () => {
       sessionId: 'session_1',
     });
     assert.equal(actions.length, 0);
+  });
+
+  test('factory presets preserve existing non-DM dynamic action packs as saved settings', () => {
+    const salesPreset = factory.getFactoryPreset('sales');
+    assert.ok(salesPreset.settings.dynamicActions.some(action => action.type === 'pricing_objection'));
+
+    const { triggers, warnings } = settings.compileSavedDynamicActionTriggers(salesPreset.settings.dynamicActions);
+    assert.equal(warnings.length, 0);
+
+    const detector = new detectorMod.DynamicActionDetector({ sales: triggers });
+    const hits = detector.detectTriggers({
+      transcript: 'The price is too expensive and the prospect asked for a discount.',
+      modeTemplateType: 'sales',
+      modeId: 'mode_sales',
+    });
+    assert.ok(hits.some(hit => hit.trigger.type === 'pricing_objection'));
   });
 });
