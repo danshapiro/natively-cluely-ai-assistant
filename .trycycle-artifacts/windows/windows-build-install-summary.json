@@ -1,0 +1,15 @@
+{
+  "sourceCommit": "952155c",
+  "isolatedWindowsWorktree": "C:\\src\\natively-trycycle-saved-mode-presets-dnd-952155c",
+  "dirtyPrimaryWindowsCheckoutTouched": false,
+  "installer": "C:\\src\\natively-trycycle-saved-mode-presets-dnd-952155c\\release\\Natively-Setup-2.8.0.exe",
+  "portable": "C:\\src\\natively-trycycle-saved-mode-presets-dnd-952155c\\release\\Natively 2.8.0.exe",
+  "installedExe": "C:\\Users\\dan\\AppData\\Local\\Programs\\Natively\\Natively.exe",
+  "isolatedUserData": "C:\\Users\\dan\\AppData\\Local\\Temp\\natively-trycycle-profile-saved-mode-presets-dnd-952155c",
+  "result": "build_install_launch_passed_after_clean_npm_ci_retry",
+  "notes": [
+    "Initial npm install extracted a corrupt qrcode dependency and build failed; retry removed only node_modules in the isolated worktree and used npm ci.",
+    "Installer creation succeeded; silent installer completed asynchronously, so launch smoke was run after the installed exe appeared.",
+    "Launch smoke passed with --user-data-dir pointing at an isolated temp profile."
+  ]
+}
