@@ -21,6 +21,8 @@ The load-bearing evaluation falsified the earlier assumption that one persisted 
 - `ModeSettings` is the canonical saved model, not the only runtime object.
 - `ModeRuntimeAdapter` builds a fully normalized runtime snapshot from saved settings plus legacy-safe mirrors: `template_type`, existing `mode_note_sections`, legacy `SettingsManager.triggerConfigs` during backfill, and pure router/dynamic-action compatibility registries.
 - Startup must initialize schema, seed presets, and backfill missing settings before constructing or initializing `IntelligenceManager`. If startup seeding fails on a recoverable row, runtime must still obtain a normalized fallback snapshot from `ModeRuntimeAdapter`; it must never read half-migrated saved state directly.
+- Legacy mode identity cannot be inferred as "built-in" from mutable `name`, `template_type`, or `custom_context`. Existing pre-v19 rows without stable preset metadata are migrated as user-owned saved modes. Factory built-in mode rows are seeded with stable ids/metadata only when that specific built-in row is missing, so a renamed or duplicated legacy Sales row remains the user's row and does not get overwritten or silently claimed as the canonical Sales mode.
+- Legacy mirrors (`template_type`, `custom_context`, compatibility trigger configs) are write-through mirrors, not peer sources of truth. After v19, every save/reset/import/old IPC write that touches these fields must go through one transactional service method that updates `settings_json` and mirrors together, returns a mutation result, and triggers the refresh coordinator.
 - Each runtime hot path gets a failing test before it stops reading hard-coded tables. If a hot path has no safe test seam, add the seam first instead of guessing.
 - The old constants stay available only to the factory catalog, compatibility exports, and migration tests until the final search proves no prompt, routing, trigger, dynamic-action, summary, or renderer UI path reads them directly.
 
@@ -37,6 +39,7 @@ The risky boundaries are:
 - Existing user data: `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, `mode_note_sections`, and existing `modes` rows must survive unchanged.
 - Existing behavior: built-in modes must continue to route, prompt, retrieve reference files, generate summaries, and gate premium intercepts the same way after migration unless a user edits them.
 - Transcript window semantics: do not rely on one existing `bigModel.transcriptWindow` field until tests prove which paths consume it. Add an explicit `transcriptPolicy` with separate `fastGateWindowSeconds`, `answerContextWindowSeconds`, and `retrievalQueryWindowSeconds`. The user-facing "Advice considers last N minutes" control writes `answerContextWindowSeconds`; retrieval can default to the same value but remains separately clamped and tested.
+- Export/import privacy: mode export is metadata/settings-only by default and must not embed uploaded campaign document contents. Export may include document names, counts, byte sizes, and `referenceFilesIncluded: false`; importing such a mode recreates the mode settings only and leaves documents for the user to upload again. Do not add a document-content export option in this pass unless the product manager explicitly asks for it later.
 - Dynamic actions: today they are hard-coded in `DynamicActionDetector.ts`; after this work they must come from active mode settings so custom modes and DM Helper can define jump-in cards. Add a saved-pattern compiler with parity tests before removing runtime use of existing trigger packs. Every legacy `MODE_TRIGGERS` pack must be accounted for by a conversion audit: mapped into exactly one factory mode preset, retained only as an explicit legacy-import fallback, or removed with proof that it is unreachable and not part of user-visible behavior.
 - Template identifiers: existing code and stored rows use strings such as `technical-interview`, while dynamic action trigger packs use mismatched strings such as `technical_interview`, `team_meeting`, and `interview`. Normalize these through `ModeKind.ts` and keep `templateType` as a compatibility mirror until final verification proves no legacy caller is broken. The current `negotiation` dynamic-action pack is not a built-in mode template; do not silently drop it. Either attach it to an existing legacy `template_type = 'negotiation'` row during backfill as a custom saved mode, or document it in the conversion audit as unreachable runtime code before deleting the runtime dependency.
 - Secondary routing/assembly surfaces: `ContextRouter`, `ProfileIntelligenceRouter`, `LiveMomentRouter`, and `PromptAssemblerV2` all have their own hard-coded mode or answer-contract maps today. Add DM Helper and neutral custom contracts behind pure-router tests before wiring the preset/UI, so a missing DM route cannot silently fall into interview/candidate behavior.
@@ -44,13 +47,15 @@ The risky boundaries are:
 ## Load-Bearing Corrections
 
 - LB1: Treat data migration as a two-phase operation: schema-only migration, then idempotent backfill with before/after fixture snapshots for old DB shapes, duplicate built-in/template rows, renamed built-ins, custom modes, legacy trigger configs, and newly introduced built-ins such as D&D DM Helper. Legacy `triggerConfigs` remain in electron-store and are not deleted. Backfill must not overwrite valid `settings_json`, custom note sections, reference files, recordings, transcripts, or interaction rows.
-- LB2: Move saved-mode seeding/backfill into a blocking startup gate before `AppState` constructs `IntelligenceManager`, and add a runtime fallback path in `IntelligenceEngine.loadTriggerConfig()` for tests and partial boot. `ModesManager.ensureSeeded()` must return a result that distinguishes complete, repaired-with-warnings, and failed states; prompt/trigger consumers cannot rely on non-fatal late seeding.
+- LB2: Legacy identity classification must be conservative because existing persisted identity uses mutable `id`, `name`, `template_type`, and `custom_context`. Add `classifyLegacyModeRow()` and fixture tests before seeding built-in mode rows. Pre-v19 rows without stable preset metadata become user-owned saved modes; only known stable ids or v19 metadata can mark a row as a seeded built-in. Seed missing factory built-ins alongside user rows instead of overwriting renamed or duplicate legacy rows.
 - LB3: Do not make `ModesManager` a magical single source of truth. Add `ModeKind.ts`, `ModeRuntimeAdapter`, and `ModeRuntimeRefreshCoordinator` so persistence, runtime snapshots, identifier compatibility, and refresh side effects are explicit and testable. Runtime consumers may only switch after a failing test proves their old table read.
 - LB4: Add a dedicated DM routing/prompt-contract task before UI work. `dm_advice_answer` must prove saved prompt + reference documents + live transcript reach the answer exactly once, and candidate/resume/JD/negotiation context is forbidden.
-- LB5: Replace the single-window assumption with `transcriptPolicy`, path inventory, and tests for WTA planning, manual WTA, fallback answer context, retrieval query context, SessionTracker retention limits, and any intentionally retained hard-coded windows. If `SessionTracker` cannot serve the requested window, extend the prepared-context API before exposing that UI value.
-- LB6: Add saved dynamic-action pattern validation/compilation and parity tests against current trigger packs before deleting static runtime trigger use. Invalid regex or oversized pattern input must be skipped with structured warnings, never executed directly.
-- LB7: Add a refresh coordinator and call it from mode switch, save, reset, import, compatibility trigger updates, and active-mode IPC writes. Tests must prove live trigger config, transcript policy, dynamic actions, prompt/routing snapshots, and renderer notifications refresh without app restart or manual mode reactivation.
-- LB8: Add an IPC handler test seam that invokes registered production handlers with faked managers. New preset/settings IPC cannot be considered covered by source string checks alone.
+- LB5: Saved prompt/settings and legacy `custom_context`/`template_type` mirrors must be updated transactionally. Add one `applyModeSettingsMutation()` path for saves, resets, imports, template changes, legacy `modes:update`, and old trigger writes. Tests must prove last-write behavior is explicit, mirrors stay synchronized, valid user settings are not overwritten by backfill, and old IPC writes update `settings_json` rather than only `modes.custom_context`.
+- LB6: Add a refresh coordinator and call it from mode switch, save, reset, import, compatibility trigger updates, active-mode metadata writes, and active-mode deletion. Tests must prove live trigger config, transcript policy, dynamic actions, prompt/routing snapshots, and renderer notifications refresh without app restart or manual mode reactivation.
+- LB7-LB8: Replace the single-window assumption with `transcriptPolicy`, path inventory, and tests for WTA planning, manual WTA, fallback answer context, retrieval query context, SessionTracker retention limits, and intentionally retained hard-coded windows. Generated advice must use durable context for long answer windows and a separately built retrieval-query transcript for document search; `ModeContextRetriever` must not be passed the same cleaned transcript blindly when the two configured windows differ.
+- LB15: Export/import stays privacy-preserving by default. The plan explicitly excludes uploaded document contents from exported mode JSON, includes only document metadata, and adds IPC/service tests that prove the export payload has no `content` fields. This keeps the user's campaign documents safe while still satisfying saved settings/preset portability.
+- LB16: Add saved dynamic-action pattern validation/compilation and parity tests against current trigger packs before deleting static runtime trigger use. Invalid regex or oversized pattern input must be skipped with structured warnings, never executed directly.
+- LB17: Add an IPC handler test seam that invokes registered production handlers with faked managers. New preset/settings IPC cannot be considered covered by source string checks alone.
 - LB9: Decompose `ModesSettings.tsx` behind the current UI behavior before adding preset, transcript-policy, dynamic-action, reset, import, and export controls. Keep the first UI task behavior-preserving, then add saved-settings controls through focused subcomponents.
 - Verified LB10: Keep WSL source/type/unit checks and leave packaged Electron validation to the Windows checkout as the final manual gate.
 
@@ -60,9 +65,12 @@ This section records the facts the implementation must treat as proven, so later
 
 - Startup order is currently unsafe for saved-mode runtime reads. `electron/main.ts` calls `AppState.getInstance()` after credentials initialization, and `AppState` constructs `this.intelligenceManager = new IntelligenceManager(...)` inside its constructor. The current `ModesManager.getInstance().ensureSeeded()` call happens later and is wrapped as non-fatal. Therefore the startup initializer must run before `AppState.getInstance()` or at the very top of the `AppState` constructor before the `new IntelligenceManager` line. A late no-op/assertion is allowed; a late first seed/backfill is not.
 - Trigger config is currently not a live saved-mode contract. `IntelligenceEngine.loadTriggerConfig()` reads `SettingsManager.get('triggerConfigs')`, looks up the active mode id, and falls back to `DEFAULT_TRIGGER_CONFIG`. Compatibility trigger configs can remain as backfill input, but the engine must read `ModesManager.getActiveRuntimeSnapshot()` after Task 2A.
+- Mode identity is currently mutable and ambiguous. The `modes` table has only `id`, `name`, `template_type`, `custom_context`, `is_active`, and timestamps; `ModesManager.rowToMode()` maps `template_type` directly; `createMode()` creates arbitrary `mode_${uuid}` rows from templates; and `updateMode()` lets callers change `name`, `template_type`, and `custom_context` independently. Therefore backfill cannot reliably decide that a renamed or duplicate legacy Sales row is the built-in Sales row. The safe classification is: preserve all existing rows as user-owned saved modes unless a stable seeded id/metadata proves otherwise, then seed any missing factory built-in rows separately.
+- Legacy prompt/settings writes currently split state. `modes:update` calls `ModesManager.updateMode()`, which writes only individual `modes` columns; future `settings_json` writes would otherwise diverge from `custom_context` and `template_type`. The implementation must introduce one transactional mode-settings mutation path before exposing new IPC/UI saves.
 - `trigger:set-config` currently persists only to `SettingsManager.triggerConfigs` and does not reload the live engine. `modes:set-active` manually clears session context, broadcasts `mode-changed`, rebinds dynamic actions, reloads trigger config, starts prewarm, and emits telemetry. `modes:update`, `modes:delete`, and compatibility trigger writes do not perform equivalent refresh. The refresh coordinator must cover all active-mode mutations, not only mode switching.
 - The generated-advice transcript window is currently hard-coded in several places: `planSuggestionTrigger()` uses `session.getContext(180)`; WTA generation uses `session.getContext(180)`, `buildTemporalContext(..., 180)`, and `LiveTranscriptBrain.getCurrentQuestion(180)`; follow-up refinement uses 120 seconds; assist mode uses 60 seconds. Only WTA/manual advice/auto-advice/retrieval-query paths are controlled by the user's "Advice considers last N minutes" setting. Other windows must stay named and tested as separate behavior.
 - `SessionTracker.getContext(lastSeconds)` cannot currently honor windows above roughly 120 seconds because `evictOldEntries()` prunes `contextItems` to `contextWindowDuration = 120`. `SessionTracker.getDurableContext(lastSeconds)` reads `fullTranscript` and already exists for longer windows. The saved advice-window work must route prepared advice context through a durable-window path before exposing values above 120 seconds in the UI.
+- Retrieval currently reuses the same string for query and transcript: `IntelligenceEngine.runWhatShouldISay()` passes `preparedTranscript` as both arguments to `buildRetrievedActiveModeContextBlockHybrid()`, and `WhatToAnswerLLM.generateStream()` passes `cleanedTranscript` as both arguments to lexical/hybrid retrieval. `ModeContextRetriever` then concatenates `options.query` and `options.transcript`. To make `retrievalQueryWindowSeconds` real, the engine must build and pass a separate retrieval-query transcript.
 - Dynamic action runtime keys currently do not line up with saved/built-in mode identifiers. Production mode switch passes `activeMode.templateType` such as `team-meet` and `technical-interview` to `setDynamicActionContext()`, while `MODE_TRIGGERS` is keyed as `team_meeting`, `technical_interview`, `interview`, and `negotiation`. Static tests call the underscore ids directly, so parity tests must include the real production binding path as well as the legacy pack ids.
 - DM Helper cannot be represented safely by current routing alone. `AnswerType` has no `dm_advice_answer`; `ContextRouter.AnswerContract` has no `dm_advice`; `PromptAssemblerV2` only maps to interview/coding/sales/lecture/team/general contracts; current mode fallbacks are static `MODE_CONTEXT_PROFILES`. The existing prompt assembly can pin custom mode instructions and retrieve mode reference files, but a DM contract is required to avoid candidate/interview/profile behavior.
 - IPC handlers are currently registered inside `initializeIpcHandlers(appState)` through a local `safeHandle` that closes over `ipcMain`, `SettingsManager`, `BrowserWindow`, and singleton managers. Existing tests mostly scan source slices. New mode-settings IPC must first extract an injectable registration seam, such as `registerModePresetIpcHandlers({ ipc, appState, deps })`, so tests invoke the actual production handlers with fake managers.
@@ -80,7 +88,7 @@ This section records the facts the implementation must treat as proven, so later
   - Auto-suggestion controls: enabled, criteria, debounce, cooldown, fast-gate transcript window, answer transcript window, and document-search transcript window.
   - Dynamic action triggers: enabled prompt-action cards with phrase/regex patterns, label, priority, prompt instruction, and answer style.
   - Reset section to recommended for prompt, note sections, triggers, dynamic actions, or the whole mode.
-  - Export mode JSON and import mode JSON.
+  - Export mode JSON and import mode JSON. Exported JSON includes mode metadata/settings and reference-document metadata only; it does not include uploaded campaign document contents.
 - D&D DM Helper preset:
   - Has a DM-oriented prompt that advises the DM, not players.
   - Encourages succinct suggestions for NPC dialogue, rulings, pacing, consequences, descriptions, clues, encounter balancing, improvisation, and campaign continuity.
@@ -149,16 +157,16 @@ This section records the facts the implementation must treat as proven, so later
 
 - Modify `electron/db/DatabaseManager.ts`
   - Add additive schema migration v18 -> v19.
-  - Add mode columns: `settings_json`, `preset_id`, `preset_version`, `is_builtin`, `description`, `icon`, `updated_at`.
+  - Add mode columns: `settings_json`, `preset_id`, `preset_version`, `is_builtin`, `mode_kind`, `description`, `icon`, `updated_at`, `settings_revision`.
   - Add `mode_presets` table.
-  - Add CRUD helpers for mode settings and presets.
+  - Add CRUD helpers for mode settings and presets, plus one transactional `applyModeSettingsMutation` helper for saved settings and legacy mirror fields.
   - Do not import factory presets or `SettingsManager`; only add schema and persistence helpers.
 
 - Modify `electron/services/ModesManager.ts`
   - Replace hard-coded runtime tables with runtime snapshot accessors backed by saved settings and explicit compatibility mirrors.
   - Keep exported compatibility types during transition where tests/callers expect them, but implement them through factory preset data or persisted settings as appropriate.
   - Add `ensureSeeded()` logic that delegates to `ModePresetService`.
-  - Add APIs for preset library, reset, export/import, dynamic action triggers, prompt update, and settings update.
+  - Add APIs for preset library, reset, export/import, dynamic action triggers, prompt update, and settings update. These APIs must delegate settings writes through `ModePresetService.applyModeSettingsMutation()`/`DatabaseManager.applyModeSettingsMutation()` rather than updating `settings_json` or mirror columns separately.
   - Invalidate cached active runtime snapshots on any settings, prompt, reset, import, or metadata write that can affect active runtime behavior.
 
 - Modify `electron/main.ts`
@@ -347,9 +355,11 @@ ALTER TABLE modes ADD COLUMN settings_json TEXT;
 ALTER TABLE modes ADD COLUMN preset_id TEXT;
 ALTER TABLE modes ADD COLUMN preset_version INTEGER DEFAULT 1;
 ALTER TABLE modes ADD COLUMN is_builtin INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE modes ADD COLUMN mode_kind TEXT NOT NULL DEFAULT 'custom';
 ALTER TABLE modes ADD COLUMN description TEXT NOT NULL DEFAULT '';
 ALTER TABLE modes ADD COLUMN icon TEXT NOT NULL DEFAULT 'sparkles';
 ALTER TABLE modes ADD COLUMN updated_at TEXT;
+ALTER TABLE modes ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS mode_presets (
   id TEXT PRIMARY KEY,
@@ -366,6 +376,8 @@ CREATE TABLE IF NOT EXISTS mode_presets (
 ```
 
 The old `template_type` column stays for compatibility and sorting during this pass, but new logic should treat it as `modeKind` mirror data. Do not delete or rename it in this cutover.
+
+`mode_kind`, `preset_id`, `is_builtin`, and stable built-in row ids are the only durable identity markers after v19. For legacy pre-v19 rows, `classifyLegacyModeRow()` must preserve the row as user-owned unless those markers or a known seed id prove it is a factory built-in. `settings_revision` increments on every transactional settings/mirror write and is used only for local conflict tests and stale UI save detection; it is not a sync protocol.
 
 ## Task 0: Prove Test Seams and Compatibility Adapters
 
@@ -415,6 +427,18 @@ test('runtime adapter composes saved settings without mutating legacy rows', asy
   assert.equal(snapshot.noteSections[0].title, 'Existing section');
   assert.equal(snapshot.triggerConfig.bigModel.cooldown, legacySalesTriggerConfig.bigModel.cooldown);
   assert.equal(row.custom_context, 'Pinned legacy context');
+});
+
+test('legacy mode classifier never claims ambiguous template rows as built-ins', async () => {
+  const rows = [
+    modeRow({ id: 'sales-renamed', template_type: 'sales', name: 'Acme Deal Room' }),
+    modeRow({ id: 'sales-second', template_type: 'sales', name: 'Enterprise Sales Clone' }),
+    modeRow({ id: 'mode_general_default', template_type: 'general', name: 'General' }),
+  ];
+
+  assert.deepEqual(classifyLegacyModeRow(rows[0], rows).ownership, 'user_legacy');
+  assert.deepEqual(classifyLegacyModeRow(rows[1], rows).ownership, 'user_legacy');
+  assert.deepEqual(classifyLegacyModeRow(rows[2], rows).ownership, 'seeded_builtin');
 });
 
 test('transcript policy separates gate, answer, and retrieval windows', async () => {
@@ -469,6 +493,7 @@ Expected: FAIL because the adapter, normalization, and transcript policy modules
 Implement:
 
 - `ModeKind.ts` with canonical mode kinds, alias normalization, `templateType` mirror helpers, and a `dynamicActionPackTargetForLegacyId` helper used only by preset conversion/backfill tests.
+- `ModeKind.ts` also exports `classifyLegacyModeRow(row, allRows)` with conservative ownership results: `seeded_builtin`, `user_legacy`, or `unknown_custom`. It may recognize known seed ids such as `mode_general_default` and new stable `mode_builtin_*` ids; it must not infer built-in ownership from mutable display name or `template_type` alone.
 - `TranscriptPolicy.ts` with clamping:
   - `fastGateWindowSeconds`: 10-300.
   - `answerContextWindowSeconds`: 30-900.
@@ -737,7 +762,7 @@ test('saved settings backfill is idempotent and does not overwrite valid user se
   assert.equal(settings.systemPrompt, 'USER EDITED PROMPT');
 });
 
-test('backfill preserves renamed built-ins and duplicate template rows without creating confusing duplicates', () => {
+test('backfill treats ambiguous renamed and duplicate template rows as user-owned saved modes', () => {
   const db = openMigratedFixture({
     modes: [
       modeRow({ id: 'sales-renamed', template_type: 'sales', name: 'Acme Deal Room', custom_context: 'Acme only.', is_active: 1 }),
@@ -748,12 +773,16 @@ test('backfill preserves renamed built-ins and duplicate template rows without c
 
   runSavedSettingsBackfill(db, { triggerConfigs: {} });
 
-  const rows = db.all('SELECT id, name, template_type, settings_json FROM modes ORDER BY id');
+  const rows = db.all('SELECT id, name, template_type, mode_kind, is_builtin, settings_json FROM modes ORDER BY id');
   assert.equal(rows.find(r => r.id === 'sales-renamed').name, 'Acme Deal Room');
+  assert.equal(rows.find(r => r.id === 'sales-renamed').is_builtin, 0);
+  assert.equal(rows.find(r => r.id === 'sales-renamed').mode_kind, 'sales');
   assert.equal(rows.find(r => r.id === 'sales-second').name, 'Enterprise Sales Clone');
+  assert.equal(rows.find(r => r.id === 'sales-second').is_builtin, 0);
   assert.equal(JSON.parse(rows.find(r => r.id === 'custom-legacy').settings_json).modeKind, 'custom');
   assert.equal(rows.filter(r => r.id === 'mode_builtin_dnd_dm_helper').length, 1);
-  assert.equal(rows.filter(r => r.id === 'mode_builtin_sales').length <= 1, true);
+  assert.equal(rows.filter(r => r.id === 'mode_builtin_sales').length, 1);
+  assert.equal(rows.find(r => r.id === 'mode_builtin_sales').is_builtin, 1);
 });
 
 test('backfill preview reports unsafe legacy rows before writes', () => {
@@ -768,6 +797,53 @@ test('backfill preview reports unsafe legacy rows before writes', () => {
   assert.equal(preview.modeCount, 2);
   assert.ok(preview.warnings.some(w => w.modeId === 'bad-json' && w.code === 'invalid_settings_json'));
   assert.ok(preview.warnings.some(w => w.modeId === 'negotiation-mode' && w.code === 'legacy_dynamic_action_pack'));
+});
+
+test('legacy customContext writes update settings_json and mirror column in one transaction', () => {
+  const db = openMigratedFixture({
+    modes: [modeRow({
+      id: 'mode_dm',
+      template_type: 'dnd-dm-helper',
+      name: 'Campaign',
+      custom_context: 'Old mirror',
+      settings_json: JSON.stringify({ ...validDmSettings, customContext: 'Old mirror' }),
+      settings_revision: 1,
+    })],
+  });
+
+  applyModeSettingsMutation(db, 'mode_dm', {
+    source: 'legacy_update_mode',
+    legacyUpdates: { customContext: 'New campaign secret', templateType: 'dnd-dm-helper' },
+  });
+
+  const row = db.get('SELECT custom_context, template_type, settings_json, settings_revision FROM modes WHERE id = ?', 'mode_dm');
+  assert.equal(row.custom_context, 'New campaign secret');
+  assert.equal(JSON.parse(row.settings_json).customContext, 'New campaign secret');
+  assert.equal(row.settings_revision, 2);
+});
+
+test('settings save updates template/customContext mirrors transactionally', () => {
+  const db = openMigratedFixture({
+    modes: [modeRow({
+      id: 'mode_dm',
+      template_type: 'general',
+      custom_context: '',
+      settings_json: JSON.stringify(validDmSettings),
+      settings_revision: 7,
+    })],
+  });
+
+  applyModeSettingsMutation(db, 'mode_dm', {
+    source: 'settings_save',
+    settings: { ...validDmSettings, customContext: 'Pinned DM instruction', modeKind: 'dnd-dm-helper' },
+  });
+
+  const row = db.get('SELECT custom_context, template_type, mode_kind, settings_json, settings_revision FROM modes WHERE id = ?', 'mode_dm');
+  assert.equal(row.custom_context, 'Pinned DM instruction');
+  assert.equal(row.template_type, 'dnd-dm-helper');
+  assert.equal(row.mode_kind, 'dnd-dm-helper');
+  assert.equal(JSON.parse(row.settings_json).customContext, 'Pinned DM instruction');
+  assert.equal(row.settings_revision, 8);
 });
 ```
 
@@ -793,6 +869,7 @@ public getModePresets(): any[]
 public upsertModePreset(preset: PersistedModePreset): void
 public getModeSettings(modeId: string): string | null
 public updateModeSettings(modeId: string, settingsJson: string): void
+public applyModeSettingsMutation(modeId: string, mutation: ModeSettingsMutation): ModeMutationResult
 public updateModeMetadata(id: string, updates: { description?: string; icon?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean }): void
 ```
 
@@ -802,6 +879,8 @@ Create `ModePresetService.ts`:
 - `ensureBuiltinModesSeeded()`
 - `backfillLegacyModesToSettings(legacyTriggerConfigs)` using `ModeRuntimeAdapter` rather than direct table constants.
 - `previewLegacyModeBackfill(legacyTriggerConfigs)` returning counts and warnings without writes; tests use this to prove old rows can be represented before mutation.
+- `classifyLegacyModeRow(row, allRows)` delegated from `ModeKind.ts`; backfill must use this result before deciding whether to set `is_builtin`.
+- `applyModeSettingsMutation(modeId, mutation)` as the only write-through API for saved settings plus legacy mirrors. It normalizes settings, updates `modes.settings_json`, `modes.custom_context`, `modes.template_type`, `modes.mode_kind`, `updated_at`, and `settings_revision` in one transaction, and returns `{ activeModeChanged, runtimeSettingsChanged, modeId, newRevision }`.
 - `createModeFromPreset({ presetId, name })`
 - `resetModeToPreset(modeId, scope)`
 - `exportMode(modeId)`
@@ -818,6 +897,11 @@ Important implementation details:
   - Existing `custom_context`.
   - Existing legacy trigger config for `mode.id` if available.
   - Existing note sections are not overwritten.
+- Classify existing pre-v19 rows before seeding built-ins:
+  - `mode_general_default` can become the editable built-in General row if it has not already been converted.
+  - Rows with `is_builtin = 1`, stable `preset_id`, or stable `mode_builtin_*` ids are built-in rows.
+  - All other legacy rows, including renamed or duplicate rows with known template types, are user-owned saved modes. Preserve their names and set `is_builtin = 0`.
+  - Seed canonical built-in rows for any missing factory presets after legacy rows are converted, so users see all built-ins without losing renamed/duplicate modes.
 - For an existing mode whose legacy `template_type` is not a built-in mode kind but matches a legacy dynamic-action pack audit row, such as `negotiation`, normalize the saved settings to `modeKind: 'custom'`, preserve the user's name/custom context/note sections/reference files, and copy that legacy trigger pack into `settings.dynamicActions.triggers` as a rollback-safe best effort. Log only the mode id and legacy pack id.
 - For every existing mode with valid `settings_json`, do not overwrite it even if the app-state marker is missing.
 - Seed missing editable built-in modes for all factory presets, including D&D DM Helper, without deleting or replacing user-created modes. Use stable IDs such as `mode_builtin_dnd_dm_helper`.
@@ -825,6 +909,7 @@ Important implementation details:
 - Write an app-state marker after the backfill succeeds. The backfill must remain idempotent and must not overwrite valid user-edited `settings_json` if the marker is missing.
 - Wrap multi-row seed/backfill in a transaction.
 - Do not delete legacy `triggerConfigs`.
+- After v19, old APIs (`modes:update`, `trigger:set-config`) must not write only legacy columns/stores. They must call the same transactional mutation API and then leave electron-store `triggerConfigs` as rollback data.
 - Do not mutate existing reference files.
 - Do not overwrite custom note sections unless user calls reset for note sections.
 - Add a migration/backfill regression fixture that snapshots `meetings`, `transcripts`, `ai_interactions`, `mode_reference_files`, and `mode_note_sections` before and after `ensureSeeded()`/backfill. The test must fail on any deleted, rewritten, or duplicated recording/history row.
@@ -1073,7 +1158,7 @@ In `ModesManager`:
 - Change `getActiveModeInfo` to derive from `getActiveRuntimeSnapshot()` and include `modeKind`, `routingProfile`, and `isCustom`.
 - Keep `getActiveModeInfo().templateType` as a compatibility mirror supplied by `ModeKind.ts` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
 - Change `isPremiumKnowledgeInterceptAllowed` to read `snapshot.routingProfile.premiumKnowledgeInterceptAllowed`.
-- Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService`, synchronize legacy mirror fields such as `custom_context` and `template_type`, and invalidate runtime snapshot caches whenever the changed mode is active.
+- Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService.applyModeSettingsMutation()`, which synchronizes legacy mirror fields such as `custom_context`, `template_type`, `mode_kind`, and `settings_revision` transactionally. Invalidate runtime snapshot caches whenever the changed mode is active.
 - Return structured mutation results from `updateMode`, `deleteMode`, `setActiveMode`, `updateModeSettings`, reset, import, and compatibility trigger updates: `{ activeModeChanged, activeModeDeleted, runtimeSettingsChanged, modeId }`. The IPC layer uses these results to call `ModeRuntimeRefreshCoordinator`; persistence methods should not import Electron `BrowserWindow` or renderer APIs.
 - Use `ModeRuntimeRefreshCoordinator` after active settings updates; do not make callers know which live hooks need refresh.
 - Keep `MODE_TEMPLATES` as a compatibility export backed by factory preset metadata until renderer is migrated.
@@ -1148,7 +1233,7 @@ test('manual what-to-answer uses saved answer transcript window', async () => {
   const engine = makeEngineWithSessionSpy();
   engine.reloadTriggerConfig();
   await engine.runWhatShouldISay('What should happen next?', 0.9, undefined, { skipCooldown: true });
-  assert.ok(session.getContextCalls.includes(420));
+  assert.ok(session.preparedContextCalls.some(call => call.lastSeconds === 420 && call.kind === 'answer'));
   assert.ok(session.temporalContextCalls.includes(420));
 });
 
@@ -1156,13 +1241,29 @@ test('auto trigger planning uses saved answer transcript window', async () => {
   const engine = makeEngineWithSessionSpy();
   engine.reloadTriggerConfig();
   await engine.handleSuggestionTrigger({ lastQuestion: 'The table goes quiet. What should I do?', confidence: 0.9 });
-  assert.ok(session.getContextCalls.includes(420));
+  assert.ok(session.preparedContextCalls.some(call => call.lastSeconds === 420 && call.kind === 'answer'));
 });
 
 test('reference retrieval query uses saved retrieval transcript window when query text is transcript-derived', async () => {
   const engine = makeEngineWithSessionSpy();
   await engine.runWhatShouldISay('', 0.9, undefined, { skipCooldown: true });
-  assert.ok(session.getFormattedContextCalls.includes(240));
+  assert.ok(modeRetriever.calls.some(call =>
+    call.query.includes('last 240 seconds sentinel') &&
+    call.transcript.includes('last 240 seconds sentinel') &&
+    !call.query.includes('answer-only 420 seconds sentinel')
+  ));
+});
+
+test('answer context and retrieval query context can intentionally differ', async () => {
+  const session = makeSessionWithDurableWindows({
+    answerOnlyTurn: { secondsAgo: 390, text: 'answer-only 420 seconds sentinel' },
+    retrievalTurn: { secondsAgo: 210, text: 'last 240 seconds sentinel' },
+  });
+  const engine = makeEngineWithSessionSpy({ session, answerContextWindowSeconds: 420, retrievalQueryWindowSeconds: 240 });
+  await engine.runWhatShouldISay('', 0.9, undefined, { skipCooldown: true });
+  assert.match(whatToAnswerLLM.lastCleanedTranscript, /answer-only 420 seconds sentinel/);
+  assert.doesNotMatch(modeRetriever.calls.at(-1).query, /answer-only 420 seconds sentinel/);
+  assert.match(modeRetriever.calls.at(-1).query, /last 240 seconds sentinel/);
 });
 
 test('fast gate keeps its separate saved transcript window', async () => {
@@ -1228,6 +1329,22 @@ private getFastGateTranscriptWindowSeconds(): number {
 }
 ```
 
+- Add a helper that prepares both transcript surfaces before calling `WhatToAnswerLLM`:
+
+```ts
+private buildAdviceTranscriptContexts(): {
+  answerTranscript: string;
+  answerItems: ContextItem[];
+  retrievalQueryTranscript: string;
+  retrievalItems: ContextItem[];
+} {
+  const answerSeconds = this.getAnswerTranscriptWindowSeconds();
+  const retrievalSeconds = this.getRetrievalQueryWindowSeconds();
+  return buildModeTranscriptContexts(this.session, { answerSeconds, retrievalSeconds });
+}
+```
+
+- `buildModeTranscriptContexts()` must use `getDurableContext(lastSeconds)` when the requested window exceeds rolling retention, merge the latest interim interviewer turn without duplicating a finalized turn, and return separate strings for answer context and retrieval query context.
 - Replace WTA/generated-advice `180` constants used for:
   - `planSuggestionTrigger()` context loading and transcript preparation.
   - `this.session.getContext(180)`
@@ -1242,6 +1359,17 @@ private getFastGateTranscriptWindowSeconds(): number {
   - Add a small test helper or metadata marker so tests can prove which source was used; do not expose this metadata to providers.
 - The "Advice considers last N minutes" control must not claim a longer window than generated advice can actually read. If durable context cannot be used in a path, clamp the UI/server value to the proven readable window and surface that clamp in returned settings.
 - Build an inventory comment or test fixture for every remaining transcript window in `IntelligenceEngine`; retained constants must be recap/follow-up/session-retention paths that do not control the user's "Advice considers last N minutes" setting.
+- Pass `retrievalQueryTranscript` into all mode-reference retrieval calls. Do not pass `answerTranscript` or `cleanedTranscript` as the retrieval query when `retrievalQueryWindowSeconds` differs from `answerContextWindowSeconds`.
+- Extend `WhatToAnswerLLM.generateStream()` with a small trailing options object or request-snapshot field rather than another positional string if possible:
+
+```ts
+requestSnapshot?: WhatToAnswerRequestSnapshot & {
+  transcriptPolicy?: TranscriptPolicy;
+  modeRetrievalQueryTranscript?: string;
+}
+```
+
+  `generateStream()` uses `modeRetrievalQueryTranscript ?? cleanedTranscript` for `buildRetrievedActiveModeContextBlock*()` so existing tests/callers remain compatible.
 - Keep `triggerCooldown` reading from the saved `bigModel.cooldown` getter; verify no separate stale cooldown cache remains.
 - Preserve `shouldThrottleTrigger` behavior exactly for manual skip and speculative bypass.
 
@@ -1670,7 +1798,13 @@ test('mode preset IPC delegates to saved settings services', async () => {
     getModeSettings: (modeId) => ({ modeKind: 'dnd-dm-helper', systemPrompt: 'prompt', triggerConfig: validTriggerConfig }),
     updateModeSettings: (modeId, settings) => { calls.push(['update', modeId, settings.modeKind]); return { success: true }; },
     resetModeToPreset: (modeId, scope) => { calls.push(['reset', modeId, scope]); return { success: true }; },
-    exportMode: (modeId) => ({ version: 1, mode: { id: modeId }, settings: validDmSettings }),
+    exportMode: (modeId) => ({
+      version: 1,
+      mode: { id: modeId },
+      settings: validDmSettings,
+      referenceFilesIncluded: false,
+      referenceFiles: [{ fileName: 'barovia-notes.md', byteLength: 1234 }],
+    }),
     importMode: (payload) => { calls.push(['import', payload.mode?.name]); return { id: 'mode_imported' }; }
   };
 
@@ -1685,6 +1819,24 @@ test('mode preset IPC delegates to saved settings services', async () => {
   assert.equal((await ipc.invoke('modes:import', { mode: { name: 'Imported DM' }, settings: validDmSettings })).mode.id, 'mode_imported');
 
   assert.deepEqual(calls.map(c => c[0]), ['create', 'update', 'reset', 'import']);
+});
+
+test('mode export is metadata/settings only and never embeds uploaded document contents', async () => {
+  const fakeModesManager = {
+    exportMode: () => ({
+      version: 1,
+      mode: { id: 'mode_dm', name: 'Curse of Strahd' },
+      settings: validDmSettings,
+      referenceFilesIncluded: false,
+      referenceFiles: [{ fileName: 'barovia-notes.md', byteLength: 1234, createdAt: '2026-07-02T00:00:00.000Z' }],
+    }),
+  };
+  const ipc = await installIpcHandlersWithFakes({ modesManager: fakeModesManager });
+  const exported = await ipc.invoke('modes:export', 'mode_dm');
+  assert.equal(exported.referenceFilesIncluded, false);
+  assert.equal(exported.referenceFiles[0].fileName, 'barovia-notes.md');
+  assert.equal(JSON.stringify(exported).includes('raw campaign secret'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(exported.referenceFiles[0], 'content'), false);
 });
 
 test('legacy modes metadata IPC refreshes active runtime state', async () => {
@@ -1793,7 +1945,7 @@ Validation:
 - Never accept arbitrary mode ids for deleting/resetting without checking mode exists.
 - Normalize settings server-side before save.
 - Reject import payloads above a reasonable size, e.g. 512 KB without reference files.
-- Export metadata and settings only; do not embed uploaded document contents by default. Include document names and counts. This prevents accidental leakage and keeps imports small.
+- Export metadata and settings only; do not embed uploaded document contents. Include `referenceFilesIncluded: false`, document names, byte counts, and created timestamps if available. This prevents accidental leakage and keeps imports small. Imports of these files create no reference-file rows; the returned result should include a safe `missingReferenceFiles`/`referenceFilesIncluded: false` flag so the UI can indicate that documents need to be uploaded again.
 - Add or reuse an IPC test harness that stubs `ipcMain.handle` and invokes registered handlers directly. The test should verify return shapes, service calls, and validation failures, not merely scan source for channel names.
 - After `modes:update`, `modes:delete`, `modes:update-settings`, `modes:reset-to-preset`, `modes:import` for an active mode, or compatibility `trigger:set-config`, refresh live runtime state:
   - call `ModeRuntimeRefreshCoordinator.settingsChanged(modeId)` or the narrower trigger/dynamic-action method;
