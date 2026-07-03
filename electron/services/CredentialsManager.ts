@@ -856,35 +856,6 @@ export class CredentialsManager {
         }
     }
 
-    private migrateCredentialSchema(): boolean {
-        const oldProviderId = ['native', 'ly'].join('');
-        const oldApiKeyField = `${oldProviderId}ApiKey`;
-        const legacy = this.credentials as StoredCredentials & {
-            defaultModel?: string;
-            sttProvider?: string;
-        } & Record<string, unknown>;
-        let changed = false;
-
-        if (!this.credentials.iagoApiKey && typeof legacy[oldApiKeyField] === 'string') {
-            this.credentials.iagoApiKey = legacy[oldApiKeyField] as string;
-            changed = true;
-        }
-        if (oldApiKeyField in legacy) {
-            delete legacy[oldApiKeyField];
-            changed = true;
-        }
-        if (legacy.defaultModel === oldProviderId) {
-            this.credentials.defaultModel = 'iago';
-            changed = true;
-        }
-        if (legacy.sttProvider === oldProviderId) {
-            this.credentials.sttProvider = 'iago';
-            changed = true;
-        }
-
-        return changed;
-    }
-
     private loadCredentials(): void {
         try {
             // 1) Encrypted keyring file is authoritative when the keyring is available.
@@ -899,10 +870,6 @@ export class CredentialsManager {
                         const parsed = JSON.parse(decrypted);
                         if (typeof parsed === 'object' && parsed !== null) {
                             this.credentials = parsed;
-                            if (this.migrateCredentialSchema()) {
-                                this.saveCredentials();
-                                console.log('[CredentialsManager] Ported legacy credential keys to Iago schema');
-                            }
                             console.log('[CredentialsManager] Loaded encrypted credentials');
                         } else {
                             throw new Error('Decrypted credentials is not a valid object');
@@ -929,10 +896,6 @@ export class CredentialsManager {
                     const parsed = JSON.parse(decrypted);
                     if (typeof parsed === 'object' && parsed !== null) {
                         this.credentials = parsed;
-                        if (this.migrateCredentialSchema()) {
-                            this.saveCredentials();
-                            console.log('[CredentialsManager] Ported fallback credential keys to Iago schema');
-                        }
                         console.log('[CredentialsManager] Loaded credentials from app-managed fallback');
                     } else {
                         throw new Error('Fallback credentials is not a valid object');
