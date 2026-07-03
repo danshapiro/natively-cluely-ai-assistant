@@ -76,6 +76,8 @@ function canAutoInstall(): boolean {
   return true
 }
 
+const AUTO_UPDATES_ENABLED = false
+
 // Handle stdout/stderr errors at the process level to prevent EIO crashes
 // This is critical for Electron apps that may have their terminal detached
 process.stdout?.on?.('error', () => { });
@@ -1360,6 +1362,11 @@ export class AppState {
       this.broadcast("update-downloaded", this.downloadedUpdateInfo)
     })
 
+    if (!AUTO_UPDATES_ENABLED) {
+      console.log("[AutoUpdater] Automatic update checks disabled for local Iago build")
+      return
+    }
+
     // Start checking for updates with a 10-second delay
     setTimeout(() => {
       if (process.env.NODE_ENV === "development") {
@@ -1507,10 +1514,16 @@ export class AppState {
 
   /** Whether this build can do a real in-place auto-install (see canAutoInstall()). */
   public canAutoUpdate(): boolean {
-    return canAutoInstall()
+    return AUTO_UPDATES_ENABLED && canAutoInstall()
   }
 
   public async checkForUpdates(): Promise<void> {
+    if (!AUTO_UPDATES_ENABLED) {
+      console.log('[AutoUpdater] Manual update check ignored; automatic updates are disabled for local Iago build')
+      this.broadcast("update-error", 'Automatic updates are disabled for this local Iago build.')
+      return
+    }
+
     console.log('[AutoUpdater] Manual check for updates requested')
     try {
       // In development mode, use manual GitHub API check (electron-updater skips in dev)
@@ -1527,6 +1540,12 @@ export class AppState {
   }
 
   public async downloadUpdate(): Promise<void> {
+    if (!AUTO_UPDATES_ENABLED) {
+      console.log('[AutoUpdater] Download update ignored; automatic updates are disabled for local Iago build')
+      this.broadcast('update-error', 'Automatic updates are disabled for this local Iago build.')
+      return
+    }
+
     if (this.updateDownloadState === 'downloaded' && this.downloadedUpdateInfo) {
       console.log('[AutoUpdater] Download already completed — re-broadcasting downloaded update')
       this.broadcast('update-downloaded', this.downloadedUpdateInfo)
