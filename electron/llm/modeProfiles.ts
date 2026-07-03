@@ -48,6 +48,7 @@ export interface ActiveModeInfo {
     /** A user-created mode (custom name/content on the 'general' template, or a
      *  renamed template mode) — surfaced so prompt builders can name it. */
     isCustom: boolean;
+    routingProfile?: ModeContextProfile | null;
 }
 
 export interface ModeContextProfile {
@@ -138,7 +139,7 @@ export function applyModeFallback(
 ): AnswerType {
     if (!fellThrough || !activeMode) return answerType;
     if (!FALLTHROUGH_TYPES.has(answerType)) return answerType;
-    const profile = MODE_CONTEXT_PROFILES[activeMode.templateType];
+    const profile = activeMode.routingProfile ?? MODE_CONTEXT_PROFILES[activeMode.templateType];
     if (!profile) return answerType;
     const fallback = source === 'manual_input'
         ? profile.fallbackManualAnswerType

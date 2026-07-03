@@ -1,0 +1,5 @@
+{
+  "preloadSubscription": "electron/preload.ts exposes onModeSettingsChanged and listens for mode-settings-changed",
+  "rendererSubscription": "src/components/settings/ModesSettings.tsx reloads when the changed mode is the selected mode",
+  "typedContract": "src/types/electron.d.ts exposes the renderer callback signature"
+}

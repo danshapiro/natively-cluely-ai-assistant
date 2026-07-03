@@ -1,0 +1,78 @@
+TAP version 13
+# Subtest: D&D DM Helper runtime routing
+    # Subtest: ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+    ok 1 - ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+      ---
+      duration_ms: 55.112871
+      type: 'test'
+      ...
+    # Subtest: DM advice may include campaign-secret custom context while coding remains forbidden
+    ok 2 - DM advice may include campaign-secret custom context while coding remains forbidden
+      ---
+      duration_ms: 3.11419
+      type: 'test'
+      ...
+    # Subtest: context router exposes a dm_advice answer contract
+    ok 3 - context router exposes a dm_advice answer contract
+      ---
+      duration_ms: 29.448425
+      type: 'test'
+      ...
+    # Subtest: mode fallback honors saved routing profile before compatibility template table
+    ok 4 - mode fallback honors saved routing profile before compatibility template table
+      ---
+      duration_ms: 0.17774
+      type: 'test'
+      ...
+    1..4
+ok 1 - D&D DM Helper runtime routing
+  ---
+  duration_ms: 88.860946
+  type: 'suite'
+  ...
+# Subtest: saved dynamic action compiler
+    # Subtest: compiles phrase and regex patterns while skipping unsafe invalid patterns
+    ok 1 - compiles phrase and regex patterns while skipping unsafe invalid patterns
+      ---
+      duration_ms: 0.93807
+      type: 'test'
+      ...
+    # Subtest: runtime engine does not fall back to static trigger packs without saved settings
+    ok 2 - runtime engine does not fall back to static trigger packs without saved settings
+      ---
+      duration_ms: 0.28558
+      type: 'test'
+      ...
+    1..2
+ok 2 - saved dynamic action compiler
+  ---
+  duration_ms: 2.117591
+  type: 'suite'
+  ...
+# Subtest: Modes settings renderer subscribes to mode-settings-changed and reloads selected settings
+ok 3 - Modes settings renderer subscribes to mode-settings-changed and reloads selected settings
+  ---
+  duration_ms: 3.873102
+  type: 'test'
+  ...
+# Subtest: production modes IPC seam delegates saved settings and refreshes active runtime state
+ok 4 - production modes IPC seam delegates saved settings and refreshes active runtime state
+  ---
+  duration_ms: 2.03689
+  type: 'test'
+  ...
+# Subtest: mode export IPC omits reference document contents
+ok 5 - mode export IPC omits reference document contents
+  ---
+  duration_ms: 0.333301
+  type: 'test'
+  ...
+1..5
+# tests 9
+# suites 2
+# pass 9
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 173.763599

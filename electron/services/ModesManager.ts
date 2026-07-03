@@ -417,6 +417,7 @@ export class ModesManager {
             modeKind: mode.modeKind as any,
             name: mode.name,
             isCustom: mode.templateType === 'general' && mode.name !== 'General',
+            routingProfile: this.getActiveRuntimeSnapshot()?.routingProfile ?? null,
         } : null;
         this._activeModeInfoCacheValid = true;
         return this._activeModeInfoCache;
@@ -681,7 +682,7 @@ export class ModesManager {
         const mode = this.resolveMode(pinnedModeId);
         if (!mode) return '';
         const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
-        const full = snapshot?.prompt.systemPrompt || TEMPLATE_SYSTEM_PROMPTS[mode.templateType] || '';
+        const full = snapshot?.prompt.systemPrompt || '';
         // Strip the shared prefix that's already in HARD_SYSTEM_PROMPT, otherwise
         // CORE_IDENTITY + EXECUTION_CONTRACT + CONTEXT_INTELLIGENCE_LAYER (+
         // SHARED_CODING_RULES for coding modes) ship twice per request — ~1.6K

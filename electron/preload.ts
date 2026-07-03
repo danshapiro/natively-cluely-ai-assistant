@@ -1457,6 +1457,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('mode-changed', subscription);
     };
   },
+  onModeSettingsChanged: (callback: (data: { modeId: string; reason?: string }) => void) => {
+    const subscription = (_: any, data: { modeId: string; reason?: string }) => callback(data);
+    ipcRenderer.on('mode-settings-changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('mode-settings-changed', subscription);
+    };
+  },
 
   // Meeting Lifecycle
   startMeeting: (metadata?: any) => ipcRenderer.invoke('start-meeting', metadata),

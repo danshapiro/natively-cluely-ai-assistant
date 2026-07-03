@@ -754,7 +754,14 @@ export class DatabaseManager {
             try { this.db.exec("ALTER TABLE modes ADD COLUMN mode_kind TEXT"); } catch (e) { /* column already exists */ }
             try { this.db.exec("ALTER TABLE modes ADD COLUMN description TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
             try { this.db.exec("ALTER TABLE modes ADD COLUMN icon TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
-            try { this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"); } catch (e) { /* column already exists */ }
+            try {
+                this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP");
+            } catch (e) {
+                try {
+                    this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT");
+                    this.db.exec("UPDATE modes SET updated_at = COALESCE(created_at, datetime('now')) WHERE updated_at IS NULL");
+                } catch (_) { /* column already exists */ }
+            }
             try { this.db.exec("ALTER TABLE modes ADD COLUMN settings_revision INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
             this.db.exec(`
                 CREATE TABLE IF NOT EXISTS mode_presets (

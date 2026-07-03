@@ -6,8 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const settingsPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeSettings.js');
 const detectorPath = path.resolve(__dirname, '../../../dist-electron/electron/services/dynamic-actions/DynamicActionDetector.js');
+const enginePath = path.resolve(__dirname, '../../../dist-electron/electron/services/dynamic-actions/DynamicActionEngine.js');
 const settings = await import(pathToFileURL(settingsPath).href);
 const detectorMod = await import(pathToFileURL(detectorPath).href);
+const engineMod = await import(pathToFileURL(enginePath).href);
 
 describe('saved dynamic action compiler', () => {
   test('compiles phrase and regex patterns while skipping unsafe invalid patterns', () => {
@@ -39,5 +41,16 @@ describe('saved dynamic action compiler', () => {
     });
     assert.equal(hits.length, 1);
     assert.equal(hits[0].trigger.type, 'dm_scene_break');
+  });
+
+  test('runtime engine does not fall back to static trigger packs without saved settings', () => {
+    const engine = new engineMod.DynamicActionEngine();
+    const actions = engine.detectActions({
+      transcript: 'The price is too expensive and the prospect asked for a discount.',
+      modeTemplateType: 'sales',
+      modeId: 'mode_sales',
+      sessionId: 'session_1',
+    });
+    assert.equal(actions.length, 0);
   });
 });

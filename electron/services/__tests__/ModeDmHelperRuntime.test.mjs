@@ -7,10 +7,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const plannerPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/AnswerPlanner.js');
 const classifierPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/customContextClassifier.js');
 const routerPath = path.resolve(__dirname, '../../../dist-electron/electron/intelligence/ContextRouter.js');
+const modeProfilesPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modeProfiles.js');
 
 const planner = await import(pathToFileURL(plannerPath).href);
 const classifier = await import(pathToFileURL(classifierPath).href);
 const router = await import(pathToFileURL(routerPath).href);
+const modeProfiles = await import(pathToFileURL(modeProfilesPath).href);
 
 describe('D&D DM Helper runtime routing', () => {
   test('ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers', () => {
@@ -55,5 +57,20 @@ describe('D&D DM Helper runtime routing', () => {
     });
     assert.equal(decision.answerType, 'dm_advice_answer');
     assert.equal(decision.answerContract, 'dm_advice');
+  });
+
+  test('mode fallback honors saved routing profile before compatibility template table', () => {
+    const answerType = modeProfiles.applyModeFallback('unknown_answer', true, 'manual_input', {
+      id: 'mode_custom_dm',
+      templateType: 'sales',
+      modeKind: 'custom',
+      name: 'Custom DM mode',
+      isCustom: true,
+      routingProfile: {
+        fallbackLiveAnswerType: 'dm_advice_answer',
+        fallbackManualAnswerType: 'dm_advice_answer',
+      },
+    });
+    assert.equal(answerType, 'dm_advice_answer');
   });
 });

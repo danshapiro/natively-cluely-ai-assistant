@@ -166,15 +166,26 @@ test('all mode prompts start with a shared prefix so duplicate-token stripping w
 
 test('active mode prompt suffix strips shared prompt prelude exactly once', () => {
   installDb(makeDb({ modes: [modeRow({ id: 'sales-mode', template_type: 'sales', is_active: 1 })] }));
+  const manager = ModesManager.getInstance();
+  const originalSnapshot = manager.getActiveRuntimeSnapshot;
+  manager.getActiveRuntimeSnapshot = () => ({
+    prompt: { systemPrompt: promptsMod.MODE_SALES_PROMPT, customContext: '' },
+    summarySections: [],
+    routingProfile: { fallbackLiveAnswerType: 'sales_answer', fallbackManualAnswerType: 'sales_answer' },
+  });
 
-  const suffix = ModesManager.getInstance().getActiveModeSystemPromptSuffix();
+  try {
+    const suffix = manager.getActiveModeSystemPromptSuffix();
 
-  assert.ok(suffix.includes('<mode_definition>'));
-  assert.ok(suffix.includes('deal'));
-  assert.ok(suffix.includes('objection'));
-  assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX));
-  assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX_SHORT));
-  assert.equal((suffix.match(/<core_identity>/g) ?? []).length, 0);
+    assert.ok(suffix.includes('<mode_definition>'));
+    assert.ok(suffix.includes('deal'));
+    assert.ok(suffix.includes('objection'));
+    assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX));
+    assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX_SHORT));
+    assert.equal((suffix.match(/<core_identity>/g) ?? []).length, 0);
+  } finally {
+    manager.getActiveRuntimeSnapshot = originalSnapshot;
+  }
 });
 
 test('active mode context includes custom instructions and only active-mode reference files', () => {

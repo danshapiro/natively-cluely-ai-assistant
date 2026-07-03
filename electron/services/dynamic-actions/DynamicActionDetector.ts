@@ -311,7 +311,7 @@ export const MODE_TRIGGERS: Record<string, ActionTrigger[]> = {
 export class DynamicActionDetector {
     private triggers: Record<string, ActionTrigger[]>;
 
-    constructor(triggers: Record<string, ActionTrigger[]> = MODE_TRIGGERS) {
+    constructor(triggers: Record<string, ActionTrigger[]> = {}) {
         this.triggers = triggers;
     }
 

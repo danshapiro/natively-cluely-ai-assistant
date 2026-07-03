@@ -198,6 +198,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         return unsubscribe;
     }, [fetchModes]);
 
+    useEffect(() => {
+        const unsubscribe = window.electronAPI?.onModeSettingsChanged?.((event) => {
+            if (!event?.modeId || event.modeId === selectedModeId) {
+                fetchModes();
+            }
+        });
+        return unsubscribe;
+    }, [fetchModes, selectedModeId]);
+
     const selectedMode = modes.find(m => m.id === selectedModeId);
 
     useEffect(() => {

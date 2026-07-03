@@ -1,11 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modulePath = path.resolve(__dirname, '../../../dist-electron/electron/ipc/modesIpc.js');
 const { registerModePresetIpcHandlers } = await import(pathToFileURL(modulePath).href);
+const artifactDir = process.env.TRY_ARTIFACT_DIR ? path.resolve(process.env.TRY_ARTIFACT_DIR, 'ipc') : null;
+
+function writeArtifact(name, value) {
+  if (!artifactDir) return;
+  fs.mkdirSync(artifactDir, { recursive: true });
+  fs.writeFileSync(path.join(artifactDir, name), JSON.stringify(value, null, 2));
+}
 
 function fakeIpc() {
   const handlers = new Map();
@@ -70,7 +78,17 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
   assert.ok(managerCalls.some(call => call[0] === 'updateModeSettings'));
   assert.ok(refreshCalls.includes('settings-updated:mode_dnd'));
   assert.ok(refreshCalls.includes('trigger-config-updated:mode_dnd'));
-  assert.ok(events.some(([channel]) => channel === 'mode-settings-changed'));
+  assert.ok(events.some(([channel, payload]) => channel === 'mode-settings-changed' && payload.modeId === 'mode_dnd'));
+  writeArtifact('mode-settings-refresh-evidence.json', {
+    managerCalls,
+    refreshCalls,
+    rendererEvents: events,
+    proves: [
+      'modes:update-settings refreshes active runtime state',
+      'trigger:set-config refreshes active runtime state',
+      'production IPC emits mode-settings-changed with modeId payload for renderer reload',
+    ],
+  });
 });
 
 test('mode export IPC omits reference document contents', async () => {
