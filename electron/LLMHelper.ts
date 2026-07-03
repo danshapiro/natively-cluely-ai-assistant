@@ -59,7 +59,7 @@ import axios from 'axios';
 import { createProviderRateLimiters, RateLimiter } from './services/RateLimiter';
 import { CodexCliConfig, CodexCliService, DEFAULT_CODEX_CLI_CONFIG } from './services/CodexCliService';
 const execAsync = promisify(exec);
-const NATIVELY_API_URL = (process.env.NATIVELY_API_URL || 'https://api.natively.software').replace(/\/+$/, '');
+const IAGO_API_URL = (process.env.IAGO_API_URL || 'https://api.iago.software').replace(/\/+$/, '');
 
 function nowMs(): number {
   try {
@@ -128,7 +128,7 @@ const MAX_OUTPUT_TOKENS = 65536
 const CLAUDE_MAX_OUTPUT_TOKENS = 64000
 
 // ── Interactive-path connect timeout (REPORT_TO_CHATGPT §21 L1) ──────────────
-// The Natively SSE connect phase previously used a 10s ceiling. For the live
+// The Iago SSE connect phase previously used a 10s ceiling. For the live
 // answer path that is far too long: a healthy connect is sub-second, and a
 // stalled connect should fail over fast. 4s leaves headroom for a transient
 // Railway DNS hiccup (the in-fetch DNS retry adds ~1s) while removing the 10s
@@ -136,13 +136,13 @@ const CLAUDE_MAX_OUTPUT_TOKENS = 64000
 // connect that then prefills slowly. Override per-call for non-interactive use.
 const INTERACTIVE_CONNECT_TIMEOUT_MS = 4_000;
 
-// First-useful-token budget for the Natively gateway on the TEXT path. Larger than
+// First-useful-token budget for the Iago gateway on the TEXT path. Larger than
 // the shared 2.5s text default because the gateway's server-side fallback chain can
 // land on MiniMax (first token 3.3-7.7s); a 2.5s cap aborts it before it speaks.
 // 8s == LIVE_TOTAL_HARD_TIMEOUT_MS (the outer live-deadline ceiling), so this inner
 // per-provider gate never fires before the single source-of-truth deadline. See the
-// natively text-provider registration for the full rationale.
-const NATIVELY_TEXT_TTFT_MS = 8_000;
+// iago text-provider registration for the full rationale.
+const IAGO_TEXT_TTFT_MS = 8_000;
 
 // ── Deterministic sampling for interview/coding answers (REPORT §22 D1) ──────
 // The text streaming methods previously used scattered temperatures (0.3/0.4/
@@ -188,7 +188,7 @@ export const CODING_THINKING_BUDGET = 0;
 // thoughtsTokenCount→0 on flash/flash-lite); a positive budget is preserved
 // verbatim for callers that explicitly want a bounded token budget.
 // Keep the Pro→LOW / flash→MINIMAL policy in sync with the server's
-// thinkingConfigForModel() in natively-api/lib/flashModelPicker.js.
+// thinkingConfigForModel() in iago-api/lib/flashModelPicker.js.
 // Match "pro" as a SEGMENT (not a loose substring) so only real Pro ids hit the
 // floor — Pro rejects MINIMAL/budget:0 with a 400.
 const PRO_MODEL_RE = /(?:^|[-/])pro(?:[-/]|$)/i;
@@ -272,7 +272,7 @@ export class LLMHelper {
   private personaPrompt: string = '';
   private aiResponseLanguage: string = 'auto';
   private sttLanguage: string = 'english-us';
-  private nativelyKey: string | null = null;
+  private iagoKey: string | null = null;
 
   // Rate limiters per provider to prevent 429 errors on free tiers
   private rateLimiters: ReturnType<typeof createProviderRateLimiters>;
@@ -567,9 +567,9 @@ export class LLMHelper {
     return Math.min(LITELLM_MAX_TOKENS_MAX, Math.max(LITELLM_MAX_TOKENS_MIN, budget));
   }
 
-  public setNativelyKey(key: string | null): void {
-    this.nativelyKey = key || null;
-    console.log(`[LLMHelper] Natively key ${key ? 'set' : 'cleared'}`);
+  public setIagoKey(key: string | null): void {
+    this.iagoKey = key || null;
+    console.log(`[LLMHelper] Iago key ${key ? 'set' : 'cleared'}`);
   }
 
   /**
@@ -586,8 +586,8 @@ export class LLMHelper {
     return this.isLocalOnlyMode;
   }
 
-  private hasNatively(): boolean {
-    return !!this.nativelyKey;
+  private hasIago(): boolean {
+    return !!this.iagoKey;
   }
 
   /**
@@ -608,7 +608,7 @@ export class LLMHelper {
     // Registry calls a global accessor instead of constructing its own LLMHelper, so
     // there is exactly one live helper per Electron process with the user's keys/state.
     try {
-      (global as any).__nativelyGetLLMHelper = () => this;
+      (global as any).__iagoGetLLMHelper = () => this;
     } catch {
       // global isn't writable in some test contexts; ignored.
     }
@@ -622,14 +622,14 @@ export class LLMHelper {
   // these named entry points so the surface stays auditable.
 
   public async runVisionRequest(
-    providerId: 'natively' | 'openai' | 'claude' | 'gemini_flash_lite' | 'gemini_flash' | 'gemini_pro' | 'groq_scout' | 'custom',
+    providerId: 'iago' | 'openai' | 'claude' | 'gemini_flash_lite' | 'gemini_flash' | 'gemini_pro' | 'groq_scout' | 'custom',
     userPrompt: string,
     systemPrompt: string,
     imagePath: string,
   ): Promise<string> {
     switch (providerId) {
-      case 'natively':
-        return this.generateWithNatively(userPrompt, systemPrompt, [imagePath]);
+      case 'iago':
+        return this.generateWithIago(userPrompt, systemPrompt, [imagePath]);
       case 'openai':
         return this.generateWithOpenai(userPrompt, systemPrompt, [imagePath]);
       case 'claude':
@@ -689,7 +689,7 @@ export class LLMHelper {
     this.claudeApiKey = null;
     this.deepseekApiKey = null;
     this.litellmApiKey = null;
-    this.nativelyKey = null;
+    this.iagoKey = null;
     this.client = null;
     this.groqClient = null;
     this.openaiClient = null;
@@ -1109,7 +1109,7 @@ export class LLMHelper {
 
   /**
    * Generate content using Gemini 3 Flash (audio + fast multimodal)
-   * CRITICAL: Audio input MUST use this model, not Pro
+   * CRITICAL: Audio input MUST use the Flash audio-capable model
    */
   public async generateWithFlash(contents: any[]): Promise<string> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
@@ -1474,7 +1474,7 @@ CRITICAL RULES:
   }
 
   /**
-   * Generate a suggestion based on conversation transcript - Natively-style
+   * Generate a suggestion based on conversation transcript - Iago-style
    * This uses Gemini Flash to reason about what the user should say
    * @param context - The full conversation transcript
    * @param lastQuestion - The most recent question from the interviewer
@@ -1754,7 +1754,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    *   - Claude/OpenAI/Groq/DeepSeek: automatic prefix caching warms on any call
    *     carrying the same static prefix; a minimal request primes it.
    *   - Ollama: a minimal call loads the model + KV prefix into memory.
-   *   - Natively/custom/curl: server-controlled; we skip (no client-side cache).
+   *   - Iago/custom/curl: server-controlled; we skip (no client-side cache).
    *
    * Safety: best-effort and fully swallowed. Never throws, never blocks the
    * caller. Deduped per (provider|model|prompt) so repeated activations are free.
@@ -1809,7 +1809,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         await warm(this.streamWithOllama('Hi', undefined, staticPrompt) as any).catch((_e: any): void => {});
         console.log(`[LLMHelper] Prewarm: Ollama model ${this.ollamaModel} pinned in memory (keep_alive=-1)`);
       } else {
-        // Natively / custom / curl — server-side caching, nothing to prime client-side.
+        // Iago / custom / curl — server-side caching, nothing to prime client-side.
         return;
       }
       console.log(`[LLMHelper] Prewarm: ${model} prefix primed`);
@@ -1964,7 +1964,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const fastModeAppliesNS = this.groqFastTextMode && !isMultimodal && (
         this.codexCliConfig.enabled ||
         this.isGroqModel(this.currentModelId) ||
-        this.currentModelId === 'natively'
+        this.currentModelId === 'iago'
       );
       if (fastModeAppliesNS && this.codexCliConfig.enabled) {
         console.log(`[LLMHelper] ⚡️ Fast Text Mode Active. Routing to Codex CLI...`);
@@ -2019,14 +2019,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       // --- Direct Routing based on Selected Model ---
-      if (this.currentModelId === 'natively') {
+      if (this.currentModelId === 'iago') {
         const { CredentialsManager } = require('./services/CredentialsManager');
-        const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
-        if (nativelyKey) {
+        const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
+        if (iagoKey) {
           try {
-            return await this.generateWithNatively(cloudUserContent, openaiSystemPrompt, cloudImagePaths);
+            return await this.generateWithIago(cloudUserContent, openaiSystemPrompt, cloudImagePaths);
           } catch (err: any) {
-            console.warn('[LLMHelper] Natively API failed in chatWithGemini, falling back to Gemini:', err.message);
+            console.warn('[LLMHelper] Iago API failed in chatWithGemini, falling back to Gemini:', err.message);
             // Fall through to smart dynamic fallback below
           }
         }
@@ -2080,7 +2080,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         capability: 'chat',
         multimodal: cloudIsMultimodal,
         availability: {
-          hasNatively: this.hasNatively(),
+          hasIago: this.hasIago(),
           hasGroq: Boolean(this.groqClient),
           groqDisabled: this._groqLocalDisabled,
           hasCodex: this.codexCliConfig.enabled,
@@ -2107,8 +2107,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       for (const routedProvider of routedProviders) {
         if (routedProvider.status !== 'available') continue;
         switch (routedProvider.provider) {
-          case 'natively':
-            providers.push({ name: routedProvider.name, execute: () => this.generateWithNatively(cloudUserContent, openaiSystemPrompt, cloudIsMultimodal ? cloudImagePaths : undefined) });
+          case 'iago':
+            providers.push({ name: routedProvider.name, execute: () => this.generateWithIago(cloudUserContent, openaiSystemPrompt, cloudIsMultimodal ? cloudImagePaths : undefined) });
             break;
           case 'groq':
             if (cloudIsMultimodal) {
@@ -2148,7 +2148,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
       if (providers.length === 0) {
         if (cloudIsMultimodal && this.deepseekClient) {
-          return "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Natively to analyze images.";
+          return "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Iago to analyze images.";
         }
         return "No AI providers configured. Please add at least one API key in Settings.";
       }
@@ -2310,19 +2310,19 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       });
     }
 
-    // Priority 8: Natively API — used when no other provider is available, or as final fallback
-    const nativelyKeyForStructured = this.nativelyKey || (() => {
-      try { return require('./services/CredentialsManager').CredentialsManager.getInstance().getNativelyApiKey() || null; } catch { return null; }
+    // Priority 8: Iago API — used when no other provider is available, or as final fallback
+    const iagoKeyForStructured = this.iagoKey || (() => {
+      try { return require('./services/CredentialsManager').CredentialsManager.getInstance().getIagoApiKey() || null; } catch { return null; }
     })();
-    if (nativelyKeyForStructured) {
+    if (iagoKeyForStructured) {
       providers.push({
-        name: 'Natively API',
-        execute: () => this.generateWithNatively(message)
+        name: 'Iago API',
+        execute: () => this.generateWithIago(message)
       });
     }
 
     if (providers.length === 0) {
-      throw new Error('No reasoning model available. Please configure an API key (OpenAI, Claude, Gemini, Groq, Natively) or a custom provider.');
+      throw new Error('No reasoning model available. Please configure an API key (OpenAI, Claude, Gemini, Groq, Iago) or a custom provider.');
     }
 
     const MAX_ROTATIONS = 3;
@@ -2408,32 +2408,32 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Non-streaming OpenAI generation with proper system/user separation
    */
   /**
-   * Routes AI generation through the Natively API backend (Gemini-powered).
+   * Routes AI generation through the Iago API backend (Gemini-powered).
    */
-  private async generateWithNatively(userMessage: string, systemPrompt?: string, imagePaths?: string[]): Promise<string> {
-    this.assertOutboundScopes('natively', userMessage, imagePaths);
+  private async generateWithIago(userMessage: string, systemPrompt?: string, imagePaths?: string[]): Promise<string> {
+    this.assertOutboundScopes('iago', userMessage, imagePaths);
     // Prefer the in-memory field; fall back to CredentialsManager for the direct-routing path
-    // where currentModelId === 'natively' but setNativelyKey() wasn't called yet.
-    let nativelyKey = this.nativelyKey;
-    if (!nativelyKey) {
+    // where currentModelId === 'iago' but setIagoKey() wasn't called yet.
+    let iagoKey = this.iagoKey;
+    if (!iagoKey) {
       const { CredentialsManager } = require('./services/CredentialsManager');
-      nativelyKey = CredentialsManager.getInstance().getNativelyApiKey() || null;
+      iagoKey = CredentialsManager.getInstance().getIagoApiKey() || null;
     }
-    if (!nativelyKey) throw new Error('Natively API key not set');
+    if (!iagoKey) throw new Error('Iago API key not set');
 
-    const endpointUrl = `${NATIVELY_API_URL}/v1/chat`;
+    const endpointUrl = `${IAGO_API_URL}/v1/chat`;
     const requestId = makeRequestId('nat_json');
     const requestStartedAt = nowMs();
     // When the key is the trial sentinel, authenticate with the real trial token
     // instead — the server validates x-trial-token, not __trial__ as an API key.
     const headers: any = { 'Content-Type': 'application/json', 'X-Request-Id': requestId };
-    if (nativelyKey === TRIAL_SENTINEL_KEY) {
+    if (iagoKey === TRIAL_SENTINEL_KEY) {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const trialToken = CredentialsManager.getInstance().getTrialToken();
       if (!trialToken) throw new Error('Trial token not found');
       headers['x-trial-token'] = trialToken;
     } else {
-      headers['x-natively-key'] = nativelyKey;
+      headers['x-iago-key'] = iagoKey;
     }
 
     const body: any = { messages: [{ role: 'user', content: userMessage }] };
@@ -2445,7 +2445,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Send images as a structured array so the server can build proper Gemini inlineData parts.
     // Embedding base64 in the text content would be truncated at 4000 chars and treated as text.
     //
-    // Compress before sending: retina screenshots are 2-5 MB PNG; the Natively API body limit
+    // Compress before sending: retina screenshots are 2-5 MB PNG; the Iago API body limit
     // is 4 MB. Resize to max 1920px (above the 1470px logical resolution of a MacBook Air, so
     // no detail is lost) and encode as JPEG 85% — typically 200-250 KB per image.
     // 4 screenshots × ~278KB base64 = ~1.1 MB, well within the 4 MB server limit.
@@ -2491,18 +2491,18 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       });
     } catch (fetchErr: any) {
       const durationMs = Math.round(nowMs() - requestStartedAt);
-      console.error('[NativelyAPI] JSON pre-response failure', {
+      console.error('[IagoAPI] JSON pre-response failure', {
         requestId,
         endpoint: endpointUrl,
         method: 'POST',
         stage: 'pre_response',
         model: this.currentModelId,
-        provider: 'natively',
+        provider: 'iago',
         timeoutMs,
         durationMs,
         error: summarizeFetchError(fetchErr),
       });
-      throw new Error(`Natively API request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${timeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
+      throw new Error(`Iago API request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${timeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
     }
 
     const serverRequestId = response.headers.get('x-request-id');
@@ -2510,7 +2510,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const errText = await response.text().catch(() => '');
       let errData: any = {};
       try { errData = errText ? JSON.parse(errText) : {}; } catch { errData = {}; }
-      console.error('[NativelyAPI] JSON HTTP failure', {
+      console.error('[IagoAPI] JSON HTTP failure', {
         requestId,
         serverRequestId,
         endpoint: endpointUrl,
@@ -2519,19 +2519,19 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         status: response.status,
         statusText: response.statusText,
         model: this.currentModelId,
-        provider: 'natively',
+        provider: 'iago',
         timeoutMs,
         durationMs: Math.round(nowMs() - requestStartedAt),
         responseBody: errText.slice(0, 1000),
       });
-      throw new Error(`Natively API HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
+      throw new Error(`Iago API HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
     }
 
     let data: any;
     try {
       data = await response.json();
     } catch (parseErr: any) {
-      console.error('[NativelyAPI] JSON parse failure', {
+      console.error('[IagoAPI] JSON parse failure', {
         requestId,
         serverRequestId,
         endpoint: endpointUrl,
@@ -2539,20 +2539,20 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         stage: 'after_response',
         status: response.status,
         model: this.currentModelId,
-        provider: 'natively',
+        provider: 'iago',
         durationMs: Math.round(nowMs() - requestStartedAt),
         error: summarizeFetchError(parseErr),
       });
-      throw new Error(`Natively API invalid JSON response requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} ${formatFetchError(parseErr)}`);
+      throw new Error(`Iago API invalid JSON response requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} ${formatFetchError(parseErr)}`);
     }
-    console.log('[NativelyAPI] JSON completed', {
+    console.log('[IagoAPI] JSON completed', {
       requestId,
       serverRequestId,
       endpoint: endpointUrl,
       method: 'POST',
       status: response.status,
       model: this.currentModelId,
-      provider: 'natively',
+      provider: 'iago',
       serverModel: data?.model,
       timeoutMs,
       durationMs: Math.round(nowMs() - requestStartedAt),
@@ -3462,9 +3462,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const textGroq = this.modelVersionManager.getTextTieredModels(TextModelFamily.GROQ).tier1;
 
     if (isMultimodal) {
-      // MULTIMODAL PROVIDER ORDER: [Natively] -> Codex CLI -> OpenAI -> Gemini Flash-Lite -> Gemini Flash -> Claude -> Gemini Pro -> Groq Scout 4
-      if (this.hasNatively()) {
-        providers.push({ name: 'Natively API', execute: () => this.streamWithNatively(userContent, openaiSystemPrompt, imagePaths, abortSignal) });
+      // MULTIMODAL PROVIDER ORDER: [Iago] -> Codex CLI -> OpenAI -> Gemini Flash-Lite -> Gemini Flash -> Claude -> Gemini Pro -> Groq Scout 4
+      if (this.hasIago()) {
+        providers.push({ name: 'Iago API', execute: () => this.streamWithIago(userContent, openaiSystemPrompt, imagePaths, abortSignal) });
       }
       if (this.codexCliConfig.enabled) {
         providers.push({ name: `Codex CLI (${this.codexCliConfig.model})`, execute: () => this.streamWithCodexCli(userContent, openaiSystemPrompt, false, imagePaths, abortSignal) });
@@ -3489,9 +3489,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.streamWithGroqMultimodal(userContent, imagePaths!, openaiSystemPrompt, abortSignal) });
       }
     } else {
-      // TEXT-ONLY PROVIDER ORDER: [Natively] -> Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash-Lite -> Gemini Flash -> Gemini Pro
-      if (this.hasNatively()) {
-        providers.push({ name: 'Natively API', execute: () => this.streamWithNatively(userContent, openaiSystemPrompt, undefined, abortSignal) });
+      // TEXT-ONLY PROVIDER ORDER: [Iago] -> Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash-Lite -> Gemini Flash -> Gemini Pro
+      if (this.hasIago()) {
+        providers.push({ name: 'Iago API', execute: () => this.streamWithIago(userContent, openaiSystemPrompt, undefined, abortSignal) });
       }
       if (this.groqClient) {
         // CACHE: pass system separately so Groq prefix-cache hits across turns.
@@ -3522,7 +3522,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     if (providers.length === 0) {
       if (isMultimodal && imagePaths && this.deepseekClient) {
-        yield "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Natively to analyze images.";
+        yield "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Iago to analyze images.";
         return;
       }
       yield "No AI providers configured. Please add at least one API key in Settings.";
@@ -3534,7 +3534,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Ensure the model the user selected handles the request first
     // before falling back to others.
     // ============================================================
-    const currentFamilyLabel = this.currentModelId === 'natively' ? 'Natively'
+    const currentFamilyLabel = this.currentModelId === 'iago' ? 'Iago'
       : this.isClaudeModel(this.currentModelId) ? 'Claude'
         : this.isOpenAiModel(this.currentModelId) ? 'OpenAI'
           : this.isGroqModel(this.currentModelId) ? 'Groq'
@@ -3550,10 +3550,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       });
     }
 
-    // Natively is always first when configured, regardless of which model is selected.
+    // Iago is always first when configured, regardless of which model is selected.
     // The sort above may have displaced it — restore it to position 0.
-    if (this.hasNatively() && providers[0]?.name !== 'Natively API') {
-      const idx = providers.findIndex(p => p.name === 'Natively API');
+    if (this.hasIago() && providers[0]?.name !== 'Iago API') {
+      const idx = providers.findIndex(p => p.name === 'Iago API');
       if (idx > 0) {
         const [entry] = providers.splice(idx, 1);
         providers.unshift(entry);
@@ -3615,7 +3615,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   // The single multimodal (screenshot + text) entry point for streaming. Every
   // image-bearing streamChat request routes here so we get ONE robust, telemetry-
   // rich fallback chain instead of the old ad-hoc per-model routing that died
-  // when the selected model (e.g. `natively`) timed out and only Gemini remained.
+  // when the selected model (e.g. `iago`) timed out and only Gemini remained.
   //
   // Design — the "commit point" / first-token-buffering pattern used by LiteLLM,
   // OpenRouter, and the Vercel AI SDK for streaming fallback:
@@ -3628,7 +3628,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   //      would duplicate output) — we end the stream gracefully.
   //
   // Priority order (user-specified): OpenAI → Claude → Gemini Flash → Gemini Pro
-  //   → Groq Scout → Natively → (local) Custom → Ollama. Healthy providers are
+  //   → Groq Scout → Iago → (local) Custom → Ollama. Healthy providers are
   //   then re-ordered fastest-first by measured TTFT EWMA ("rearrange the queue
   //   in the speed"). Explicitly-selected local providers (Ollama / Custom) are
   //   honored first; local-only mode uses local providers exclusively.
@@ -3696,9 +3696,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         cloud.push({ id: 'groq', name: 'Groq Llama-4 Scout', isLocal: false, priority: prio++, ttftTimeoutMs: FLASH_TTFT_MS,
           open: (sig) => this.streamWithGroqMultimodal(userContent, imagePaths, systemPrompt, sig) });
       }
-      if (this.hasNatively()) {
-        cloud.push({ id: 'natively', name: 'Natively API', isLocal: false, priority: prio++, ttftTimeoutMs: FLASH_TTFT_MS,
-          open: (sig) => this.streamWithNatively(userContent, systemPrompt, imagePaths, sig) });
+      if (this.hasIago()) {
+        cloud.push({ id: 'iago', name: 'Iago API', isLocal: false, priority: prio++, ttftTimeoutMs: FLASH_TTFT_MS,
+          open: (sig) => this.streamWithIago(userContent, systemPrompt, imagePaths, sig) });
       }
     }
 
@@ -3938,7 +3938,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // MODE-SCOPED answer types (manual regression 2026-06-12): a manual sales/
     // lecture turn NEEDS the active mode's voice + retrieved product material —
     // CHAT_MODE_PROMPT's blanket "universal override" skip left sales-mode
-    // pricing questions answered as "I'm Natively, an AI assistant. I don't have
+    // pricing questions answered as "I'm Iago, an AI assistant. I don't have
     // a product." For these types the mode suffix/context is the answer's whole
     // grounding, so the skip is bypassed (the route still scopes sensitivity).
     const isModeScopedAnswer = routeOptions?.answerType === 'sales_answer'
@@ -4037,10 +4037,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // ── UNIFIED MULTIMODAL PATH ────────────────────────────────────────────
     // Every image-bearing request goes through the single streaming vision
-    // fallback chain (OpenAI → Claude → Gemini → Groq → Natively → local) with
+    // fallback chain (OpenAI → Claude → Gemini → Groq → Iago → local) with
     // first-token commit, per-provider retries, circuit breaking, and speed
     // reordering. This replaces the old per-model multimodal branches below,
-    // which would dead-end when the selected model (e.g. `natively`) failed and
+    // which would dead-end when the selected model (e.g. `iago`) failed and
     // only Gemini remained. The text-only routing below is unchanged.
     if (isMultimodal && imagePaths && imagePaths.length > 0) {
       let visionYielded = false;
@@ -4064,7 +4064,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // GROQ FAST TEXT OVERRIDE (Text-Only)
-    // Two paths: local Groq key → call Groq directly; Natively API only → send fast_mode:true
+    // Two paths: local Groq key → call Groq directly; Iago API only → send fast_mode:true
     // to the server so it routes to its internal Groq pool (llama-3.3-70b-versatile).
     //
     // Gate: only short-circuit to fast paths when the user's picked model is one of
@@ -4073,7 +4073,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const fastModeApplies = this.groqFastTextMode && !isMultimodal && (
       this.codexCliConfig.enabled ||
       this.isGroqModel(this.currentModelId) ||
-      this.currentModelId === 'natively'
+      this.currentModelId === 'iago'
     );
     if (fastModeApplies) {
       if (this.codexCliConfig.enabled) {
@@ -4091,7 +4091,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           const groqSystem = systemPromptOverride || GROQ_SYSTEM_PROMPT;
           const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
           // Only thread currentModelId when it's actually a Groq model; otherwise
-          // we'd send 'natively' or a Gemini ID as the Groq model name → 400.
+          // we'd send 'iago' or a Gemini ID as the Groq model name → 400.
           const groqModelId = this.isGroqModel(this.currentModelId) ? this.currentModelId : GROQ_MODEL;
           // CACHE: pass system separately so Groq prefix-cache hits across turns.
           yield* this.streamWithGroq(userContent, groqModelId, finalGroqSystem, abortSignal);
@@ -4103,16 +4103,16 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             console.warn("[LLMHelper] Local Groq key rejected (401) — disabling local Groq for the rest of this session. Re-enable by saving a new key in Settings.");
           }
         }
-        // Local Groq failed — fall through to Natively if available
+        // Local Groq failed — fall through to Iago if available
       }
-      if (this.hasNatively()) {
-        // streamWithNatively → generateWithNatively → sends fast_mode:true → server Groq pool
-        console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to Natively server Groq pool...`);
+      if (this.hasIago()) {
+        // streamWithIago → generateWithIago → sends fast_mode:true → server Groq pool
+        console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to Iago server Groq pool...`);
         try {
-          yield* this.streamWithNatively(userContent, finalSystemPrompt, undefined, abortSignal);
+          yield* this.streamWithIago(userContent, finalSystemPrompt, undefined, abortSignal);
           return;
         } catch (e: any) {
-          console.warn("[LLMHelper] Natively fast-mode failed, falling back:", e.message);
+          console.warn("[LLMHelper] Iago fast-mode failed, falling back:", e.message);
         }
       }
     }
@@ -4175,7 +4175,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // DeepSeek (text-only). When images are present, fall through so the
-    // vision-first chain (Gemini/Claude/OpenAI/Natively) handles them instead.
+    // vision-first chain (Gemini/Claude/OpenAI/Iago) handles them instead.
     if (this.isDeepseekModel(this.currentModelId) && this.deepseekClient && !(isMultimodal && imagePaths)) {
       const deepseekSystem = systemPromptOverride || OPENAI_SYSTEM_PROMPT;
       const finalDeepseekSystem = this.injectLanguageInstruction(deepseekSystem);
@@ -4209,8 +4209,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       return;
     }
 
-    // 3b. Natively API — TTFT RACE (REPORT_TO_CHATGPT §21 L1 / §18)
-    // Was: serial Natively→Groq→Gemini waterfall that only fell over on a
+    // 3b. Iago API — TTFT RACE (REPORT_TO_CHATGPT §21 L1 / §18)
+    // Was: serial Iago→Groq→Gemini waterfall that only fell over on a
     // THROW. A provider that connected then stalled before the first token
     // blocked the user for up to the 10s connect budget with no fallback.
     // Now: a commit-point TTFT race. Each provider is opened but not forwarded
@@ -4220,13 +4220,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // winner does not change answer STYLE — only who serves it. Multimodal with
     // images keeps the dedicated Groq-multimodal path (vision is handled by the
     // separate vision fallback when a vision model is selected).
-    if (this.currentModelId === 'natively') {
+    if (this.currentModelId === 'iago') {
       const { CredentialsManager } = require('./services/CredentialsManager');
-      const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
-      if (nativelyKey) {
+      const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
+      if (iagoKey) {
         const textProviders: TextStreamProvider[] = [];
         let prio = 0;
-        // Primary: Natively (fast connect budget — TTFT race handles slow prefill).
+        // Primary: Iago (fast connect budget — TTFT race handles slow prefill).
         // Per-provider TTFT override: the gateway's server-side chain falls back to
         // MiniMax (a STRONG frontier fallback) when the Gemini chain is down, and
         // MiniMax's first token lands at 3.3-7.7s. The shared text default of 2.5s
@@ -4237,9 +4237,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // slow-MiniMax gateway commit while still failing over fast on a genuinely
         // dead gateway. Mirrors the vision path, which already sets FLASH_TTFT_MS here.
         textProviders.push({
-          id: 'natively', name: 'Natively API', isLocal: false, priority: prio++,
-          ttftTimeoutMs: NATIVELY_TEXT_TTFT_MS,
-          open: (sig) => this.streamWithNatively(userContent, finalSystemPrompt, imagePaths, sig, INTERACTIVE_CONNECT_TIMEOUT_MS),
+          id: 'iago', name: 'Iago API', isLocal: false, priority: prio++,
+          ttftTimeoutMs: IAGO_TEXT_TTFT_MS,
+          open: (sig) => this.streamWithIago(userContent, finalSystemPrompt, imagePaths, sig, INTERACTIVE_CONNECT_TIMEOUT_MS),
         });
         // Fallback: Groq (key more commonly available than Gemini).
         if (this.groqClient) {
@@ -4331,7 +4331,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // If the cascade throws, NOTHING was yielded (it only throws pre-commit, or
       // aborts the whole chain on a permanent shared-key failure — expired key /
       // no credits / 401/403). In that case fall through to a DIFFERENT provider
-      // (Natively below) instead of failing the whole answer: a dead Gemini key
+      // (Iago below) instead of failing the whole answer: a dead Gemini key
       // should not take the live answer down when another provider is configured.
       let geminiYielded = false;
       try {
@@ -4343,20 +4343,20 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       } catch (e: any) {
         if (geminiYielded || abortSignal?.aborted) throw e; // mid-stream: cannot switch (would duplicate)
         console.warn('[LLMHelper] Gemini cascade failed pre-commit — falling through to next provider:', e?.message || e);
-        // fall through to the Natively last-resort below
+        // fall through to the Iago last-resort below
       }
     }
 
-    // 5. Last-resort: Natively API. Reached when no Gemini client is configured,
+    // 5. Last-resort: Iago API. Reached when no Gemini client is configured,
     // OR the Gemini cascade above failed pre-commit (e.g. an expired/no-credit
     // key took out all three rungs). A dead primary provider should fall through
     // to a different one rather than failing the answer.
-    if (this.hasNatively()) {
+    if (this.hasIago()) {
       try {
-        yield* this.streamWithNatively(userContent, finalSystemPrompt, imagePaths, abortSignal);
+        yield* this.streamWithIago(userContent, finalSystemPrompt, imagePaths, abortSignal);
         return;
       } catch (e: any) {
-        console.warn('[LLMHelper] Natively last-resort fallback failed:', e.message);
+        console.warn('[LLMHelper] Iago last-resort fallback failed:', e.message);
       }
     }
 
@@ -4364,22 +4364,22 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   /**
-   * Fake-stream for Natively API (non-streaming endpoint).
+   * Fake-stream for Iago API (non-streaming endpoint).
    * Yields the full response in small word-batches so the UI typing effect still plays.
    * Throws on empty response so the fallback chain tries the next provider.
    */
-  private async * streamWithNatively(userContent: string, systemPrompt?: string, imagePaths?: string[], abortSignal?: AbortSignal, connectTimeoutMs: number = INTERACTIVE_CONNECT_TIMEOUT_MS): AsyncGenerator<string, void, unknown> {
+  private async * streamWithIago(userContent: string, systemPrompt?: string, imagePaths?: string[], abortSignal?: AbortSignal, connectTimeoutMs: number = INTERACTIVE_CONNECT_TIMEOUT_MS): AsyncGenerator<string, void, unknown> {
     // ── REAL SSE STREAM (replaces the fake word-by-word simulation) ──────────
-    // Previous implementation called generateWithNatively() (blocking, waited for
+    // Previous implementation called generateWithIago() (blocking, waited for
     // the full response), then drip-fed words with setTimeout delays — pure theater.
     // This version opens a streaming fetch and yields tokens as the server generates
     // them, cutting time-to-first-token from ~3s to ~80ms.
-    let nativelyKey = this.nativelyKey;
-    if (!nativelyKey) {
+    let iagoKey = this.iagoKey;
+    if (!iagoKey) {
       const { CredentialsManager } = require('./services/CredentialsManager');
-      nativelyKey = CredentialsManager.getInstance().getNativelyApiKey() || null;
+      iagoKey = CredentialsManager.getInstance().getIagoApiKey() || null;
     }
-    if (!nativelyKey) throw new Error('Natively API key not set');
+    if (!iagoKey) throw new Error('Iago API key not set');
 
     const body: Record<string, unknown> = {
       messages: [{ role: 'user', content: userContent }],
@@ -4391,8 +4391,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       body.language = this.aiResponseLanguage; // 'auto' is forwarded — server handles it
     }
 
-    // Attach images — compress before sending (same as non-streaming generateWithNatively).
-    // Retina screenshots are 2-5 MB PNG; the Natively API body limit is 4 MB.
+    // Attach images — compress before sending (same as non-streaming generateWithIago).
+    // Retina screenshots are 2-5 MB PNG; the Iago API body limit is 4 MB.
     // Resize to max 1920px and encode as JPEG 85% — typically 200-250 KB per image.
     // 4 screenshots × ~278KB base64 = ~1.1 MB, well within the 4 MB server limit.
     if (imagePaths?.length) {
@@ -4407,10 +4407,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             images.push({ mime_type: 'image/jpeg', data: compressed.toString('base64') });
           } catch (compressErr: any) {
             // Fallback: send raw if sharp fails (e.g. unsupported format)
-            console.warn('[LLMHelper] streamWithNatively: image compression failed, sending raw:', compressErr.message);
+            console.warn('[LLMHelper] streamWithIago: image compression failed, sending raw:', compressErr.message);
             const imageData = await fs.promises.readFile(p);
             if (imageData.length > 500 * 1024) {
-              console.warn('[LLMHelper] streamWithNatively: raw fallback image too large, skipping:', p);
+              console.warn('[LLMHelper] streamWithIago: raw fallback image too large, skipping:', p);
               continue;
             }
             images.push({ mime_type: 'image/png', data: imageData.toString('base64') });
@@ -4420,7 +4420,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       if (images.length) body.images = images;
     }
 
-    const endpointUrl = `${NATIVELY_API_URL}/v1/chat`;
+    const endpointUrl = `${IAGO_API_URL}/v1/chat`;
     const requestId = makeRequestId('nat_stream');
     const streamStartedAt = nowMs();
     let responseStartedAt = 0;
@@ -4437,13 +4437,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       'Accept': 'text/event-stream',
       'X-Request-Id': requestId,
     };
-    if (nativelyKey === TRIAL_SENTINEL_KEY) {
+    if (iagoKey === TRIAL_SENTINEL_KEY) {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const trialToken = CredentialsManager.getInstance().getTrialToken();
       if (!trialToken) throw new Error('Trial token not found');
       streamHeaders['x-trial-token'] = trialToken;
     } else {
-      streamHeaders['x-natively-key'] = nativelyKey;
+      streamHeaders['x-iago-key'] = iagoKey;
     }
 
     // Early-bail if the caller has already aborted (e.g., user superseded
@@ -4465,7 +4465,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // connect timeout to the connect phase only.
     const streamController = new AbortController();
     let connectTimer: NodeJS.Timeout | null = setTimeout(
-      () => streamController.abort(new Error(`Natively API connect timeout (${Math.round(connectTimeoutMs / 1000)}s)`)),
+      () => streamController.abort(new Error(`Iago API connect timeout (${Math.round(connectTimeoutMs / 1000)}s)`)),
       connectTimeoutMs,
     );
     const onCallerAbort = () => {
@@ -4502,22 +4502,22 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           lastErr = fetchErr;
           if (!isDnsError(fetchErr) || attempt >= 2 || streamController.signal.aborted) {
             const durationMs = Math.round(nowMs() - streamStartedAt);
-            console.error('[NativelyAPI] stream pre-response failure', {
+            console.error('[IagoAPI] stream pre-response failure', {
               requestId,
               endpoint: endpointUrl,
               method: 'POST',
               stage: streamController.signal.aborted ? 'connect_timeout_or_abort' : 'pre_response',
               model: this.currentModelId,
-              provider: 'natively',
+              provider: 'iago',
               connectTimeoutMs,
               durationMs,
               error: summarizeFetchError(fetchErr),
               aborted: streamController.signal.aborted,
               abortReason: (streamController.signal as any).reason?.message ?? (streamController.signal as any).reason,
             });
-            throw new Error(`Natively API stream request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${connectTimeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
+            throw new Error(`Iago API stream request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${connectTimeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
           }
-          console.warn(`[streamWithNatively] DNS failure req=${requestId} (${fetchErr.cause?.code ?? fetchErr.code}), retry ${attempt + 1}/2 in 500ms`);
+          console.warn(`[streamWithIago] DNS failure req=${requestId} (${fetchErr.cause?.code ?? fetchErr.code}), retry ${attempt + 1}/2 in 500ms`);
           await new Promise<void>(r => setTimeout(r, 500));
         }
       }
@@ -4534,7 +4534,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const errText = await response.text().catch(() => '');
       let errData: any = {};
       try { errData = errText ? JSON.parse(errText) : {}; } catch { errData = {}; }
-      console.error('[NativelyAPI] stream HTTP failure', {
+      console.error('[IagoAPI] stream HTTP failure', {
         requestId,
         serverRequestId,
         endpoint: endpointUrl,
@@ -4543,17 +4543,17 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         status: response.status,
         statusText: response.statusText,
         model: this.currentModelId,
-        provider: 'natively',
+        provider: 'iago',
         connectTimeoutMs,
         durationMs: Math.round(nowMs() - streamStartedAt),
         responseBody: errText.slice(0, 1000),
       });
-      throw new Error(`Natively API stream HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
+      throw new Error(`Iago API stream HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
     }
 
     if (!response.body) {
       abortSignal?.removeEventListener('abort', onCallerAbort);
-      throw new Error(`Natively API stream missing response body requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}`);
+      throw new Error(`Iago API stream missing response body requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}`);
     }
 
     // Parse the SSE response body incrementally.
@@ -4586,7 +4586,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
           if (chunk.model && !providerModel) providerModel = String(chunk.model);
           if (chunk.error) {
-            console.error('[NativelyAPI] stream server error event', {
+            console.error('[IagoAPI] stream server error event', {
               requestId,
               serverRequestId,
               endpoint: endpointUrl,
@@ -4594,7 +4594,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
               stage: firstTokenAt ? 'during_stream' : 'before_first_token',
               status: responseStatus,
               model: this.currentModelId,
-              provider: 'natively',
+              provider: 'iago',
               serverModel: providerModel,
               connectTimeoutMs,
               tfftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : null,
@@ -4602,7 +4602,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
               error: chunk.error,
               message: chunk.message,
             });
-            throw new Error(`Natively API stream server error requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} model=${providerModel || 'unknown'} error=${chunk.error}`);
+            throw new Error(`Iago API stream server error requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} model=${providerModel || 'unknown'} error=${chunk.error}`);
           }
           if (typeof chunk.delta === 'string' && chunk.delta) {
             if (!firstTokenAt) firstTokenAt = nowMs();
@@ -4613,7 +4613,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         }
       }
     } catch (streamErr: any) {
-      console.error('[NativelyAPI] stream read failure', {
+      console.error('[IagoAPI] stream read failure', {
         requestId,
         serverRequestId,
         endpoint: endpointUrl,
@@ -4621,7 +4621,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         stage: firstTokenAt ? 'during_stream' : 'before_first_token',
         status: responseStatus,
         model: this.currentModelId,
-        provider: 'natively',
+        provider: 'iago',
         serverModel: providerModel,
         connectTimeoutMs,
         tfftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : null,
@@ -4630,18 +4630,18 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         chars: charCount,
         error: summarizeFetchError(streamErr),
       });
-      throw new Error(`Natively API stream failed during read requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} stage=${firstTokenAt ? 'during_stream' : 'before_first_token'} model=${providerModel || 'unknown'} ${formatFetchError(streamErr)}`);
+      throw new Error(`Iago API stream failed during read requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} stage=${firstTokenAt ? 'during_stream' : 'before_first_token'} model=${providerModel || 'unknown'} ${formatFetchError(streamErr)}`);
     } finally {
       const totalMs = Math.max(1, nowMs() - streamStartedAt);
       if (tokenCount > 0) {
-        console.log('[NativelyAPI] stream completed', {
+        console.log('[IagoAPI] stream completed', {
           requestId,
           serverRequestId,
           endpoint: endpointUrl,
           method: 'POST',
           status: responseStatus,
           model: this.currentModelId,
-          provider: 'natively',
+          provider: 'iago',
           serverModel: providerModel,
           fallbackUsed: false,
           connectTimeoutMs,
@@ -5993,7 +5993,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Robust Meeting Summary Generation
    * Strategy:
    * 0. Custom / cURL Provider (if user selected one — always takes priority)
-   * 1. Natively API (if configured)
+   * 1. Iago API (if configured)
    * 2. Groq (if context text < 100k tokens approx)
    * 3. Gemini Flash (Retry 2x)
    * 4. Gemini Pro (Retry 5x)
@@ -6001,7 +6001,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   public async generateMeetingSummary(systemPrompt: string, context: string, groqSystemPrompt?: string): Promise<string> {
     console.log(`[LLMHelper] generateMeetingSummary called. Context length: ${context.length}`);
     // Short-circuit on empty/whitespace context. With no transcript content to
-    // summarise, the provider fallback chain (Natively → Codex → Groq → Gemini
+    // summarise, the provider fallback chain (Iago → Codex → Groq → Gemini
     // Flash-Lite → Flash → Pro) burns up to ~10 minutes of wall-clock time on retries
     // for a result that will be discarded by the caller anyway. The caller
     // (MeetingPersistence) already checks `transcript.length > 2` before using
@@ -6050,23 +6050,23 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
     }
 
-    // ATTEMPT 1: Natively API (if configured — first in chain)
-    // Inner fetch timeout: 8s (AbortSignal.timeout in generateWithNatively).
+    // ATTEMPT 1: Iago API (if configured — first in chain)
+    // Inner fetch timeout: 8s (AbortSignal.timeout in generateWithIago).
     // Outer safety net: 10s — covers JSON parsing + any overhead after the fetch resolves.
-    if (this.hasNatively()) {
+    if (this.hasIago()) {
       try {
-        console.log(`[LLMHelper] Attempting Natively API for summary...`);
+        console.log(`[LLMHelper] Attempting Iago API for summary...`);
         const text = await this.withTimeout(
-          this.generateWithNatively(`Context:\n${context}`, systemPrompt),
+          this.generateWithIago(`Context:\n${context}`, systemPrompt),
           10000,
-          'Natively Summary'
+          'Iago Summary'
         );
         if (text.trim().length > 0) {
-          console.log(`[LLMHelper] ✅ Natively API summary generated successfully.`);
+          console.log(`[LLMHelper] ✅ Iago API summary generated successfully.`);
           return this.processResponse(text);
         }
       } catch (e: any) {
-        console.warn(`[LLMHelper] ⚠️ Natively API summary failed: ${e.message}. Falling back...`);
+        console.warn(`[LLMHelper] ⚠️ Iago API summary failed: ${e.message}. Falling back...`);
       }
     }
 

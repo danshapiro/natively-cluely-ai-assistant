@@ -1,4 +1,4 @@
-export type LLMProviderId = 'natively' | 'groq' | 'codex' | 'gemini_flash' | 'gemini_pro' | 'openai' | 'claude' | 'deepseek' | 'ollama';
+export type LLMProviderId = 'iago' | 'groq' | 'codex' | 'gemini_flash' | 'gemini_pro' | 'openai' | 'claude' | 'deepseek' | 'ollama';
 export type ProviderCapability = 'chat' | 'stream_chat' | 'structured' | 'vision';
 export type ProviderAttemptStatus = 'available' | 'unavailable';
 export type ProviderUnavailableReason = 'missing_api_key' | 'missing_config' | 'unsupported_capability' | 'disabled';
@@ -27,7 +27,7 @@ export function assertProviderDataScopes(provider: string, scopes: ProviderDataS
 }
 
 export interface ProviderAvailabilityState {
-    hasNatively?: boolean;
+    hasIago?: boolean;
     hasGroq?: boolean;
     groqDisabled?: boolean;
     hasCodex?: boolean;
@@ -39,7 +39,7 @@ export interface ProviderAvailabilityState {
 }
 
 export interface ProviderModelState {
-    natively?: string;
+    iago?: string;
     groq?: string;
     codex?: string;
     geminiFlash?: string;
@@ -97,11 +97,11 @@ export function routeLLMProviders(options: ProviderRouteOptions): ProviderAttemp
     const models = { ...options.models };
     const capability = options.capability;
 
-    const natively: ProviderSpec = {
-        provider: 'natively',
-        name: 'Natively API',
-        model: models.natively,
-        available: Boolean(availability.hasNatively),
+    const iago: ProviderSpec = {
+        provider: 'iago',
+        name: 'Iago API',
+        model: models.iago,
+        available: Boolean(availability.hasIago),
         unavailableReason: 'missing_api_key',
         supports: ['chat', 'stream_chat', 'vision'],
     };
@@ -176,8 +176,8 @@ export function routeLLMProviders(options: ProviderRouteOptions): ProviderAttemp
     // cloud chat providers and the local Ollama fallback) and is omitted from the
     // multimodal chain since no DeepSeek vision model is supported.
     const orderedSpecs: ProviderSpec[] = options.multimodal
-        ? [natively, codex, openai, geminiFlash, claude, geminiPro, groq]
-        : [natively, groq, codex, geminiFlash, geminiPro, openai, claude, deepseek];
+        ? [iago, codex, openai, geminiFlash, claude, geminiPro, groq]
+        : [iago, groq, codex, geminiFlash, geminiPro, openai, claude, deepseek];
 
     if (availability.hasOllama) {
         orderedSpecs.push(ollama);
@@ -302,7 +302,7 @@ export class ProviderRouter {
     constructor(circuitConfig?: Partial<CircuitBreakerConfig>) {
         const config = { ...this.defaultCircuitConfig, ...circuitConfig };
         // Initialize circuit breakers for each provider
-        ['gemini', 'groq', 'openai', 'claude', 'deepseek', 'natively', 'codex'].forEach(provider => {
+        ['gemini', 'groq', 'openai', 'claude', 'deepseek', 'iago', 'codex'].forEach(provider => {
             this.circuitBreakers.set(provider, new CircuitBreaker(provider, config));
         });
     }
@@ -324,7 +324,7 @@ export class ProviderRouter {
 
         // Rule 2: Check circuit breakers and skip unhealthy providers
         const availableProviders = this.filterHealthyProviders(
-            ['gemini', 'groq', 'openai', 'claude', 'deepseek', 'natively', 'codex'],
+            ['gemini', 'groq', 'openai', 'claude', 'deepseek', 'iago', 'codex'],
             health
         );
 
@@ -421,7 +421,7 @@ export class ProviderRouter {
             'openai': 'gpt-5.4',
             'claude': 'claude-sonnet-4-6',
             'deepseek': 'deepseek-v4-flash',
-            'natively': 'default',
+            'iago': 'default',
             'codex': 'default'
         };
         return models[provider] || 'default';

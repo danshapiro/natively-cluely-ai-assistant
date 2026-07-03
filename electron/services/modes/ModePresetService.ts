@@ -15,7 +15,7 @@ import {
 import type { TranscriptPolicy } from './TranscriptPolicy';
 
 export interface ModeExportPayload {
-    format: 'natively.mode.v1';
+    format: 'iago.mode.v1';
     exportedAt: string;
     mode: {
         name: string;
@@ -285,7 +285,7 @@ export class ModePresetService {
             createdAt: file.created_at,
         }));
         return {
-            format: 'natively.mode.v1',
+            format: 'iago.mode.v1',
             exportedAt: new Date().toISOString(),
             mode: {
                 name: row.name,
@@ -313,7 +313,7 @@ export class ModePresetService {
     }
 
     public importMode(payload: any): { success: boolean; mode?: any; referenceFilesIncluded: false; error?: string } {
-        if (!payload || payload.format !== 'natively.mode.v1' || !payload.mode?.settings) {
+        if (!payload || payload.format !== 'iago.mode.v1' || !payload.mode?.settings) {
             return { success: false, referenceFilesIncluded: false, error: 'invalid_mode_export' };
         }
         const settings = normalizeModeSettings(payload.mode.settings);

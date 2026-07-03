@@ -76,8 +76,8 @@ const ModelSelectorWindow = () => {
                 // Build the list
                 const models: ModelOption[] = [];
 
-                if (creds?.hasNativelyKey) {
-                    models.push({ id: 'natively', name: 'Natively API', type: 'cloud', provider: 'natively' });
+                if (creds?.hasIagoKey) {
+                    models.push({ id: 'iago', name: 'Iago API', type: 'cloud', provider: 'iago' });
                 }
 
                 // Cloud Models — standard models + unique preferred models

@@ -20,7 +20,7 @@ const MAX_PREVIEW_LEN = 120;
  * defined here so the redactor has no runtime dependency on the telemetry
  * module (avoids circular imports from main.ts).
  */
-const SENSITIVE_KEY_RE = /(api[_-]?key|authorization|bearer|token|secret|password|credential|raw[_-]?(transcript|prompt|reference|content|query)|transcript(text)?|prompt|reference(content)?|evidence(text)?|screenshot(path)?|image(path)?|error(body|response|message)?|responsebody|body|query(text|string)?|user(input|message)|chunk(text|content)?|snippet(text)?|cookie|set[_-]?cookie|signature|x[_-]?api[_-]?key|x[_-]?trial[_-]?token|x[_-]?natively[_-]?key)$/i;
+const SENSITIVE_KEY_RE = /(api[_-]?key|authorization|bearer|token|secret|password|credential|raw[_-]?(transcript|prompt|reference|content|query)|transcript(text)?|prompt|reference(content)?|evidence(text)?|screenshot(path)?|image(path)?|error(body|response|message)?|responsebody|body|query(text|string)?|user(input|message)|chunk(text|content)?|snippet(text)?|cookie|set[_-]?cookie|signature|x[_-]?api[_-]?key|x[_-]?trial[_-]?token|x[_-]?iago[_-]?key)$/i;
 
 /**
  * Property keys whose value should be entirely REMOVED (not just redacted)
@@ -36,8 +36,8 @@ const REMOVE_VALUE_KEY_RE = /(raw[_-]?(transcript|prompt|reference|content|query
  */
 const VALUE_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     { regex: /Bearer\s+[A-Za-z0-9._~+\/=:-]{12,}/gi, replacement: 'Bearer [REDACTED]' },
-    { regex: /x-(natively|trial|api)-(key|token)\s*[:=]\s*[A-Za-z0-9._~+\/=:-]{8,}/gi, replacement: '$&[REDACTED]'.replace(/(=|:)\s*[A-Za-z0-9._~+\/=:-]{8,}/, '$1 [REDACTED]') },
-    { regex: /natively_sk_[A-Za-z0-9._-]+/gi, replacement: REDACTED },
+    { regex: /x-(iago|trial|api)-(key|token)\s*[:=]\s*[A-Za-z0-9._~+\/=:-]{8,}/gi, replacement: '$&[REDACTED]'.replace(/(=|:)\s*[A-Za-z0-9._~+\/=:-]{8,}/, '$1 [REDACTED]') },
+    { regex: /iago_sk_[A-Za-z0-9._-]+/gi, replacement: REDACTED },
     { regex: /sk-[A-Za-z0-9]{20,}/gi, replacement: REDACTED },
     { regex: /gsk_[A-Za-z0-9]{20,}/gi, replacement: REDACTED },
     { regex: /dg_[A-Za-z0-9]{20,}/gi, replacement: REDACTED },

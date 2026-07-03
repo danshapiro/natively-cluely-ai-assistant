@@ -14,12 +14,12 @@ import {
 } from '../../../dist-electron/electron/llm/manualProfileIntelligence.js';
 
 const PROFILE = {
-  identity: { name: 'Evin John' },
+  identity: { name: 'Alex Rivera' },
   experience: [
     { role: 'Software Engineer', company: 'Acme', bullets: ['Built the data pipeline'] },
     { role: 'Data Intern', company: 'Beta' },
   ],
-  projects: [{ name: 'Natively', description: 'AI meeting copilot', technologies: ['Electron', 'TypeScript'] }],
+  projects: [{ name: 'Iago', description: 'AI meeting copilot', technologies: ['Electron', 'TypeScript'] }],
   skills: ['Python', 'SQL', 'React'],
   education: [{ degree: 'BSc', field: 'Computer Science', institution: 'State University' }],
 };
@@ -29,13 +29,13 @@ describe('ProfileTree deterministic fast path — first-person, provider-free', 
 
   test('name → first person, never "Your name"', () => {
     const a = svc.getIdentity().answer;
-    assert.match(a, /^My name is Evin John\.?$/);
+    assert.match(a, /^My name is Alex Rivera\.?$/);
   });
 
-  test('intro → first person, grounded, never "I\'m Natively"', () => {
+  test('intro → first person, grounded, never "I\'m Iago"', () => {
     const a = svc.getInterviewIntro();
-    assert.match(a, /^I'm Evin John/);
-    assert.doesNotMatch(a, /Natively, an AI|I am Natively/i);
+    assert.match(a, /^I'm Alex Rivera/);
+    assert.doesNotMatch(a, /Iago, an AI|I am Iago/i);
   });
 
   test('skills/projects → first person', () => {
@@ -72,7 +72,7 @@ describe('Experience-count is FIRST PERSON (A09)', () => {
 
 describe('App identity vs Candidate identity', () => {
   const CANDIDATE = ['who are you', 'introduce yourself', 'what is your name', 'tell me who you are'];
-  const APP = ['are you an AI', 'are you a bot', 'what is Natively', 'what model are you', 'who built you'];
+  const APP = ['are you an AI', 'are you a bot', 'what is Iago', 'what model are you', 'who built you'];
 
   for (const q of CANDIDATE) {
     test(`candidate: "${q}" expects candidate voice (leak guard ON)`, () => {

@@ -1,6 +1,6 @@
 
 [package]
-name = "natively-audio"
+name = "iago-audio"
 version = "0.1.0"
 edition = "2021"
 
@@ -34,9 +34,9 @@ cidre = { version = "0.11.10", features = ["ca", "cm", "av", "cat", "dispatch", 
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", features = ["NSWindow", "NSResponder"] }
 objc2-foundation = "0.2"
-# CGEventTap: session-wide keyboard interception for true Cluely-grade
+# CGEventTap: session-wide keyboard interception for true overlay-grade
 # stealth input. The tap captures keystrokes BEFORE they reach the
-# foreground app, so the user can type into Natively while Zoom/browser
+# foreground app, so the user can type into Iago while Zoom/browser
 # stays as the OS-level frontmost+key application throughout. core-graphics
 # wraps CGEventTapCreate/CGEventGetFlags/CGEventKeyboardGetUnicodeString;
 # core-foundation gives us the CFRunLoop the tap must attach to.

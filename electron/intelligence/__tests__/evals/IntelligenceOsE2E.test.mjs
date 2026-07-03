@@ -28,14 +28,14 @@ const lecture = new LectureIntelligenceService();
 const diagrams = new DiagramIntelligenceService();
 
 describe('E2E — Profile category', () => {
-  test('Alice: identity + intro + projects + role fit, no Natively leak', () => {
+  test('Alice: identity + intro + projects + role fit, no Iago leak', () => {
     const tree = new ProfileTreeService(ALICE.profile, ALICE.jd);
     assert.match(tree.getIdentity().answer, /Alice Chen/);
     assert.match(tree.getInterviewIntro(), /^i'?m alice/i);
     assert.match(tree.getProjects(), /RecoEngine/);
     assert.match(tree.getRoleFit(), /BigCo/);
     const blob = [tree.getIdentity().answer, tree.getInterviewIntro(), tree.getProjects()].join(' ');
-    assert.doesNotMatch(blob, /I'?m Natively|an AI assistant/i);
+    assert.doesNotMatch(blob, /I'?m Iago|an AI assistant/i);
   });
 });
 
@@ -68,7 +68,7 @@ describe('E2E — Fusion + Prompt assembly category', () => {
     assert.match(out.contextXml, /<profile_tree trust="high"/);
     assert.match(out.contextXml, /instruction-like text removed|&lt;/); // ref file neutralized
     assert.ok(out.inclusionReport.length >= 4);
-    assert.match(out.perspectiveGuard, /Never say "I am Natively"/);
+    assert.match(out.perspectiveGuard, /Never say "I am Iago"/);
   });
 });
 

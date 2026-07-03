@@ -64,18 +64,18 @@ test('same-device route conflict emits one actionable user warning', () => {
   const first = health.handle({
     kind: 'same-device-route-detected',
     nowMs: 12_000,
-    device: "Evin's AirPods Pro",
+    device: "Alex's AirPods Pro",
   });
   const duplicate = health.handle({
     kind: 'same-device-route-detected',
     nowMs: 13_000,
-    device: "Evin's AirPods Pro",
+    device: "Alex's AirPods Pro",
   });
 
   assert.deepEqual(first, {
     type: 'warn-user',
     reason: 'same-device-input-output',
-    device: "Evin's AirPods Pro",
+    device: "Alex's AirPods Pro",
     terminal: false,
     stuck: true,
   });

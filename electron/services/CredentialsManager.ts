@@ -53,9 +53,9 @@ export interface StoredCredentials {
     customProviders?: CustomProvider[];
     curlProviders?: CurlProvider[];
     defaultModel?: string;
-    nativelyApiKey?: string;
+    iagoApiKey?: string;
     // STT Provider settings
-    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper';
+    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper';
     groqSttApiKey?: string;
     groqSttModel?: string;
     openAiSttApiKey?: string;
@@ -80,7 +80,7 @@ export interface StoredCredentials {
     claudePreferredModel?: string;
     deepseekPreferredModel?: string;
     // Free trial state
-    trialToken?: string;   // server-issued signed token (natively_trial_…)
+    trialToken?: string;   // server-issued signed token (iago_trial_…)
     trialExpiresAt?: string;   // ISO timestamp — local copy for startup check
     trialStartedAt?: string;   // ISO timestamp
     trialClaimed?: boolean;  // set true on first claim, never cleared — hides start card permanently
@@ -231,16 +231,16 @@ export class CredentialsManager {
         return this.credentials.customProviders || [];
     }
 
-    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper' {
+    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper' {
         const provider = this.credentials.sttProvider || 'none';
-        // Self-heal: if provider is 'none' but a Natively key exists, the user is in a
+        // Self-heal: if provider is 'none' but a Iago key exists, the user is in a
         // broken state (key cleared then re-entered via a path that skipped auto-promote,
-        // or credentials restored from backup). Silently restore to 'natively' so STT works.
-        if (provider === 'none' && this.credentials.nativelyApiKey) {
-            this.credentials.sttProvider = 'natively';
+        // or credentials restored from backup). Silently restore to 'iago' so STT works.
+        if (provider === 'none' && this.credentials.iagoApiKey) {
+            this.credentials.sttProvider = 'iago';
             this.saveCredentials();
-            console.log('[CredentialsManager] Self-healed sttProvider: none→natively (Natively key present)');
-            return 'natively';
+            console.log('[CredentialsManager] Self-healed sttProvider: none→iago (Iago key present)');
+            return 'iago';
         }
         return provider;
     }
@@ -303,13 +303,13 @@ export class CredentialsManager {
     public getDefaultModel(): string {
         // Default to Flash-Lite: ~0.65s first-token vs ~2.3s for full Flash on
         // the same prompt (measured), and faster output streaming — the
-        // Cluely-class interactive latency target. Full Flash / Pro remain
+        // low-latency interactive latency target. Full Flash / Pro remain
         // user-selectable for harder problems.
         return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
     }
 
-    public getNativelyApiKey(): string | undefined {
-        return this.credentials.nativelyApiKey;
+    public getIagoApiKey(): string | undefined {
+        return this.credentials.iagoApiKey;
     }
 
     public getAllCredentials(): StoredCredentials {
@@ -325,7 +325,7 @@ export class CredentialsManager {
      * Used by ScreenUnderstandingService to gate vision_only / decide fallback.
      */
     public anyVisionProviderConfigured(): boolean {
-        if (this.credentials.nativelyApiKey) return true;       // Natively API supports vision
+        if (this.credentials.iagoApiKey) return true;       // Iago API supports vision
         if (this.credentials.openaiApiKey) return true;          // gpt-4o / gpt-5 vision
         if (this.credentials.claudeApiKey) return true;          // Claude vision
         if (this.credentials.geminiApiKey) return true;          // Gemini vision
@@ -433,7 +433,7 @@ export class CredentialsManager {
         console.log('[CredentialsManager] Google Service Account path updated');
     }
 
-    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper'): void {
+    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper'): void {
         this.credentials.sttProvider = provider;
         this.saveCredentials();
         console.log(`[CredentialsManager] STT Provider set to: ${provider}`);
@@ -542,12 +542,12 @@ export class CredentialsManager {
         console.log(`[CredentialsManager] Default Model set to: ${model}`);
     }
 
-    public setNativelyApiKey(key: string): void {
+    public setIagoApiKey(key: string): void {
         const trimmed = key.trim();
-        this.credentials.nativelyApiKey = trimmed || undefined;
+        this.credentials.iagoApiKey = trimmed || undefined;
 
         if (trimmed) {
-            // Auto-promote natively to default model unless user already chose a non-Gemini/Groq model
+            // Auto-promote iago to default model unless user already chose a non-Gemini/Groq model
             const current = this.credentials.defaultModel || '';
             const isAutoDefault = !current
                 || current.startsWith('gemini-')
@@ -557,29 +557,29 @@ export class CredentialsManager {
                 || current === 'gemini'
                 || current === 'llama';
             if (isAutoDefault) {
-                this.credentials.defaultModel = 'natively';
-                console.log('[CredentialsManager] Auto-set default model to natively');
+                this.credentials.defaultModel = 'iago';
+                console.log('[CredentialsManager] Auto-set default model to iago');
             }
 
-            // Auto-promote natively STT if still on 'none' or the default Google STT
+            // Auto-promote iago STT if still on 'none' or the default Google STT
             if (!this.credentials.sttProvider || this.credentials.sttProvider === 'none' || this.credentials.sttProvider === 'google') {
-                this.credentials.sttProvider = 'natively';
-                console.log('[CredentialsManager] Auto-set STT provider to natively');
+                this.credentials.sttProvider = 'iago';
+                console.log('[CredentialsManager] Auto-set STT provider to iago');
             }
         } else {
-            // Key cleared — revert natively-auto-set defaults back to safe fallbacks
-            if (this.credentials.defaultModel === 'natively') {
+            // Key cleared — revert iago-auto-set defaults back to safe fallbacks
+            if (this.credentials.defaultModel === 'iago') {
                 this.credentials.defaultModel = 'gemini-3.1-flash-lite';
-                console.log('[CredentialsManager] Natively key cleared — reset default model to Gemini Flash-Lite');
+                console.log('[CredentialsManager] Iago key cleared — reset default model to Gemini Flash-Lite');
             }
-            if (this.credentials.sttProvider === 'natively') {
+            if (this.credentials.sttProvider === 'iago') {
                 this.credentials.sttProvider = 'none';
-                console.log('[CredentialsManager] Natively key cleared — reset STT provider to none');
+                console.log('[CredentialsManager] Iago key cleared — reset STT provider to none');
             }
         }
 
         this.saveCredentials();
-        console.log('[CredentialsManager] Natively API Key updated');
+        console.log('[CredentialsManager] Iago API Key updated');
     }
 
     public getPreferredModel(provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek'): string | undefined {
@@ -789,7 +789,7 @@ export class CredentialsManager {
         if (this.fallbackKey) return this.fallbackKey;
         const salt = this.getOrCreateDeviceSalt();
         const materialParts = [
-            'natively-credential-fallback-v1', // stable domain/version tag
+            'iago-credential-fallback-v1', // stable domain/version tag
             process.platform,
         ];
         this.fallbackKey = deriveFallbackKey(materialParts, salt);
@@ -856,6 +856,35 @@ export class CredentialsManager {
         }
     }
 
+    private migrateCredentialSchema(): boolean {
+        const oldProviderId = ['native', 'ly'].join('');
+        const oldApiKeyField = `${oldProviderId}ApiKey`;
+        const legacy = this.credentials as StoredCredentials & {
+            defaultModel?: string;
+            sttProvider?: string;
+        } & Record<string, unknown>;
+        let changed = false;
+
+        if (!this.credentials.iagoApiKey && typeof legacy[oldApiKeyField] === 'string') {
+            this.credentials.iagoApiKey = legacy[oldApiKeyField] as string;
+            changed = true;
+        }
+        if (oldApiKeyField in legacy) {
+            delete legacy[oldApiKeyField];
+            changed = true;
+        }
+        if (legacy.defaultModel === oldProviderId) {
+            this.credentials.defaultModel = 'iago';
+            changed = true;
+        }
+        if (legacy.sttProvider === oldProviderId) {
+            this.credentials.sttProvider = 'iago';
+            changed = true;
+        }
+
+        return changed;
+    }
+
     private loadCredentials(): void {
         try {
             // 1) Encrypted keyring file is authoritative when the keyring is available.
@@ -870,6 +899,10 @@ export class CredentialsManager {
                         const parsed = JSON.parse(decrypted);
                         if (typeof parsed === 'object' && parsed !== null) {
                             this.credentials = parsed;
+                            if (this.migrateCredentialSchema()) {
+                                this.saveCredentials();
+                                console.log('[CredentialsManager] Ported legacy credential keys to Iago schema');
+                            }
                             console.log('[CredentialsManager] Loaded encrypted credentials');
                         } else {
                             throw new Error('Decrypted credentials is not a valid object');
@@ -896,6 +929,10 @@ export class CredentialsManager {
                     const parsed = JSON.parse(decrypted);
                     if (typeof parsed === 'object' && parsed !== null) {
                         this.credentials = parsed;
+                        if (this.migrateCredentialSchema()) {
+                            this.saveCredentials();
+                            console.log('[CredentialsManager] Ported fallback credential keys to Iago schema');
+                        }
                         console.log('[CredentialsManager] Loaded credentials from app-managed fallback');
                     } else {
                         throw new Error('Fallback credentials is not a valid object');

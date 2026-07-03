@@ -2223,14 +2223,14 @@ Do not use the user's real app profile. Use an isolated Electron user-data path 
 
 - [ ] **Step 5: Windows build/run instructions for final validation**
 
-Because this repo's app is built and installed on Windows, do not run `npm run dist` or the Electron app in WSL. After commits are pulled into `C:\src\natively-cluely-ai-assistant`, validate there:
+Because this repo's app is built and installed on Windows, do not run `npm run dist` or the Electron app in WSL. After commits are pulled into `C:\src\iago-cluely-ai-assistant`, validate there:
 
 ```powershell
-cd C:\src\natively-cluely-ai-assistant
+cd C:\src\iago-cluely-ai-assistant
 git pull
 npm run dist
-release\Natively-Setup-<ver>.exe /S
-Start-Process "$env:LOCALAPPDATA\Programs\Natively\Natively.exe"
+release\Iago-Setup-<ver>.exe /S
+Start-Process "$env:LOCALAPPDATA\Programs\Iago\Iago.exe"
 ```
 
 Manual checks:

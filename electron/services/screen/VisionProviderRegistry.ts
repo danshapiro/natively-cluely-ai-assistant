@@ -28,7 +28,7 @@ export interface VisionProviderBuildInputs {
 
 /**
  * Produce the ordered list of vision providers for the given mode. Order is:
- *   vision_first / vision_only: Natively → OpenAI → Gemini Flash-Lite →
+ *   vision_first / vision_only: Iago -> OpenAI -> Gemini Flash-Lite →
  *                                Gemini Flash → Claude → Gemini Pro → Groq Scout
  *                                → Ollama → Codex → Custom
  *   private_vision: Ollama → Codex → local Custom only
@@ -40,7 +40,7 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
   const cloudAllowed = inputs.mode !== 'private_vision';
 
   if (cloudAllowed) {
-    providers.push(natively(credentials, inputs));
+    providers.push(iago(credentials, inputs));
     providers.push(openai(credentials, inputs));
     // Gemini cascade leads with flash-lite (cheapest/fastest), then flash.
     providers.push(geminiFlashLite(credentials, inputs));
@@ -60,18 +60,18 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
 
 // ─── Provider builders ────────────────────────────────────────────────────
 
-function natively(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): VisionProviderConfig {
-  const apiKey = creds.getNativelyApiKey();
+function iago(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): VisionProviderConfig {
+  const apiKey = creds.getIagoApiKey();
   return {
-    id: 'natively',
-    displayName: 'Natively API',
-    modelId: 'natively',
+    id: 'iago',
+    displayName: 'Iago API',
+    modelId: 'iago',
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
     scopeAllowsScreenshots: true,
-    hint: 'natively',
-    invoke: async (p) => callLLMHelperVision('natively', p),
+    hint: 'iago',
+    invoke: async (p) => callLLMHelperVision('iago', p),
   };
 }
 
@@ -233,8 +233,8 @@ function custom(creds: CredentialsManager, inputs: VisionProviderBuildInputs): V
 function readActiveCustomProviderSync(): any | null {
   try {
     const g = global as any;
-    if (typeof g.__nativelyGetLLMHelper === 'function') {
-      const helper = g.__nativelyGetLLMHelper();
+    if (typeof g.__iagoGetLLMHelper === 'function') {
+      const helper = g.__iagoGetLLMHelper();
       if (helper && typeof helper.getActiveCustomProvider === 'function') {
         return helper.getActiveCustomProvider() || null;
       }
@@ -335,9 +335,9 @@ async function callOllamaVision(baseUrl: string, model: string, params: VisionIn
  */
 async function getActiveLLMHelper(): Promise<any | null> {
   const g = global as any;
-  if (typeof g.__nativelyGetLLMHelper === 'function') {
+  if (typeof g.__iagoGetLLMHelper === 'function') {
     try {
-      return g.__nativelyGetLLMHelper();
+      return g.__iagoGetLLMHelper();
     } catch {
       return null;
     }

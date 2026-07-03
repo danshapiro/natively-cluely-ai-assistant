@@ -65,7 +65,7 @@ describe('HindsightManager.healthCheck + isAvailable', () => {
 
   test('start() with a baseUrl but memory flag OFF does not spawn (stays Noop)', async () => {
     process.env.HINDSIGHT_BASE_URL = 'http://127.0.0.1:59999'; // unreachable
-    delete process.env.NATIVELY_HINDSIGHT_MEMORY; // flag off
+    delete process.env.IAGO_HINDSIGHT_MEMORY; // flag off
     // Must return quickly without spawning anything; isAvailable stays false.
     await assert.doesNotReject(() => HindsightManager.getInstance().start());
     assert.equal(HindsightManager.getInstance().isAvailable(), false);

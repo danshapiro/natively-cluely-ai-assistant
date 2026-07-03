@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react" // forcing refresh
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ToastProvider, ToastViewport } from "./components/ui/toast"
-import NativelyInterface from "./components/NativelyInterface"
+import IagoInterface from "./components/IagoInterface"
 import SettingsPopup from "./components/SettingsPopup" // Keeping for legacy/specific window support if needed
 import Launcher from "./components/Launcher"
 import ModelSelectorWindow from "./components/ModelSelectorWindow"
@@ -93,7 +93,7 @@ const App: React.FC = () => {
   // Overlay opacity — only meaningful when isOverlayWindow, but stored centrally
   // so it can be initialized once from localStorage and updated via IPC.
   const [overlayOpacity, setOverlayOpacity] = useState<number>(() => {
-    const stored = localStorage.getItem('natively_overlay_opacity');
+    const stored = localStorage.getItem('iago_overlay_opacity');
     const parsed = stored ? parseFloat(stored) : NaN;
     // Treat missing value or the old default (0.65) as "not user-set"
     const isUserSet = Number.isFinite(parsed) && parsed !== OVERLAY_OPACITY_DEFAULT;
@@ -113,7 +113,7 @@ const App: React.FC = () => {
   const [reindexProgress, setReindexProgress] = useState<{done: number; total: number} | null>(null);
   
   // API check
-  const [hasNativelyApi, setHasNativelyApi] = useState<boolean>(false);
+  const [hasIagoApi, setHasIagoApi] = useState<boolean>(false);
 
   // ── Onboarding / promo toasters ───────────────────────────
   const [showPermissionsToaster, setShowPermissionsToaster] = useState(false);
@@ -136,10 +136,10 @@ const App: React.FC = () => {
 
             // 2. seenModesOnboarding
             if (flags.seenModesOnboarding) {
-              try { localStorage.setItem('natively_seen_modes_onboarding_v5', 'true'); } catch {}
+              try { localStorage.setItem('iago_seen_modes_onboarding_v5', 'true'); } catch {}
             } else {
               try {
-                const localSeen = localStorage.getItem('natively_seen_modes_onboarding_v5') === 'true';
+                const localSeen = localStorage.getItem('iago_seen_modes_onboarding_v5') === 'true';
                 if (localSeen) {
                   window.electronAPI?.onboardingSetFlag?.('seenModesOnboarding', true).catch(() => {});
                 }
@@ -148,10 +148,10 @@ const App: React.FC = () => {
 
             // 3. seenProfileOnboarding
             if (flags.seenProfileOnboarding) {
-              try { localStorage.setItem('natively_seen_profile_onboarding_v1', 'true'); } catch {}
+              try { localStorage.setItem('iago_seen_profile_onboarding_v1', 'true'); } catch {}
             } else {
               try {
-                const localSeen = localStorage.getItem('natively_seen_profile_onboarding_v1') === 'true';
+                const localSeen = localStorage.getItem('iago_seen_profile_onboarding_v1') === 'true';
                 if (localSeen) {
                   window.electronAPI?.onboardingSetFlag?.('seenProfileOnboarding', true).catch(() => {});
                 }
@@ -160,10 +160,10 @@ const App: React.FC = () => {
 
             // 4. permsShown
             if (flags.permsShown) {
-              try { localStorage.setItem('natively_perms_shown_v1', '1'); } catch {}
+              try { localStorage.setItem('iago_perms_shown_v1', '1'); } catch {}
             } else {
               try {
-                const localSeen = localStorage.getItem('natively_perms_shown_v1') === '1';
+                const localSeen = localStorage.getItem('iago_perms_shown_v1') === '1';
                 if (localSeen) {
                   window.electronAPI?.onboardingSetFlag?.('permsShown', true).catch(() => {});
                 }
@@ -180,14 +180,14 @@ const App: React.FC = () => {
       fallbackLocal();
     }
 
-    // Also check for Natively API key
+    // Also check for Iago API key
     window.electronAPI?.getStoredCredentials?.()
-      .then((creds) => setHasNativelyApi(!!creds?.hasNativelyKey))
+      .then((creds) => setHasIagoApi(!!creds?.hasIagoKey))
       .catch(() => {});
 
     // ── Onboarding toasters ──────────────────────────────────
     if (isLauncherWindow || isDefault) {
-      const permsShown = localStorage.getItem('natively_perms_shown_v1');
+      const permsShown = localStorage.getItem('iago_perms_shown_v1');
       if (!permsShown) {
         // First ever launch — show permissions toaster
         setShowPermissionsToaster(true);
@@ -291,7 +291,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!isOverlayWindow || !window.electronAPI?.onThemeChanged) return;
     return window.electronAPI.onThemeChanged(() => {
-      const stored = localStorage.getItem('natively_overlay_opacity');
+      const stored = localStorage.getItem('iago_overlay_opacity');
       if (!stored) {
         setOverlayOpacity(getDefaultOverlayOpacity());
       }
@@ -332,7 +332,7 @@ const App: React.FC = () => {
 
   const handleStartMeeting = async () => {
     try {
-      localStorage.setItem('natively_last_meeting_start', Date.now().toString());
+      localStorage.setItem('iago_last_meeting_start', Date.now().toString());
       const inputDeviceId = localStorage.getItem('preferredInputDeviceId');
       let outputDeviceId = localStorage.getItem('preferredOutputDeviceId');
       // SCK is a macOS-only backend (ScreenCaptureKit + CoreAudio Process Tap
@@ -370,7 +370,7 @@ const App: React.FC = () => {
         // left on the launcher with nothing actionable. Re-open the permissions
         // card, which checks live mic/screen status, re-requests the mic, and
         // deep-links to System Settings. This is the recoverable surface for
-        // the "I press Start Natively and nothing happens" report.
+        // the "I press Start Iago and nothing happens" report.
         if (result.code === 'mic-permission-denied') {
           setShowPermissionsToaster(true);
         }
@@ -393,14 +393,14 @@ const App: React.FC = () => {
     analytics.trackMeetingEnded();
 
     // Local bookkeeping that does not depend on the main process.
-    const startStr = localStorage.getItem('natively_last_meeting_start');
+    const startStr = localStorage.getItem('iago_last_meeting_start');
     if (startStr) {
       const duration = Date.now() - parseInt(startStr, 10);
       const threshold = import.meta.env.DEV ? 10000 : 180000;
       if (duration >= threshold) {
-        localStorage.setItem('natively_show_profile_toaster', 'true');
+        localStorage.setItem('iago_show_profile_toaster', 'true');
       }
-      localStorage.removeItem('natively_last_meeting_start');
+      localStorage.removeItem('iago_last_meeting_start');
     }
 
     // Fire-and-forget: main's endMeeting() handler now performs the
@@ -476,7 +476,7 @@ const App: React.FC = () => {
                   transition: 'background-color 75ms ease, border-color 75ms ease, box-shadow 75ms ease'
                 } as React.CSSProperties}
               >
-                <NativelyInterface
+                <IagoInterface
                   onEndMeeting={handleEndMeeting}
                   overlayOpacity={overlayOpacity}
                   interfaceTheme={meetingInterfaceTheme}
@@ -536,7 +536,7 @@ const App: React.FC = () => {
                     setIsSettingsOpen(false);
                   }}
                   initialTab={settingsInitialTab}
-                  initialHasNativelyKey={hasNativelyApi}
+                  initialHasIagoKey={hasIagoApi}
                 />
                 <AnimatePresence>
                   {isModesOpen && (
@@ -700,7 +700,7 @@ const App: React.FC = () => {
       <PermissionsToaster
         isOpen={showPermissionsToaster}
         onDismiss={() => {
-          localStorage.setItem('natively_perms_shown_v1', '1');
+          localStorage.setItem('iago_perms_shown_v1', '1');
           window.electronAPI?.onboardingSetFlag?.('permsShown', true).catch(() => {});
           setShowPermissionsToaster(false);
         }}

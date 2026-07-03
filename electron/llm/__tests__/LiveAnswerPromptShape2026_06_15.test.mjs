@@ -1,8 +1,8 @@
 // electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs
 //
-// Regression tests for the "Live Moment Router / Cluely-prompt" audit (2026-06-15):
+// Regression tests for the "Live Moment Router / live-answer prompt" audit (2026-06-15):
 //
-//   Fix A — the LIVE answer prompts must NOT mandate a Cluely "headline + bullets"
+//   Fix A — the LIVE answer prompts must NOT mandate a RivalTool "headline + bullets"
 //           card. CUSTOM_ANSWER_PROMPT (live, via LLMHelper.mapToCustomPrompt) and
 //           ANSWER_MODE_PROMPT (exported) previously ordered a "Short headline (<=6
 //           words) / 1-2 main bullets" block, which contradicted
@@ -29,7 +29,7 @@ import * as prompts from '../../../dist-electron/electron/llm/prompts.js';
 import { planAnswer, formatAnswerPlanForPrompt } from '../../../dist-electron/electron/llm/AnswerPlanner.js';
 
 // ── Fix A: live answer prompts forbid the headline/bullets card ───────────────
-describe('Fix A — live answer prompts drop the Cluely headline+bullets mandate', () => {
+describe('Fix A — live answer prompts drop the RivalTool headline+bullets mandate', () => {
   // The OLD positive instructions that must no longer appear as a mandate.
   const FORBIDDEN_MANDATES = ['Short headline', '1-2 main bullets', '1–2 main bullets', '≤6 words', 'main bullets'];
   const LIVE_AND_EXPORTED = ['CUSTOM_ANSWER_PROMPT', 'ANSWER_MODE_PROMPT'];

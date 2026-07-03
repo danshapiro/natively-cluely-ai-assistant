@@ -386,8 +386,8 @@ class FixtureModeDb {
 }
 
 test('saved-mode migration/backfill preserves synthetic user data and active mode', async () => {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-mode-safety-'));
-  const dbPath = path.join(userDataDir, 'natively.db');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-mode-safety-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
   seedLegacyDb(dbPath, 18);
   const before = safetySnapshot(dbPath);
   writeArtifact('data-safety-before.json', before);
@@ -439,8 +439,8 @@ test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy
   const matrix = [];
 
   for (const legacyVersion of [10, 11, 12, 13, 14, 15, 16, 17, 18]) {
-    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `natively-mode-safety-v${legacyVersion}-`));
-    const dbPath = path.join(userDataDir, 'natively.db');
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `iago-mode-safety-v${legacyVersion}-`));
+    const dbPath = path.join(userDataDir, 'iago.db');
     seedLegacyDb(dbPath, legacyVersion);
     const before = safetySnapshot(dbPath);
     applySavedModeV19Migration(dbPath);

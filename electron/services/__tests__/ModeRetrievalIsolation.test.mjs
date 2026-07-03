@@ -22,7 +22,7 @@ describe('Retrieval isolation — only active mode files contribute', () => {
     const result = runScenario({
       mode,
       files,
-      query: 'how do we compare to Cluely on reference files',
+      query: 'how do we compare to RivalTool on reference files',
     });
     for (const phrase of foreignSentinels('sales')) {
       assert.ok(
@@ -38,7 +38,7 @@ describe('Retrieval isolation — only active mode files contribute', () => {
     const result = runScenario({
       mode,
       files,
-      query: 'what is our Q1 ARR run rate for the Natively pilot',
+      query: 'what is our Q1 ARR run rate for the Iago pilot',
       transcript: 'Founder: what is our Q1 ARR run rate for the pilot accounts? It should be in the metrics sheet.',
     });
     assert.ok(result.snippets.length > 0, 'Test data should produce at least one snippet');

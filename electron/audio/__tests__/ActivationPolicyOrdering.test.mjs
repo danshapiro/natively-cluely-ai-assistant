@@ -87,7 +87,7 @@ test('runtime setDisguise brackets the rename in accessory→regular and restore
   // dock tile), and (b) restore key-window focus, because the activation-policy churn
   // deactivates the app and AppKit does not auto-restore focus on the way back to
   // regular — without the restore, a live disguise switch hands control to the app
-  // behind Natively.
+  // behind Iago.
   const body = extractIfElseBlock('public setDisguise(');
 
   // Ordering: accessory ... _applyDisguise(mode) ... regular
@@ -107,11 +107,11 @@ test('runtime setDisguise brackets the rename in accessory→regular and restore
   );
 
   // Focus restore: a .focus() call must exist AFTER the regular promotion so the
-  // live disguise switch does not drop Natively behind the previously-active app.
+  // live disguise switch does not drop Iago behind the previously-active app.
   const afterPromotion = body.slice(regIdx);
   assert.ok(
     /\.focus\s*\(\s*\)/.test(afterPromotion),
     'BUG: runtime setDisguise must restore window focus after promoting back to regular, ' +
-    'otherwise the activation-policy churn hands key-window to the app behind Natively.',
+    'otherwise the activation-policy churn hands key-window to the app behind Iago.',
   );
 });

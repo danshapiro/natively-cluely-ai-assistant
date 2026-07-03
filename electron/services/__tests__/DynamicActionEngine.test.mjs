@@ -307,7 +307,7 @@ test('dynamic actions are isolated by session and mode to prevent bleeding', asy
   assert.equal(engine.getTopActions('session_b').some(action => action.modeId === 'mode_sales'), false);
 });
 
-test('expanded trigger packs cover canonical Cluely-style phrases across modes', async () => {
+test('expanded trigger packs cover canonical dynamic phrases across modes', async () => {
   const { DynamicActionEngine } = await loadModules();
 
   const cases = [

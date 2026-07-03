@@ -64,7 +64,7 @@ export const CODING_CONTRACT_TINY = `Coding/DSA answers MUST use these EXACT mar
 /**
  * Optional verification-spec instruction. Appended to the coding prompt ONLY
  * when code-execution verification is enabled. Asks the model to emit a hidden
- * machine-readable test block AFTER the six sections so Natively can run the
+ * machine-readable test block AFTER the six sections so Iago can run the
  * code against test cases in the background. The block is stripped before the
  * answer is shown (see stripVerificationSpec) — the user never sees it.
  *

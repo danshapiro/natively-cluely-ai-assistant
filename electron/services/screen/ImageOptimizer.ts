@@ -13,7 +13,7 @@
 //
 // Notes:
 //   - Sharp is already a project dep (used elsewhere for OCR preprocessing and
-//     Natively-API image compression). We centralize provider-ready optimization
+//     Iago-API image compression). We centralize provider-ready optimization
 //     here so the vision pipeline has a single source of truth for sizes/quality.
 //   - We do NOT delete optimized files immediately — VisionProviderFallbackChain
 //     may retry the same payload across providers in one request. Callers should
@@ -33,7 +33,7 @@ export type ProviderHint =
   | 'gemini'
   | 'groq'
   | 'ollama'
-  | 'natively'
+  | 'iago'
   | 'codex'
   | 'custom'
   | 'generic';
@@ -81,9 +81,9 @@ function applyProviderTweaks(
     case 'ollama':
       // Local — keep buffer reasonable so base64 payload doesn't choke HTTP.
       return { ...base, format: 'jpeg' };
-    case 'natively':
+    case 'iago':
       // Server enforces a 4 MB body cap; the per-image quality bump used in
-      // streamWithNatively (q=85, 1920px) is consistent with the 'best' profile.
+      // streamWithIago (q=85, 1920px) is consistent with the 'best' profile.
       return base;
     case 'gemini':
     case 'openai':
@@ -106,7 +106,7 @@ export class ImageOptimizer {
   private ownedFiles = new Map<string, string>();
 
   constructor(tempDirOverride?: string) {
-    this.tempDir = tempDirOverride || path.join(os.tmpdir(), 'natively-vision-optimized');
+    this.tempDir = tempDirOverride || path.join(os.tmpdir(), 'iago-vision-optimized');
   }
 
   async ensureTempDir(): Promise<void> {

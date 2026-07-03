@@ -13,7 +13,7 @@
 //      string value looks like sensitive content (so a careless caller can't leak).
 //
 // By default events are buffered in-memory (bounded ring) and a marker line is logged
-// only when NATIVELY_PI_TELEMETRY_DEBUG=true. A sink can be registered (e.g. to ship
+// only when IAGO_PI_TELEMETRY_DEBUG=true. A sink can be registered (e.g. to ship
 // to an analytics backend) — the sink only ever sees scrubbed marker payloads.
 
 export type PiTelemetryEvent =
@@ -120,7 +120,7 @@ class PiTelemetry {
     if (this.ring.length > RING_MAX) this.ring.shift();
     try { this.sink?.(rec); } catch { /* sink must never break the hot path */ }
     let debug = false;
-    try { debug = (process.env.NATIVELY_PI_TELEMETRY_DEBUG || '').trim().toLowerCase() === 'true'; } catch { /* ignore */ }
+    try { debug = (process.env.IAGO_PI_TELEMETRY_DEBUG || '').trim().toLowerCase() === 'true'; } catch { /* ignore */ }
     if (debug) {
       // eslint-disable-next-line no-console
       console.log(`[piTelemetry] ${event}`, rec.data);

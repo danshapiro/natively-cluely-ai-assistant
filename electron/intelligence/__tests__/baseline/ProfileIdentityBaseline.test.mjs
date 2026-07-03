@@ -12,16 +12,16 @@ import {
 } from '../../../../dist-electron/electron/llm/manualProfileIntelligence.js';
 
 const PROFILE = {
-  identity: { name: 'Evin John' },
+  identity: { name: 'Alex Rivera' },
   experience: [{ role: 'AI Engineer', company: 'Acme', bullets: ['Built real-time AI copilots'] }],
-  projects: [{ name: 'Natively', description: 'an AI meeting copilot', technologies: ['Electron', 'TypeScript'] }],
+  projects: [{ name: 'Iago', description: 'an AI meeting copilot', technologies: ['Electron', 'TypeScript'] }],
   skills: ['TypeScript', 'Python', 'Electron', 'React'],
   education: [{ degree: 'BS', field: 'CS', institution: 'State University' }],
 };
 
-const NATIVELY_LEAK = /\bi'?m natively\b|\bi am natively\b|\ban ai assistant\b|\bas an ai\b/i;
+const IAGO_LEAK = /\bi'?m iago\b|\bi am iago\b|\ban ai assistant\b|\bas an ai\b/i;
 
-// The bug list from the prompt: identity questions must NOT answer "I'm Natively".
+// The bug list from the prompt: identity questions must NOT answer "I'm Iago".
 const IDENTITY_QUESTIONS = [
   'introduce yourself',
   'who are you?',
@@ -32,15 +32,15 @@ const IDENTITY_QUESTIONS = [
   'walk me through your background',
 ];
 
-describe('PHASE2 baseline — profile identity (candidate voice, no Natively leak)', () => {
+describe('PHASE2 baseline — profile identity (candidate voice, no Iago leak)', () => {
   for (const q of IDENTITY_QUESTIONS) {
-    test(`"${q}" → candidate answer, never "I am Natively"`, () => {
+    test(`"${q}" → candidate answer, never "I am Iago"`, () => {
       const route = tryBuildManualProfileFastPathAnswer({
         question: q, profile: PROFILE, source: 'what_to_answer',
       });
       assert.ok(route, `expected a deterministic fast-path answer for "${q}"`);
       assert.ok(route.answer && route.answer.trim().length > 0);
-      assert.doesNotMatch(route.answer, NATIVELY_LEAK, `"${q}" leaked assistant identity`);
+      assert.doesNotMatch(route.answer, IAGO_LEAK, `"${q}" leaked assistant identity`);
       // Must reference the loaded candidate, not refuse.
       assert.doesNotMatch(route.answer, /\bi don'?t (know|have)\b/i);
     });
@@ -52,11 +52,11 @@ describe('PHASE2 baseline — profile identity (candidate voice, no Natively lea
     });
     assert.equal(route?.usedDeterministicFastPath, true);
     assert.equal(route?.providerUsed, false);
-    assert.match(route.answer, /Evin John/);
+    assert.match(route.answer, /Alex Rivera/);
   });
 
   test('GENUINE app/assistant questions DO bail to the assistant path', () => {
-    for (const q of ['are you an AI?', 'what is Natively?', 'what model are you?', 'are you ChatGPT?', 'who built you?']) {
+    for (const q of ['are you an AI?', 'what is Iago?', 'what model are you?', 'are you ChatGPT?', 'who built you?']) {
       assert.equal(isAssistantIdentityQuestion(q), true, `"${q}" should be assistant-meta`);
       // The fast path returns null for assistant-meta → handled by assistant identity logic.
       const route = tryBuildManualProfileFastPathAnswer({ question: q, profile: PROFILE, source: 'manual_input' });
@@ -75,6 +75,6 @@ describe('PHASE2 baseline — profile identity (candidate voice, no Natively lea
       question: 'what are your projects', profile: PROFILE, source: 'what_to_answer',
     });
     assert.ok(route);
-    assert.match(route.answer, /Natively/);
+    assert.match(route.answer, /Iago/);
   });
 });

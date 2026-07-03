@@ -7,14 +7,14 @@ import dns from "dns"
 import { SystemAudioHealthClassifier } from "./audio/systemAudioHealthClassifier.mjs"
 import { autoUpdater } from "electron-updater"
 
-// Override global dns.lookup to resolve macOS system resolver issues with api.natively.software
+// Override global dns.lookup to resolve macOS system resolver issues with api.iago.software
 const originalLookup = dns.lookup;
 dns.lookup = function(hostname: any, options: any, callback: any) {
   if (typeof options === 'function') {
     callback = options;
     options = {};
   }
-  if (hostname === 'api.natively.software') {
+  if (hostname === 'api.iago.software') {
     dns.resolve4(hostname, (err, addresses) => {
       if (err || !addresses.length) {
         originalLookup(hostname, options, callback);
@@ -41,7 +41,7 @@ if (!app.isPackaged) {
  * Whether THIS build carries a real Developer ID signature.
  *
  * The signed release path (`electron-builder.signed.cjs`) bakes
- * `nativelySigned: true` into the packaged app's package.json via
+ * `iagoSigned: true` into the packaged app's package.json via
  * `extraMetadata`. The default/dev build leaves it absent. We read the flag
  * once from the bundled package.json (inside the asar) and cache it.
  *
@@ -53,7 +53,7 @@ function isSignedBuild(): boolean {
   try {
     const pkgPath = path.join(app.getAppPath(), 'package.json')
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-    _cachedSignedBuild = pkg?.nativelySigned === true
+    _cachedSignedBuild = pkg?.iagoSigned === true
   } catch {
     _cachedSignedBuild = false
   }
@@ -96,7 +96,7 @@ let _logFile: string | null = null;
 const getLogFile = (): string | null => {
   if (_logFile) return _logFile;
   try {
-    _logFile = path.join(app.getPath('documents'), 'natively_debug.log');
+    _logFile = path.join(app.getPath('documents'), 'iago_debug.log');
     return _logFile;
   } catch {
     // app.ready not yet fired — return null, logToFile will skip silently
@@ -239,11 +239,11 @@ function clearSystemAudioPermissionWarning(): void {
  * no transcription" failure mode) were invisible during local dev.
  *
  * Now opt-in: default OFF in dev so devs see the real TCC status; set
- * `NATIVELY_DEV_BYPASS_SCREEN_TCC=1` to restore the legacy bypass for
+ * `IAGO_DEV_BYPASS_SCREEN_TCC=1` to restore the legacy bypass for
  * smooth daily development.
  */
 function isDevTccBypassEnabled(): boolean {
-  return !app.isPackaged && process.env.NATIVELY_DEV_BYPASS_SCREEN_TCC === '1';
+  return !app.isPackaged && process.env.IAGO_DEV_BYPASS_SCREEN_TCC === '1';
 }
 
 function getMacScreenCaptureStatus(): MacScreenCaptureStatus {
@@ -251,7 +251,7 @@ function getMacScreenCaptureStatus(): MacScreenCaptureStatus {
 
   // B5: opt-in dev bypass — see isDevTccBypassEnabled() for rationale.
   if (isDevTccBypassEnabled()) {
-    console.log('[Main] Dev TCC bypass enabled (NATIVELY_DEV_BYPASS_SCREEN_TCC=1) — reporting screen capture as granted');
+    console.log('[Main] Dev TCC bypass enabled (IAGO_DEV_BYPASS_SCREEN_TCC=1) — reporting screen capture as granted');
     return 'granted';
   }
 
@@ -420,14 +420,14 @@ import { isIntelligenceFlagEnabled } from "./intelligence/intelligenceFlags"
 import { SonioxStreamingSTT } from "./audio/SonioxStreamingSTT"
 import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
 import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
-import { NativelyProSTT } from "./audio/NativelyProSTT"
+import { IagoProSTT } from "./audio/IagoProSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | IagoProSTT) & {
   finalize?: () => void;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
@@ -531,7 +531,7 @@ export class AppState {
   // (and only the transcript handler) treats `isMeetingActive || _isDraining`
   // as "accept trailing finals" — every other call site looks at
   // `isMeetingActive` alone, which flips to false synchronously on Stop so the
-  // launcher's "Meeting ongoing" pill switches back to "Start Natively" the
+  // launcher's "Meeting ongoing" pill switches back to "Start Iago" the
   // instant the user clicks Stop, with no 250 ms green-→-blue stutter.
   private _isDraining: boolean = false;
   // Tracks remembered output device so reconfigureAudio can no-op when nothing changed.
@@ -737,7 +737,7 @@ export class AppState {
           // connected, ask it to grab the active tab's page context (delivered to
           // the overlay via /dom). If it isn't reachable — not in a browser, SW
           // asleep, Phone Mirror off — fall back to a screenshot automatically so
-          // the gesture always does something. See natively-browser/README.md.
+          // the gesture always does something. See iago-browser/README.md.
           let captured = false;
           try {
             const svc = PhoneMirrorService.getInstance();
@@ -775,7 +775,7 @@ export class AppState {
           // keystroke is captured at the OS event-pipeline layer and routed to
           // the renderer; the foreground app (Zoom/browser/etc.) does NOT
           // receive any key events and never loses key/frontmost status. This
-          // is the only path that delivers true Cluely-grade undetectability
+          // is the only path that delivers true overlay-grade undetectability
           // on macOS — NSPanel-nonactivating gets us 90% there, the tap closes
           // the remaining gap (the panel never even has to become key-window).
           //
@@ -1587,11 +1587,11 @@ export class AppState {
 
     let stt: STTProvider;
 
-    if (sttProvider === 'natively') {
-      const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
-      if (!nativelyKey) {
-        // Natively is Coming Soon — no key means degrade gracefully like every other provider
-        console.warn(`[Main] No Natively API Key configured for ${speaker}, falling back to GoogleSTT`);
+    if (sttProvider === 'iago') {
+      const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
+      if (!iagoKey) {
+        // Iago API is optional — no key means degrade gracefully like every other provider.
+        console.warn(`[Main] No Iago API key configured for ${speaker}, falling back to GoogleSTT`);
         stt = new GoogleSTT(speaker);
       } else {
         // 'system' for interviewer (system audio), 'mic' for user (microphone).
@@ -1603,8 +1603,8 @@ export class AppState {
         // SettingsManager itself and derives the control-plane base URL from
         // its own host, so the construction site stays tiny. The relay path is
         // flag-gated OFF by default — this is inert until regionalSttRelayEnabled.
-        stt = new NativelyProSTT(
-          nativelyKey,
+        stt = new IagoProSTT(
+          iagoKey,
           speaker === 'interviewer' ? 'system' : 'mic',
           {
             appVersion: app.getVersion(),
@@ -1885,10 +1885,10 @@ export class AppState {
         { provider: sttProvider, message: w?.message, droppedBytes: w?.droppedBytes });
     });
 
-    // Auto language detection: NativelyProSTT emits 'languageDetected' when the
+    // Auto language detection: IagoProSTT emits 'languageDetected' when the
     // backend resolves the language from the first audio batch. Notify the renderer
     // so the settings UI can show what was detected.
-    if (stt instanceof NativelyProSTT) {
+    if (stt instanceof IagoProSTT) {
       stt.on('connected', () => {
         _consecutiveErrors = 0;
         if (_lastState !== 'connected') {
@@ -1908,7 +1908,7 @@ export class AppState {
         helper.getLauncherWindow()?.webContents.send('stt-language-auto-detected', bcp47);
       });
 
-      // Persistent-reconnect signal: NativelyProSTT now retries indefinitely
+      // Persistent-reconnect signal: IagoProSTT now retries indefinitely
       // with a 30s backoff cap, but we want the user to know after ~5 attempts
       // (~30–90s of dead transcript) that the issue is sustained, not a blip.
       // Reuse the stt-status channel with state='reconnecting' and a higher
@@ -2323,7 +2323,7 @@ export class AppState {
           this.systemAudioCapture = null;
           this.sendAudioCaptureFailed({
             channel: 'system',
-            message: 'System audio capture failed to initialize. The native audio module could not allocate the capture device. Restarting Natively may help; if the problem persists, file a bug.',
+            message: 'System audio capture failed to initialize. The native audio module could not allocate the capture device. Restarting Iago may help; if the problem persists, file a bug.',
             attempt: 0,
             maxAttempts: 0,
             terminal: true,
@@ -2346,7 +2346,7 @@ export class AppState {
           this.microphoneCapture = null;
           this.sendAudioCaptureFailed({
             channel: 'mic',
-            message: 'Microphone capture failed to initialize. The native audio module could not open the default input device. Check that the device is connected and not in exclusive use by another app, then restart Natively.',
+            message: 'Microphone capture failed to initialize. The native audio module could not open the default input device. Check that the device is connected and not in exclusive use by another app, then restart Iago.',
             attempt: 0,
             maxAttempts: 0,
             terminal: true,
@@ -2695,7 +2695,7 @@ export class AppState {
     }
 
     // Resolve the output UID to its friendly name and compare to the input
-    // name (input IDs from cpal ARE the device name, e.g. "Evin's AirPods Pro").
+    // name (input IDs from cpal ARE the device name, e.g. "User's AirPods Pro").
     try {
       const outputName = this.getEffectiveOutputDeviceName(outputId);
       if (outputName && outputName.toLowerCase() === inputId.toLowerCase()) {
@@ -3099,11 +3099,11 @@ export class AppState {
   /**
    * Serialization mutex for reconfigureSttProvider.
    *
-   * Crash/hang fix (2026-06-05): a single "save Natively API key" action can
+   * Crash/hang fix (2026-06-05): a single "save Iago API key" action can
    * fire up to TWO reconfigure calls back-to-back — one from the
-   * `set-natively-api-key` handler (which auto-promotes the STT provider to
-   * 'natively' and reconfigures), and one from the renderer's follow-up
-   * `set-stt-provider('natively')` call. Each call tears down and rebuilds the
+   * `set-iago-api-key` handler (which auto-promotes the STT provider to
+   * 'iago' and reconfigures), and one from the renderer's follow-up
+   * `set-stt-provider('iago')` call. Each call tears down and rebuilds the
    * native captures (SystemAudioCapture / MicrophoneCapture → CoreAudio /
    * ScreenCaptureKit / WASAPI). Two interleaved teardown+construct sequences
    * against the same native device handles is a native-resource race that
@@ -3871,7 +3871,7 @@ export class AppState {
       // the in-overlay audio banner would not be visible) can recognise this
       // as a recoverable mic-permission denial and re-open the permissions
       // card instead of failing silently with only a console.error. Pre-fix,
-      // a denied/revoked mic grant made "Start Natively" do nothing on screen.
+      // a denied/revoked mic grant made "Start Iago" do nothing on screen.
       const err = new Error(message) as Error & { code?: string; channel?: string };
       err.code = 'mic-permission-denied';
       err.channel = 'mic';
@@ -4179,7 +4179,7 @@ export class AppState {
 
     // ─── UX STATE FLIP — SYNCHRONOUS ───────────────────────────────────────
     // Now flip the UX-facing meeting flag and broadcast. The launcher's
-    // "Meeting ongoing" pill reverts to "Start Natively" immediately;
+    // "Meeting ongoing" pill reverts to "Start Iago" immediately;
     // trailing transcript finals are still accepted via `_isDraining`.
     this.isMeetingActive = false;
     this._meetingGeneration++;
@@ -4450,7 +4450,7 @@ export class AppState {
       helper.getOverlayWindow()?.webContents.send('intelligence-assist-update', { insight });
     })
 
-    // Phase 3 — Cluely-style dynamic action card. Forward to all open windows
+    // Phase 3 — dynamic dynamic action card. Forward to all open windows
     // (launcher + overlay) so whichever surface the user has up shows the card.
     this.intelligenceManager.on('dynamic_action_emitted', (action: any) => {
       const helper = this.getWindowHelper();
@@ -4639,9 +4639,9 @@ export class AppState {
     const { CredentialsManager } = require('./services/CredentialsManager');
     CredentialsManager.getInstance().setSttLanguage(key);
 
-    // 'auto' is only meaningful for NativelyProSTT — other providers fall back to en-US.
+    // 'auto' is only meaningful for IagoProSTT — other providers fall back to en-US.
     const sttProvider = CredentialsManager.getInstance().getSttProvider();
-    const effectiveKey = (key === 'auto' && sttProvider !== 'natively') ? 'english-us' : key;
+    const effectiveKey = (key === 'auto' && sttProvider !== 'iago') ? 'english-us' : key;
 
     this.googleSTT?.setRecognitionLanguage(effectiveKey);
     this.googleSTT_User?.setRecognitionLanguage(effectiveKey);
@@ -5261,7 +5261,7 @@ export class AppState {
 
     if (shouldApply) {
       if (wantUndetectable) {
-        const nativelyWasFocused =
+        const iagoWasFocused =
           targetFocusWindow != null &&
           !targetFocusWindow.isDestroyed() &&
           targetFocusWindow.isFocused();
@@ -5274,9 +5274,9 @@ export class AppState {
         // the windows' sharingType, silently undoing screen-capture stealth.
         this.reassertAllContentProtection();
 
-        // Keep focus on Natively (win.focus(), not app.focus()) so dock.hide()'s
+        // Keep focus on Iago (win.focus(), not app.focus()) so dock.hide()'s
         // implicit app-deactivation doesn't hand control to the app behind us.
-        if (nativelyWasFocused && targetFocusWindow && !targetFocusWindow.isDestroyed()) {
+        if (iagoWasFocused && targetFocusWindow && !targetFocusWindow.isDestroyed()) {
           targetFocusWindow.focus();
         }
       } else {
@@ -5402,18 +5402,18 @@ export class AppState {
     const bracketDock =
       process.platform === 'darwin' && !this.isUndetectable;
 
-    // Capture which Natively window currently holds focus BEFORE the bracket.
+    // Capture which Iago window currently holds focus BEFORE the bracket.
     // The accessory→regular activation-policy churn deactivates the app and
     // resigns key-window status (AppKit does not auto-restore it on the way
     // back to 'regular'), which would silently hand control to the app behind
-    // Natively — the same hazard the stealth dock-hide path guards against via
+    // Iago — the same hazard the stealth dock-hide path guards against via
     // win.focus() (see _enforceDockState). setDisguise runs while the user is
     // foregrounded in Settings, so we restore focus to the same surface after.
     const focusWin = bracketDock
       ? (this.settingsWindowHelper.getSettingsWindow()
           ?? this.windowHelper.getMainWindow())
       : null;
-    const nativelyWasFocused =
+    const iagoWasFocused =
       !!focusWin && !focusWin.isDestroyed() && focusWin.isFocused();
 
     if (bracketDock) {
@@ -5427,9 +5427,9 @@ export class AppState {
 
     if (bracketDock) {
       app.setActivationPolicy('regular');
-      // Restore key-window so the live disguise switch doesn't drop Natively
+      // Restore key-window so the live disguise switch doesn't drop Iago
       // behind the previously-active app. win.focus(), not app.focus().
-      if (nativelyWasFocused && focusWin && !focusWin.isDestroyed()) {
+      if (iagoWasFocused && focusWin && !focusWin.isDestroyed()) {
         focusWin.focus();
       }
     }
@@ -5626,7 +5626,7 @@ async function initializeApp() {
   }
 
   // When a duplicate launch is attempted (e.g. user invokes Spotlight again
-  // while Natively is running), focus and recenter the existing window so the
+  // while Iago is running), focus and recenter the existing window so the
   // launch is visibly handled instead of silently absorbed.
   app.on('second-instance', () => {
     try {
@@ -5649,7 +5649,7 @@ async function initializeApp() {
   // re-register the running app's LS identity. Doing that while the app is on the
   // default 'regular' activation policy makes macOS paint a SECOND dock tile (the
   // old identity's tile lingers while the renamed one registers) — the duplicate
-  // "Natively" icon multiple users reported. We therefore drop to 'accessory'
+  // "Iago" icon multiple users reported. We therefore drop to 'accessory'
   // (no dock tile) for the whole rename+window-creation window, then promote back
   // to 'regular' exactly once AFTER createWindow() so a single, correctly-named
   // tile appears together with the window. Stealth mode stays hidden via dock.hide()
@@ -5841,7 +5841,7 @@ if (process.env.THINKING_MATRIX === '1') {
     } catch (err) {
       console.warn('[Init] Intent classifier warmup scheduling failed (non-fatal):', err);
     }
-  }, Number(process.env.NATIVELY_INTENT_WARMUP_DELAY_MS || '2500'));
+  }, Number(process.env.IAGO_INTENT_WARMUP_DELAY_MS || '2500'));
 
   // DUAL-DOCK-ICON FIX (promotion half): now that the disguised name/icon are
   // applied and the window exists, promote back to 'regular' so a SINGLE dock
@@ -5849,7 +5849,7 @@ if (process.env.THINKING_MATRIX === '1') {
   // stealth mode is never promoted (it must stay dock-tile-less). This pairs
   // with the 'accessory' clamp in step 2a above — together they ensure the LS
   // re-registration from app.setName()/setProcessDisplayName() happens while no
-  // tile is visible, so macOS never paints a second "Natively" icon.
+  // tile is visible, so macOS never paints a second "Iago" icon.
   if (process.platform === 'darwin' && !appState.getUndetectable()) {
     app.setActivationPolicy('regular');
   }
@@ -5907,7 +5907,7 @@ if (process.env.THINKING_MATRIX === '1') {
   // One-time macOS screen recording permission prompt.
   //
   // We must fire this AFTER createWindow() so that:
-  //   1. The Natively launcher window is visible and focused when the TCC dialog
+  //   1. The Iago launcher window is visible and focused when the TCC dialog
   //      appears — macOS anchors the dialog to the frontmost app window on Ventura+.
   //      Without a visible window the dialog can appear behind other apps (Sequoia).
   //   2. In stealth/undetectable mode the dock icon is hidden, but the window is
@@ -5986,7 +5986,7 @@ if (process.env.THINKING_MATRIX === '1') {
             console.warn('[Init] Microphone is restricted by device policy at startup.');
             appState.sendAudioCaptureFailed({
               channel: 'mic',
-              message: 'Microphone is restricted by device policy. Contact your administrator to enable microphone access for Natively.',
+              message: 'Microphone is restricted by device policy. Contact your administrator to enable microphone access for Iago.',
               attempt: 0,
               maxAttempts: 0,
               terminal: true,

@@ -116,7 +116,7 @@ interface ModesSettingsProps {
     isPremium?: boolean;
     isLoaded?: boolean;
     isTrialActive?: boolean;
-    onOpenNativelyAPI?: () => void;
+    onOpenIagoAPI?: () => void;
 }
 
 export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {

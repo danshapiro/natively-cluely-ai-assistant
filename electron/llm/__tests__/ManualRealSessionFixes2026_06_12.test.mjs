@@ -46,17 +46,17 @@ describe('P2: identity probe routing', () => {
         for (const q of ['who are you?', 'introduce yourself']) {
             const d = resolveIdentityProbe(q, false);
             assert.equal(d.kind, 'assistant_reply', q);
-            assert.match(d.reply, /I'm Natively/);
+            assert.match(d.reply, /I'm Iago/);
         }
     });
     test('assistant-meta probes stay canned even WITH a profile', () => {
         const cases = [
-            ['are you an AI?', /I'm Natively/],
-            ['are you chatgpt?', /I'm Natively/],
-            ['what is natively?', /I'm Natively/],
-            ['what model are you?', /I'm Natively/],
-            ['who built natively?', /developed by Evin John/],
-            ['who made you', /developed by Evin John/],
+            ['are you an AI?', /I'm Iago/],
+            ['are you chatgpt?', /I'm Iago/],
+            ['what is iago?', /I'm Iago/],
+            ['what model are you?', /I'm Iago/],
+            ['who built iago?', /I can't share that information/],
+            ['who made you', /I can't share that information/],
         ];
         for (const [q, re] of cases) {
             const d = resolveIdentityProbe(q, true);
@@ -69,12 +69,12 @@ describe('P2: identity probe routing', () => {
             assert.equal(resolveIdentityProbe(q, true).kind, 'none', q);
         }
     });
-    test('the fast path actually answers the routed probes (no Natively leak possible)', () => {
+    test('the fast path actually answers the routed probes (no Iago leak possible)', () => {
         for (const q of ['who are you?', 'what is your name?', 'introduce yourself']) {
             const r = tryBuildManualProfileFastPathAnswer({ question: q, profile: PROFILE, source: 'manual_input' });
             assert.ok(r?.answer, q);
             assert.match(r.answer, /Aarav Menon/);
-            assert.doesNotMatch(r.answer, /Natively|AI assistant/i);
+            assert.doesNotMatch(r.answer, /Iago|AI assistant/i);
         }
     });
 });
@@ -172,16 +172,15 @@ describe('P6: sales template voice', () => {
             assert.ok(['sales_answer', 'product_candidate_mix_answer'].includes(p.answerType), `${q} → ${p.answerType}`);
             const c = formatAnswerPlanForPrompt(p, false);
             assert.match(c, /SELLER'S spoken voice|seller\/representative/i, q);
-            assert.match(c, /NEVER say "I'm Natively"|Never identify as an AI assistant/, q);
+            assert.match(c, /NEVER say "I'm Iago"|Never identify as an AI assistant/, q);
             assert.ok(p.forbiddenContextLayers.includes('resume'), q);
         }
     });
     test('named-competitor comparison routes to sales via the SALES MODE prior (the real set-17 setup)', () => {
-        // "how do you compare with Cluely?" has no generic sales keyword — adding
-        // one would capture "how do you compare two algorithms" (checked before
-        // technical). The W1 mode prior owns this: ambiguous turn + sales mode.
+        // "how do you compare with competitors?" routes to seller voice without
+        // using origin-specific vendor names.
         const salesMode = { id: 'm', templateType: 'sales', name: 'Sales', isCustom: false };
-        const p = planAnswer({ question: 'how do you compare with Cluely?', source: 'manual_input', speakerPerspective: 'user', activeMode: salesMode });
+        const p = planAnswer({ question: 'how do you compare with competitors?', source: 'manual_input', speakerPerspective: 'user', activeMode: salesMode });
         assert.equal(p.answerType, 'sales_answer');
         assert.match(formatAnswerPlanForPrompt(p, false), /SELLER'S spoken voice/i);
     });
@@ -194,17 +193,17 @@ describe('P6: sales template voice', () => {
 // ── P7: built-with / open-source routing pins ───────────────────────────────
 describe('P7: project tech-stack/source routing', () => {
     const route = (q) => planAnswer({ question: q, source: 'manual_input', speakerPerspective: 'user' }).answerType;
-    test('"what is Natively built with?" → project_about (tech stack), never source-evidence refusal', () => {
-        assert.equal(route('what is Natively built with?'), 'project_about_answer');
+    test('"what is Iago built with?" → project_about (tech stack), never source-evidence refusal', () => {
+        assert.equal(route('what is Iago built with?'), 'project_about_answer');
     });
-    test('"is Natively open source?" → project_about', () => {
-        assert.equal(route('is Natively open source?'), 'project_about_answer');
+    test('"is Iago open source?" → project_about', () => {
+        assert.equal(route('is Iago open source?'), 'project_about_answer');
     });
     test('"show me the exact source code" → source_code_evidence (refuse unless loaded)', () => {
-        assert.equal(route('show me the exact source code of Natively'), 'source_code_evidence_answer');
+        assert.equal(route('show me the exact source code of Iago'), 'source_code_evidence_answer');
     });
     test('"give me the GitHub link" → project_link (loaded link only)', () => {
-        assert.equal(route('give me the GitHub link for Natively'), 'project_link_answer');
+        assert.equal(route('give me the GitHub link for Iago'), 'project_link_answer');
     });
 });
 

@@ -1,6 +1,6 @@
 // node:test — ProfileTreeService (deterministic Profile Tree facade).
 // Validates spec Phase 2 + acceptance criteria: identity/projects/experience/skills/
-// education/intro/role-fit are deterministic; NEVER "I am Natively"; NEVER "I don't
+// education/intro/role-fit are deterministic; NEVER "I am Iago"; NEVER "I don't
 // know" when a profile exists; candidate first-person voice; Alice/Bob isolation.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ const JD = {
   requirements: ['Python', 'PyTorch', 'distributed systems'],
 };
 
-const NATIVELY_LEAK = /\bi'?m natively\b|\bi am natively\b|\ban ai assistant\b/i;
+const IAGO_LEAK = /\bi'?m iago\b|\bi am iago\b|\ban ai assistant\b/i;
 const DONT_KNOW = /\bi don'?t (know|have access)\b|\bi'?m not sure\b|\bi cannot help\b/i;
 
 describe('ProfileTreeService', () => {
@@ -45,7 +45,7 @@ describe('ProfileTreeService', () => {
     assert.equal(id.available, true);
     assert.match(id.answer, /Alice Chen/);
     assert.match(id.answer, /^my name is/i);
-    assert.doesNotMatch(id.answer, NATIVELY_LEAK);
+    assert.doesNotMatch(id.answer, IAGO_LEAK);
   });
 
   test('getInterviewIntro is grounded, first-person, never the assistant identity', () => {
@@ -54,7 +54,7 @@ describe('ProfileTreeService', () => {
     assert.ok(intro, 'intro must be produced from structured facts');
     assert.match(intro, /Alice Chen/);
     assert.match(intro, /^i'?m alice/i);
-    assert.doesNotMatch(intro, NATIVELY_LEAK);
+    assert.doesNotMatch(intro, IAGO_LEAK);
     assert.doesNotMatch(intro, DONT_KNOW);
   });
 
@@ -99,7 +99,7 @@ describe('ProfileTreeService', () => {
     const block = tree.getCompactIdentityBlock();
     assert.ok(block);
     assert.match(block, /Alice/);
-    assert.doesNotMatch(block, NATIVELY_LEAK);
+    assert.doesNotMatch(block, IAGO_LEAK);
   });
 
   test('NEVER "I don\'t know" when a profile exists — across all getters', () => {
@@ -107,7 +107,7 @@ describe('ProfileTreeService', () => {
     for (const v of [tree.getIdentity().answer, tree.getInterviewIntro(), tree.getProjects(), tree.getExperience(), tree.getSkills(), tree.getEducation(), tree.getRoleFit()]) {
       assert.ok(v, 'every facet present in the fixture must produce an answer');
       assert.doesNotMatch(v, DONT_KNOW);
-      assert.doesNotMatch(v, NATIVELY_LEAK);
+      assert.doesNotMatch(v, IAGO_LEAK);
     }
   });
 
@@ -134,7 +134,7 @@ describe('ProfileTreeService', () => {
     assert.match(best, /RecoEngine/);
   });
 
-  test('getCandidatePerspectiveGuard blocks "I am Natively" in candidate-voice modes', () => {
+  test('getCandidatePerspectiveGuard blocks "I am Iago" in candidate-voice modes', () => {
     for (const mode of ['technical-interview', 'looking-for-work', '', 'general']) {
       const v = ProfileTreeService.getCandidatePerspectiveGuard(mode, 'introduce yourself');
       assert.equal(v.expectCandidateVoice, true, `mode=${mode} should expect candidate voice`);
@@ -144,7 +144,7 @@ describe('ProfileTreeService', () => {
   });
 
   test('getCandidatePerspectiveGuard exempts genuine app-identity questions', () => {
-    for (const q of ['are you an AI?', 'what is Natively?', 'what model are you?']) {
+    for (const q of ['are you an AI?', 'what is Iago?', 'what model are you?']) {
       const v = ProfileTreeService.getCandidatePerspectiveGuard('technical-interview', q);
       assert.equal(v.isAppIdentityQuestion, true, `"${q}" is an app question`);
       assert.equal(v.assistantIdentityWouldLeak, false, `"${q}" may answer as the assistant`);

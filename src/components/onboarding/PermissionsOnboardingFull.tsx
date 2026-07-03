@@ -11,10 +11,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { X, Monitor, Mic, Lightbulb, Check, AlertCircle, ArrowRight, Lock } from 'lucide-react';
-import { NativelyLogoMark } from '../NativelyLogoMark';
-import nativelyIcon from '../../../assets/icon.png';
+import { IagoLogoMark } from '../IagoLogoMark';
+import iagoIcon from '../../../assets/icon.png';
 
-const STORAGE_KEY  = 'natively_perms_shown_v1';
+const STORAGE_KEY  = 'iago_perms_shown_v1';
 
 interface Props {
   isOpen:    boolean;
@@ -390,7 +390,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   fontFamily: "'Inter', sans-serif",
                 }}
               >
-                Allow Natively the following system accesses to enable premium recording, real-time assist tools, and seamless audio transcriptions.
+                Allow Iago the following system accesses to enable premium recording, real-time assist tools, and seamless audio transcriptions.
               </motion.p>
 
               {/* High-Fidelity Permission list items */}
@@ -399,8 +399,8 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                 {/* Item 1: Assist Toggle */}
                 <PermRow
                   icon={Lightbulb}
-                  label="Allow Natively to assist"
-                  description="Natively can prompt you to start taking notes when you join a meeting."
+                  label="Allow Iago to assist"
+                  description="Iago can prompt you to start taking notes when you join a meeting."
                   checked={assistActive}
                   onToggle={() => setAssistActive(!assistActive)}
                   hasBadge={true}
@@ -409,8 +409,8 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                 {/* Item 2: Microphone Permission */}
                 <PermRow
                   icon={Mic}
-                  label="Allow Natively to hear you"
-                  description="Natively needs to capture your voice to transcribe your meetings in real-time."
+                  label="Allow Iago to hear you"
+                  description="Iago needs to capture your voice to transcribe your meetings in real-time."
                   checked={micStatus === 'granted'}
                   onToggle={micStatus !== 'granted' ? handleMicRequest : () => {}}
                   hasBadge={true}
@@ -419,8 +419,8 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                 {/* Item 3: Screen Capture Permission */}
                 <PermRow
                   icon={Monitor}
-                  label="Allow Natively to see your screen"
-                  description="Natively can answer questions about what you're viewing."
+                  label="Allow Iago to see your screen"
+                  description="Iago can answer questions about what you're viewing."
                   checked={scrStatus === 'granted'}
                   onToggle={openScreenSettings}
                 />
@@ -537,7 +537,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
               gap: '16px',
             }}>
               <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
-                {/* Natively App Icon with camera well */}
+                {/* Iago App Icon with camera well */}
                 <div style={{
                   width: '42px',
                   height: '42px',
@@ -545,8 +545,8 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   flexShrink: 0,
                 }}>
                   <img
-                    src={nativelyIcon}
-                    alt="Natively Icon"
+                    src={iagoIcon}
+                    alt="Iago Icon"
                     style={{
                       width: '42px',
                       height: '42px',
@@ -581,7 +581,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     lineHeight: 1.35,
                     fontFamily: "'Inter', sans-serif",
                   }}>
-                    "Natively" would like to record this computer's screen and audio.
+                    "Iago" would like to record this computer's screen and audio.
                   </div>
                   <div style={{
                     fontSize: '10px',
@@ -699,11 +699,11 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   </div>
                 </div>
 
-                {/* App Row 3: Natively (Active!) */}
+                {/* App Row 3: Iago (Active!) */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <img
-                    src={nativelyIcon}
-                    alt="Natively"
+                    src={iagoIcon}
+                    alt="Iago"
                     style={{
                       width: '22px',
                       height: '22px',
@@ -712,7 +712,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                       flexShrink: 0,
                     }}
                   />
-                  <span style={{ fontSize: '11px', fontWeight: 650, color: COLORS.charcoalInk, flex: 1 }}>Natively</span>
+                  <span style={{ fontSize: '11px', fontWeight: 650, color: COLORS.charcoalInk, flex: 1 }}>Iago</span>
                   <div style={{
                     width: '28px',
                     height: '16px',

@@ -3,7 +3,7 @@
 // Regression for the Groq-scout E2E sprint finding (2026-06-14): smaller models
 // (llama-4-scout) over-apply the prompt's "if asked who you are…" identity reply to
 // short, context-free meeting/sales/follow-up questions, emitting
-// "I'm Natively, an AI assistant. I was developed by Evin John." or the stock
+// "I'm Iago, an AI assistant. I was developed by someone." or the stock
 // "I can't share that information." instead of a real answer. Those answer types are
 // ASSISTANT-voice, so they bypass sanitizeCandidateAnswer — detectAssistantVoiceMisfire
 // catches the misfire so the caller substitutes an honest line.
@@ -17,15 +17,15 @@ import {
 
 describe('detectAssistantVoiceMisfire — identity misfire', () => {
   test('flags the canned identity reply', () => {
-    const r = detectAssistantVoiceMisfire("I'm Natively, an AI assistant. I was developed by Evin John.");
+    const r = detectAssistantVoiceMisfire("I'm Iago, an AI assistant. I was developed by someone.");
     assert.equal(r.isMisfire, true);
     assert.equal(r.reason, 'identity');
   });
   test('flags "I am an AI assistant"', () => {
     assert.equal(detectAssistantVoiceMisfire('I am an AI assistant here to help.').isMisfire, true);
   });
-  test('flags "I was developed by Evin John."', () => {
-    assert.equal(detectAssistantVoiceMisfire('I was developed by Evin John.').reason, 'identity');
+  test('flags "I was developed by someone."', () => {
+    assert.equal(detectAssistantVoiceMisfire('I was developed by someone.').reason, 'identity');
   });
   test('flags "as an AI, I ..." assistant framing', () => {
     assert.equal(detectAssistantVoiceMisfire('As an AI, I cannot attend meetings.').isMisfire, true);
@@ -80,8 +80,8 @@ describe('detectAssistantVoiceMisfire — does NOT over-trigger', () => {
   test('"I\'m an AI assistant." (sentence end) IS a misfire', () => {
     assert.equal(detectAssistantVoiceMisfire("I'm an AI assistant.").isMisfire, true);
   });
-  test('"I\'m an AI assistant developed by Evin John." IS a misfire', () => {
-    assert.equal(detectAssistantVoiceMisfire("I'm an AI assistant developed by Evin John.").isMisfire, true);
+  test('"I\'m an AI assistant developed by someone." IS a misfire', () => {
+    assert.equal(detectAssistantVoiceMisfire("I'm an AI assistant developed by someone.").isMisfire, true);
   });
   test('"I am an assistant here to help with your meeting." IS a misfire', () => {
     assert.equal(detectAssistantVoiceMisfire('I am an assistant here to help with your meeting.').isMisfire, true);

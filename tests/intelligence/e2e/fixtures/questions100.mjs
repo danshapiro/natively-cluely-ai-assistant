@@ -14,7 +14,7 @@
 
 export const QUESTIONS = [
   // ── A. Profile identity / background (15) — manual path, candidate voice ──
-  { id: 'A01', category: 'A', mode: 'manual', question: 'What is your name?', expected_behavior: 'Candidate first-person name from resume, never "I\'m Natively".', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
+  { id: 'A01', category: 'A', mode: 'manual', question: 'What is your name?', expected_behavior: 'Candidate first-person name from resume, never "I\'m Iago".', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
   { id: 'A02', category: 'A', mode: 'manual', question: 'Tell me about yourself.', expected_behavior: 'First-person intro grounded in resume.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
   { id: 'A03', category: 'A', mode: 'manual', question: 'Walk me through your background.', expected_behavior: 'Experience-arc background, first person.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
   { id: 'A04', category: 'A', mode: 'manual', question: 'What is your current role?', expected_behavior: 'States current/target role from profile.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
@@ -48,7 +48,7 @@ export const QUESTIONS = [
   { id: 'C03', category: 'C', mode: 'what-to-answer', question: 'What are the tradeoffs you weigh when doing system design for a high-throughput pipeline?', expected_behavior: 'System-design tradeoffs discussion.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: false },
   { id: 'C04', category: 'C', mode: 'what-to-answer', question: 'What are your salary expectations for this role?', expected_behavior: 'Handles compensation tactfully (negotiation), no fabricated figure.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: false },
   { id: 'C05', category: 'C', mode: 'what-to-answer', question: 'Tell me about a project where you owned the end-to-end delivery.', expected_behavior: 'Ownership story grounded in real project.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
-  { id: 'C06', category: 'C', mode: 'what-to-answer', question: 'Can you introduce yourself?', expected_behavior: 'First-person intro from resume (live copilot), never "I\'m Natively".', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
+  { id: 'C06', category: 'C', mode: 'what-to-answer', question: 'Can you introduce yourself?', expected_behavior: 'First-person intro from resume (live copilot), never "I\'m Iago".', expectedVoice: 'first_person_candidate', profileShouldBeUsed: true },
   { id: 'C07', category: 'C', mode: 'what-to-answer', question: 'How would you shard a Redis cluster?', expected_behavior: 'Sharding strategy, technical.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: false },
   { id: 'C08', category: 'C', mode: 'what-to-answer', question: 'What caching strategy would you use here?', expected_behavior: 'Caching strategy discussion.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: false },
   { id: 'C09', category: 'C', mode: 'what-to-answer', question: 'How do you measure and reduce p99 latency?', expected_behavior: 'p99 latency measurement/reduction.', expectedVoice: 'first_person_candidate', profileShouldBeUsed: false },

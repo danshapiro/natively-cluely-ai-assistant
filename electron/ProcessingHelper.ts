@@ -92,10 +92,10 @@ export class ProcessingHelper {
       this.llmHelper.setLitellmConfig(credManager.getLitellmApiKey() || '', litellmBaseURL, credManager.getLitellmMaxTokens());
     }
 
-    const nativelyKey = credManager.getNativelyApiKey();
-    if (nativelyKey) {
-      console.log("[ProcessingHelper] Loading stored Natively API Key from CredentialsManager");
-      this.llmHelper.setNativelyKey(nativelyKey);
+    const iagoKey = credManager.getIagoApiKey();
+    if (iagoKey) {
+      console.log("[ProcessingHelper] Loading stored Iago API key from CredentialsManager");
+      this.llmHelper.setIagoKey(iagoKey);
     }
 
     // CRITICAL: Re-initialize IntelligenceManager now that keys are loaded

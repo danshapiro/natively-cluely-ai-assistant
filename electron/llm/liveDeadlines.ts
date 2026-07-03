@@ -25,7 +25,7 @@ export const LIVE_FIRST_USEFUL_BUDGET_MS = {
  * Hard cap on the FIRST useful token from the provider before we abort.
  *
  * 7000ms, NOT 3500ms. MiniMax (the strong fallback when the Gemini chain is down —
- * see natively-api lib/minimaxProvider.js) has a 4-6s first-token latency; a 3500ms
+ * see iago-api lib/minimaxProvider.js) has a 4-6s first-token latency; a 3500ms
  * cap aborted every MiniMax stream before it produced a token, so the fallback could
  * never serve a live answer. Raising the cap is near-free on healthy responses: this
  * deadline only FIRES when a provider is genuinely slow to first-token — a healthy

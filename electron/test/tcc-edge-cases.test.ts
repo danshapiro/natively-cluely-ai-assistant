@@ -8,7 +8,7 @@
  *   4. Dev mode bypass returns 'granted' without calling systemPreferences
  *
  * Run with:
- *   cd /Users/evin/natively-cluely-ai-assistant/electron
+ *   cd /Users/alex/iago-rivaltool-ai-assistant/electron
  *   npx tsx test/tcc-edge-cases.test.ts
  */
 
@@ -142,7 +142,7 @@ async function resolveMacScreenCaptureCapabilityTEST(
       capturable: false,
       effectiveDenied: true,
       sourceCount: 0,
-      message: 'Screen Recording is restricted by device policy. Interviewer audio will not be captured. Contact your administrator to allow screen capture for Natively.',
+      message: 'Screen Recording is restricted by device policy. Interviewer audio will not be captured. Contact your administrator to allow screen capture for Iago.',
     };
   }
 

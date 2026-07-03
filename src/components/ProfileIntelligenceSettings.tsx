@@ -377,55 +377,6 @@ const PI_CSS = `
     .pi-upload-spinner { animation: pi-spin 0.9s linear infinite; }
     @keyframes pi-spin { to { transform: rotate(360deg); } }
 
-    /* ── "Pro" badge shown next to upload card titles for Free Tier (jelly) ── */
-    .pi-upload-pill__pro-badge {
-        display: inline-flex; align-items: center;
-        height: 18px;
-        padding: 0 7px;
-        margin-left: 8px;
-        border-radius: 999px;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        line-height: 1;
-        position: relative;
-        overflow: hidden;
-        background:
-            linear-gradient(180deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.04) 50%, rgba(0,0,0,0.16) 100%),
-            rgba(139,92,246,0.28);
-        color: #c4b5fd;
-        border: 1px solid rgba(196,181,253,0.40);
-        box-shadow:
-            inset 0 1px 0.5px rgba(255,255,255,0.68),
-            inset 0 -1px 2px rgba(0,0,0,0.38),
-            inset 0 0 0 1px rgba(255,255,255,0.12),
-            0 2px 8px rgba(139,92,246,0.30);
-        vertical-align: middle;
-    }
-    .pi-upload-pill__pro-badge::before {
-        content: '';
-        position: absolute;
-        inset: 0;
-        height: 45%;
-        background: linear-gradient(180deg, rgba(255,255,255,0.26) 0%, rgba(255,255,255,0) 100%);
-        border-radius: 999px 999px 0 0;
-        pointer-events: none;
-        z-index: 1;
-    }
-    .pi-root[data-theme='light'] .pi-upload-pill__pro-badge {
-        color: #6d28d9;
-        background:
-            linear-gradient(180deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.10) 50%, rgba(0,0,0,0.05) 100%),
-            rgba(139,92,246,0.16);
-        border: 1px solid rgba(139,92,246,0.28);
-        box-shadow:
-            inset 0 1px 0.5px rgba(255,255,255,0.90),
-            inset 0 -1px 2px rgba(0,0,0,0.08),
-            inset 0 0 0 1px rgba(255,255,255,0.40),
-            0 2px 8px rgba(139,92,246,0.18);
-    }
-
     /* ── Header close button (mirrors ModesSettings manager closeBtn — flat, no shadow) ── */
     .pi-close-btn {
         display: flex; align-items: center; justify-content: center;
@@ -741,7 +692,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         )}
 
                                                         {/* High-fidelity Toggle */}
-                                                        <div className={`flex items-center gap-2 bg-bg-input px-3 py-1.5 rounded-full border border-border-subtle ${!hasProfileAccess ? 'opacity-40 cursor-not-allowed' : ''}`} title={!hasProfileAccess ? 'Requires Pro license' : ''}>
+                                                        <div className={`flex items-center gap-2 bg-bg-input px-3 py-1.5 rounded-full border border-border-subtle ${!hasProfileAccess ? 'opacity-40 cursor-not-allowed' : ''}`}>
                                                             <span className="text-xs font-medium text-text-secondary">Persona Engine</span>
                                                             <div
                                                                 onClick={async () => {
@@ -858,9 +809,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="min-w-0 flex-1">
                                                         <h4 className="text-[15px] font-bold text-text-primary mb-1 tracking-tight flex items-center flex-wrap gap-1.5">
                                                             <span>{profileStatus.hasProfile ? 'Overwrite Source Document' : 'Initialize Knowledge Base'}</span>
-                                                            {!hasProfileAccess && (
-                                                                <span className="pi-upload-pill__pro-badge !ml-0" aria-label="Pro feature">Pro</span>
-                                                            )}
                                                         </h4>
                                                         <p className="text-xs text-text-secondary leading-relaxed pr-2">
                                                             {!hasProfileAccess
@@ -940,9 +888,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="min-w-0 flex-1">
                                                         <h4 className="text-[15px] font-bold text-text-primary mb-1 tracking-tight flex items-center flex-wrap gap-1.5">
                                                             <span>{profileData?.hasActiveJD ? `${profileData.activeJD?.title} @ ${profileData.activeJD?.company}` : 'Upload Job Description'}</span>
-                                                            {!hasProfileAccess && (
-                                                                <span className="pi-upload-pill__pro-badge !ml-0" aria-label="Pro feature">Pro</span>
-                                                            )}
                                                         </h4>
                                                         {profileData?.hasActiveJD ? (
                                                             <div className="flex items-center gap-3 mt-1 flex-wrap">
@@ -1287,8 +1232,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-amber-500/8 border border-amber-500/20 text-[11px] text-amber-400 leading-relaxed">
                                                         <span className="shrink-0 mt-[1px]">⚠</span>
                                                         <span>
-                                                            Web search credits exhausted for this month — showing AI-only research instead.
-                                                            Resets next billing cycle or <span className="underline cursor-pointer" onClick={() => (window.electronAPI as any)?.openExternal?.('https://checkout.dodopayments.com/buy/pdt_0NbFixGmD8CSeawb5qvVl')}>upgrade your plan</span>.
+                                                            Web search credits exhausted for this month. Showing AI-only research instead.
                                                         </span>
                                                     </div>
                                                 )}

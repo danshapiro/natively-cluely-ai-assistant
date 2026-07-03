@@ -149,7 +149,7 @@ test('every preload ipcRenderer.invoke channel has a matching ipcMain.handle reg
 //    `app.isReady()` work without a real Electron host.
 // ---------------------------------------------------------------------------
 test('SkillsManager.listSkills() returns the builtin humanize-ai-text skill', () => {
-  const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-skills-test-'));
+  const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-skills-test-'));
 
   // Stub `electron` module before SkillsManager is loaded. Inject directly
   // into Node's CJS cache so the bundled `require("electron")` resolves to

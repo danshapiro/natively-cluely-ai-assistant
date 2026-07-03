@@ -19,11 +19,11 @@ const validate = (answer, q, opts = {}) => validateProfileOutput({
 
 describe('ProfileOutputValidator: clean answers pass', () => {
   test('correct first-person identity answer passes', () => {
-    const r = validate('My name is Evin John.', 'What is your name?');
+    const r = validate('My name is Alex Rivera.', 'What is your name?');
     assert.equal(r.ok, true, JSON.stringify(r.violations));
   });
   test('correct first-person experience answer passes', () => {
-    const r = validate("I worked on Natively, an AI meeting assistant, and interned building WebRTC pipelines.", 'Tell me about your experience.');
+    const r = validate("I worked on Iago, an AI meeting assistant, and interned building WebRTC pipelines.", 'Tell me about your experience.');
     assert.equal(r.ok, true, JSON.stringify(r.violations));
   });
   test('correct skill answer passes', () => {
@@ -41,8 +41,8 @@ describe('ProfileOutputValidator: clean answers pass', () => {
 });
 
 describe('ProfileOutputValidator: catches the spec §7 failure modes', () => {
-  test('1. assistant-identity leak ("I am Natively") on an identity question', () => {
-    const r = validate("I am Natively, an AI assistant.", 'What is your name?');
+  test('1. assistant-identity leak ("I am Iago") on an identity question', () => {
+    const r = validate("I am Iago, an AI assistant.", 'What is your name?');
     assert.equal(r.ok, false);
     assert.ok(r.errorCodes.includes('assistant_identity_leak'));
   });
@@ -66,7 +66,7 @@ describe('ProfileOutputValidator: catches the spec §7 failure modes', () => {
   });
 
   test('5. third-person about the user instead of first person', () => {
-    const r = validate("The user's name is Evin John and their experience includes Natively.", 'What is your name?');
+    const r = validate("The user's name is Alex Rivera and their experience includes Iago.", 'What is your name?');
     assert.equal(r.ok, false);
     assert.ok(r.errorCodes.includes('wrong_perspective_not_first_person'));
   });
@@ -99,14 +99,14 @@ describe('ProfileOutputValidator: missing-profile fallback (spec §9)', () => {
 
 describe('ProfileOutputValidator: repair instructions', () => {
   test('clean result yields empty instruction', () => {
-    const r = validate('My name is Evin John.', 'What is your name?');
+    const r = validate('My name is Alex Rivera.', 'What is your name?');
     assert.equal(buildProfileRepairInstruction(r), '');
   });
   test('identity leak yields a first-person correction', () => {
-    const r = validate('I am Natively, an AI assistant.', 'What is your name?');
+    const r = validate('I am Iago, an AI assistant.', 'What is your name?');
     const instr = buildProfileRepairInstruction(r);
     assert.match(instr, /first person/i);
-    assert.match(instr, /Never say you are Natively/i);
+    assert.match(instr, /Never say you are Iago/i);
   });
   test('coding leak yields a remove-profile correction', () => {
     const r = validate("Based on the candidate's resume, here is the code.", 'Write two sum', { candidateDirected: false });
@@ -117,7 +117,7 @@ describe('ProfileOutputValidator: repair instructions', () => {
 
 describe('ProfileOutputValidator: does not over-flag legitimate answers', () => {
   test('candidate saying "I" many times is fine', () => {
-    const r = validate("I'm a software engineer. I built Natively and I led the WebRTC work.", 'Tell me about yourself.');
+    const r = validate("I'm a software engineer. I built Iago and I led the WebRTC work.", 'Tell me about yourself.');
     assert.equal(r.ok, true, JSON.stringify(r.violations));
   });
   test('a generic technical answer with no profile mention passes', () => {

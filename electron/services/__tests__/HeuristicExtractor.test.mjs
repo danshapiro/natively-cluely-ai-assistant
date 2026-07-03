@@ -26,9 +26,9 @@ const { profileFactsReady } = await import(
   pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/manualProfileIntelligence.js')).href
 );
 
-const RESUME = `Evin John
+const RESUME = `Alex Rivera
 Founder & Full-Stack Engineer
-evin.john@example.com | +1 555 0100 | github.com/evinjohn | linkedin.com/in/evinjohn
+alex.rivera@example.com | +1 555 0100 | github.com/alexjohn | linkedin.com/in/alexjohn
 
 SUMMARY
 Final-year B.Tech CSE student and founder building AI copilots.
@@ -42,7 +42,7 @@ AI/ML: PyTorch, LangChain, RAG
 Tools: Git, Docker, Figma
 
 EXPERIENCE
-Founder at Natively (2024-01 - Present)
+Founder at Iago (2024-01 - Present)
 - Built a real-time meeting copilot used by thousands.
 - Designed the multi-provider STT and LLM fallback chain.
 Software Engineer Intern at Aetherbot AI (2023-05 - 2023-08)
@@ -60,13 +60,13 @@ describe('heuristicResumeExtract', () => {
   const r = heuristicResumeExtract(RESUME);
 
   test('extracts the candidate name from the first line', () => {
-    assert.equal(r.identity.name, 'Evin John');
+    assert.equal(r.identity.name, 'Alex Rivera');
   });
 
   test('extracts contact fields by regex', () => {
-    assert.equal(r.identity.email, 'evin.john@example.com');
-    assert.match(r.identity.github || '', /evinjohn/);
-    assert.match(r.identity.linkedin || '', /evinjohn/);
+    assert.equal(r.identity.email, 'alex.rivera@example.com');
+    assert.match(r.identity.github || '', /alexjohn/);
+    assert.match(r.identity.linkedin || '', /alexjohn/);
   });
 
   test('categorizes skills into the v2 buckets', () => {
@@ -80,8 +80,8 @@ describe('heuristicResumeExtract', () => {
 
   test('extracts experience entries with role and company', () => {
     assert.ok(r.experience.length >= 1);
-    const founder = r.experience.find((e) => /natively/i.test(e.company) || /founder/i.test(e.role));
-    assert.ok(founder, 'should find the Natively / Founder entry');
+    const founder = r.experience.find((e) => /iago/i.test(e.company) || /founder/i.test(e.role));
+    assert.ok(founder, 'should find the Iago / Founder entry');
   });
 
   test('extracts project names', () => {

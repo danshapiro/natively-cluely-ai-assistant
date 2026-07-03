@@ -27,7 +27,7 @@
    - Tests depending on it: 19, 20, 21.
 
 5. **Acceptance artifact harness**
-   - What it does: writes durable evidence under `/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/` so a later blank-slate reviewer can inspect the outcome without rerunning tests.
+   - What it does: writes durable evidence under `/home/dan/code/iago/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/` so a later blank-slate reviewer can inspect the outcome without rerunning tests.
    - What it exposes: command transcripts, DB before/after snapshots, IPC snapshots, prompt/context assembly packets, screenshots, optional AI response artifacts, and Windows build/install logs.
    - Estimated complexity: low once paths are standardized.
    - Tests depending on it: all tests.
@@ -238,8 +238,8 @@
    - **Type**: scenario
    - **Disposition**: new
    - **Harness**: Playwright Electron evidence harness and acceptance artifact harness.
-   - **Preconditions**: Implementation is committed in WSL and pulled into `C:\src\natively-cluely-ai-assistant`; user approval covers rebuild/reinstall when needed.
-   - **Actions**: In Windows PowerShell, run `git pull`, `npm run dist`, install `release\Natively-Setup-<ver>.exe /S`, and start `%LOCALAPPDATA%\Programs\Natively\Natively.exe` against a safe test profile when possible.
+   - **Preconditions**: Implementation is committed in WSL and pulled into `C:\src\iago-cluely-ai-assistant`; user approval covers rebuild/reinstall when needed.
+   - **Actions**: In Windows PowerShell, run `git pull`, `npm run dist`, install `release\Iago-Setup-<ver>.exe /S`, and start `%LOCALAPPDATA%\Programs\Iago\Iago.exe` against a safe test profile when possible.
    - **Expected outcome**: Build succeeds, installer succeeds, app launches, and D&D Modes journey smoke can run. The user's existing settings/recordings are not intentionally modified by tests.
    - **Artifacts to preserve**: Windows command transcript, installer path/version, launch log, smoke screenshots.
    - **Interactions**: Windows checkout, Node/Rust/native module build, Electron Builder, per-user installer, installed app.
@@ -276,7 +276,7 @@
 
 ## Acceptance artifact review
 
-The implementation subagent must write durable artifacts under `/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/` whenever practical. Required artifacts:
+The implementation subagent must write durable artifacts under `/home/dan/code/iago/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/` whenever practical. Required artifacts:
 
 1. **Verification logs**
    - Demonstrates: the automated checks protecting saved presets, D&D DM Helper, trigger/transcript behavior, IPC, UI, routing, and data safety ran and passed or produced explicit skips for known environment constraints.
@@ -340,7 +340,7 @@ Explicit exclusions per agreed strategy:
 The user approved the broader local fixture/temp validation scope and instructed not to stop for confirmation again, including rebuild/reinstall when needed. The following validation actions are approved for the duration of this Trycycle run when they stay within the listed bounds.
 
 1. **Local source and test changes**
-   - **Environment**: WSL implementation worktree `/home/dan/code/natively/.worktrees/saved-mode-presets-dnd`.
+   - **Environment**: WSL implementation worktree `/home/dan/code/iago/.worktrees/saved-mode-presets-dnd`.
    - **Permitted actions**: edit implementation files needed by the approved plan, add/modify tests, create generated acceptance artifacts under `.trycycle-artifacts/`, run TypeScript builds, run Node test suites, run searches, create temp fixture files, and clean up only artifacts created by this run.
    - **Cost and risk bounds**: no paid spend; local CPU/disk only; no production data.
    - **Exclusions**: do not discard unrelated work, mutate the main checkout's unrelated files, delete user data, commit secrets, or reduce tests just to pass.
@@ -358,7 +358,7 @@ The user approved the broader local fixture/temp validation scope and instructed
    - **Exclusions**: no production services, no live-host mutations, no credential changes.
 
 4. **Windows checkout build, reinstall, and smoke validation**
-   - **Environment**: Windows checkout `C:\src\natively-cluely-ai-assistant` accessed from WSL as `/mnt/c/src/natively-cluely-ai-assistant`, and installed per-user Natively app under `%LOCALAPPDATA%\Programs\Natively`.
+   - **Environment**: Windows checkout `C:\src\iago-cluely-ai-assistant` accessed from WSL as `/mnt/c/src/iago-cluely-ai-assistant`, and installed per-user Iago app under `%LOCALAPPDATA%\Programs\Iago`.
    - **Permitted actions**: pull committed implementation changes into the Windows checkout, run `npm install` only if dependencies require it, run `npm run dist`, run the generated installer silently with `/S`, start the installed app, and run smoke/Playwright validation against an isolated test profile when possible.
    - **Cost and risk bounds**: local machine only; no paid spend; per-user install only.
    - **Exclusions**: no production deploys, no system-wide install requiring UAC, no destructive cleanup of the user's real `%APPDATA%`/`%LOCALAPPDATA%` profile, no force-push/rebase/reset unless separately requested.

@@ -368,7 +368,7 @@ export class HindsightManager {
         const litellmKey = cm.getLitellmApiKey();
         if (litellmKey) extra.OPENAI_API_KEY = litellmKey;
         // Guard: if neither key is present, litellm still needs a non-empty string.
-        if (!extra.OPENAI_API_KEY) extra.OPENAI_API_KEY = 'natively-gateway';
+        if (!extra.OPENAI_API_KEY) extra.OPENAI_API_KEY = 'iago-gateway';
       }
 
       // Ollama — no API key; signal availability via the enable flag and pass the base URL.

@@ -152,12 +152,12 @@ describe('Mode: sales — five realistic sales scenarios', () => {
     assertNoForeignSentinels(result, 'sales');
   });
 
-  test('2. Competitor objection — Cluely comparison', () => {
+  test('2. Competitor objection — RivalTool comparison', () => {
     const result = runWith({
       modeFolder: folder,
       templateType: template,
       customContext: ctx,
-      query: 'how do we compare to Cluely on reference files',
+      query: 'how do we compare to RivalTool on reference files',
     });
     assertSentinelInRetrieval(result, SENTINELS.sales.competitor);
   });
@@ -321,9 +321,9 @@ describe('Mode: looking-for-work — five realistic candidate scenarios', () => 
       templateType: template,
       customContext: ctx,
       query: 'tell me about a project you built and scaled to many users',
-      transcript: 'Interviewer: walk me through a project you built and scaled — PriceX or Natively for example.',
+      transcript: 'Interviewer: walk me through a project you built and scaled — PriceX or Iago for example.',
     });
-    // Either PriceX or Natively scale sentinel is acceptable here.
+    // Either PriceX or Iago scale sentinel is acceptable here.
     const haystack = result.formattedContext;
     assert.ok(
       haystack.includes(SENTINELS['looking-for-work'].pricex) ||

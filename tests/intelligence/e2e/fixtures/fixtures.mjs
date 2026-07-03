@@ -1,6 +1,6 @@
 // tests/intelligence/e2e/fixtures/fixtures.mjs
 //
-// Synthetic fixtures for the Natively Intelligence 100-question E2E suite.
+// Synthetic fixtures for the Iago Intelligence 100-question E2E suite.
 //
 // PRIVACY: all names/projects/companies here are FAKE and exist ONLY to exercise
 // the intelligence *services* (MeetingMemory, Search, Conversation, Lecture,

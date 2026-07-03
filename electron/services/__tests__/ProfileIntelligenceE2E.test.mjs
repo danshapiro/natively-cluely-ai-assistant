@@ -31,16 +31,16 @@ const { isProfileGroundingV2Enabled } = await import(P('../../../dist-electron/e
 // intentionally absent, so skip — legacy behavior is covered by other suites.
 const V2_ON = isProfileGroundingV2Enabled();
 
-// Realistic resume modeled on the spec's running example (Evin John).
-const RESUME_FIXTURE = `Evin John
+// Realistic synthetic resume fixture.
+const RESUME_FIXTURE = `Alex Rivera
 Final-year B.Tech Computer Science student, CUSAT
-evin@example.com | Kochi, India
+alex@example.com | Kochi, India
 
 SUMMARY
 Software engineer and founder building real-time AI products.
 
 EXPERIENCE
-Founder | Natively (Open Source AI Meeting Copilot) | 2024-01 - Present
+Founder | Iago (Open Source AI Meeting Copilot) | 2024-01 - Present
 - Built a privacy-first AI meeting assistant with a Local RAG system
 - Hybrid Electron/Rust core for low-latency audio capture
 Software Engineer Intern | Aetherbot AI | 2023-06 - 2023-09
@@ -88,7 +88,7 @@ const MOCK_GENERATE_CONTENT = async (contents) => {
         });
     }
     return JSON.stringify({
-        identity: { name: 'Evin John', email: 'evin@example.com', phone: '', location: 'Kochi, India', linkedin: '', github: '', website: '', summary: 'Software engineer and founder.' },
+        identity: { name: 'Alex Rivera', email: 'alex@example.com', phone: '', location: 'Kochi, India', linkedin: '', github: '', website: '', summary: 'Software engineer and founder.' },
         skills: {
             languages: ['Python', 'TypeScript', 'JavaScript', 'SQL', 'C++'],
             frameworks: ['React', 'Next.js', 'Node.js', 'FastAPI'],
@@ -96,7 +96,7 @@ const MOCK_GENERATE_CONTENT = async (contents) => {
             ml: [], devops: ['Docker'], tools: ['WebRTC'],
         },
         experience: [
-            { company: 'Natively', role: 'Founder', start_date: '2024-01', end_date: null, bullets: ['Built a privacy-first AI meeting assistant', 'Hybrid Electron/Rust core'], is_internship: false },
+            { company: 'Iago', role: 'Founder', start_date: '2024-01', end_date: null, bullets: ['Built a privacy-first AI meeting assistant', 'Hybrid Electron/Rust core'], is_internship: false },
             { company: 'Aetherbot AI', role: 'Software Engineer Intern', start_date: '2023-06', end_date: '2023-09', bullets: ['Integrated Unreal Engine pixel streaming with AWS', 'Worked with WebRTC for real-time media'], is_internship: true },
         ],
         projects: [
@@ -134,7 +134,7 @@ const ctxOf = (r) => (r?.contextBlock || r?.introResponse || '');
 const hasResumeBlock = (r) => /<candidate_profile>\n/.test(ctxOf(r));
 const hasJDBlock = (r) => /<target_job>\n/.test(ctxOf(r));
 // Whether the user's actual facts are reachable (block present OR an intro/name).
-const groundsOnProfile = (r) => hasResumeBlock(r) || /Evin John/.test(ctxOf(r));
+const groundsOnProfile = (r) => hasResumeBlock(r) || /Alex Rivera/.test(ctxOf(r));
 
 describe('Spec §11 E2E: profile questions ARE grounded', { skip: !V2_ON }, () => {
     test('1/2. "what is my name?" grounds on identity (name reachable)', async () => {

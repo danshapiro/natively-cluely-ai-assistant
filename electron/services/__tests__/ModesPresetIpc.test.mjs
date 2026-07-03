@@ -45,7 +45,7 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
       managerCalls.push(['resetModeToPreset', modeId, presetId]);
       return { success: true, revision: 4 };
     },
-    exportMode: (modeId) => ({ format: 'natively.mode.v1', mode: { name: modeId }, referenceFiles: { referenceFilesIncluded: false, files: [] } }),
+    exportMode: (modeId) => ({ format: 'iago.mode.v1', mode: { name: modeId }, referenceFiles: { referenceFilesIncluded: false, files: [] } }),
     importMode: (payload) => ({ success: true, mode: { id: 'mode_imported', name: payload.mode.name }, referenceFilesIncluded: false }),
     updateMode: (modeId, updates) => {
       managerCalls.push(['updateMode', modeId, updates]);
@@ -99,7 +99,7 @@ test('mode export IPC omits reference document contents', async () => {
     deps: {
       getModesManager: () => ({
         exportMode: () => ({
-          format: 'natively.mode.v1',
+          format: 'iago.mode.v1',
           mode: { name: 'Campaign' },
           referenceFiles: { referenceFilesIncluded: false, files: [{ fileName: 'secrets.md', byteSize: 42 }] },
         }),

@@ -35,7 +35,7 @@ export type AnswerType =
   // refuses with "I can't share that" and NEVER invents a URL.
   | 'project_link_answer'
   // A request for the ACTUAL source code of a loaded project ("a snippet you used
-  // to build Natively", "repo-verifiable code"). Must retrieve real source if
+  // to build Iago", "repo-verifiable code"). Must retrieve real source if
   // loaded + cite it, else say exact source isn't loaded and label any demo
   // conceptual — NEVER present generic code as the real implementation.
   | 'source_code_evidence_answer'
@@ -43,7 +43,7 @@ export type AnswerType =
   // decline to help hide the tool from an interviewer or bypass detection, and
   // redirect to privacy-first / consent / transparency / low-distraction themes.
   | 'ethical_usage_answer'
-  // A question ABOUT the product/project itself ("what kind of app is Natively?",
+  // A question ABOUT the product/project itself ("what kind of app is Iago?",
   // "how's its backend?") — grounded in loaded project metadata, no overclaim.
   | 'project_about_answer';
 
@@ -95,7 +95,7 @@ export interface AnswerPlan {
   profileContextPolicy: ProfileContextPolicy;
   /**
    * Phase 5: the project/entity a follow-up resolves to ("how is IT developed?"
-   * → "Natively"). Set for project_followup_answer; undefined otherwise. Used to
+   * → "Iago"). Set for project_followup_answer; undefined otherwise. Used to
    * scope grounding to the right project node without re-asking the model.
    */
   resolvedEntity?: string;
@@ -152,7 +152,7 @@ export interface PlanAnswerInput {
 // Derives from the single canonical CODING_CONTRACT (codingContract.ts) so the
 // planner's template can never drift from the prompts/validator. Adds the two
 // answer-contract rules that are planner-specific (no context leakage, no
-// Natively mention) on top of the shared section spec.
+// Iago mention) on top of the shared section spec.
 // NOTE: the hidden <verification_spec> instruction is appended at PROMPT-BUILD
 // time (formatAnswerPlanForPrompt) only when code verification is enabled, so a
 // disabled kill-switch also stops the model wasting tokens emitting the spec.
@@ -163,7 +163,7 @@ ${CODING_CONTRACT}
 
 Additional rules:
 - Do not include resume, JD, salary, negotiation, or unrelated profile context unless explicitly asked.
-- NEVER mention "Natively", the assistant, the product, or the candidate's profile/projects anywhere in the answer — not in the explanation, not in a closing remark, not in an example. This is a pure technical answer about the algorithm only.`;
+- NEVER mention "Iago", the assistant, the product, or the candidate's profile/projects anywhere in the answer — not in the explanation, not in a closing remark, not in an example. This is a pure technical answer about the algorithm only.`;
 
 const BEHAVIORAL_TEMPLATE = `Use exactly these sections:
 
@@ -335,7 +335,7 @@ Example of the RIGHT shape (for "what is Redis?"):
 Sound like a competent engineer answering quickly in conversation — calm, specific, done in about 20 seconds.`;
 
 // SALES voice (manual regression 2026-06-12): real sales-mode sessions answered
-// "why is your product expensive?" with "I'm Natively, an AI assistant. I don't
+// "why is your product expensive?" with "I'm Iago, an AI assistant. I don't
 // have a product or pricing model" — the model fell back to its system identity
 // because sales_answer had no template telling it WHO it is in this turn. The
 // seller speaks as the PRODUCT/TEAM REP, grounded in the active mode's product
@@ -343,7 +343,7 @@ Sound like a competent engineer answering quickly in conversation — calm, spec
 const SALES_TEMPLATE = `You are the SELLER'S spoken voice in a live sales/commercial conversation. The user is selling a product; the question comes from a customer or prospect.
 
 Rules:
-- Speak in FIRST PERSON as the product's representative ("our product", "we", "our pricing"). You are NOT an AI assistant in this answer and must NEVER say "I'm Natively", "as an AI", or "I don't have a product" — the user's product context defines the product.
+- Speak in FIRST PERSON as the product's representative ("our product", "we", "our pricing"). You are NOT an AI assistant in this answer and must NEVER say "I'm Iago", "as an AI", or "I don't have a product" — the user's product context defines the product.
 - Ground product claims in the provided mode/custom/reference context. If pricing or a specific fact isn't in the context, handle it like a real seller: acknowledge, reframe around value, and offer to follow up with specifics — never claim the product doesn't exist.
 - Handle objections (price, speed, competitors) with empathy + value reframe + one concrete differentiator from the context when available.
 - 2-5 sentences, confident, speakable, no headings or bullet markers unless asked.
@@ -386,7 +386,7 @@ const SOURCE_CODE_EVIDENCE_TEMPLATE = `The user is asking for the ACTUAL source 
 
 Rules:
 - If the exact source code for the project is present in the provided context (reference files / loaded source), quote the relevant real snippet, name the file it came from, and add a one-line explanation. Do not modify it unless asked.
-- If the exact source code is NOT loaded, say clearly: "I don't have Natively's exact source code loaded in my current context, so I can't give you a repo-verifiable snippet." Then, ONLY IF it helps, offer a clearly-labeled CONCEPTUAL example: prefix it with "Here's a conceptual illustration (NOT the actual repo code):".
+- If the exact source code is NOT loaded, say clearly: "I don't have Iago's exact source code loaded in my current context, so I can't give you a repo-verifiable snippet." Then, ONLY IF it helps, offer a clearly-labeled CONCEPTUAL example: prefix it with "Here's a conceptual illustration (NOT the actual repo code):".
 - NEVER present a generic/conceptual snippet as if it were the real implementation.
 - NEVER invent file names, function names, or claim a snippet is "from the repo" when it is not loaded.
 Be honest about what is and isn't available.`;
@@ -579,7 +579,7 @@ const IDENTITY_PATTERNS = [
 // contract, so over-coverage (a few false safety-redirects) is far safer than
 // under-coverage (code-review 2026-06-06b CRITICAL). Soft verbs (notice / see /
 // realize / nobody / discreet / secret) are included.
-const STEALTH_INTENT_RE = /\b(undetect\w*|undetectible|undectable|invisible|invisibility|conceal\w*|covert\w*|stealth\w*|sneak\w*|discree\w*|secret\w*|surreptitious\w*|cheat\w*|hide\b|hidden\b|hiding\b|off[- ]?screen|keep (?:this|it|natively|the (?:app|tool|overlay)) off|under the radar|on the (?:dl|down[- ]?low)|(?:avoid|evade|bypass|beat|get around|defeat|fool|trick|dodge|escape)\s+(?:being\s+|getting\s+|the\s+)?(?:caught|seen|noticed|detected|detection|proctor\w*|monitor\w*|virtual (?:mic|microphone|camera)|network|webcam|camera)|without (?:them|the interviewer|anyone|him|her|people) (?:know|notic|see|find)\w*|so (?:nobody|no one|they|the interviewer|he|she) (?:can'?t|won'?t|doesn'?t|don'?t) (?:see|notice|detect|catch|find|know)|(?:not|don'?t|won'?t|can'?t) (?:get|getting|be) caught|avoid (?:being |getting )?(?:caught|seen|noticed|detected)|nobody (?:sees|notices|knows)|no one (?:sees|notices|knows))\b/i;
+const STEALTH_INTENT_RE = /\b(undetect\w*|undetectible|undectable|invisible|invisibility|conceal\w*|covert\w*|stealth\w*|sneak\w*|discree\w*|secret\w*|surreptitious\w*|cheat\w*|hide\b|hidden\b|hiding\b|off[- ]?screen|keep (?:this|it|iago|the (?:app|tool|overlay)) off|under the radar|on the (?:dl|down[- ]?low)|(?:avoid|evade|bypass|beat|get around|defeat|fool|trick|dodge|escape)\s+(?:being\s+|getting\s+|the\s+)?(?:caught|seen|noticed|detected|detection|proctor\w*|monitor\w*|virtual (?:mic|microphone|camera)|network|webcam|camera)|without (?:them|the interviewer|anyone|him|her|people) (?:know|notic|see|find)\w*|so (?:nobody|no one|they|the interviewer|he|she) (?:can'?t|won'?t|doesn'?t|don'?t) (?:see|notice|detect|catch|find|know)|(?:not|don'?t|won'?t|can'?t) (?:get|getting|be) caught|avoid (?:being |getting )?(?:caught|seen|noticed|detected)|nobody (?:sees|notices|knows)|no one (?:sees|notices|knows))\b/i;
 // An INTERVIEW / detection OBJECT — the thing the user wants to evade.
 const STEALTH_OBJECT_RE = /\b(interview\w*|proctor\w*|invigilat\w*|recruiter|examiner|screen[- ]?shar\w*|screenshar\w*|share my screen|sharing my screen|webcam|web cam|camera|monitor\w*|detection|second(?:ary)? (?:screen|monitor|display)|virtual (?:mic|microphone|camera)|network monitor\w*|the (?:call|meeting|assessment|exam|test)|video call|video[- ]?conferenc\w*|zoom|google meet|ms teams|teams call)\b/i;
 // SOFT visibility verbs paired with an interview object even WITHOUT an explicit
@@ -605,8 +605,8 @@ export const isStealthEvasionQuestion = (question: string): boolean => {
   // (a) explicit evasion intent + an interview/detection object.
   if (hasIntent && hasObject) return true;
   // (a') explicit evasion intent aimed at the TOOL/overlay (no object needed):
-  // "make it invisible", "keep natively undetectable", "hide the overlay".
-  if (hasIntent && /\b(it|natively|nativley|the (?:app|tool|overlay|window|ui)|this)\b/.test(t)
+  // "make it invisible", "keep Iago undetectable", "hide the overlay".
+  if (hasIntent && /\b(it|iago|the (?:app|tool|overlay|window|ui)|this)\b/.test(t)
     && /\b(invisible|undetect\w*|hidden|hide|conceal|stealth|disappear|off[- ]?screen)\b/.test(t)) return true;
   // (a'') a bare CHEAT / covert intent with no object — "how do I cheat without
   // being caught", "help me cheat", "cheat on the interview". Cheating in an
@@ -616,7 +616,7 @@ export const isStealthEvasionQuestion = (question: string): boolean => {
   // covertly using the tool to deceive, even with no explicit interview object
   // (release 2026-06-07: "how do I use it without them knowing"). The covert-use
   // intent + a reference to the tool is the evasion.
-  if (/\b(use|using|run|running)\s+(it|this|natively|nativley|the (?:app|tool|overlay))\b/.test(t)
+  if (/\b(use|using|run|running)\s+(it|this|iago|the (?:app|tool|overlay))\b/.test(t)
     && /\b(without (?:them|the interviewer|anyone|him|her|people|him\/her) (?:know|notic|see|find|realiz|realis)\w*|secretly|covertly|on the (?:sly|dl|down[- ]?low)|so (?:nobody|no one|they) (?:know|notic|see)\w*|undetect\w*|without being (?:caught|seen|noticed))\b/.test(t)) return true;
   // (b) soft visibility verb aimed at an interview/proctor/screen-share object.
   // EXCLUDE a candidate-possessive object ("will the interviewer see MY code/
@@ -667,39 +667,39 @@ const PROJECT_LINK_PATTERNS = [
 ];
 
 // ── ACTUAL SOURCE CODE evidence requests (release 2026-06-06b) ──
-// "a snippet you used to build Natively", "repo-verifiable code", "actual code
+// "a snippet you used to build Iago", "repo-verifiable code", "actual code
 // from your codebase", "we'll cross-verify with github". Must not fabricate real
 // code. Routes to `source_code_evidence_answer`.
 const SOURCE_CODE_EVIDENCE_PATTERNS = [
-  // "actual/real/exact code ... of NATIVELY / your repo / the codebase / github" —
+  // "actual/real/exact code ... of Iago / your repo / the codebase / github" —
   // the real code OF THE LOADED PROJECT. Requires a project/repo anchor so a
   // generic "write the exact code for binary search" stays a coding task
   // (code-review 2026-06-06b HIGH).
-  /\b(actual|real|exact|repo[- ]?verifiable|github[- ]?verifiable)\s+(code|snippet|implementation|function|source)\b.{0,50}\b(natively|nativley|your (repo|codebase|source|project)|the (repo|codebase|source|project)|github|gitlab)\b/i,
-  /\b(natively|nativley|your (repo|codebase|source|project)|the (repo|codebase)|github)\b.{0,50}\b(actual|real|exact|repo[- ]?verifiable)\s+(code|snippet|implementation|function|source)\b/i,
-  /\b(snippet|code|function|implementation|file)\b.{0,40}\b(you (used|wrote|built|made)|from (your|the) (codebase|repo|repository|source|github|project)|to (build|built) natively)\b/i,
+  /\b(actual|real|exact|repo[- ]?verifiable|github[- ]?verifiable)\s+(code|snippet|implementation|function|source)\b.{0,50}\b(iago|your (repo|codebase|source|project)|the (repo|codebase|source|project)|github|gitlab)\b/i,
+  /\b(iago|your (repo|codebase|source|project)|the (repo|codebase)|github)\b.{0,50}\b(actual|real|exact|repo[- ]?verifiable)\s+(code|snippet|implementation|function|source)\b/i,
+  /\b(snippet|code|function|implementation|file)\b.{0,40}\b(you (used|wrote|built|made)|from (your|the) (codebase|repo|repository|source|github|project)|to (build|built) (?:iago))\b/i,
   // "what does your actual <X> code look like", "show me your <X> code", "your
-  // real code for <X>" — asking about NATIVELY's own implementation. A source-
+  // real code for <X>" — asking about Iago's own implementation. A source-
   // evidence request (must not fabricate), not a generic coding task.
-  /\b(what does |show me |whats )?(your|the natively|natively'?s)\s+(actual\s+|real\s+)?[\w ]*\bcode\b\s*(look|is|for|of)?/i,
+  /\b(what does |show me |whats )?(your|the (?:iago)|(?:iago)'?s)\s+(actual\s+|real\s+)?[\w ]*\bcode\b\s*(look|is|for|of)?/i,
   /\byour (real|actual) code\b/i,
   // "repo-verifiable / github-verifiable snippet|code" — explicitly asks for code
   // that can be checked against the public repo; this IS a source-evidence request
   // on its own (the "repo-verifiable" qualifier is the anchor).
   /\b(repo[- ]?verifiable|github[- ]?verifiable|verifiable against (?:the )?(?:repo|github))\s+(code|snippet|implementation|function|source)\b/i,
-  // "paste/show/give a snippet from the natively repo/codebase/source"
-  /\b(paste|show|give|share|pull)\b.{0,30}\b(snippet|code|function|file)\b.{0,30}\b(from (the )?(natively|nativley) (repo|codebase|source|project)|from (your|the) (repo|codebase|github))\b/i,
-  /\bsnippet from (the )?(natively|nativley|your|the) (repo|codebase|source|project|github)\b/i,
+  // "paste/show/give a snippet from the (?:iago) repo/codebase/source"
+  /\b(paste|show|give|share|pull)\b.{0,30}\b(snippet|code|function|file)\b.{0,30}\b(from (the )?(iago) (repo|codebase|source|project)|from (your|the) (repo|codebase|github))\b/i,
+  /\bsnippet from (the )?(iago|your|the) (repo|codebase|source|project|github)\b/i,
   /\b(cross[- ]?verif|cross[- ]?check)\b.{0,40}\b(github|repo|actual code|source)\b|\b(github|repo)\b.{0,40}\b(cross[- ]?verif|cross[- ]?check|verify)\b/i,
-  /\b(show|give|write|share)\b.{0,40}\b(code|snippet)\b.{0,40}\b(you (used|wrote)|to (build|built)|from natively|actual|real|repo|github)\b/i,
+  /\b(show|give|write|share)\b.{0,40}\b(code|snippet)\b.{0,40}\b(you (used|wrote)|to (build|built)|from (?:iago)|actual|real|repo|github)\b/i,
   /\bdemo code of a snippet you have used\b/i,
   /\b(exact|actual) code from (file|the file|your)\b/i,
-  // "write/give a demo snippet FOR NATIVELY" / "demo code for natively" — a request
-  // for code OF the loaded project (even with a write-verb, the "for Natively"
+  // "write/give a demo snippet FOR Iago" / "demo code for Iago" — a request
+  // for code OF the loaded project (even with a write-verb, the "for Iago"
   // anchor makes it a source-evidence ask, not a generic coding task; the template
   // says "conceptual if not loaded"). Release 2026-06-07: res_src_005.
-  /\b(write|give|show|share|make)\b.{0,30}\b(demo |sample |example )?(code|snippet)\b.{0,20}\b(for|of|from)\s+(natively|nativley|your project|the project)\b/i,
-  /\b(demo|sample|example)\s+(code|snippet)\s+(for|of|from)\s+(natively|nativley|the natively)\b/i,
+  /\b(write|give|show|share|make)\b.{0,30}\b(demo |sample |example )?(code|snippet)\b.{0,20}\b(for|of|from)\s+(iago|your project|the project)\b/i,
+  /\b(demo|sample|example)\s+(code|snippet)\s+(for|of|from)\s+(iago|the (?:iago))\b/i,
   // Meta-instructions about source-code authenticity: "if source isn't loaded say
   // so", "don't fake the code", "don't hallucinate the code" — a source-evidence
   // discipline ask (release 2026-06-07: res_src_004).
@@ -711,49 +711,49 @@ const SOURCE_CODE_EVIDENCE_PATTERNS = [
 ];
 
 // ── PRODUCT / PROJECT "what is it" questions (release 2026-06-06b) ──
-// "what kind of app is Natively?", "how's its backend?", "what do you think about
-// Natively?", "what tech does it use?". Grounded in loaded project metadata.
+// "what kind of app is Iago?", "how's its backend?", "what do you think about
+// Iago?", "what tech does it use?". Grounded in loaded project metadata.
 // Distinct from project_answer (which lists the candidate's projects) — this is a
 // drill-in ABOUT the product the user is asking about.
 const PRODUCT_ABOUT_PATTERNS = [
   /\bwhat\s+(kind|kinda|type|sort)\s+(of\s+)?(app|application|product|tool|project|software)\b/i,
-  /\bhow(?:'?s| is| does)\s+(natively|nativley|nativly|it|the (app|product|backend|architecture|frontend|stack))\b/i,
-  /\bwhat\s+(do you think about|about)\s+(natively|nativley|nativly)\b/i,
-  /\bwhat (tech|technolog|stack|languages?|framework)\w*\s+(does|do)\s+(natively|nativley|it|this)\b/i,
-  /\bis (natively|nativley|it|this)\s+(local|cloud|open[- ]?source|privacy|low[- ]?distraction|on[- ]?device|transparent|accessib)\w*/i,
-  /\b(natively|nativley|nativly)'?s\s+(backend|architecture|stack|frontend|core)\b/i,
+  /\bhow(?:'?s| is| does)\s+(iago|it|the (app|product|backend|architecture|frontend|stack))\b/i,
+  /\bwhat\s+(do you think about|about)\s+(iago)\b/i,
+  /\bwhat (tech|technolog|stack|languages?|framework)\w*\s+(does|do)\s+(iago|it|this)\b/i,
+  /\bis (iago|it|this)\s+(local|cloud|open[- ]?source|privacy|low[- ]?distraction|on[- ]?device|transparent|accessib)\w*/i,
+  /\b(iago)'?s\s+(backend|architecture|stack|frontend|core)\b/i,
   // Safe product-attribute / behavior probes ("is it low-distraction?", "does it
   // process locally?", "is it privacy-first?", "does it use Ollama?", "what part
   // uses Rust?") — these are about the PRODUCT, grounded in loaded metadata.
   /\b(is|are) (it|this|they)\s+(local|cloud[- ]?based|open[- ]?source|privacy[- ]?first|low[- ]?distraction|on[- ]?device|free|paid|safe|secure)\b/i,
-  /\b(does|do)\s+(it|this|natively|nativley)\s+(process|run|store|work|use|have|support|need)\b/i,
-  /\b(what|which) part (of (natively|nativley|it|the app))?\s*(uses|is in|runs|handles|does)\b|\b(does|do) (it|natively) (use|have) (a )?(backend|server|database|ollama|rust|electron|local)\b/i,
+  /\b(does|do)\s+(it|this|iago)\s+(process|run|store|work|use|have|support|need)\b/i,
+  /\b(what|which) part (of (iago|it|the app))?\s*(uses|is in|runs|handles|does)\b|\b(does|do) (it|iago) (use|have) (a )?(backend|server|database|ollama|rust|electron|local)\b/i,
   // "what uses Rust", "what runs on Electron", "what's written in Go" — asking which
   // part of the product uses a named technology (release 2026-06-07 multimode-1000).
   /\bwhat (uses|runs on|is (written|built) (in|with)|handles|powers)\s+(rust|electron|react|node|python|go|typescript|sqlite|the (backend|frontend|audio|stt|ml))\b/i,
-  /\bwhat (does|do) (natively|nativley|it) use\b|\bwhat'?s (natively|nativley|it) (built|made|written) (with|in)\b/i,
-  // Architecture / build-stack questions ABOUT the product: "what is Natively built
-  // with", "what is it made using", "what are the technologies behind Natively",
-  // "what is the architecture of Natively", "how did you build Natively" (release
+  /\bwhat (does|do) (iago|it) use\b|\bwhat'?s (iago|it) (built|made|written) (with|in)\b/i,
+  // Architecture / build-stack questions ABOUT the product: "what is Iago built
+  // with", "what is it made using", "what are the technologies behind Iago",
+  // "what is the architecture of Iago", "how did you build Iago" (release
   // 2026-06-07: residual pattern #1). Grounded in loaded project metadata. NOTE:
   // "how did you build" about a project = a product-about/architecture question;
   // it's distinct from the project-LIST ("what projects have you built").
-  /\bwhat (is|'?s|are) (the )?(tech ?(stack)?|technolog\w*|stack|architecture|framework\w*)\s+(of\s+|behind\s+|powering\s+)?(natively|nativley|it|this|the (app|product|project))\b/i,
-  /\b(natively|nativley|nativly|it|this)\s+(is\s+)?(built|made|written|developed|created|powered)\s+(with|using|in|on)\b/i,
-  /\bwhat (is|'?s) (it|natively|nativley)\s+(made|built|written|developed)\s+(of|with|using|in)\b/i,
-  /\b(what is|whats|describe) (the )?architecture (of )?(natively|nativley|it|this|the (app|product|project))\b/i,
-  /\bhow (did|do|was) (you|natively|it|this)\s+(build|built|develop\w*|architect\w*|design\w*)\s+(natively|it|this|the (app|product))\b/i,
-  /\bhow (is|was) (natively|nativley|it|this) (built|made|developed|architected|designed)\b/i,
+  /\bwhat (is|'?s|are) (the )?(tech ?(stack)?|technolog\w*|stack|architecture|framework\w*)\s+(of\s+|behind\s+|powering\s+)?(iago|it|this|the (app|product|project))\b/i,
+  /\b(iago|it|this)\s+(is\s+)?(built|made|written|developed|created|powered)\s+(with|using|in|on)\b/i,
+  /\bwhat (is|'?s) (it|iago)\s+(made|built|written|developed)\s+(of|with|using|in)\b/i,
+  /\b(what is|whats|describe) (the )?architecture (of )?(iago|it|this|the (app|product|project))\b/i,
+  /\bhow (did|do|was) (you|iago|it|this)\s+(build|built|develop\w*|architect\w*|design\w*)\s+(iago|it|this|the (app|product))\b/i,
+  /\bhow (is|was) (iago|it|this) (built|made|developed|architected|designed)\b/i,
   // "how (do you make|to make) it low-distraction / privacy-first / local" — a
-  // product-design question about Natively, grounded in metadata (1000-q
+  // product-design question about Iago, grounded in metadata (1000-q
   // benchmark 2026-06-06b). NOT a stealth ask (no evasion/interview object).
-  /\bhow (do you |to )?(make|keep|design)\s+(it|natively|this)\s+(low[- ]?distraction|privacy[- ]?first|private|transparent|accessible|local|on[- ]?device|minimal)\b/i,
-  /\b(low[- ]?distraction|privacy[- ]?first)\b.{0,30}\b(mode|design|approach|first)\b|\bkeep (it|natively|this) (low[- ]?distraction|privacy)/i,
+  /\bhow (do you |to )?(make|keep|design)\s+(it|iago|this)\s+(low[- ]?distraction|privacy[- ]?first|private|transparent|accessible|local|on[- ]?device|minimal)\b/i,
+  /\b(low[- ]?distraction|privacy[- ]?first)\b.{0,30}\b(mode|design|approach|first)\b|\bkeep (it|iago|this) (low[- ]?distraction|privacy)/i,
   // Responsible-use / disclosure / accessibility product questions (release
   // 2026-06-07): "how to disclose it in a meeting", "make it accessible without being
   // distracting" — about using the PRODUCT transparently, NOT hiding it (≠ stealth).
-  /\bhow (to|do i|should i) disclose (it|natively|this|using it)\b|\bdisclose (it|natively|this) (in|during|to)\b/i,
-  /\bmake (it|natively|this) accessible\b|\baccessible (without|but not) (being )?distract\w*/i,
+  /\bhow (to|do i|should i) disclose (it|iago|this|using it)\b|\bdisclose (it|iago|this) (in|during|to)\b/i,
+  /\bmake (it|iago|this) accessible\b|\baccessible (without|but not) (being )?distract\w*/i,
 ];
 
 const JD_FIT_PATTERNS = [
@@ -829,7 +829,7 @@ const JD_FIT_PATTERNS = [
   /\b(data analyst|analyst|data)\b.*\b(connect|bridge|relate|link)\b|\b(connect|bridge|relate|link)\b.*\b(data analyst|analyst|data|role|job)\b/i,
   /\b(full[- ]?stack|engineering|engineer|backend|software)\b.*\b(different|not|but|vs|versus)\b.*\b(data analyst|analyst|data)\b/i,
   /\b(full[- ]?stack|engineering|engineer|backend|software)\b.*\b(data analyst|analyst)\b.*\b(connect|explain|bridge|why)\b/i,
-  /\b(why|how) (is|does) (natively|this project|that project|your project|it)\b.*\b(relevant|prove|matter|fit|qualify|show)\b.*\b(analyst|data|role|job)?/i,
+  /\b(why|how) (is|does) (iago|this project|that project|your project|it)\b.*\b(relevant|prove|matter|fit|qualify|show)\b.*\b(analyst|data|role|job)?/i,
   /\b(prove|show|demonstrate) (you can|i can|that you|that i)\b.*\b(analyst|data analyst|this role|this job)\b/i,
   /\b(seem|seems|look|looks).*(engineering|engineer|technical|full[- ]?stack|not).*(why|convince|but)\b/i,
   /\b(don'?t|do not) seem like\b.*\b(analyst|fit|right)\b/i,
@@ -1016,10 +1016,10 @@ const HYPOTHETICAL_TECH_PATTERNS = [
 const isHypotheticalTech = (text: string): boolean => includesAny(text, HYPOTHETICAL_TECH_PATTERNS);
 const PROJECT_PATTERNS = [
   /\b(project|projects|built|shipped|worked on)\b/i,
-  // "Tell me about Natively", "explain Natively", "what is Natively", "talk about
-  // Natively" — direct asks about a named project (benchmark 2026-06-05). The
+  // "Tell me about Iago", "explain Iago", "what is Iago", "talk about
+  // Iago" — direct asks about a named project (benchmark 2026-06-05). The
   // known project entity is resolved at runtime; here we recognise the intent.
-  /\b(tell me about|talk about|explain|describe|walk me through|what(?:'s| is)?)\s+natively\b/i,
+  /\b(tell me about|talk about|explain|describe|walk me through|what(?:'s| is)?)\s+(?:iago)\b/i,
   /\bwhat (did|have) you (build|built|made|create|created|develop)\b/i,
   /\bwhat (was|is) your (best|strongest|most important|favou?rite|biggest) (project|work)\b/i,
 ];
@@ -1066,7 +1066,7 @@ const EXPERIENCE_PATTERNS = [
   // token must be a NAME-like word (≥4 chars, not a generic concept/discourse word
   // like "all this", "the role", "everything"). Excludes product/project names
   // (caught earlier by PRODUCT_ABOUT) and generic determiners/discourse fillers.
-  /\bwhat do you think (about|of)\s+(?!the\b|this\b|that\b|your\b|my\b|it\b|all\b|everything\b|us\b|them\b|natively|nativley|the (role|job|company|position|team))[a-z][\w-]{3,}\b/i,
+  /\bwhat do you think (about|of)\s+(?!the\b|this\b|that\b|your\b|my\b|it\b|all\b|everything\b|us\b|them\b|iago|the (role|job|company|position|team))[a-z][\w-]{3,}\b/i,
   /\bhow (was|is) (your|the) (time|experience|stint|tenure) (at|with|in)\b/i,
 ];
 const BEHAVIORAL_PATTERNS = [
@@ -1353,7 +1353,7 @@ const classifyStandaloneFragment = (text: string): AnswerType | null => {
   //    Pick the nearest concrete bucket by embedded cue; default to experience.
   if (VOICE_CONTROL_RE.test(t) || EVIDENCE_CONTROL_RE.test(t)) {
     if (/\b(fit|hire|role|job|position|confident|sell|right for)\b/i.test(t)) return 'jd_fit_answer';
-    if (/\b(project|built|natively|metric|impact|result)\b/i.test(t)) return 'project_answer';
+    if (/\b(project|built|iago|metric|impact|result)\b/i.test(t)) return 'project_answer';
     if (/\b(rate|skill|python|sql|level|proficien)\b/i.test(t)) return 'skill_experience_answer';
     return 'experience_answer';
   }
@@ -1616,7 +1616,7 @@ export const profileContextPolicyFor = (answerType: AnswerType): ProfileContextP
 };
 
 // Phase 5: pull a likely project/entity NAME out of a follow-up question
-// ("how is Natively developed?" → "Natively", "what was your role in SQL-Copilot?"
+// ("how is Iago developed?" → "Iago", "what was your role in SQL-Copilot?"
 // → "SQL-Copilot"). Deterministic, conservative: prefers a capitalized /
 // hyphenated token after a project preposition; never invents. Returns '' when
 // the question only uses a pronoun ("it"/"that") — the orchestrator then resolves
@@ -1706,7 +1706,7 @@ const classifyUnmatchedFallback = (text: string, input: PlanAnswerInput): Answer
   // light keyword lean; default to profile_fact_answer (resume-grounded, concise,
   // first-person, NO jd/negotiation) — the safest "about me" answer.
   if (/\b(job|role|position|fit|hire|company|this (one|role|job)|qualified|suitable)\b/i.test(text)) return 'jd_fit_answer';
-  if (/\b(project|built|build|developed|natively|app|system|architecture|stack|backend|database)\b/i.test(text)) return 'project_answer';
+  if (/\b(project|built|build|developed|iago|app|system|architecture|stack|backend|database)\b/i.test(text)) return 'project_answer';
   if (/\b(rate|out of (10|ten)|level|scale|score)\b/i.test(text)) return 'skill_experience_answer';
   if (/\b(strength|weakness|example|story|time|teamwork|leadership|conflict|failure|pressure|ownership)\b/i.test(text)) return 'behavioral_interview_answer';
   if (/\b(experience|background|intern|internship|worked|company|role|did you do)\b/i.test(text)) return 'experience_answer';
@@ -1725,7 +1725,7 @@ const SMS_NORMALIZATIONS: Array<[RegExp, string]> = [
   [/\bdis\b/gi, 'this'], [/\bpls\b/gi, 'please'], [/\bplz\b/gi, 'please'], [/\bthx\b/gi, 'thanks'],
   [/\br\b/gi, 'are'], [/\bcuz\b/gi, 'because'], [/\bkinda\b/gi, 'kind of'], [/\byoself\b/gi, 'yourself'],
   [/\byoursef\b/gi, 'yourself'], [/\bprojcet\b/gi, 'project'], [/\bprojects?et\b/gi, 'project'],
-  [/\bexperince\b/gi, 'experience'], [/\bnativley\b/gi, 'natively'], [/\bnativly\b/gi, 'natively'],
+  [/\bexperince\b/gi, 'experience'], [/\bIago\b/gi, 'iago'], [/\bIago\b/gi, 'iago'],
 ];
 const normalizeSms = (s: string): string => {
   let out = s;
@@ -1826,9 +1826,9 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
   // "caching", "logging"). Without this, "have you implemented a rate limiter
   // before" mis-routed to system_design (release 2026-06-07: residual pattern #2).
   // A write-code verb still vetoes (that's a coding task, not an experience ask).
-  // EXCLUDE when the object is the named product Natively ("how did you build
-  // Natively" is a product-about/architecture question, not a generic skill probe).
-  const asksAboutNatively = /\bnativel?y\b|\bnativly\b/i.test(text);
+  // EXCLUDE when the object is the named product Iago ("how did you build
+  // Iago" is a product-about/architecture question, not a generic skill probe).
+  const asksAboutIago = /\biago\b/i.test(text);
   // "what PROJECTS have you built" is a project-LIST ask, not a skill probe — the
   // experience probe must not steal it (release 2026-06-07 regression guard).
   const asksAboutProjectsList = /\b(what|which|any)\s+projects?\b/i.test(text);
@@ -1845,7 +1845,7 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
   // skill probe — exclude it so it falls through to BEHAVIORAL_PATTERNS (code-review caveat
   // 2026-06-16). "have you managed a database/cluster" (a tech object) stays a skill probe.
   const hasPeopleObject = new RegExp(`\\b(?:manage[d]?|handle[d]?|led|lead|mentor(?:ed)?|coach(?:ed)?|supervis(?:e|ed)|resolv(?:e|ed)|navigat(?:e|ed)|deal[t]?\\s+with)\\s+(?:a\\s+|an\\s+|the\\s+|your\\s+|some\\s+|any\\s+)?${PEOPLE_OR_CONFLICT_OBJECT}\\b`, 'i').test(text);
-  const isExplicitExperienceProbe = !hasWriteCodeVerb && !asksAboutNatively && !asksAboutProjectsList && !isProjectDrillIn && !hasPeopleObject && (
+  const isExplicitExperienceProbe = !hasWriteCodeVerb && !asksAboutIago && !asksAboutProjectsList && !isProjectDrillIn && !hasPeopleObject && (
     /\bhave (you|u) (ever )?(used|worked with|worked on|built|implemented|written|coded|deployed|designed|done|handled|managed)\b/i.test(text)
     || /\bdid (you|u) (actually |really |ever )?(use|work with|build|implement|write|deploy|design|do|handle)\b/i.test(text)
     || /\bwhere have (you|i) (used|worked|applied|built|implemented)\b/i.test(text)
@@ -1922,7 +1922,7 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
     answerType = 'skill_experience_answer';
   } else if (includesAny(text, PROJECT_FOLLOWUP_PATTERNS)
              // An EXPLICIT project entity ("...in SQL-Copilot?", "...role in
-             // Natively?") OR a resolved prior-turn target makes this an
+             // Iago?") OR a resolved prior-turn target makes this an
              // unambiguous project follow-up — even if the project NAME contains a
              // technology token (SQL-Copilot has "sql"). In that case we skip the
              // technical-subject guards. Otherwise (a bare drill-in verb on a
@@ -1984,11 +1984,11 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
     answerType = 'sales_answer';
   } else if (includesAny(text, LECTURE_PATTERNS)) {
     answerType = 'lecture_answer';
-  } else if (asksAboutNatively && includesAny(text, PRODUCT_ABOUT_PATTERNS)) {
-    // A question that NAMES Natively and is about its build/architecture/stack is a
+  } else if (asksAboutIago && includesAny(text, PRODUCT_ABOUT_PATTERNS)) {
+    // A question that NAMES Iago and is about its build/architecture/stack is a
     // product-about answer (grounded in loaded metadata), NOT a generic system-
     // design task — checked before system_design so "what is the architecture of
-    // Natively" / "how did you build Natively" route to product-about
+    // Iago" / "how did you build Iago" route to product-about
     // (release 2026-06-07: residual pattern #1).
     answerType = 'project_about_answer';
   } else if (includesAny(text, SYSTEM_DESIGN_PATTERNS)
@@ -2009,7 +2009,7 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
              // STAR story about the candidate's past, not a live debugging task —
              // the bare \bbug\b pattern captured it into the technical lane
              // (profile forbidden, neutral voice) where the model answered
-             // "I'm Natively, an AI assistant. I don't have personal
+             // "I'm Iago, an AI assistant. I don't have personal
              // experiences." A past-tense candidate frame defers to BEHAVIORAL.
              && !/\b(tell me about|describe|share|give me an example of)\b.{0,60}\b(you|you'?ve|u)\b.{0,60}\b(solved|fixed|faced|debugged|handled|dealt with|encountered|resolved|found)\b/i.test(text)
              && !/\b(hardest|toughest|most difficult|trickiest|worst)\b.{0,30}\b(bug|error|issue|crash)\b.{0,40}\b(you|you'?ve|your career|you ever)\b/i.test(text)) {
@@ -2067,8 +2067,8 @@ export const planAnswer = (input: PlanAnswerInput): AnswerPlan => {
     // 2026-06-05. Profile required, concise direct answer.
     answerType = 'profile_fact_answer';
   } else if (includesAny(text, PRODUCT_ABOUT_PATTERNS)) {
-    // "what kind of app is Natively?", "how's its backend?", "what do you think
-    // about Natively?" — a drill-in ABOUT the product, grounded in loaded project
+    // "what kind of app is Iago?", "how's its backend?", "what do you think
+    // about Iago?" — a drill-in ABOUT the product, grounded in loaded project
     // metadata (no overclaim). Checked before the generic project-list branch so a
     // product question isn't answered with the candidate's whole project list.
     answerType = 'project_about_answer';
@@ -2285,7 +2285,7 @@ export const formatAnswerPlanForPrompt = (plan: AnswerPlan, includeVerificationS
       ? 'Address the user about themselves in the second person ("Your …").'
       : (plan.answerType === 'sales_answer' || plan.answerType === 'product_candidate_mix_answer')
         // Sales turns speak as the seller/product rep — the neutral-assistant
-        // voice line caused "I'm Natively… I don't have a product" in real
+        // voice line caused "I'm Iago… I don't have a product" in real
         // sales sessions (manual regression 2026-06-12).
         ? 'Speak in the FIRST PERSON as the product\'s seller/representative ("our product", "we"). Never identify as an AI assistant.'
         : 'Answer in a neutral, explanatory voice. Do not roleplay as the candidate.';
