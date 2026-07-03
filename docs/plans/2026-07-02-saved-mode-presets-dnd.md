@@ -506,7 +506,7 @@ git commit -m "feat: add mode runtime compatibility adapters"
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add source-level tests that import the compiled modules after `npm run build:electron` and assert behavior, not copy:
+Add module-level tests that import the compiled modules after `npm run build:electron` and assert behavior, not copied source text:
 
 ```js
 test('factory presets normalize into complete saved mode settings', async () => {
@@ -857,23 +857,41 @@ git commit -m "feat: persist saved mode presets"
 Add tests that prove startup order and fallback behavior:
 
 ```js
-test('app startup initializes saved modes before constructing IntelligenceManager', () => {
-  const mainSource = fs.readFileSync(path.resolve(repoRoot, 'electron/main.ts'), 'utf8');
-  const initIndex = mainSource.indexOf('initializeSavedModesForStartup');
-  const intelligenceIndex = mainSource.indexOf('new IntelligenceManager');
-  assert.ok(initIndex > -1, 'main startup must call initializeSavedModesForStartup');
-  assert.ok(intelligenceIndex > -1, 'main startup must construct IntelligenceManager');
-  assert.ok(initIndex < intelligenceIndex, 'saved mode initialization must happen before IntelligenceManager construction');
-  assert.equal(/ModesManager\.getInstance\(\)\.ensureSeeded\(\);[\s\S]{0,160}non-fatal/.test(mainSource), false);
+test('app startup initializes saved modes before constructing AppState and IntelligenceManager', () => {
+  const calls = [];
+  const startup = createAppReadyStartup({
+    modeInitializer: () => {
+      calls.push('saved-mode-init');
+      return { status: 'complete', warningCount: 0 };
+    },
+    appStateFactory: () => {
+      calls.push('app-state');
+      calls.push('intelligence-manager');
+      return fakeAppState();
+    },
+    ipcInitializer: () => calls.push('ipc'),
+  });
+
+  startup.bootAfterReady();
+  assert.deepEqual(calls, ['saved-mode-init', 'app-state', 'intelligence-manager', 'ipc']);
 });
 
-test('startup does not allow a late first seed after AppState construction', () => {
-  const startup = makeStartupHarness({
-    modeInitializer: () => calls.push('saved-mode-init'),
-    appStateFactory: () => { calls.push('app-state'); return fakeAppState(); },
+test('startup fails before AppState construction when strict saved-mode initialization fails', () => {
+  const calls = [];
+  const startup = createAppReadyStartup({
+    modeInitializer: () => {
+      calls.push('saved-mode-init');
+      return { status: 'failed', warningCount: 0, errorCode: 'schema_unavailable' };
+    },
+    appStateFactory: () => {
+      calls.push('app-state');
+      return fakeAppState();
+    },
+    ipcInitializer: () => calls.push('ipc'),
   });
-  startup.bootAfterReady();
-  assert.deepEqual(calls.slice(0, 2), ['saved-mode-init', 'app-state']);
+
+  assert.throws(() => startup.bootAfterReady(), /schema_unavailable|saved mode/i);
+  assert.deepEqual(calls, ['saved-mode-init']);
 });
 
 test('startup initializer reports complete_with_warnings without exposing user content', () => {
@@ -927,6 +945,7 @@ Modify `electron/main.ts`:
 - Prefer running `initializeSavedModesForStartup` after `app.whenReady()` / schema setup and before `AppState.getInstance()`. If that refactor is impractical because `AppState` owns the required manager construction, run it at the very top of the `AppState` constructor before `this.intelligenceManager = new IntelligenceManager(...)`.
 - Remove the later post-`AppState.getInstance()` first-call seeding block or change it to a debug assertion that calls `ModesManager.getInstance().getSeedState()` and never performs the first seed/backfill.
 - Keep credentials loading order intact; do not move user secrets or LLM initialization into the mode initializer.
+- Extract the app-ready startup sequence behind a small injectable seam such as `createAppReadyStartup({ modeInitializer, appStateFactory, ipcInitializer, logger })`. Production still calls the same startup flow from `app.whenReady()`, but tests assert call order by invoking this seam rather than scanning `main.ts` source text.
 
 Modify `ModesManager`:
 
@@ -1733,24 +1752,20 @@ git commit -m "feat: expose saved mode preset ipc"
 - Create: `src/components/settings/modes/ModeTranscriptPolicyPanel.tsx`
 - Create: `src/components/settings/modes/ModeDynamicActionsPanel.tsx`
 - Create: `src/components/settings/modes/ModePresetActionsPanel.tsx`
-- Test: TypeScript checks and any existing renderer tests/source checks for settings components
+- Test: TypeScript checks and any existing renderer component tests for settings components
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Use the existing renderer test pattern if present. If not, add a source-level guard plus TypeScript coverage that fails until the new components exist and are imported:
+Use the existing renderer component test pattern if present. If the root `src/` settings UI has no runnable component-test harness, do not add a source-string test that merely checks imported component names. Use TypeScript prop contracts and the existing build/type checks as the refactor guard, then reserve behavioral coverage for the saved-settings IPC/service tests and Task 8 UI wiring.
 
 ```js
-test('ModesSettings delegates saved-mode panels to focused components', () => {
-  const source = fs.readFileSync(path.resolve(repoRoot, 'src/components/settings/ModesSettings.tsx'), 'utf8');
-  for (const component of [
-    'ModePresetCreatePanel',
-    'ModePromptPanel',
-    'ModeTranscriptPolicyPanel',
-    'ModeDynamicActionsPanel',
-    'ModePresetActionsPanel'
-  ]) {
-    assert.ok(source.includes(component), `${component} should be used by ModesSettings`);
-  }
+test('ModePromptPanel preserves existing prompt editing callbacks', async () => {
+  const saves = [];
+  render(<ModePromptPanel modeName="Campaign DM" systemPrompt="" realTimePrompt="Old prompt" onSaveRealTimePrompt={(value) => saves.push(value)} />);
+  await userEvent.clear(screen.getByLabelText(/real-time prompt/i));
+  await userEvent.type(screen.getByLabelText(/real-time prompt/i), 'Keep Strahd subtle');
+  await userEvent.click(screen.getByRole('button', { name: /save prompt/i }));
+  assert.deepEqual(saves, ['Keep Strahd subtle']);
 });
 ```
 
@@ -1766,7 +1781,7 @@ Before changing behavior, capture the current workflows that must still compile 
 
 Run: `npx tsc --noEmit`
 
-Expected: FAIL after adding component imports/test references and before creating the extracted components.
+Expected: FAIL after adding typed component imports/props and before creating the extracted components. If a real component-test harness exists and the optional test above was added, it also fails because `ModePromptPanel` does not exist yet.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -1778,6 +1793,7 @@ Refactor only structure in this task:
 - Keep reference documents, note sections, mode list selection, and active/deactivate behavior in `ModesSettings.tsx` unless a smaller extraction already matches local style.
 - Do not add saved-settings behavior in this task. The only intended user-visible change is no change.
 - Keep existing styling density and avoid nested cards.
+- Do not add tests that only read source files to assert component names or import strings.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -1812,7 +1828,7 @@ git commit -m "refactor: split mode settings panels"
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add a lightweight source test if the repo has a renderer test pattern; otherwise use TypeScript as the failing check after adding strict types. The behavior to protect:
+Add a lightweight component/interaction test only if the repo has a renderer test pattern for `src/`; otherwise use TypeScript as the failing check after adding strict IPC/component types. Do not add source-string tests. The behavior to protect:
 
 - UI fetches preset library from IPC instead of local `TEMPLATE_LABELS`.
 - New mode form creates from preset id.
