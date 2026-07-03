@@ -94,6 +94,7 @@ This section records the facts the implementation must treat as proven, so later
 - `FACTORY_MODE_PRESETS` is allowed for seeding/reset/fallback only.
 - Saved `systemPrompt` is editable and is stored per mode. Existing hard-coded `MODE_*_PROMPT` values are copied into the database during seeding/migration.
 - Saved `customContext` remains the user-authored pinned "Real-time prompt"; it continues to be capped for prompt injection and excluded from reference retrieval to avoid duplication.
+- DM Helper's saved `customContext` must be treated as active-mode campaign instruction, not candidate/profile context. Existing custom-context sensitivity gates must not drop DM campaign instructions such as "do not reveal the villain yet" or "secret chapel password" from `dm_advice_answer`, while resume/JD/negotiation/profile context remains forbidden.
 - Reference documents remain in `mode_reference_files` and `mode_reference_chunks`; no migration deletes or rewrites file content.
 - Existing note sections remain in `mode_note_sections` and are the canonical saved note-section source. New recommended sections are inserted only for new seeded modes or when the user explicitly resets a section.
 - Existing per-mode trigger configs in `SettingsManager.triggerConfigs` are copied into saved mode settings only when a mode has no valid saved trigger settings, then left in electron-store as rollback-safe legacy data.
@@ -193,6 +194,10 @@ This section records the facts the implementation must treat as proven, so later
 - Modify `electron/LLMHelper.ts` and `electron/llm/streamContextPolicy.ts`
   - Replace the current hard-coded mode-scoped manual-chat whitelist with a route-aware helper so saved mode answer types that require `active_mode`, `custom_context`, or `reference_files` do not silently skip active-mode prompt/context injection.
   - Ensure `dm_advice_answer` manual chat and legacy suggestion paths use the saved DM prompt plus campaign reference documents, not the generic meeting fallback.
+
+- Modify `electron/llm/customContextClassifier.ts`
+  - Allow `dm_advice_answer` to receive active-mode custom context, including campaign-secret instructions that the existing classifier would otherwise tag as sensitive.
+  - Keep coding/identity/profile and candidate-oriented answers protected from unrelated sensitive custom context.
 
 - Modify `electron/intelligence/ContextRouter.ts`, `electron/llm/ProfileIntelligenceRouter.ts`, `electron/intelligence/LiveMomentRouter.ts`, and `electron/intelligence/PromptAssemblerV2.ts`
   - Add `dnd-dm-helper` and `custom` to mode normalization and saved-routing fallbacks. `custom` should behave as neutral/general unless its saved routing profile says otherwise.
@@ -1426,6 +1431,7 @@ git commit -m "feat: save dynamic action triggers per mode"
 - Modify: `electron/LLMHelper.ts`
 - Modify: `electron/llm/AnswerPlanner.ts`
 - Modify: `electron/llm/streamContextPolicy.ts`
+- Modify: `electron/llm/customContextClassifier.ts`
 - Modify: `electron/llm/modeProfiles.ts`
 - Modify: `electron/llm/ProfileIntelligenceRouter.ts`
 - Modify: `electron/intelligence/ContextRouter.ts`
@@ -1436,6 +1442,7 @@ git commit -m "feat: save dynamic action triggers per mode"
 - Test: `electron/services/__tests__/ModeContextRetriever.test.mjs`
 - Test: `electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
 - Test: `electron/llm/__tests__/StreamContextPolicy.test.mjs`
+- Test: `electron/llm/__tests__/CustomContextClassifier.test.mjs`
 - Test: `electron/intelligence/__tests__/DmHelperRouting.test.mjs`
 - Test: `electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
@@ -1459,15 +1466,28 @@ test('dm helper advice includes saved prompt and retrieved campaign document con
   const packet = await buildWhatToAnswerPromptForMode({
     modeKind: 'dnd-dm-helper',
     systemPrompt: 'DM SAVED PROMPT SENTINEL',
-    customContext: 'The party is in Barovia. Strahd should feel present but unseen.',
+    customContext: 'The party is in Barovia. Do not reveal Strahd is watching from the balcony until the chapel bell rings.',
     referenceFiles: [{ fileName: 'campaign.md', content: 'Ireena knows the hidden chapel password: dawnflower.' }],
     transcript: 'Player: I search the chapel door for an inscription.'
   });
 
   assert.match(packet.systemPrompt, /DM SAVED PROMPT SENTINEL/);
   assert.match(packet.userContent, /Barovia/);
+  assert.match(packet.userContent, /Do not reveal Strahd/);
   assert.match(packet.userContent, /dawnflower/);
   assert.doesNotMatch(packet.userContent, /resume|candidate/i);
+});
+
+test('dm advice keeps campaign-secret real-time prompt while candidate answers still gate it', () => {
+  const classified = classifyCustomContext(
+    'Do not reveal the villain is the count until the bell rings.\n\nKeep NPC dialogue terse.'
+  );
+  const dmSelection = selectCustomContextForAnswer(classified, 'dm_advice_answer');
+  assert.match(dmSelection.included.map(c => c.text).join('\n'), /Do not reveal the villain/);
+  assert.match(dmSelection.included.map(c => c.text).join('\n'), /Keep NPC dialogue terse/);
+
+  const codingSelection = selectCustomContextForAnswer(classified, 'coding_question_answer');
+  assert.equal(codingSelection.included.length, 0);
 });
 
 test('dm helper routes ambiguous turns to dm_advice_answer with safe context layers', async () => {
@@ -1571,9 +1591,9 @@ test('legacy generateSuggestion scopes mode retrieval through active saved routi
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/llm/__tests__/CustomContextClassifier.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
-Expected: FAIL because no D&D mode exists, `dm_advice_answer` has no contract, prompt/routing assembly does not know it, and `LLMHelper` still skips active-mode injection for `CHAT_MODE_PROMPT` unless the answer type is in its old mode-scoped whitelist.
+Expected: FAIL because no D&D mode exists, `dm_advice_answer` has no contract, prompt/routing assembly does not know it, active-mode campaign-secret custom context is still filtered like unrelated sensitive profile context, and `LLMHelper` still skips active-mode injection for `CHAT_MODE_PROMPT` unless the answer type is in its old mode-scoped whitelist.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -1591,6 +1611,7 @@ Ensure:
 - Profile context policy: `forbidden`.
 - Voice: neutral assistant explanation / DM-facing advice.
 - Answer planner does not route DM questions to interview/profile/candidate answer types due to stray words like "character", "background", "campaign", or "challenge".
+- Update `customContextClassifier.ts` so `dm_advice_answer` is allowed to receive active-mode custom context, including chunks tagged sensitive by words like "secret", "confidential", or "do not reveal". This is not permission to inject resume, JD, negotiation, or global profile context into DM answers; those layers stay forbidden by the answer contract and stream route policy. Keep coding, identity, and candidate/profile answer tests proving sensitive custom context remains excluded.
 - Extend `StreamRouteOptions` in `streamContextPolicy.ts` with `requiredContextLayers?: ContextLayer[]` and export a pure `modeInjectionRequiredByRoute(route)` helper.
   - It returns true when `requiredContextLayers` includes `active_mode`, `custom_context`, or `reference_files`.
   - It also returns true for compatibility answer types that were previously hard-coded as mode-scoped (`sales_answer`, `product_candidate_mix_answer`, `lecture_answer`) and for `dm_advice_answer`.
@@ -1607,7 +1628,7 @@ Ensure:
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/llm/__tests__/CustomContextClassifier.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
@@ -1615,14 +1636,14 @@ Expected: PASS.
 
 Run mode-related tests:
 
-Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
+Run: `npm run build:electron && node --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/DmHelperMode.test.mjs electron/llm/__tests__/modePrompts.test.mjs electron/llm/__tests__/ContextLeakGuards.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/llm/__tests__/CustomContextClassifier.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/LLMHelper.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/ProfileIntelligenceRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/LiveMomentRouter.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs
+git add electron/LLMHelper.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/streamContextPolicy.ts electron/llm/customContextClassifier.ts electron/llm/modeProfiles.ts electron/llm/ProfileIntelligenceRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/LiveMomentRouter.ts electron/services/ModesManager.ts electron/services/__tests__/DmHelperMode.test.mjs electron/services/__tests__/ModeContextRetriever.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/StreamContextPolicy.test.mjs electron/llm/__tests__/CustomContextClassifier.test.mjs electron/intelligence/__tests__/DmHelperRouting.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs
 git commit -m "feat: add dungeon master helper mode"
 ```
 
@@ -1991,6 +2012,7 @@ npm run build:electron && node --test \
   electron/llm/__tests__/TriggerGate.test.mjs \
   electron/llm/__tests__/modePrompts.test.mjs \
   electron/llm/__tests__/ContextLeakGuards.test.mjs \
+  electron/llm/__tests__/CustomContextClassifier.test.mjs \
   electron/llm/__tests__/StreamContextPolicy.test.mjs \
   electron/llm/__tests__/suggestionPromptAssembly.test.mjs \
   electron/intelligence/__tests__/DmHelperRouting.test.mjs \
