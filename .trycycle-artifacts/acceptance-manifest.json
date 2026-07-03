@@ -1,0 +1,105 @@
+{
+  "generatedAt": "2026-07-03T10:43:27.245Z",
+  "implementationCommitBaseBeforeFinalCommit": "final commit reported separately in implementation report",
+  "evidence": [
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-typecheck-electron.log",
+      "demonstrates": "Electron TypeScript check passed",
+      "producedBy": "npm run typecheck:electron"
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-typecheck-renderer.log",
+      "demonstrates": "Renderer TypeScript check passed with non-empty transcript",
+      "producedBy": "npx tsc --noEmit"
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-focused-suite.log",
+      "demonstrates": "Mode, DM, routing, data-safety, IPC, renderer-refresh, dynamic-action, and transcript-policy automated checks passed with 0 skipped",
+      "producedBy": "TRY_ARTIFACT_DIR=.trycycle-artifacts node --test ..."
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-npm-build.log",
+      "demonstrates": "Renderer production build passed",
+      "producedBy": "npm run build"
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-post-build-electron.log",
+      "demonstrates": "Electron build output regenerated after renderer build cleaned dist-electron",
+      "producedBy": "npm run build:electron"
+    },
+    {
+      "path": ".trycycle-artifacts/db/data-safety-before.json",
+      "demonstrates": "Before snapshot for representative legacy DB safety tables",
+      "producedBy": "ModeDataSafetyMigration.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/db/data-safety-after.json",
+      "demonstrates": "After snapshot preserving settings, modes, transcripts, interactions, references, notes, recordings, and active mode",
+      "producedBy": "ModeDataSafetyMigration.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/db/data-safety-matrix.json",
+      "demonstrates": "v10-v18 fixture matrix proves preserved data plus legacy triggerConfig copied into saved settings",
+      "producedBy": "ModeDataSafetyMigration.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/ipc/mode-settings-refresh-evidence.json",
+      "demonstrates": "Production IPC seam emits mode-settings-changed and refreshes active runtime state",
+      "producedBy": "ModesPresetIpc.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/ui/mode-settings-renderer-refresh-contract.json",
+      "demonstrates": "Renderer subscribes to mode-settings-changed and reloads selected mode settings",
+      "producedBy": "ModeSettingsRendererRefreshContract.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/prompt/dm-advice-request-snapshot.json",
+      "demonstrates": "DM advice request packet includes saved DM prompt, custom campaign prompt, campaign docs, and bounded transcript before provider dispatch",
+      "producedBy": "ModeDmHelperRuntime.test.mjs"
+    },
+    {
+      "path": ".trycycle-artifacts/screenshots/lbt2-dnd-preset-visible-20260703T101639Z.png",
+      "demonstrates": "Installed UI shows D&D preset discoverability",
+      "producedBy": "Windows installed UI smoke against isolated profile"
+    },
+    {
+      "path": ".trycycle-artifacts/screenshots/lbt2-edited-mode-controls-20260703T101639Z.png",
+      "demonstrates": "Installed UI exposes edited mode prompt/transcript/jump-in controls",
+      "producedBy": "Windows installed UI smoke against isolated profile"
+    },
+    {
+      "path": ".trycycle-artifacts/screenshots/lbt2-persisted-after-renderer-reload-20260703T101639Z.png",
+      "demonstrates": "Installed UI preserves edited settings after renderer reload",
+      "producedBy": "Windows installed UI smoke against isolated profile"
+    },
+    {
+      "path": ".trycycle-artifacts/playwright/lbt2-installed-ui-smoke-20260703T101639Z.json",
+      "demonstrates": "User-facing UI/refresh smoke snapshot with edited and persisted values",
+      "producedBy": "Windows installed UI smoke against isolated profile"
+    },
+    {
+      "path": ".trycycle-artifacts/windows/windows-build-install-summary.json",
+      "demonstrates": "Isolated Windows build/install/launch validation without touching dirty primary Windows checkout",
+      "producedBy": "PowerShell build/install/launch smoke in isolated Windows worktree"
+    },
+    {
+      "path": ".trycycle-artifacts/ai-smoke/provider-skip.json",
+      "demonstrates": "Provider-bound AI-output confidence limitation: no no-cost provider smoke was run and no provider response quality is claimed",
+      "producedBy": "Provider availability/safety inspection"
+    },
+    {
+      "path": ".trycycle-artifacts/audit/hard-coded-runtime-audit-notes.json",
+      "demonstrates": "Final hard-coded runtime audit classifications and justifications",
+      "producedBy": "rg audit plus manual classification"
+    },
+    {
+      "path": ".trycycle-artifacts/artifact-hygiene.json",
+      "demonstrates": "Final artifact zero-byte and skipped/failure marker audit",
+      "producedBy": "Node artifact audit script"
+    }
+  ],
+  "residualConfidenceLimits": [
+    "Provider-bound AI response quality remains unproven; only the pre-provider request packet and explicit skip artifact are claimed.",
+    "Legacy string-only ContextRouter callers retain a compatibility routing fallback because they do not carry saved runtime mode settings; production manual shadow routing now passes activeModeInfo."
+  ]
+}

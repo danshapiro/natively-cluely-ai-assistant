@@ -139,7 +139,7 @@ export function applyModeFallback(
 ): AnswerType {
     if (!fellThrough || !activeMode) return answerType;
     if (!FALLTHROUGH_TYPES.has(answerType)) return answerType;
-    const profile = activeMode.routingProfile ?? MODE_CONTEXT_PROFILES[activeMode.templateType];
+    const profile = activeMode.routingProfile;
     if (!profile) return answerType;
     const fallback = source === 'manual_input'
         ? profile.fallbackManualAnswerType

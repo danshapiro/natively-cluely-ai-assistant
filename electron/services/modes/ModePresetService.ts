@@ -8,6 +8,7 @@ import {
     normalizeModePreset,
     normalizeModeSettings,
     safeParseModeSettingsJson,
+    type ModeTriggerConfig,
     type ModePreset,
     type ModeSettings,
 } from './ModeSettings';
@@ -32,6 +33,7 @@ export interface ModeExportPayload {
 export class ModePresetService {
     constructor(
         private readonly db: DatabaseManager = DatabaseManager.getInstance(),
+        private readonly legacyTriggerConfigsProvider: () => Record<string, unknown> | undefined = () => undefined,
     ) {}
 
     public ensureSeeded(): { complete: boolean; warnings: Array<{ severity: 'warning'; code: string; modeId?: string }> } {
@@ -60,11 +62,14 @@ export class ModePresetService {
             if (classification.ownership === 'builtin') existingBuiltinKinds.add(classification.modeKind);
             const parsed = safeParseModeSettingsJson(row.settings_json);
             if (parsed.warning) warnings.push({ severity: 'warning', code: parsed.warning, modeId: row.id });
-            if (!parsed.settings) {
+            const hasSavedTriggerConfig = Boolean(parsed.settings && typeof (parsed.settings as any).triggerConfig === 'object' && (parsed.settings as any).triggerConfig);
+            const legacyTriggerConfig = this.getLegacyTriggerConfigForRow(row);
+            if (!parsed.settings || (!hasSavedTriggerConfig && legacyTriggerConfig)) {
                 const fallback = this.findPresetForRow(row);
                 const settings = normalizeModeSettings({
-                    ...fallback.settings,
+                    ...(parsed.settings ?? fallback.settings),
                     customContext: row.custom_context ?? fallback.settings.customContext,
+                    ...(!hasSavedTriggerConfig && legacyTriggerConfig ? { triggerConfig: legacyTriggerConfig as ModeTriggerConfig } : {}),
                 }, fallback.settings);
                 this.db.applyModeSettingsMutation({
                     modeId: row.id,
@@ -161,6 +166,7 @@ export class ModePresetService {
             modeRow: row,
             noteSections: this.db.getNoteSections(modeId),
             presetFallback: preset,
+            legacyTriggerConfig: this.getLegacyTriggerConfigForRow(row),
         });
     }
 
@@ -298,5 +304,32 @@ export class ModePresetService {
     private findPresetForRow(row: any): ModePreset {
         const kind = normalizeModeKind(row.mode_kind ?? row.template_type);
         return getFactoryPresetLibrary().find(p => p.id === kind || p.modeKind === kind) ?? getFactoryPreset('general');
+    }
+
+    private getLegacyTriggerConfigForRow(row: any): Partial<ModeTriggerConfig> | null {
+        let configs: Record<string, unknown> | undefined;
+        try {
+            configs = this.legacyTriggerConfigsProvider();
+        } catch {
+            return null;
+        }
+        if (!configs || typeof configs !== 'object') return null;
+
+        const normalizedKind = normalizeModeKind(row.mode_kind ?? row.template_type ?? row.id);
+        const candidateKeys = [
+            row.id,
+            row.mode_kind,
+            row.template_type,
+            normalizedKind,
+            modeKindToTemplateType(normalizedKind),
+        ]
+            .filter((key): key is string => typeof key === 'string' && key.length > 0)
+            .filter((key, index, keys) => keys.indexOf(key) === index);
+
+        for (const key of candidateKeys) {
+            const config = configs[key];
+            if (config && typeof config === 'object') return config as Partial<ModeTriggerConfig>;
+        }
+        return null;
     }
 }

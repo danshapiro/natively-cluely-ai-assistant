@@ -1,0 +1,427 @@
+TAP version 13
+# Subtest: ContextRouter
+    # Subtest: "What is my name?" → ProfileTree, not raw RAG/Hindsight
+    ok 1 - "What is my name?" → ProfileTree, not raw RAG/Hindsight
+      ---
+      duration_ms: 40.556783
+      type: 'test'
+      ...
+    # Subtest: "Introduce yourself" → ProfileTree (interview context)
+    ok 2 - "Introduce yourself" → ProfileTree (interview context)
+      ---
+      duration_ms: 1.51259
+      type: 'test'
+      ...
+    # Subtest: "What should I answer?" live → LiveTranscript + ProfileTree allowed, no Hindsight
+    ok 3 - "What should I answer?" live → LiveTranscript + ProfileTree allowed, no Hindsight
+      ---
+      duration_ms: 38.256615
+      type: 'test'
+      ...
+    # Subtest: "What did we discuss last time?" → Hindsight + MeetingSummary decision
+    ok 4 - "What did we discuss last time?" → Hindsight + MeetingSummary decision
+      ---
+      duration_ms: 0.59732
+      type: 'test'
+      ...
+    # Subtest: "Find where they mentioned Redis in this meeting" → in-meeting search, local-first (no Hindsight)
+    ok 5 - "Find where they mentioned Redis in this meeting" → in-meeting search, local-first (no Hindsight)
+      ---
+      duration_ms: 1.18491
+      type: 'test'
+      ...
+    # Subtest: "Write code for two sum" → coding contract, NO profile
+    ok 6 - "Write code for two sum" → coding contract, NO profile
+      ---
+      duration_ms: 0.47248
+      type: 'test'
+      ...
+    # Subtest: "Why am I a fit for this job?" → ProfileTree + RAG evidence
+    ok 7 - "Why am I a fit for this job?" → ProfileTree + RAG evidence
+      ---
+      duration_ms: 1.0061
+      type: 'test'
+      ...
+    # Subtest: browser DOM only routed when explicitly attached
+    ok 8 - browser DOM only routed when explicitly attached
+      ---
+      duration_ms: 0.85881
+      type: 'test'
+      ...
+    # Subtest: latencyMode tightens (fast) / widens (deep) the budget
+    ok 9 - latencyMode tightens (fast) / widens (deep) the budget
+      ---
+      duration_ms: 0.664169
+      type: 'test'
+      ...
+    # Subtest: reference files dropped for coding, allowed for general
+    ok 10 - reference files dropped for coding, allowed for general
+      ---
+      duration_ms: 0.76103
+      type: 'test'
+      ...
+    # Subtest: decision is pure/deterministic — same input twice → same output
+    ok 11 - decision is pure/deterministic — same input twice → same output
+      ---
+      duration_ms: 0.95378
+      type: 'test'
+      ...
+    # Subtest: never throws on empty/odd input
+    ok 12 - never throws on empty/odd input
+      ---
+      duration_ms: 0.75552
+      type: 'test'
+      ...
+    # Subtest: "Create notes from this lecture" in lecture mode → lecture answer, no profile
+    ok 13 - "Create notes from this lecture" in lecture mode → lecture answer, no profile
+      ---
+      duration_ms: 0.4504
+      type: 'test'
+      ...
+    # Subtest: "Generate a diagram for the TCP handshake" in lecture mode → useDiagramIntelligence
+    ok 14 - "Generate a diagram for the TCP handshake" in lecture mode → useDiagramIntelligence
+      ---
+      duration_ms: 0.4519
+      type: 'test'
+      ...
+    # Subtest: diagram ask OUTSIDE lecture mode does NOT engage diagram intelligence
+    ok 15 - diagram ask OUTSIDE lecture mode does NOT engage diagram intelligence
+      ---
+      duration_ms: 0.371729
+      type: 'test'
+      ...
+    # Subtest: "Which lecture mentioned deadlocks?" in lecture mode → useLectureMemory
+    ok 16 - "Which lecture mentioned deadlocks?" in lecture mode → useLectureMemory
+      ---
+      duration_ms: 0.23496
+      type: 'test'
+      ...
+    # Subtest: plain lecture summary is NOT lecture-memory recall
+    ok 17 - plain lecture summary is NOT lecture-memory recall
+      ---
+      duration_ms: 0.20537
+      type: 'test'
+      ...
+    # Subtest: team-meet contract uses the normalized template type (not raw casing)
+    ok 18 - team-meet contract uses the normalized template type (not raw casing)
+      ---
+      duration_ms: 0.34382
+      type: 'test'
+      ...
+    1..18
+ok 1 - ContextRouter
+  ---
+  duration_ms: 90.976836
+  type: 'suite'
+  ...
+# Subtest: ContextRouter shadow wiring — exact shadow input shape
+    # Subtest: (a) identity ask → useProfileTree=true, useHybridRag=false
+    ok 1 - (a) identity ask → useProfileTree=true, useHybridRag=false
+      ---
+      duration_ms: 38.625684
+      type: 'test'
+      ...
+    # Subtest: (b) sales mode → useProfileTree=false (no candidate profile in sales)
+    ok 2 - (b) sales mode → useProfileTree=false (no candidate profile in sales)
+      ---
+      duration_ms: 5.64945
+      type: 'test'
+      ...
+    # Subtest: (c) lecture mode → lecture contract + useProfileTree=false
+    ok 3 - (c) lecture mode → lecture contract + useProfileTree=false
+      ---
+      duration_ms: 2.768639
+      type: 'test'
+      ...
+    # Subtest: (d) coding ask → useProfileTree=false
+    ok 4 - (d) coding ask → useProfileTree=false
+      ---
+      duration_ms: 3.80173
+      type: 'test'
+      ...
+    # Subtest: (e) jd-fit ask → useProfileTree=true + useHybridRag=true
+    ok 5 - (e) jd-fit ask → useProfileTree=true + useHybridRag=true
+      ---
+      duration_ms: 28.426565
+      type: 'test'
+      ...
+    1..5
+ok 2 - ContextRouter shadow wiring — exact shadow input shape
+  ---
+  duration_ms: 80.467429
+  type: 'suite'
+  ...
+# Subtest: ContextRouter shadow wiring — divergence proxy agrees on the canonical cases
+    # Subtest: no spurious divergence: "what is my name?"
+    ok 1 - no spurious divergence: "what is my name?"
+      ---
+      duration_ms: 0.49621
+      type: 'test'
+      ...
+    # Subtest: no spurious divergence: "why is your product expensive?" [sales]
+    ok 2 - no spurious divergence: "why is your product expensive?" [sales]
+      ---
+      duration_ms: 0.41035
+      type: 'test'
+      ...
+    # Subtest: no spurious divergence: "summarize this lecture" [lecture]
+    ok 3 - no spurious divergence: "summarize this lecture" [lecture]
+      ---
+      duration_ms: 0.53951
+      type: 'test'
+      ...
+    # Subtest: no spurious divergence: "write code for two sum"
+    ok 4 - no spurious divergence: "write code for two sum"
+      ---
+      duration_ms: 0.50288
+      type: 'test'
+      ...
+    # Subtest: no spurious divergence: "why am I a fit for this JD?" [looking-for-work]
+    ok 5 - no spurious divergence: "why am I a fit for this JD?" [looking-for-work]
+      ---
+      duration_ms: 0.599795
+      type: 'test'
+      ...
+    1..5
+ok 3 - ContextRouter shadow wiring — divergence proxy agrees on the canonical cases
+  ---
+  duration_ms: 2.930535
+  type: 'suite'
+  ...
+# Subtest: ContextRouter shadow wiring — pure & safe to call in shadow
+    # Subtest: never throws on empty / odd / missing-field input
+    ok 1 - never throws on empty / odd / missing-field input
+      ---
+      duration_ms: 1.80566
+      type: 'test'
+      ...
+    # Subtest: returns a complete, well-typed decision object (shape contract)
+    ok 2 - returns a complete, well-typed decision object (shape contract)
+      ---
+      duration_ms: 0.26669
+      type: 'test'
+      ...
+    # Subtest: deterministic — same shadow input yields the same useProfileTree decision
+    ok 3 - deterministic — same shadow input yields the same useProfileTree decision
+      ---
+      duration_ms: 0.47737
+      type: 'test'
+      ...
+    # Subtest: profileAvailable=false → useProfileTree=false even for an identity ask (honest about data)
+    ok 4 - profileAvailable=false → useProfileTree=false even for an identity ask (honest about data)
+      ---
+      duration_ms: 0.24016
+      type: 'test'
+      ...
+    1..4
+ok 4 - ContextRouter shadow wiring — pure & safe to call in shadow
+  ---
+  duration_ms: 2.954869
+  type: 'suite'
+  ...
+# Subtest: W1-1: ambiguous live turn in SALES mode routes to sales_answer
+ok 5 - W1-1: ambiguous live turn in SALES mode routes to sales_answer
+  ---
+  duration_ms: 56.021751
+  type: 'test'
+  ...
+# Subtest: W1-2: ambiguous live turn in LECTURE mode routes to lecture_answer (reference files in, resume out)
+ok 6 - W1-2: ambiguous live turn in LECTURE mode routes to lecture_answer (reference files in, resume out)
+  ---
+  duration_ms: 21.818246
+  type: 'test'
+  ...
+# Subtest: W1-3: ambiguous live turn in TEAM-MEET / RECRUITING stays conversation-scoped
+ok 7 - W1-3: ambiguous live turn in TEAM-MEET / RECRUITING stays conversation-scoped
+  ---
+  duration_ms: 0.48451
+  type: 'test'
+  ...
+# Subtest: W1-4: no mode / general / technical-interview keep the mode-blind fallthrough byte-for-byte
+ok 8 - W1-4: no mode / general / technical-interview keep the mode-blind fallthrough byte-for-byte
+  ---
+  duration_ms: 1.57359
+  type: 'test'
+  ...
+# Subtest: W1-5: explicit answer-type signals are NEVER overridden by any mode
+ok 9 - W1-5: explicit answer-type signals are NEVER overridden by any mode
+  ---
+  duration_ms: 4.08121
+  type: 'test'
+  ...
+# Subtest: W1-6: coding in sales mode still forbids ALL profile layers (leak invariant)
+ok 10 - W1-6: coding in sales mode still forbids ALL profile layers (leak invariant)
+  ---
+  duration_ms: 0.17962
+  type: 'test'
+  ...
+# Subtest: W1-7: an EXPLICIT meeting-recap match is not rewritten by the sales prior (fellThrough=false)
+ok 11 - W1-7: an EXPLICIT meeting-recap match is not rewritten by the sales prior (fellThrough=false)
+  ---
+  duration_ms: 0.16573
+  type: 'test'
+  ...
+# Subtest: W1-8: applyModeFallback only rewrites floor types and only when fellThrough
+ok 12 - W1-8: applyModeFallback only rewrites floor types and only when fellThrough
+  ---
+  duration_ms: 0.12251
+  type: 'test'
+  ...
+# Subtest: W1-9: candidate-directed unmatched question still routes to a profile type in sales mode
+ok 13 - W1-9: candidate-directed unmatched question still routes to a profile type in sales mode
+  ---
+  duration_ms: 0.42763
+  type: 'test'
+  ...
+# Subtest: saved-mode migration/backfill preserves synthetic user data and active mode
+ok 14 - saved-mode migration/backfill preserves synthetic user data and active mode
+  ---
+  duration_ms: 1387.333669
+  type: 'test'
+  ...
+# Subtest: saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy trigger settings
+ok 15 - saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy trigger settings
+  ---
+  duration_ms: 11642.087386
+  type: 'test'
+  ...
+# Subtest: D&D DM Helper runtime routing
+    # Subtest: ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+    ok 1 - ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+      ---
+      duration_ms: 50.132528
+      type: 'test'
+      ...
+    # Subtest: DM advice may include campaign-secret custom context while coding remains forbidden
+    ok 2 - DM advice may include campaign-secret custom context while coding remains forbidden
+      ---
+      duration_ms: 0.80372
+      type: 'test'
+      ...
+    # Subtest: context router exposes a dm_advice answer contract
+    ok 3 - context router exposes a dm_advice answer contract
+      ---
+      duration_ms: 24.976827
+      type: 'test'
+      ...
+    # Subtest: mode fallback honors saved routing profile before compatibility template table
+    ok 4 - mode fallback honors saved routing profile before compatibility template table
+      ---
+      duration_ms: 0.14569
+      type: 'test'
+      ...
+    1..4
+ok 16 - D&D DM Helper runtime routing
+  ---
+  duration_ms: 78.421805
+  type: 'suite'
+  ...
+# Subtest: saved dynamic action compiler
+    # Subtest: compiles phrase and regex patterns while skipping unsafe invalid patterns
+    ok 1 - compiles phrase and regex patterns while skipping unsafe invalid patterns
+      ---
+      duration_ms: 0.93241
+      type: 'test'
+      ...
+    # Subtest: runtime engine does not fall back to static trigger packs without saved settings
+    ok 2 - runtime engine does not fall back to static trigger packs without saved settings
+      ---
+      duration_ms: 0.25188
+      type: 'test'
+      ...
+    1..2
+ok 17 - saved dynamic action compiler
+  ---
+  duration_ms: 2.167329
+  type: 'suite'
+  ...
+# Subtest: ModeKind
+    # Subtest: normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+    ok 1 - normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+      ---
+      duration_ms: 0.91537
+      type: 'test'
+      ...
+    # Subtest: keeps compatibility template types explicit during cutover
+    ok 2 - keeps compatibility template types explicit during cutover
+      ---
+      duration_ms: 0.25335
+      type: 'test'
+      ...
+    # Subtest: classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+    ok 3 - classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+      ---
+      duration_ms: 0.31741
+      type: 'test'
+      ...
+    1..3
+ok 18 - ModeKind
+  ---
+  duration_ms: 2.736395
+  type: 'suite'
+  ...
+# Subtest: ModeRuntimeAdapter
+    # Subtest: builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+    ok 1 - builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+      ---
+      duration_ms: 2.29528
+      type: 'test'
+      ...
+    # Subtest: falls back safely on corrupt settings without mutating caller rows
+    ok 2 - falls back safely on corrupt settings without mutating caller rows
+      ---
+      duration_ms: 0.39428
+      type: 'test'
+      ...
+    1..2
+ok 19 - ModeRuntimeAdapter
+  ---
+  duration_ms: 3.80897
+  type: 'suite'
+  ...
+# Subtest: Modes settings renderer subscribes to mode-settings-changed and reloads selected settings
+ok 20 - Modes settings renderer subscribes to mode-settings-changed and reloads selected settings
+  ---
+  duration_ms: 3.17908
+  type: 'test'
+  ...
+# Subtest: production modes IPC seam delegates saved settings and refreshes active runtime state
+ok 21 - production modes IPC seam delegates saved settings and refreshes active runtime state
+  ---
+  duration_ms: 3.058249
+  type: 'test'
+  ...
+# Subtest: mode export IPC omits reference document contents
+ok 22 - mode export IPC omits reference document contents
+  ---
+  duration_ms: 0.5524
+  type: 'test'
+  ...
+# Subtest: TranscriptPolicy
+    # Subtest: normalizes separate fast-gate, advice, and retrieval windows
+    ok 1 - normalizes separate fast-gate, advice, and retrieval windows
+      ---
+      duration_ms: 1.044759
+      type: 'test'
+      ...
+    # Subtest: uses path-specific windows and names intentionally retained legacy windows
+    ok 2 - uses path-specific windows and names intentionally retained legacy windows
+      ---
+      duration_ms: 0.98253
+      type: 'test'
+      ...
+    1..2
+ok 23 - TranscriptPolicy
+  ---
+  duration_ms: 3.464649
+  type: 'suite'
+  ...
+1..23
+# tests 59
+# suites 9
+# pass 59
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 13106.44582

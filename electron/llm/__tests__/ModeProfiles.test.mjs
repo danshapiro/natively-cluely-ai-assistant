@@ -19,8 +19,8 @@ import assert from 'node:assert/strict';
 const { planAnswer } = await import('../../../dist-electron/electron/llm/AnswerPlanner.js');
 const { applyModeFallback, MODE_CONTEXT_PROFILES } = await import('../../../dist-electron/electron/llm/modeProfiles.js');
 
-const mode = (templateType, name = templateType) => ({
-    id: `mode_${templateType}`, templateType, name, isCustom: false,
+const mode = (templateType, name = templateType, routingProfile = MODE_CONTEXT_PROFILES[templateType] ?? null) => ({
+    id: `mode_${templateType}`, templateType, name, isCustom: false, routingProfile,
 });
 
 // An utterance that matches NO explicit pattern and is not candidate-directed —
@@ -147,6 +147,8 @@ test('W1-8: applyModeFallback only rewrites floor types and only when fellThroug
     assert.equal(applyModeFallback('identity_answer', true, 'what_to_answer', sales), 'identity_answer');
     // No mode → untouched.
     assert.equal(applyModeFallback('unknown_answer', true, 'manual_input', null), 'unknown_answer');
+    // Missing saved routing profile no longer consults the compatibility table.
+    assert.equal(applyModeFallback('unknown_answer', true, 'manual_input', mode('sales', 'sales', null)), 'unknown_answer');
 });
 
 test('W1-9: candidate-directed unmatched question still routes to a profile type in sales mode', () => {

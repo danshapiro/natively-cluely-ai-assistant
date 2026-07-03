@@ -1,0 +1,23 @@
+{
+  "artifact": "dm-advice-ai-smoke-skip",
+  "target": "LBT3",
+  "assumptions": ["LB3"],
+  "createdAt": "2026-07-03T09:55:38Z",
+  "createdBy": "postexec-validator-round2-3",
+  "decision": "skipped-provider-bound-dm-advice-smoke",
+  "reason": "No existing provider-bound DM advice request/response artifact was present in .trycycle-artifacts/ai-smoke. A cloud provider credential name was visible in the environment, but no no-cost guarantee was established, and no local no-cost model runtime was visible.",
+  "safetyConstraintsApplied": [
+    "no paid provider calls",
+    "no credential changes",
+    "no new accounts",
+    "no real user secrets or campaign notes"
+  ],
+  "inspectedEvidence": {
+    "preProviderSnapshot": ".trycycle-artifacts/prompt/dm-advice-request-snapshot.json",
+    "aiSmokeDirectory": ".trycycle-artifacts/ai-smoke/",
+    "artifactSearch": "No provider-bound response transcript or prior skip artifact found before this file was created.",
+    "environmentCheck": "Provider variable names only were inspected; values were not read.",
+    "localProviderCheck": "No ollama binary or persistent local model process was visible."
+  },
+  "confidenceLimitation": "This skip artifact preserves the absence of provider-bound AI output evidence. It does not validate real provider response quality."
+}

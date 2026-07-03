@@ -1,0 +1,73 @@
+{
+  "generatedAt": "2026-07-03T10:45:23.445Z",
+  "zeroByteFiles": [],
+  "finalVerificationLogFindings": [
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-typecheck-electron.log",
+      "exists": true,
+      "bytes": 77,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-typecheck-renderer.log",
+      "exists": true,
+      "bytes": 24,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-focused-suite.log",
+      "exists": true,
+      "bytes": 14921,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-lb4-routing-tests.log",
+      "exists": true,
+      "bytes": 11178,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-data-safety.log",
+      "exists": true,
+      "bytes": 602,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-npm-build.log",
+      "exists": true,
+      "bytes": 5580,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-post-build-electron.log",
+      "exists": true,
+      "bytes": 99,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    },
+    {
+      "path": ".trycycle-artifacts/test-logs/final-round-hard-coded-runtime-audit.log",
+      "exists": true,
+      "bytes": 3743,
+      "hasFailureMarker": false,
+      "hasSkippedTests": false,
+      "hasTodoTests": false
+    }
+  ],
+  "allFinalLogsPresentAndNonEmpty": true,
+  "noFinalFailureMarkers": true,
+  "noFinalSkippedOrTodoTests": true
+}

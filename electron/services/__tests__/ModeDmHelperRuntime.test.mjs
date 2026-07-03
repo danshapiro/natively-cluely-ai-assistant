@@ -14,18 +14,24 @@ const classifier = await import(pathToFileURL(classifierPath).href);
 const router = await import(pathToFileURL(routerPath).href);
 const modeProfiles = await import(pathToFileURL(modeProfilesPath).href);
 
+const dmActiveModeInfo = {
+  id: 'mode_campaign',
+  templateType: 'dnd-dm-helper',
+  modeKind: 'dnd-dm-helper',
+  name: 'Ravenloft',
+  isCustom: false,
+  routingProfile: {
+    fallbackLiveAnswerType: 'dm_advice_answer',
+    fallbackManualAnswerType: 'dm_advice_answer',
+  },
+};
+
 describe('D&D DM Helper runtime routing', () => {
   test('ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers', () => {
     const plan = planner.planAnswer({
       question: 'The players found the chapel door and seem stuck. What should I do?',
       source: 'what_to_answer',
-      activeMode: {
-        id: 'mode_campaign',
-        templateType: 'dnd-dm-helper',
-        modeKind: 'dnd-dm-helper',
-        name: 'Ravenloft',
-        isCustom: false,
-      },
+      activeMode: dmActiveModeInfo,
     });
 
     assert.equal(plan.answerType, 'dm_advice_answer');
@@ -54,6 +60,7 @@ describe('D&D DM Helper runtime routing', () => {
       userQuery: 'What should happen when they open the crypt?',
       source: 'what_to_answer',
       mode: 'dnd-dm-helper',
+      activeModeInfo: dmActiveModeInfo,
     });
     assert.equal(decision.answerType, 'dm_advice_answer');
     assert.equal(decision.answerContract, 'dm_advice');

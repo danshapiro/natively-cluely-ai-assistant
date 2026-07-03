@@ -17,6 +17,25 @@ const artifactDir = process.env.TRY_ARTIFACT_DIR
   ? path.resolve(process.env.TRY_ARTIFACT_DIR, 'db')
   : null;
 
+const LEGACY_TRIGGER_CONFIG = {
+  enabled: true,
+  criteria: [
+    { id: 'legacy-silence', type: 'silence', threshold: 12, enabled: true },
+    { id: 'legacy-question', type: 'questionSignal', threshold: 0, enabled: true },
+  ],
+  fastModelGate: {
+    enabled: true,
+    model: 'legacy-fast-model',
+    gatePrompt: 'LEGACY_GATE_PROMPT',
+    transcriptWindow: 77,
+  },
+  bigModel: {
+    transcriptWindow: 333,
+    cooldown: 12345,
+  },
+  debounceMs: 987,
+};
+
 function hash(value) {
   return crypto.createHash('sha256').update(String(value ?? '')).digest('hex');
 }
@@ -113,7 +132,7 @@ function writeArtifact(name, value) {
   fs.writeFileSync(path.join(artifactDir, name), JSON.stringify(value, null, 2));
 }
 
-function seedLegacyV18Db(dbPath) {
+function seedLegacyDb(dbPath, legacyVersion = 18) {
   const db = new Database(dbPath);
   try {
     db.exec(`
@@ -205,8 +224,8 @@ function seedLegacyV18Db(dbPath) {
       VALUES ('note_campaign', 'mode_campaign', 'Secrets', 'Hidden campaign continuity.', 0, 'SYNTH_COMPILED_PROMPT_SENTINEL');
       INSERT INTO recordings (id, meeting_id, path, byte_size)
       VALUES ('recording_1', 'meeting_1', '/tmp/synthetic-recording.wav', 1234);
-      PRAGMA user_version = 18;
     `);
+    db.pragma(`user_version = ${Number(legacyVersion)}`);
   } finally {
     db.close();
   }
@@ -243,6 +262,16 @@ function applySavedModeV19Migration(dbPath) {
       PRAGMA user_version = 19;
     `);
     db.exec("UPDATE modes SET updated_at = COALESCE(created_at, datetime('now')) WHERE updated_at IS NULL");
+  } finally {
+    db.close();
+  }
+}
+
+function readModeSettings(dbPath, modeId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.prepare('SELECT settings_json FROM modes WHERE id = ?').get(modeId);
+    return JSON.parse(row.settings_json);
   } finally {
     db.close();
   }
@@ -359,7 +388,7 @@ class FixtureModeDb {
 test('saved-mode migration/backfill preserves synthetic user data and active mode', async () => {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-mode-safety-'));
   const dbPath = path.join(userDataDir, 'natively.db');
-  seedLegacyV18Db(dbPath);
+  seedLegacyDb(dbPath, 18);
   const before = safetySnapshot(dbPath);
   writeArtifact('data-safety-before.json', before);
 
@@ -368,13 +397,16 @@ test('saved-mode migration/backfill preserves synthetic user data and active mod
 
   const fixtureDb = new FixtureModeDb(dbPath);
   try {
-    const seedResult = new ModePresetService(fixtureDb).ensureSeeded();
+    const seedResult = new ModePresetService(fixtureDb, () => ({
+      mode_campaign: LEGACY_TRIGGER_CONFIG,
+    })).ensureSeeded();
     assert.equal(seedResult.complete, true);
   } finally {
     fixtureDb.close();
   }
 
   const after = safetySnapshot(dbPath);
+  const settings = readModeSettings(dbPath, 'mode_campaign');
   writeArtifact('data-safety-after.json', after);
 
   assert.equal(after.userVersion, 19);
@@ -394,6 +426,92 @@ test('saved-mode migration/backfill preserves synthetic user data and active mod
   );
   assert.equal(after.modes.find((row) => row.id === 'mode_campaign')?.is_active, 1);
   assert.equal(after.modes.find((row) => row.id === 'mode_campaign')?.has_settings_json, true);
+  assert.equal(settings.triggerConfig.fastModelGate.model, LEGACY_TRIGGER_CONFIG.fastModelGate.model);
+  assert.equal(settings.triggerConfig.fastModelGate.transcriptWindow, LEGACY_TRIGGER_CONFIG.fastModelGate.transcriptWindow);
+  assert.equal(settings.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
+  assert.equal(settings.triggerConfig.debounceMs, LEGACY_TRIGGER_CONFIG.debounceMs);
   assert.ok(after.modes.some((row) => row.id === 'mode_builtin_dnd_dm_helper'));
   assert.ok(after.presetCount >= 8);
+});
+
+test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy trigger settings', async () => {
+  const { ModePresetService } = await import(pathToFileURL(presetServicePath).href);
+  const matrix = [];
+
+  for (const legacyVersion of [10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `natively-mode-safety-v${legacyVersion}-`));
+    const dbPath = path.join(userDataDir, 'natively.db');
+    seedLegacyDb(dbPath, legacyVersion);
+    const before = safetySnapshot(dbPath);
+    applySavedModeV19Migration(dbPath);
+
+    const fixtureDb = new FixtureModeDb(dbPath);
+    try {
+      const seedResult = new ModePresetService(fixtureDb, () => ({
+        mode_campaign: LEGACY_TRIGGER_CONFIG,
+        sales: {
+          ...LEGACY_TRIGGER_CONFIG,
+          debounceMs: 222,
+        },
+      })).ensureSeeded();
+      assert.equal(seedResult.complete, true);
+    } finally {
+      fixtureDb.close();
+    }
+
+    const after = safetySnapshot(dbPath);
+    const settings = readModeSettings(dbPath, 'mode_campaign');
+
+    assert.equal(after.userVersion, 19, `v${legacyVersion} user_version migrated`);
+    assert.deepEqual(after.meetings, before.meetings, `v${legacyVersion} meetings preserved`);
+    assert.deepEqual(after.transcripts, before.transcripts, `v${legacyVersion} transcripts preserved`);
+    assert.deepEqual(after.ai_interactions, before.ai_interactions, `v${legacyVersion} interactions preserved`);
+    assert.deepEqual(after.referenceFiles, before.referenceFiles, `v${legacyVersion} reference files preserved`);
+    assert.deepEqual(after.referenceChunks, before.referenceChunks, `v${legacyVersion} reference chunks preserved`);
+    assert.deepEqual(
+      after.noteSections.filter((row) => row.id === 'note_campaign'),
+      before.noteSections,
+      `v${legacyVersion} existing note sections preserved`,
+    );
+    assert.deepEqual(after.recordings, before.recordings, `v${legacyVersion} recordings preserved`);
+    assert.deepEqual(
+      after.legacyModeIdentity.filter((row) => row.id === 'mode_campaign' || row.id === 'mode_custom'),
+      before.legacyModeIdentity,
+      `v${legacyVersion} mode identity preserved`,
+    );
+    assert.equal(settings.triggerConfig.fastModelGate.gatePrompt, LEGACY_TRIGGER_CONFIG.fastModelGate.gatePrompt);
+    assert.equal(settings.triggerConfig.bigModel.transcriptWindow, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
+    assert.equal(settings.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
+    assert.equal(settings.triggerConfig.debounceMs, LEGACY_TRIGGER_CONFIG.debounceMs);
+
+    matrix.push({
+      legacyVersion,
+      migratedUserVersion: after.userVersion,
+      preserved: {
+        meetings: after.meetings.length,
+        transcripts: after.transcripts.length,
+        aiInteractions: after.ai_interactions.length,
+        referenceFiles: after.referenceFiles.length,
+        referenceChunks: after.referenceChunks.length,
+        noteSections: after.noteSections.filter((row) => row.id === 'note_campaign').length,
+        recordings: after.recordings.length,
+        legacyModes: after.legacyModeIdentity.filter((row) => row.id === 'mode_campaign' || row.id === 'mode_custom').length,
+      },
+      copiedLegacyTriggerConfig: {
+        criterionIds: settings.triggerConfig.criteria.map((criterion) => criterion.id),
+        fastModelGateModel: settings.triggerConfig.fastModelGate.model,
+        fastModelGateWindow: settings.triggerConfig.fastModelGate.transcriptWindow,
+        answerWindow: settings.triggerConfig.bigModel.transcriptWindow,
+        cooldown: settings.triggerConfig.bigModel.cooldown,
+        debounceMs: settings.triggerConfig.debounceMs,
+      },
+      seededDndMode: after.modes.some((row) => row.id === 'mode_builtin_dnd_dm_helper'),
+      presetCount: after.presetCount,
+    });
+  }
+
+  writeArtifact('data-safety-matrix.json', {
+    generatedAt: new Date().toISOString(),
+    fixtures: matrix,
+  });
 });

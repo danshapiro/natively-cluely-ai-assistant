@@ -923,6 +923,7 @@ export function initializeIpcHandlers(appState: AppState): void {
               userQuery: message,
               source: 'manual_input',
               mode: manualActiveMode?.templateType,
+              activeModeInfo: manualActiveMode,
               profileAvailable: routerProfileAvailable,
               jdAvailable: Boolean((orchRouter as any)?.activeJD?.structured_data),
             }, iTrace);
