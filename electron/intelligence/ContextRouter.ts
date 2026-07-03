@@ -32,6 +32,7 @@ export type AnswerContract =
   | 'interview_detailed'
   | 'coding_answer'
   | 'sales_reply'
+  | 'dm_advice'
   | 'lecture_notes'
   | 'lecture_revision'
   | 'lecture_diagram'
@@ -115,14 +116,14 @@ const LECTURE_RECALL_RE = /\b(which lecture|last lecture|previous lecture|across
 
 // Mode template ids planAnswer/decideProfileIntelligence accept as a routing prior.
 const MODE_TEMPLATE_TYPES = new Set([
-  'general', 'looking-for-work', 'sales', 'recruiting', 'team-meet', 'lecture', 'technical-interview',
+  'general', 'looking-for-work', 'sales', 'recruiting', 'team-meet', 'lecture', 'technical-interview', 'dnd-dm-helper', 'custom',
 ]);
 
 /** Normalize a mode-id string into the ActiveModeInfo planAnswer expects (or null). */
 function toActiveModeInfo(mode?: string): ActiveModeInfo | null {
   const id = (mode || '').trim();
   if (!id || !MODE_TEMPLATE_TYPES.has(id)) return null;
-  return { id, templateType: id as ActiveModeInfo['templateType'], name: id, isCustom: false };
+  return { id, templateType: id as ActiveModeInfo['templateType'], modeKind: id as ActiveModeInfo['modeKind'], name: id, isCustom: false };
 }
 
 // `templateType` is the NORMALIZED mode template id (from activeModeInfo), not the
@@ -145,6 +146,8 @@ function answerContractFor(answerType: AnswerType, templateType?: string): Answe
     case 'sales_answer':
     case 'product_candidate_mix_answer':
       return 'sales_reply';
+    case 'dm_advice_answer':
+      return 'dm_advice';
     case 'lecture_answer':
       return 'lecture_notes';
     case 'general_meeting_answer':

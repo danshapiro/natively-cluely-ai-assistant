@@ -6502,6 +6502,105 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('modes:get-presets', async () => {
+    try {
+      const { ModesManager } = require('./services/ModesManager');
+      return { success: true, presets: ModesManager.getInstance().getPresetLibrary() };
+    } catch (e: any) {
+      console.error('[IPC] modes:get-presets error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:create-from-preset', async (_, params: { presetId: string; name: string }) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const mode = ModesManager.getInstance().createModeFromPreset(params);
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId: mode.id, reason: 'mode-created-from-preset' });
+      });
+      return { success: true, mode };
+    } catch (e: any) {
+      console.error('[IPC] modes:create-from-preset error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:get-settings', async (_, modeId: string) => {
+    try {
+      const { ModesManager } = require('./services/ModesManager');
+      return { success: true, ...ModesManager.getInstance().getModeSettings(modeId) };
+    } catch (e: any) {
+      console.error('[IPC] modes:get-settings error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:update-settings', async (_, modeId: string, settings: any, expectedRevision?: number) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const result = ModesManager.getInstance().updateModeSettings(modeId, settings, expectedRevision);
+      if (result.success) {
+        try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'settings-updated' });
+        });
+      }
+      return result;
+    } catch (e: any) {
+      console.error('[IPC] modes:update-settings error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:reset-to-preset', async (_, modeId: string, presetId?: string) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const result = ModesManager.getInstance().resetModeToPreset(modeId, presetId);
+      if (result.success) {
+        try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'settings-reset' });
+        });
+      }
+      return result;
+    } catch (e: any) {
+      console.error('[IPC] modes:reset-to-preset error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:export', async (_, modeId: string) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      return { success: true, export: ModesManager.getInstance().exportMode(modeId) };
+    } catch (e: any) {
+      console.error('[IPC] modes:export error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:import', async (_, payload: any) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const result = ModesManager.getInstance().importMode(payload);
+      if (result.success && result.mode?.id) {
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId: result.mode.id, reason: 'mode-imported' });
+        });
+      }
+      return result;
+    } catch (e: any) {
+      console.error('[IPC] modes:import error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
   safeHandle(
     'modes:update',
     async (
@@ -6934,9 +7033,8 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('trigger:get-config', async (_, modeId?: string) => {
     try {
-      const sm = SettingsManager.getInstance();
-      const configs = sm.get('triggerConfigs') || {};
-      const config = (modeId && configs[modeId]) || DEFAULT_TRIGGER_CONFIG;
+      const { ModesManager } = require('./services/ModesManager');
+      const config = ModesManager.getInstance().getTriggerConfig(modeId) || DEFAULT_TRIGGER_CONFIG;
       return { success: true, config };
     } catch (e: any) {
       return { success: false, error: e.message };
@@ -6945,11 +7043,15 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('trigger:set-config', async (_, modeId: string, config: any) => {
     try {
-      const sm = SettingsManager.getInstance();
-      const configs = sm.get('triggerConfigs') || {};
-      configs[modeId] = config;
-      sm.set('triggerConfigs', configs);
-      return { success: true };
+      const { ModesManager } = require('./services/ModesManager');
+      const result = ModesManager.getInstance().setTriggerConfig(modeId, config);
+      if (result.success) {
+        try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'trigger-config-updated' });
+        });
+      }
+      return result;
     } catch (e: any) {
       return { success: false, error: e.message };
     }

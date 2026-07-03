@@ -1,0 +1,36 @@
+electron/LLMHelper.ts:3944:    const isModeScopedAnswer = routeOptions?.answerType === 'sales_answer'
+electron/LLMHelper.ts:3948:    const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && !isModeScopedAnswer);
+electron/IntelligenceEngine.ts:911:                const context = this.session.getFormattedContext(180);
+electron/IntelligenceEngine.ts:1031:            // the WTA path already builds the hot window inline (getContext(180) + interim
+electron/IntelligenceEngine.ts:2325:                ? this.session.getFormattedContext(180)
+electron/IntelligenceEngine.ts:2398:            let context = this.session.getFormattedContext(180);
+electron/intelligence/__tests__/LiveBrainShadowWiring.test.mjs:181:    // The inline WTA path: getContext(180) → map → extractLatestQuestion(transcriptTurns).
+electron/intelligence/__tests__/LiveBrainShadowWiring.test.mjs:182:    const transcriptTurns = s.getContext(180).map(i => ({ role: i.role, text: i.text, timestamp: i.timestamp }));
+electron/main.ts:1231:              const items = self.intelligenceManager?.getContext(180) ?? [];
+electron/intelligence/LiveTranscriptBrain.ts:9:// `IntelligenceEngine.runWhatShouldISay()` method (getContext(180) + interim
+electron/intelligence/LiveTranscriptBrain.ts:93:   * `getContext(180)`.
+electron/MeetingPersistence.ts:217:                const { ModesManager, TEMPLATE_NOTE_SECTIONS } = require('./services/ModesManager');
+electron/MeetingPersistence.ts:233:                        : (templateType ? (TEMPLATE_NOTE_SECTIONS[templateType as keyof typeof TEMPLATE_NOTE_SECTIONS] ?? []) : []);
+electron/MeetingPersistence.ts:772:            const { ModesManager, TEMPLATE_NOTE_SECTIONS } = require('./services/ModesManager');
+electron/MeetingPersistence.ts:778:            if (modeNoteSections.length === 0 && templateType) modeNoteSections = TEMPLATE_NOTE_SECTIONS[templateType as keyof typeof TEMPLATE_NOTE_SECTIONS] ?? [];
+electron/llm/modeProfiles.ts:88:export const MODE_CONTEXT_PROFILES: Record<ModeTemplateType, ModeContextProfile> = {
+electron/llm/modeProfiles.ts:141:    const profile = MODE_CONTEXT_PROFILES[activeMode.templateType];
+electron/llm/index.ts:58:export { applyModeFallback, MODE_CONTEXT_PROFILES } from "./modeProfiles";
+electron/services/dynamic-actions/DynamicActionEngine.ts:4:import { DynamicActionDetector, MODE_TRIGGERS } from './DynamicActionDetector';
+electron/services/dynamic-actions/DynamicActionEngine.ts:12:        detector: DynamicActionDetector = new DynamicActionDetector(MODE_TRIGGERS)
+electron/services/dynamic-actions/DynamicActionDetector.ts:300:export const MODE_TRIGGERS: Record<string, ActionTrigger[]> = {
+electron/services/dynamic-actions/DynamicActionDetector.ts:314:    constructor(triggers: Record<string, ActionTrigger[]> = MODE_TRIGGERS) {
+electron/llm/__tests__/ManualRealSessionFixes2026_06_12.test.mjs:274:        assert.match(llmHelperSrc, /isModeScopedAnswer/);
+electron/llm/__tests__/ManualRealSessionFixes2026_06_12.test.mjs:275:        assert.match(llmHelperSrc, /isUniversalOverride && !isModeScopedAnswer/);
+electron/services/ModesManager.ts:91:export const TEMPLATE_NOTE_SECTIONS: Record<ModeTemplateType, Array<{ title: string; description: string }>> = {
+electron/services/ModesManager.ts:159:const TEMPLATE_SYSTEM_PROMPTS: Record<ModeTemplateType, string> = {
+electron/services/ModesManager.ts:177:for (const [templateType, prompt] of Object.entries(TEMPLATE_SYSTEM_PROMPTS)) {
+electron/services/ModesManager.ts:684:        const full = snapshot?.prompt.systemPrompt || TEMPLATE_SYSTEM_PROMPTS[mode.templateType] || '';
+electron/llm/__tests__/ModeProfiles.test.mjs:20:const { applyModeFallback, MODE_CONTEXT_PROFILES } = await import('../../../dist-electron/electron/llm/modeProfiles.js');
+electron/llm/__tests__/ModeProfiles.test.mjs:96:const ALL_MODES = Object.keys(MODE_CONTEXT_PROFILES);
+electron/services/SettingsManager.ts:129:    triggerConfigs?: Record<string, TriggerConfig>;
+electron/services/__tests__/IntelligenceEngineOverlayContext.test.mjs:41:    const plain = session.getFormattedContext(180);
+electron/services/__tests__/ModesManager.test.mjs:14:const { ModesManager, MODE_TEMPLATES, TEMPLATE_NOTE_SECTIONS } = modesMod;
+electron/services/__tests__/ModesManager.test.mjs:138:  assert.deepEqual(Object.keys(TEMPLATE_NOTE_SECTIONS).sort(), [...EXPECTED_MODE_TYPES].sort());
+electron/services/__tests__/ModesManager.test.mjs:140:    assert.ok(TEMPLATE_NOTE_SECTIONS[modeType].length >= 3, `${modeType} should have useful summary sections`);
+electron/services/__tests__/ModesManager.test.mjs:141:    for (const section of TEMPLATE_NOTE_SECTIONS[modeType]) {

@@ -25,6 +25,7 @@ import { buildGracefulRetry } from './llm/manualProfileIntelligence';
 import { CodingStreamGate } from './llm/codingStreamGate';
 import { isCodeVerificationEnabled } from './llm/codeVerification/verificationEnabled';
 import { DynamicActionEngine } from './services/dynamic-actions/DynamicActionEngine';
+import { DynamicActionDetector } from './services/dynamic-actions/DynamicActionDetector';
 import { DynamicAction } from './services/dynamic-actions/DynamicAction';
 import { ScreenContext } from './services/screen/ScreenContextService';
 import { buildPreparedTranscriptContext as assemblePreparedTranscriptContext } from './utils/preparedTranscriptContext';
@@ -292,15 +293,29 @@ export class IntelligenceEngine extends EventEmitter {
 
     loadTriggerConfig(): void {
         try {
-            const { SettingsManager } = require('./services/SettingsManager');
-            const sm = SettingsManager.getInstance();
-            const configs = sm.get('triggerConfigs') || {};
             const { ModesManager } = require('./services/ModesManager');
-            const activeMode = ModesManager.getInstance().getActiveMode();
-            const modeId = activeMode?.id || '_global';
-            this.triggerConfig = configs[modeId] || DEFAULT_TRIGGER_CONFIG;
+            const snapshot = ModesManager.getInstance().getActiveRuntimeSnapshot?.();
+            this.triggerConfig = snapshot?.triggerConfig || DEFAULT_TRIGGER_CONFIG;
         } catch {
             this.triggerConfig = DEFAULT_TRIGGER_CONFIG;
+        }
+    }
+
+    private getActiveTranscriptPolicy(): { fastGateWindowSeconds: number; answerContextWindowSeconds: number; retrievalQueryWindowSeconds: number } {
+        try {
+            const { ModesManager } = require('./services/ModesManager');
+            const snapshot = ModesManager.getInstance().getActiveRuntimeSnapshot?.();
+            return snapshot?.transcriptPolicy ?? {
+                fastGateWindowSeconds: this.triggerConfig.fastModelGate.transcriptWindow,
+                answerContextWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+                retrievalQueryWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+            };
+        } catch {
+            return {
+                fastGateWindowSeconds: this.triggerConfig.fastModelGate.transcriptWindow,
+                answerContextWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+                retrievalQueryWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+            };
         }
     }
 
@@ -525,12 +540,31 @@ export class IntelligenceEngine extends EventEmitter {
         modeTemplateType: string;
     }): void {
         const { sessionId, modeId, modeTemplateType } = params;
+        let savedDetector: DynamicActionDetector | null = null;
+        try {
+            const { ModesManager } = require('./services/ModesManager');
+            const snapshot = ModesManager.getInstance().getRuntimeSnapshot?.(modeId);
+            const compiled = ModesManager.getInstance().getActiveDynamicActionTriggers?.();
+            if (compiled?.triggers?.length) {
+                const key = snapshot?.modeKind ?? modeTemplateType;
+                savedDetector = new DynamicActionDetector({
+                    [modeTemplateType]: compiled.triggers,
+                    [key]: compiled.triggers,
+                });
+            }
+        } catch { /* fall back to legacy detector */ }
         if (!this.dynamicActionEngine) {
-            this.dynamicActionEngine = new DynamicActionEngine();
+            this.dynamicActionEngine = savedDetector
+                ? new DynamicActionEngine(undefined, savedDetector)
+                : new DynamicActionEngine();
         }
         // If session changed, drop store so we don't bleed actions across meetings.
         if (this.currentSessionId && this.currentSessionId !== sessionId) {
-            this.dynamicActionEngine = new DynamicActionEngine();
+            this.dynamicActionEngine = savedDetector
+                ? new DynamicActionEngine(undefined, savedDetector)
+                : new DynamicActionEngine();
+        } else if (savedDetector) {
+            this.dynamicActionEngine = new DynamicActionEngine(undefined, savedDetector);
         }
         this.currentSessionId = sessionId;
         this.currentDynamicActionModeId = modeId;
@@ -633,7 +667,8 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     private async planSuggestionTrigger(trigger: SuggestionTrigger): Promise<PlannerDecision> {
-        const contextItems = this.session.getContext(180);
+        const policy = this.getActiveTranscriptPolicy();
+        const contextItems = this.session.getContext(policy.fastGateWindowSeconds);
         const transcriptContext = contextItems.map(item => item.text).join('\n');
         const preparedTranscript = prepareTranscriptForWhatToAnswer(contextItems.map(item => ({
             role: item.role,
@@ -902,8 +937,14 @@ export class IntelligenceEngine extends EventEmitter {
                 return null;
             }
 
-            const contextItems = this.session.getContext(180);
-            trace.mark('transcript_window_loaded', { turns: contextItems.length });
+            const transcriptPolicy = this.getActiveTranscriptPolicy();
+            const contextItems = transcriptPolicy.answerContextWindowSeconds > 120
+                ? this.session.getDurableContext(transcriptPolicy.answerContextWindowSeconds)
+                : this.session.getContext(transcriptPolicy.answerContextWindowSeconds);
+            const retrievalContextItems = transcriptPolicy.retrievalQueryWindowSeconds > 120
+                ? this.session.getDurableContext(transcriptPolicy.retrievalQueryWindowSeconds)
+                : this.session.getContext(transcriptPolicy.retrievalQueryWindowSeconds);
+            trace.mark('transcript_window_loaded', { turns: contextItems.length, seconds: transcriptPolicy.answerContextWindowSeconds });
 
             // Inject latest interim transcript if available
             const lastInterim = this.session.getLastInterimInterviewer();
@@ -930,11 +971,17 @@ export class IntelligenceEngine extends EventEmitter {
             }));
 
             const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns, 12);
+            const retrievalTranscriptTurns = retrievalContextItems.map(item => ({
+                role: item.role,
+                text: item.text,
+                timestamp: item.timestamp,
+            }));
+            const preparedRetrievalTranscript = prepareTranscriptForWhatToAnswer(retrievalTranscriptTurns, 12);
 
             const temporalContext = buildTemporalContext(
                 contextItems,
                 this.session.getAssistantResponseHistory(),
-                180
+                transcriptPolicy.answerContextWindowSeconds
             );
 
             const lastInterviewerTurn = this.session.getLastInterviewerTurn();
@@ -972,7 +1019,7 @@ export class IntelligenceEngine extends EventEmitter {
                             // pinnedModeId (#6): parallel-prefetch reads the SAME mode captured
                             // at t0, so a mid-request mode switch can't mismatch retrieval.
                             return await mm.buildRetrievedActiveModeContextBlockHybrid(
-                                preparedTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo?.id,
+                                preparedRetrievalTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo?.id,
                             );
                         }
                         return '';

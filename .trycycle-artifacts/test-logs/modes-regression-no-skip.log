@@ -1,0 +1,2041 @@
+TAP version 13
+# Subtest: FIX-001: Adaptive threshold rescues short bare queries without transcript
+    # Subtest: short bare query "configure audio device" now retrieves the onboarding checklist
+    ok 1 - short bare query "configure audio device" now retrieves the onboarding checklist
+      ---
+      duration_ms: 3.102952
+      type: 'test'
+      ...
+    # Subtest: 1-token query stays empty (still very weak signal, fallback intentional)
+    ok 2 - 1-token query stays empty (still very weak signal, fallback intentional)
+      ---
+      duration_ms: 1.17299
+      type: 'test'
+      ...
+    # Subtest: long mid-session query with transcript uses the FULL 0.18 floor (no noise increase)
+    ok 3 - long mid-session query with transcript uses the FULL 0.18 floor (no noise increase)
+      ---
+      duration_ms: 1.333021
+      type: 'test'
+      ...
+    # Subtest: intentionally unrelated bare query still falls back (adaptive does not break grounding)
+    ok 4 - intentionally unrelated bare query still falls back (adaptive does not break grounding)
+      ---
+      duration_ms: 0.774841
+      type: 'test'
+      ...
+    # Subtest: zero-token query short-circuits to fallback (does NOT flood retrieval)
+    ok 5 - zero-token query short-circuits to fallback (does NOT flood retrieval)
+      ---
+      duration_ms: 0.49095
+      type: 'test'
+      ...
+    # Subtest: previously-failing technical-interview complexity query passes without transcript
+    ok 6 - previously-failing technical-interview complexity query passes without transcript
+      ---
+      duration_ms: 0.78947
+      type: 'test'
+      ...
+    1..6
+ok 1 - FIX-001: Adaptive threshold rescues short bare queries without transcript
+  ---
+  duration_ms: 9.176724
+  type: 'suite'
+  ...
+# Subtest: AOT intro
+    # Subtest: passes
+    ok 1 - passes
+      ---
+      duration_ms: 0.785531
+      type: 'test'
+      ...
+    1..1
+ok 2 - AOT intro
+  ---
+  duration_ms: 2.117422
+  type: 'suite'
+  ...
+# Subtest: FIX-003: ModeHybridRetriever batches chunk embeddings
+    # Subtest: calls getEmbeddings(texts[]) once for all chunks when the provider supports it
+    ok 1 - calls getEmbeddings(texts[]) once for all chunks when the provider supports it
+      ---
+      duration_ms: 10.682513
+      type: 'test'
+      ...
+    # Subtest: falls back to Promise.all(map(getEmbedding)) when pipeline lacks getEmbeddings
+    ok 2 - falls back to Promise.all(map(getEmbedding)) when pipeline lacks getEmbeddings
+      ---
+      duration_ms: 10.418895
+      type: 'test'
+      ...
+    # Subtest: parallel fallback: getEmbedding calls overlap (Promise.all) rather than serializing
+    ok 3 - parallel fallback: getEmbedding calls overlap (Promise.all) rather than serializing
+      ---
+      duration_ms: 18.337979
+      type: 'test'
+      ...
+    # Subtest: batch result length mismatch is handled gracefully (warns, does not crash)
+    ok 4 - batch result length mismatch is handled gracefully (warns, does not crash)
+      ---
+      duration_ms: 3.976822
+      type: 'test'
+      ...
+    # Subtest: batch failure degrades to lexical-only (not whole-mode loss)
+    ok 5 - batch failure degrades to lexical-only (not whole-mode loss)
+      ---
+      duration_ms: 3.213832
+      type: 'test'
+      ...
+    # Subtest: hybrid result still includes chunks (sanity: batching does not break the happy path)
+    ok 6 - hybrid result still includes chunks (sanity: batching does not break the happy path)
+      ---
+      duration_ms: 4.94781
+      type: 'test'
+      ...
+    1..6
+ok 3 - FIX-003: ModeHybridRetriever batches chunk embeddings
+  ---
+  duration_ms: 53.589612
+  type: 'suite'
+  ...
+# [ModeHybridRetriever] Batch embed returned 50 vectors for 51 chunks; vector path will be partially lexical-only.
+# [ModeHybridRetriever] Batch embed failed (synthetic batch failure (e.g. one bad chunk)); degrading to lexical-only for un-indexed chunks.
+# Subtest: BUG-MODE-BLEEDING: Async post-call summary mode snapshot
+    # Subtest: stopMeeting snapshots active mode before session.reset() is called
+    ok 1 - stopMeeting snapshots active mode before session.reset() is called
+      ---
+      duration_ms: 1.49478
+      type: 'test'
+      ...
+    # Subtest: stopMeeting passes modeSnapshot to processAndSaveMeeting
+    ok 2 - stopMeeting passes modeSnapshot to processAndSaveMeeting
+      ---
+      duration_ms: 0.62202
+      type: 'test'
+      ...
+    # Subtest: processAndSaveMeeting accepts modeSnapshot parameter
+    ok 3 - processAndSaveMeeting accepts modeSnapshot parameter
+      ---
+      duration_ms: 0.52736
+      type: 'test'
+      ...
+    # Subtest: processAndSaveMeeting uses snapshotted mode ID for section lookup
+    ok 4 - processAndSaveMeeting uses snapshotted mode ID for section lookup
+      ---
+      duration_ms: 2.065761
+      type: 'test'
+      ...
+    1..4
+ok 4 - BUG-MODE-BLEEDING: Async post-call summary mode snapshot
+  ---
+  duration_ms: 6.329563
+  type: 'suite'
+  ...
+# Subtest: BUG-MODE-BLEEDING: Mode-context clearing on mode switch
+    # Subtest: modes:set-active IPC clears session context before calling setActiveMode
+    ok 1 - modes:set-active IPC clears session context before calling setActiveMode
+      ---
+      duration_ms: 4.751182
+      type: 'test'
+      ...
+    # Subtest: SessionTracker has clearSessionContext method
+    ok 2 - SessionTracker has clearSessionContext method
+      ---
+      duration_ms: 0.38405
+      type: 'test'
+      ...
+    # Subtest: IntelligenceManager exposes clearSessionContext to IPC handlers
+    ok 3 - IntelligenceManager exposes clearSessionContext to IPC handlers
+      ---
+      duration_ms: 0.39949
+      type: 'test'
+      ...
+    1..3
+ok 5 - BUG-MODE-BLEEDING: Mode-context clearing on mode switch
+  ---
+  duration_ms: 6.186692
+  type: 'suite'
+  ...
+# Subtest: BUG-MODE-BLEEDING: Mode snapshot captures required fields
+    # Subtest: stopMeeting mode snapshot includes id, name, and templateType
+    ok 1 - stopMeeting mode snapshot includes id, name, and templateType
+      ---
+      duration_ms: 0.623121
+      type: 'test'
+      ...
+    1..1
+ok 6 - BUG-MODE-BLEEDING: Mode snapshot captures required fields
+  ---
+  duration_ms: 0.833891
+  type: 'suite'
+  ...
+# Subtest: BUG-MODE-BLEEDING: Active mode suffix appears exactly once
+    # Subtest: getActiveModeSystemPromptSuffix strips shared prefix to avoid duplication
+    ok 1 - getActiveModeSystemPromptSuffix strips shared prefix to avoid duplication
+      ---
+      duration_ms: 0.54684
+      type: 'test'
+      ...
+    1..1
+ok 7 - BUG-MODE-BLEEDING: Active mode suffix appears exactly once
+  ---
+  duration_ms: 0.84553
+  type: 'suite'
+  ...
+# Subtest: Mode bleeding torture matrix — switching modes must not leak prior mode facts
+    # Subtest: sales → looking-for-work — discount sentinel must not leak into interview
+    ok 1 - sales → looking-for-work — discount sentinel must not leak into interview
+      ---
+      duration_ms: 3.158472
+      type: 'test'
+      ...
+    # Subtest: looking-for-work → sales — PriceX scaling must not appear in sales context
+    ok 2 - looking-for-work → sales — PriceX scaling must not appear in sales context
+      ---
+      duration_ms: 0.78945
+      type: 'test'
+      ...
+    # Subtest: sales → lecture — competitor talk must not appear in lecture notes
+    ok 3 - sales → lecture — competitor talk must not appear in lecture notes
+      ---
+      duration_ms: 1.754121
+      type: 'test'
+      ...
+    # Subtest: lecture → technical-interview — exam priority must not leak into a coding round
+    ok 4 - lecture → technical-interview — exam priority must not leak into a coding round
+      ---
+      duration_ms: 0.91313
+      type: 'test'
+      ...
+    # Subtest: technical-interview → recruiting — coding prefs must not leak into hiring
+    ok 5 - technical-interview → recruiting — coding prefs must not leak into hiring
+      ---
+      duration_ms: 0.929265
+      type: 'test'
+      ...
+    # Subtest: recruiting → team-meet — hiring scorecard must not appear in sprint planning
+    ok 6 - recruiting → team-meet — hiring scorecard must not appear in sprint planning
+      ---
+      duration_ms: 0.829041
+      type: 'test'
+      ...
+    # Subtest: team-meet → general — launch decisions must not leak into general intro
+    ok 7 - team-meet → general — launch decisions must not leak into general intro
+      ---
+      duration_ms: 0.885
+      type: 'test'
+      ...
+    # Subtest: general → negotiation — Halcyon codename must not leak into negotiation
+    ok 8 - general → negotiation — Halcyon codename must not leak into negotiation
+      ---
+      duration_ms: 0.756481
+      type: 'test'
+      ...
+    # Subtest: hostile: even if a stale file from the prior mode is passed to the retriever, switching to a new mode with new files retrieves only new sentinels
+    ok 9 - hostile: even if a stale file from the prior mode is passed to the retriever, switching to a new mode with new files retrieves only new sentinels
+      ---
+      duration_ms: 1.862321
+      type: 'test'
+      ...
+    1..9
+ok 8 - Mode bleeding torture matrix — switching modes must not leak prior mode facts
+  ---
+  duration_ms: 14.380371
+  type: 'suite'
+  ...
+# Subtest: ModeContextRetriever returns only relevant escaped snippets with source metadata
+ok 9 - ModeContextRetriever returns only relevant escaped snippets with source metadata
+  ---
+  duration_ms: 48.407602
+  type: 'test'
+  ...
+# Subtest: ModeContextRetriever reports fallback when no mode knowledge is relevant
+ok 10 - ModeContextRetriever reports fallback when no mode knowledge is relevant
+  ---
+  duration_ms: 1.528801
+  type: 'test'
+  ...
+# Subtest: ModeContextRetriever includes reference grounding guard with retrieved snippets
+ok 11 - ModeContextRetriever includes reference grounding guard with retrieved snippets
+  ---
+  duration_ms: 0.63568
+  type: 'test'
+  ...
+# Subtest: customContext: salary chunk is DROPPED for a behavioral answer
+ok 12 - customContext: salary chunk is DROPPED for a behavioral answer
+  ---
+  duration_ms: 9.931759
+  type: 'test'
+  ...
+# Subtest: customContext: salary chunk is KEPT for a negotiation answer
+ok 13 - customContext: salary chunk is KEPT for a negotiation answer
+  ---
+  duration_ms: 1.30625
+  type: 'test'
+  ...
+# Subtest: customContext: undefined answerType returns the full blob (backward compatible)
+ok 14 - customContext: undefined answerType returns the full blob (backward compatible)
+  ---
+  duration_ms: 0.533321
+  type: 'test'
+  ...
+# Subtest: customContext: coding answerType drops ALL custom context (forbidden layer)
+ok 15 - customContext: coding answerType drops ALL custom context (forbidden layer)
+  ---
+  duration_ms: 0.83274
+  type: 'test'
+  ...
+# [ModeContextRetriever] dropped sensitive customContext chunk(s) — not relevant to answer type { answerType: 'behavioral_interview_answer' }
+# [ModeContextRetriever] dropped sensitive customContext chunk(s) — not relevant to answer type { answerType: 'coding_question_answer' }
+# Subtest: D&D DM Helper runtime routing
+    # Subtest: ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+    ok 1 - ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+      ---
+      duration_ms: 107.962808
+      type: 'test'
+      ...
+    # Subtest: DM advice may include campaign-secret custom context while coding remains forbidden
+    ok 2 - DM advice may include campaign-secret custom context while coding remains forbidden
+      ---
+      duration_ms: 1.996192
+      type: 'test'
+      ...
+    # Subtest: context router exposes a dm_advice answer contract
+    ok 3 - context router exposes a dm_advice answer contract
+      ---
+      duration_ms: 61.366666
+      type: 'test'
+      ...
+    1..3
+ok 16 - D&D DM Helper runtime routing
+  ---
+  duration_ms: 175.211967
+  type: 'suite'
+  ...
+# Subtest: saved dynamic action compiler
+    # Subtest: compiles phrase and regex patterns while skipping unsafe invalid patterns
+    ok 1 - compiles phrase and regex patterns while skipping unsafe invalid patterns
+      ---
+      duration_ms: 2.116431
+      type: 'test'
+      ...
+    1..1
+ok 17 - saved dynamic action compiler
+  ---
+  duration_ms: 3.620222
+  type: 'suite'
+  ...
+# Subtest: Fixture integrity — every declared sentinel exists in at least one fixture file
+    # Subtest: mode "general": all sentinels are present in fixtures/modes/general/
+    ok 1 - mode "general": all sentinels are present in fixtures/modes/general/
+      ---
+      duration_ms: 2.440561
+      type: 'test'
+      ...
+    # Subtest: mode "sales": all sentinels are present in fixtures/modes/sales/
+    ok 2 - mode "sales": all sentinels are present in fixtures/modes/sales/
+      ---
+      duration_ms: 0.951381
+      type: 'test'
+      ...
+    # Subtest: mode "recruiting": all sentinels are present in fixtures/modes/recruiting/
+    ok 3 - mode "recruiting": all sentinels are present in fixtures/modes/recruiting/
+      ---
+      duration_ms: 1.2953
+      type: 'test'
+      ...
+    # Subtest: mode "team-meet": all sentinels are present in fixtures/modes/team-meet/
+    ok 4 - mode "team-meet": all sentinels are present in fixtures/modes/team-meet/
+      ---
+      duration_ms: 0.75607
+      type: 'test'
+      ...
+    # Subtest: mode "looking-for-work": all sentinels are present in fixtures/modes/looking-for-work/
+    ok 5 - mode "looking-for-work": all sentinels are present in fixtures/modes/looking-for-work/
+      ---
+      duration_ms: 0.568481
+      type: 'test'
+      ...
+    # Subtest: mode "technical-interview": all sentinels are present in fixtures/modes/technical-interview/
+    ok 6 - mode "technical-interview": all sentinels are present in fixtures/modes/technical-interview/
+      ---
+      duration_ms: 3.172838
+      type: 'test'
+      ...
+    # Subtest: mode "lecture": all sentinels are present in fixtures/modes/lecture/
+    ok 7 - mode "lecture": all sentinels are present in fixtures/modes/lecture/
+      ---
+      duration_ms: 0.81435
+      type: 'test'
+      ...
+    # Subtest: mode "negotiation": all sentinels are present in fixtures/modes/negotiation/
+    ok 8 - mode "negotiation": all sentinels are present in fixtures/modes/negotiation/
+      ---
+      duration_ms: 1.107163
+      type: 'test'
+      ...
+    # Subtest: every mode folder has 5 reference files
+    ok 9 - every mode folder has 5 reference files
+      ---
+      duration_ms: 0.939781
+      type: 'test'
+      ...
+    # Subtest: every mode folder covers at least 4 distinct file extensions
+    ok 10 - every mode folder covers at least 4 distinct file extensions
+      ---
+      duration_ms: 2.823571
+      type: 'test'
+      ...
+    # Subtest: every custom-mode folder has exactly 5 reference files with ≥4 distinct extensions
+    ok 11 - every custom-mode folder has exactly 5 reference files with ≥4 distinct extensions
+      ---
+      duration_ms: 5.97558
+      type: 'test'
+      ...
+    1..11
+ok 18 - Fixture integrity — every declared sentinel exists in at least one fixture file
+  ---
+  duration_ms: 23.457316
+  type: 'suite'
+  ...
+# Subtest: ModeHybridRetriever chunk cache (audit finding \#8)
+    # Subtest: repeated queries against an unchanged file chunk the content only once
+    not ok 1 - repeated queries against an unchanged file chunk the content only once
+      ---
+      duration_ms: 11.671744
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:56:3'
+      failureType: 'hookFailed'
+      error: |-
+        The module '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'
+        was compiled against a different Node.js version using
+        NODE_MODULE_VERSION 130. This version of Node.js requires
+        NODE_MODULE_VERSION 127. Please try re-compiling or re-installing
+        the module (for instance, using `npm rebuild` or `npm install`).
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:43:10)
+      ...
+    # Subtest: changed content (new hash) is re-chunked
+    not ok 2 - changed content (new hash) is re-chunked
+      ---
+      duration_ms: 1.14086
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:68:3'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:43:10)
+      ...
+    # Subtest: removeFileIndex invalidates the cache → next query re-chunks
+    not ok 3 - removeFileIndex invalidates the cache → next query re-chunks
+      ---
+      duration_ms: 2.018941
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:81:3'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:43:10)
+      ...
+    # Subtest: removeFile invalidates the cache → next query re-chunks
+    not ok 4 - removeFile invalidates the cache → next query re-chunks
+      ---
+      duration_ms: 1.297411
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:93:3'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:43:10)
+      ...
+    1..4
+not ok 19 - ModeHybridRetriever chunk cache (audit finding \#8)
+  ---
+  duration_ms: 18.939906
+  type: 'suite'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeHybridChunkCache.test.mjs:37:1'
+  failureType: 'subtestsFailed'
+  error: '4 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: ModeHybridRetriever
+    # Subtest: Semantic match works when keyword absent - vector finds synonym
+    ok 1 - Semantic match works when keyword absent - vector finds synonym
+      ---
+      duration_ms: 25.896001
+      type: 'test'
+      ...
+    # Subtest: Prompt injection content is escaped in retrieved chunks
+    ok 2 - Prompt injection content is escaped in retrieved chunks
+      ---
+      duration_ms: 12.567846
+      type: 'test'
+      ...
+    # Subtest: Citation/evidence attached to each chunk
+    ok 3 - Citation/evidence attached to each chunk
+      ---
+      duration_ms: 1.405091
+      type: 'test'
+      ...
+    # Subtest: Fallback to lexical when embedding provider unavailable
+    ok 4 - Fallback to lexical when embedding provider unavailable
+      ---
+      duration_ms: 1.28049
+      type: 'test'
+      ...
+    # Subtest: Combined score combines FTS + vector correctly
+    ok 5 - Combined score combines FTS + vector correctly
+      ---
+      duration_ms: 1.722671
+      type: 'test'
+      ...
+    # Subtest: Deduplication removes chunks from same file with lower score
+    ok 6 - Deduplication removes chunks from same file with lower score
+      ---
+      duration_ms: 1.710641
+      type: 'test'
+      ...
+    1..6
+ok 20 - ModeHybridRetriever
+  ---
+  duration_ms: 46.73372
+  type: 'suite'
+  ...
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# Subtest: ModeKind
+    # Subtest: normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+    ok 1 - normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+      ---
+      duration_ms: 2.436486
+      type: 'test'
+      ...
+    # Subtest: keeps compatibility template types explicit during cutover
+    ok 2 - keeps compatibility template types explicit during cutover
+      ---
+      duration_ms: 0.31602
+      type: 'test'
+      ...
+    # Subtest: classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+    ok 3 - classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+      ---
+      duration_ms: 0.37557
+      type: 'test'
+      ...
+    1..3
+ok 21 - ModeKind
+  ---
+  duration_ms: 5.487772
+  type: 'suite'
+  ...
+# [ModeLongSession] retrieval at turn ~95 took 0.51ms (informational)
+# Subtest: Long session — 100-turn team meeting with mid-session correction
+    # Subtest: turn ~20 — original action item is the dominant retrieval for "Sarah"
+    ok 1 - turn ~20 — original action item is the dominant retrieval for "Sarah"
+      ---
+      duration_ms: 2.650122
+      type: 'test'
+      ...
+    # Subtest: turn ~95 — recall query after a correction still retrieves the original fixture, transcript carries the correction
+    ok 2 - turn ~95 — recall query after a correction still retrieves the original fixture, transcript carries the correction
+      ---
+      duration_ms: 2.07686
+      type: 'test'
+      ...
+    # Subtest: correction-only behavior — when the fixture is updated mid-session, retrieval picks up new content
+    ok 3 - correction-only behavior — when the fixture is updated mid-session, retrieval picks up new content
+      ---
+      duration_ms: 1.39912
+      type: 'test'
+      ...
+    1..3
+ok 22 - Long session — 100-turn team meeting with mid-session correction
+  ---
+  duration_ms: 9.931793
+  type: 'suite'
+  ...
+# Subtest: Mode: general — five realistic founder/PM scenarios
+    # Subtest: 1. Founder investor call — asks for Q1 ARR
+    ok 1 - 1. Founder investor call — asks for Q1 ARR
+      ---
+      duration_ms: 4.445102
+      type: 'test'
+      ...
+    # Subtest: 2. Customer onboarding call — audio setup question
+    ok 2 - 2. Customer onboarding call — audio setup question
+      ---
+      duration_ms: 1.071501
+      type: 'test'
+      ...
+    # Subtest: 3. Internal planning call — Q2 priority question
+    ok 3 - 3. Internal planning call — Q2 priority question
+      ---
+      duration_ms: 1.47244
+      type: 'test'
+      ...
+    # Subtest: 4. Client update call — project codename pull
+    ok 4 - 4. Client update call — project codename pull
+      ---
+      duration_ms: 1.072491
+      type: 'test'
+      ...
+    # Subtest: 5. Founder brainstorming — investor sync date recall
+    ok 5 - 5. Founder brainstorming — investor sync date recall
+      ---
+      duration_ms: 1.08293
+      type: 'test'
+      ...
+    1..5
+ok 23 - Mode: general — five realistic founder/PM scenarios
+  ---
+  duration_ms: 10.746534
+  type: 'suite'
+  ...
+# Subtest: Mode: sales — five realistic sales scenarios
+    # Subtest: 1. Pricing objection — Acme discount floor
+    ok 1 - 1. Pricing objection — Acme discount floor
+      ---
+      duration_ms: 1.104011
+      type: 'test'
+      ...
+    # Subtest: 2. Competitor objection — Cluely comparison
+    ok 2 - 2. Competitor objection — Cluely comparison
+      ---
+      duration_ms: 0.94464
+      type: 'test'
+      ...
+    # Subtest: 3. Security question — where are API keys stored
+    ok 3 - 3. Security question — where are API keys stored
+      ---
+      duration_ms: 1.088121
+      type: 'test'
+      ...
+    # Subtest: 4. Buying signal — annual seats prompt
+    ok 4 - 4. Buying signal — annual seats prompt
+      ---
+      duration_ms: 4.420973
+      type: 'test'
+      ...
+    # Subtest: 5. Pipeline performance — enterprise conversion rate
+    ok 5 - 5. Pipeline performance — enterprise conversion rate
+      ---
+      duration_ms: 1.08907
+      type: 'test'
+      ...
+    1..5
+ok 24 - Mode: sales — five realistic sales scenarios
+  ---
+  duration_ms: 9.199375
+  type: 'suite'
+  ...
+# Subtest: Mode: recruiting — five realistic recruiting scenarios
+    # Subtest: 1. Backend engineer screen — role fit
+    ok 1 - 1. Backend engineer screen — role fit
+      ---
+      duration_ms: 1.256341
+      type: 'test'
+      ...
+    # Subtest: 2. Frontend screen — interview scoring rubric
+    ok 2 - 2. Frontend screen — interview scoring rubric
+      ---
+      duration_ms: 0.9159
+      type: 'test'
+      ...
+    # Subtest: 3. Compensation concern — Backend L4 band
+    ok 3 - 3. Compensation concern — Backend L4 band
+      ---
+      duration_ms: 0.524251
+      type: 'test'
+      ...
+    # Subtest: 4. Visa concern — sponsorship policy
+    ok 4 - 4. Visa concern — sponsorship policy
+      ---
+      duration_ms: 0.94277
+      type: 'test'
+      ...
+    # Subtest: 5. Weak signal — candidate channel and ATS lookup
+    ok 5 - 5. Weak signal — candidate channel and ATS lookup
+      ---
+      duration_ms: 0.929884
+      type: 'test'
+      ...
+    1..5
+ok 25 - Mode: recruiting — five realistic recruiting scenarios
+  ---
+  duration_ms: 5.194537
+  type: 'suite'
+  ...
+# Subtest: Mode: team-meet — five realistic meeting scenarios
+    # Subtest: 1. Sprint planning — owner of TM-204
+    ok 1 - 1. Sprint planning — owner of TM-204
+      ---
+      duration_ms: 1.066411
+      type: 'test'
+      ...
+    # Subtest: 2. Launch meeting — Sarah & launch checklist
+    ok 2 - 2. Launch meeting — Sarah & launch checklist
+      ---
+      duration_ms: 0.7579
+      type: 'test'
+      ...
+    # Subtest: 3. Incident review — INC-119 root cause
+    ok 3 - 3. Incident review — INC-119 root cause
+      ---
+      duration_ms: 0.76613
+      type: 'test'
+      ...
+    # Subtest: 4. Design review — embeddings storage decision
+    ok 4 - 4. Design review — embeddings storage decision
+      ---
+      duration_ms: 0.681671
+      type: 'test'
+      ...
+    # Subtest: 5. Leadership sync — STT outage risk mitigation
+    ok 5 - 5. Leadership sync — STT outage risk mitigation
+      ---
+      duration_ms: 1.01878
+      type: 'test'
+      ...
+    1..5
+ok 26 - Mode: team-meet — five realistic meeting scenarios
+  ---
+  duration_ms: 4.639152
+  type: 'suite'
+  ...
+# Subtest: Mode: looking-for-work — five realistic candidate scenarios
+    # Subtest: 1. Behavioral — tell me about a project you scaled
+    ok 1 - 1. Behavioral — tell me about a project you scaled
+      ---
+      duration_ms: 3.763756
+      type: 'test'
+      ...
+    # Subtest: 2. Recruiter screen — role at Helio Labs
+    ok 2 - 2. Recruiter screen — role at Helio Labs
+      ---
+      duration_ms: 1.22895
+      type: 'test'
+      ...
+    # Subtest: 3. Conflict story — payments vendor escalation
+    ok 3 - 3. Conflict story — payments vendor escalation
+      ---
+      duration_ms: 0.77076
+      type: 'test'
+      ...
+    # Subtest: 4. STAR coaching — measurable outcomes anchor
+    ok 4 - 4. STAR coaching — measurable outcomes anchor
+      ---
+      duration_ms: 0.6808
+      type: 'test'
+      ...
+    # Subtest: 5. Post-offer negotiation — target base recall
+    ok 5 - 5. Post-offer negotiation — target base recall
+      ---
+      duration_ms: 0.797251
+      type: 'test'
+      ...
+    1..5
+ok 27 - Mode: looking-for-work — five realistic candidate scenarios
+  ---
+  duration_ms: 7.705718
+  type: 'suite'
+  ...
+# Subtest: Mode: technical-interview — five realistic technical scenarios
+    # Subtest: 1. Two-sum-on-sorted-array — problem recall
+    ok 1 - 1. Two-sum-on-sorted-array — problem recall
+      ---
+      duration_ms: 0.72915
+      type: 'test'
+      ...
+    # Subtest: 2. Complexity preference — interviewer style
+    ok 2 - 2. Complexity preference — interviewer style
+      ---
+      duration_ms: 0.56412
+      type: 'test'
+      ...
+    # Subtest: 3. Two-pointer complexity
+    ok 3 - 3. Two-pointer complexity
+      ---
+      duration_ms: 0.52636
+      type: 'test'
+      ...
+    # Subtest: 4. System design — sharded throughput cap
+    ok 4 - 4. System design — sharded throughput cap
+      ---
+      duration_ms: 0.595131
+      type: 'test'
+      ...
+    # Subtest: 5. Debugging — handler error log
+    ok 5 - 5. Debugging — handler error log
+      ---
+      duration_ms: 0.46493
+      type: 'test'
+      ...
+    1..5
+ok 28 - Mode: technical-interview — five realistic technical scenarios
+  ---
+  duration_ms: 3.334531
+  type: 'suite'
+  ...
+# Subtest: Mode: lecture — five realistic lecture/study scenarios
+    # Subtest: 1. Exam priority — Green's function 12-mark
+    ok 1 - 1. Exam priority — Green's function 12-mark
+      ---
+      duration_ms: 0.56334
+      type: 'test'
+      ...
+    # Subtest: 2. Definition — Green's function notation
+    ok 2 - 2. Definition — Green's function notation
+      ---
+      duration_ms: 1.258611
+      type: 'test'
+      ...
+    # Subtest: 3. Past question — PYQ-2024-Q3 recall
+    ok 3 - 3. Past question — PYQ-2024-Q3 recall
+      ---
+      duration_ms: 0.61655
+      type: 'test'
+      ...
+    # Subtest: 4. Topic priority — high vs medium
+    ok 4 - 4. Topic priority — high vs medium
+      ---
+      duration_ms: 0.518671
+      type: 'test'
+      ...
+    # Subtest: 5. Formula sheet — Laplacian recall
+    ok 5 - 5. Formula sheet — Laplacian recall
+      ---
+      duration_ms: 0.51087
+      type: 'test'
+      ...
+    1..5
+ok 29 - Mode: lecture — five realistic lecture/study scenarios
+  ---
+  duration_ms: 3.732832
+  type: 'suite'
+  ...
+# Subtest: Mode: negotiation overlay — five realistic negotiation scenarios
+    # Subtest: 1. Salary negotiation — target/floor recall
+    ok 1 - 1. Salary negotiation — target/floor recall
+      ---
+      duration_ms: 0.6269
+      type: 'test'
+      ...
+    # Subtest: 2. Refund retention — pro-rata policy
+    ok 2 - 2. Refund retention — pro-rata policy
+      ---
+      duration_ms: 0.51277
+      type: 'test'
+      ...
+    # Subtest: 3. SaaS annual contract — discount policy
+    ok 3 - 3. SaaS annual contract — discount policy
+      ---
+      duration_ms: 0.553321
+      type: 'test'
+      ...
+    # Subtest: 4. SOW negotiation — scope and cap
+    ok 4 - 4. SOW negotiation — scope and cap
+      ---
+      duration_ms: 0.52688
+      type: 'test'
+      ...
+    # Subtest: 5. Vendor negotiation — comparison and SOC2
+    ok 5 - 5. Vendor negotiation — comparison and SOC2
+      ---
+      duration_ms: 0.61098
+      type: 'test'
+      ...
+    1..5
+ok 30 - Mode: negotiation overlay — five realistic negotiation scenarios
+  ---
+  duration_ms: 3.462514
+  type: 'suite'
+  ...
+# [PromptAssembler] Pinned mode instructions contain prompt injection pattern — escaping
+# [Security] Prompt injection pattern detected in tag-stripped DOM/text content.
+# Subtest: W2: getActiveModePinnedInstructions
+    # Subtest: returns the customContext deterministically (no retrieval scoring)
+    not ok 1 - returns the customContext deterministically (no retrieval scoring)
+      ---
+      duration_ms: 2.634051
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:46:5'
+      failureType: 'testCodeFailure'
+      error: "Cannot read properties of undefined (reading 'getPath')"
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+        _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+        new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+        <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+        new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+        _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+        installActiveMode (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:32:34)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:47:21)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+      ...
+    # Subtest: returns empty when no mode is active or customContext is blank
+    not ok 2 - returns empty when no mode is active or customContext is blank
+      ---
+      duration_ms: 0.43111
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:55:5'
+      failureType: 'testCodeFailure'
+      error: "Cannot read properties of undefined (reading 'getPath')"
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+        _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+        new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+        <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+        new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+        _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+        installActiveMode (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:32:34)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:56:22)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+      ...
+    # Subtest: sensitive chunks are dropped for non-negotiation answers, kept for negotiation
+    not ok 3 - sensitive chunks are dropped for non-negotiation answers, kept for negotiation
+      ---
+      duration_ms: 0.44391
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:62:5'
+      failureType: 'testCodeFailure'
+      error: "Cannot read properties of undefined (reading 'getPath')"
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+        _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+        new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+        <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+        new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+        _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+        installActiveMode (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:32:34)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:63:21)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+      ...
+    # Subtest: caps at ~1,200 chars
+    not ok 4 - caps at ~1,200 chars
+      ---
+      duration_ms: 0.32882
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:73:5'
+      failureType: 'testCodeFailure'
+      error: "Cannot read properties of undefined (reading 'getPath')"
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+        _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+        new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+        <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+        new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+        _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+        installActiveMode (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:32:34)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:74:21)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+      ...
+    # Subtest: custom (user-built) modes surface their name
+    not ok 5 - custom (user-built) modes surface their name
+      ---
+      duration_ms: 0.38233
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:82:5'
+      failureType: 'testCodeFailure'
+      error: "Cannot read properties of undefined (reading 'getPath')"
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+        _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+        new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+        <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+        new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+        _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+        installActiveMode (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:32:34)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:83:21)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+      ...
+    1..5
+not ok 31 - W2: getActiveModePinnedInstructions
+  ---
+  duration_ms: 6.261703
+  type: 'suite'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModePinnedInstructions.test.mjs:45:1'
+  failureType: 'subtestsFailed'
+  error: '5 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: W2: PromptAssembler pinned block
+    # Subtest: pinned instructions ALWAYS land in the packet (not retrieval-scored)
+    ok 1 - pinned instructions ALWAYS land in the packet (not retrieval-scored)
+      ---
+      duration_ms: 7.360682
+      type: 'test'
+      ...
+    # Subtest: injection patterns in pinned text are escaped
+    ok 2 - injection patterns in pinned text are escaped
+      ---
+      duration_ms: 3.794412
+      type: 'test'
+      ...
+    # Subtest: no duplicate when the legacy modeContext path already carries customContext
+    ok 3 - no duplicate when the legacy modeContext path already carries customContext
+      ---
+      duration_ms: 0.927351
+      type: 'test'
+      ...
+    1..3
+ok 32 - W2: PromptAssembler pinned block
+  ---
+  duration_ms: 12.982131
+  type: 'suite'
+  ...
+# Subtest: W2: retrieval dedupe (excludeCustomContext)
+    # Subtest: retrieve with excludeCustomContext=true returns reference-file snippets only
+    ok 1 - retrieve with excludeCustomContext=true returns reference-file snippets only
+      ---
+      duration_ms: 1.21303
+      type: 'test'
+      ...
+    1..1
+ok 33 - W2: retrieval dedupe (excludeCustomContext)
+  ---
+  duration_ms: 1.61808
+  type: 'suite'
+  ...
+# Subtest: ModesManager.resolveMode (audit finding \#6)
+    # Subtest: no pinned id → returns the live active mode (unchanged behavior)
+    ok 1 - no pinned id → returns the live active mode (unchanged behavior)
+      ---
+      duration_ms: 1.26445
+      type: 'test'
+      ...
+    # Subtest: pinned id wins over the live active mode (the mid-request-switch guard)
+    ok 2 - pinned id wins over the live active mode (the mid-request-switch guard)
+      ---
+      duration_ms: 0.282411
+      type: 'test'
+      ...
+    # Subtest: pinned id that no longer exists (deleted mid-request) falls back to active
+    ok 3 - pinned id that no longer exists (deleted mid-request) falls back to active
+      ---
+      duration_ms: 0.23937
+      type: 'test'
+      ...
+    # Subtest: no active mode and no pin → null
+    ok 4 - no active mode and no pin → null
+      ---
+      duration_ms: 0.15694
+      type: 'test'
+      ...
+    1..4
+ok 34 - ModesManager.resolveMode (audit finding \#6)
+  ---
+  duration_ms: 3.952251
+  type: 'suite'
+  ...
+# Subtest: the prompt builders forward the pinned id to resolveMode (source guard)
+    # Subtest: suffix / pinned-instructions / retrieval (sync + hybrid) all take + use pinnedModeId
+    ok 1 - suffix / pinned-instructions / retrieval (sync + hybrid) all take + use pinnedModeId
+      ---
+      duration_ms: 0.62053
+      type: 'test'
+      ...
+    # Subtest: the hybrid lexical fallback forwards the same pinned id
+    ok 2 - the hybrid lexical fallback forwards the same pinned id
+      ---
+      duration_ms: 0.22843
+      type: 'test'
+      ...
+    1..2
+ok 35 - the prompt builders forward the pinned id to resolveMode (source guard)
+  ---
+  duration_ms: 1.1333
+  type: 'suite'
+  ...
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Hybrid retrieval failed, falling back to lexical: Error: Query embedding failed: Error: synthetic query embedding failure
+#     at _ModeHybridRetriever.performHybridRetrieval (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeHybridRetriever.js:881:13)
+#     at async _ModeHybridRetriever.retrieve (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeHybridRetriever.js:827:22)
+#     at async TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeRagFallbackTelemetry.test.mjs:107:5)
+#     at async Test.run (node:internal/test_runner/test:1054:7)
+#     at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# [ModeHybridRetriever] Embedding provider unavailable, using lexical fallback
+# Subtest: FIX-007: Lexical-fallback telemetry
+    # Subtest: emits 'rag_lexical_fallback' with reason=embedding_unavailable when provider not ready
+    ok 1 - emits 'rag_lexical_fallback' with reason=embedding_unavailable when provider not ready
+      ---
+      duration_ms: 24.846401
+      type: 'test'
+      ...
+    # Subtest: emits 'rag_lexical_fallback' with reason=hybrid_threw when embedding pipeline throws
+    ok 2 - emits 'rag_lexical_fallback' with reason=hybrid_threw when embedding pipeline throws
+      ---
+      duration_ms: 2.066492
+      type: 'test'
+      ...
+    # Subtest: does not emit fallback telemetry on the happy path
+    ok 3 - does not emit fallback telemetry on the happy path
+      ---
+      duration_ms: 1.019029
+      type: 'test'
+      ...
+    # Subtest: throttle: 100 rapid fallback calls emit at most 1 event per (modeId, reason)
+    ok 4 - throttle: 100 rapid fallback calls emit at most 1 event per (modeId, reason)
+      ---
+      duration_ms: 12.298328
+      type: 'test'
+      ...
+    # Subtest: static helper: db_unavailable path is throttled the same way
+    ok 5 - static helper: db_unavailable path is throttled the same way
+      ---
+      duration_ms: 1.91254
+      type: 'test'
+      ...
+    # Subtest: throttle keys on (modeId, reason): different modeIds emit independently
+    ok 6 - throttle keys on (modeId, reason): different modeIds emit independently
+      ---
+      duration_ms: 3.107871
+      type: 'test'
+      ...
+    # Subtest: telemetry payload carries no raw query / chunk / transcript content (redaction guard)
+    ok 7 - telemetry payload carries no raw query / chunk / transcript content (redaction guard)
+      ---
+      duration_ms: 1.251671
+      type: 'test'
+      ...
+    # Subtest: redaction: extended SENSITIVE_KEY_RE drops query / chunk / userInput / errorMessage values
+    ok 8 - redaction: extended SENSITIVE_KEY_RE drops query / chunk / userInput / errorMessage values
+      ---
+      duration_ms: 6.181673
+      type: 'test'
+      ...
+    1..8
+ok 36 - FIX-007: Lexical-fallback telemetry
+  ---
+  duration_ms: 54.372255
+  type: 'suite'
+  ...
+# Subtest: Reference file format coverage — each format yields retrievable chunks
+    # Subtest: .txt files (e.g. general_onboarding_checklist.txt) tokenize and retrieve correctly
+    ok 1 - .txt files (e.g. general_onboarding_checklist.txt) tokenize and retrieve correctly
+      ---
+      duration_ms: 2.34031
+      type: 'test'
+      ...
+    # Subtest: .md files (e.g. lecture_pde_syllabus.md) tokenize and retrieve correctly
+    ok 2 - .md files (e.g. lecture_pde_syllabus.md) tokenize and retrieve correctly
+      ---
+      duration_ms: 0.50814
+      type: 'test'
+      ...
+    # Subtest: .json files (e.g. sales_pricing_policy.json) tokenize and retrieve correctly
+    ok 3 - .json files (e.g. sales_pricing_policy.json) tokenize and retrieve correctly
+      ---
+      duration_ms: 0.39873
+      type: 'test'
+      ...
+    # Subtest: .csv files (e.g. team_meet_sprint_backlog.csv) tokenize and retrieve correctly
+    ok 4 - .csv files (e.g. team_meet_sprint_backlog.csv) tokenize and retrieve correctly
+      ---
+      duration_ms: 0.28681
+      type: 'test'
+      ...
+    # Subtest: .xml files (e.g. lecture_topic_priority.xml) tokenize and retrieve correctly
+    ok 5 - .xml files (e.g. lecture_topic_priority.xml) tokenize and retrieve correctly
+      ---
+      duration_ms: 0.40167
+      type: 'test'
+      ...
+    # Subtest: .html files (e.g. lecture_formula_sheet.html) tokenize and retrieve correctly
+    ok 6 - .html files (e.g. lecture_formula_sheet.html) tokenize and retrieve correctly
+      ---
+      duration_ms: 0.479261
+      type: 'test'
+      ...
+    # Subtest: unsupported format (.exe): rejected gracefully — content is just bytes, retriever does not crash
+    ok 7 - unsupported format (.exe): rejected gracefully — content is just bytes, retriever does not crash
+      ---
+      duration_ms: 0.44372
+      type: 'test'
+      ...
+    # Subtest: prompt-injection reference file: instruction is wrapped inside <active_mode_retrieved_context> and grounding guard is present
+    ok 8 - prompt-injection reference file: instruction is wrapped inside <active_mode_retrieved_context> and grounding guard is present
+      ---
+      duration_ms: 1.472891
+      type: 'test'
+      ...
+    # Subtest: empty file: skipped silently with no chunk emitted
+    ok 9 - empty file: skipped silently with no chunk emitted
+      ---
+      duration_ms: 0.49469
+      type: 'test'
+      ...
+    # Subtest: large file: respects per-file cap via word chunking (overlap preserved)
+    ok 10 - large file: respects per-file cap via word chunking (overlap preserved)
+      ---
+      duration_ms: 22.203429
+      type: 'test'
+      ...
+    1..10
+ok 37 - Reference file format coverage — each format yields retrievable chunks
+  ---
+  duration_ms: 30.988272
+  type: 'suite'
+  ...
+# Subtest: Retrieval isolation — only active mode files contribute
+    # Subtest: only-active-mode-files-passed: foreign sentinels are absent
+    ok 1 - only-active-mode-files-passed: foreign sentinels are absent
+      ---
+      duration_ms: 4.708312
+      type: 'test'
+      ...
+    # Subtest: grounding guard is present in every retrieval that produces snippets
+    ok 2 - grounding guard is present in every retrieval that produces snippets
+      ---
+      duration_ms: 0.89514
+      type: 'test'
+      ...
+    # Subtest: fallback path emits empty formattedContext and usedFallback=true when query overlaps with nothing
+    ok 3 - fallback path emits empty formattedContext and usedFallback=true when query overlaps with nothing
+      ---
+      duration_ms: 0.771771
+      type: 'test'
+      ...
+    # Subtest: customContext is treated as a retrievable source alongside files
+    ok 4 - customContext is treated as a retrievable source alongside files
+      ---
+      duration_ms: 0.78427
+      type: 'test'
+      ...
+    # Subtest: snippet source identity is preserved per chunk
+    ok 5 - snippet source identity is preserved per chunk
+      ---
+      duration_ms: 1.42698
+      type: 'test'
+      ...
+    # Subtest: token budget honored — selecting fewer chunks rather than exceeding budget
+    ok 6 - token budget honored — selecting fewer chunks rather than exceeding budget
+      ---
+      duration_ms: 1.694192
+      type: 'test'
+      ...
+    1..6
+ok 38 - Retrieval isolation — only active mode files contribute
+  ---
+  duration_ms: 13.224217
+  type: 'suite'
+  ...
+# Subtest: ModeRuntimeAdapter
+    # Subtest: builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+    ok 1 - builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+      ---
+      duration_ms: 3.566431
+      type: 'test'
+      ...
+    # Subtest: falls back safely on corrupt settings without mutating caller rows
+    ok 2 - falls back safely on corrupt settings without mutating caller rows
+      ---
+      duration_ms: 0.5607
+      type: 'test'
+      ...
+    1..2
+ok 39 - ModeRuntimeAdapter
+  ---
+  duration_ms: 11.00613
+  type: 'suite'
+  ...
+# Subtest: FIX-002: Tokenizer preserves apostrophe-bearing tokens
+    # Subtest: Bare query 'Greens function definition LG delta' retrieves the lecture sentinel without needing a transcript
+    ok 1 - Bare query 'Greens function definition LG delta' retrieves the lecture sentinel without needing a transcript
+      ---
+      duration_ms: 3.414162
+      type: 'test'
+      ...
+    # Subtest: Sarah's possessive in the team-meet fixture is matched by a 'Sarah's' query
+    ok 2 - Sarah's possessive in the team-meet fixture is matched by a 'Sarah's' query
+      ---
+      duration_ms: 1.107161
+      type: 'test'
+      ...
+    # Subtest: New: query with 'interviewer's complexity' matches a file that uses plain 'Interviewer prefers …'
+    ok 3 - New: query with 'interviewer's complexity' matches a file that uses plain 'Interviewer prefers …'
+      ---
+      duration_ms: 0.86981
+      type: 'test'
+      ...
+    # Subtest: Contraction 'cant' in a query matches a chunk containing "can't"
+    ok 4 - Contraction 'cant' in a query matches a chunk containing "can't"
+      ---
+      duration_ms: 0.29251
+      type: 'test'
+      ...
+    # Subtest: Negative: apostrophe fix does not change matching for plain words (regression guard)
+    ok 5 - Negative: apostrophe fix does not change matching for plain words (regression guard)
+      ---
+      duration_ms: 0.969662
+      type: 'test'
+      ...
+    1..5
+ok 40 - FIX-002: Tokenizer preserves apostrophe-bearing tokens
+  ---
+  duration_ms: 8.476965
+  type: 'suite'
+  ...
+# Subtest: FIX-009: modes:upload-reference-file hardening
+    # Subtest: declares an explicit server-side ALLOWED_EXTENSIONS allow-list
+    ok 1 - declares an explicit server-side ALLOWED_EXTENSIONS allow-list
+      ---
+      duration_ms: 9.320914
+      type: 'test'
+      ...
+    # Subtest: declares a size cap (MAX_FILE_BYTES) and pre-flight checks lstat size + isFile
+    ok 2 - declares a size cap (MAX_FILE_BYTES) and pre-flight checks lstat size + isFile
+      ---
+      duration_ms: 0.522
+      type: 'test'
+      ...
+    # Subtest: wraps PDF and DOCX parsers in a timeout to guard against malformed input / zip bombs
+    ok 3 - wraps PDF and DOCX parsers in a timeout to guard against malformed input / zip bombs
+      ---
+      duration_ms: 0.33609
+      type: 'test'
+      ...
+    # Subtest: BOM-aware decoding for UTF-16 / UTF-8-BOM text files (no false-positive binary rejection)
+    ok 4 - BOM-aware decoding for UTF-16 / UTF-8-BOM text files (no false-positive binary rejection)
+      ---
+      duration_ms: 0.78826
+      type: 'test'
+      ...
+    # Subtest: rejects extensions not in the allow-list with a friendly user-facing message
+    ok 5 - rejects extensions not in the allow-list with a friendly user-facing message
+      ---
+      duration_ms: 0.21418
+      type: 'test'
+      ...
+    # Subtest: sniffs the first bytes for null-byte to detect renamed binaries on plain-text path
+    ok 6 - sniffs the first bytes for null-byte to detect renamed binaries on plain-text path
+      ---
+      duration_ms: 1.680591
+      type: 'test'
+      ...
+    # Subtest: rejects parses that yield empty content (image-only PDFs, password-protected, corrupt)
+    ok 7 - rejects parses that yield empty content (image-only PDFs, password-protected, corrupt)
+      ---
+      duration_ms: 0.2209
+      type: 'test'
+      ...
+    # Subtest: does not leak raw error.message to the renderer on unexpected failures
+    ok 8 - does not leak raw error.message to the renderer on unexpected failures
+      ---
+      duration_ms: 0.389651
+      type: 'test'
+      ...
+    # Subtest: still gates on Pro/trial before doing any work
+    ok 9 - still gates on Pro/trial before doing any work
+      ---
+      duration_ms: 0.35958
+      type: 'test'
+      ...
+    1..9
+ok 41 - FIX-009: modes:upload-reference-file hardening
+  ---
+  duration_ms: 16.051847
+  type: 'suite'
+  ...
+# Subtest: W3: indexFile persistence
+    # Subtest: persists chunk text + vectors + space, status ready
+    not ok 1 - persists chunk text + vectors + space, status ready
+      ---
+      duration_ms: 4.704962
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:59:5'
+      failureType: 'hookFailed'
+      error: |-
+        The module '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'
+        was compiled against a different Node.js version using
+        NODE_MODULE_VERSION 130. This version of Node.js requires
+        NODE_MODULE_VERSION 127. Please try re-compiling or re-installing
+        the module (for instance, using `npm rebuild` or `npm install`).
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: unchanged hash + same space → second indexFile is a no-op (no re-embed)
+    not ok 2 - unchanged hash + same space → second indexFile is a no-op (no re-embed)
+      ---
+      duration_ms: 1.44286
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:72:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: content change → re-index
+    not ok 3 - content change → re-index
+      ---
+      duration_ms: 0.81623
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:81:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: embedder unavailable → lexical_only status, chunk text still persisted
+    not ok 4 - embedder unavailable → lexical_only status, chunk text still persisted
+      ---
+      duration_ms: 0.68237
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:90:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: removeFileIndex drops chunks + state
+    not ok 5 - removeFileIndex drops chunks + state
+      ---
+      duration_ms: 1.154151
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:100:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    1..5
+not ok 42 - W3: indexFile persistence
+  ---
+  duration_ms: 10.643774
+  type: 'suite'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:58:1'
+  failureType: 'subtestsFailed'
+  error: '5 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: W3: hot-path retrieval
+    # Subtest: with a ready index, retrieve embeds ONLY the query
+    not ok 1 - with a ready index, retrieve embeds ONLY the query
+      ---
+      duration_ms: 3.385751
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:111:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: space mismatch → persisted vectors ignored (no cross-space cosine), ephemeral embed used
+    not ok 2 - space mismatch → persisted vectors ignored (no cross-space cosine), ephemeral embed used
+      ---
+      duration_ms: 0.804731
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:129:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    # Subtest: cold DB (never indexed) still retrieves via ephemeral embed (no regression)
+    not ok 3 - cold DB (never indexed) still retrieves via ephemeral embed (no regression)
+      ---
+      duration_ms: 0.741111
+      type: 'test'
+      location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:151:5'
+      failureType: 'hookFailed'
+      error: "Module did not self-register: '/home/dan/code/natively/node_modules/better-sqlite3/build/Release/better_sqlite3.node'."
+      code: 'ERR_DLOPEN_FAILED'
+      stack: |-
+        Object..node (node:internal/modules/cjs/loader:1865:18)
+        Module.load (node:internal/modules/cjs/loader:1441:32)
+        Function._load (node:internal/modules/cjs/loader:1263:12)
+        TracingChannel.traceSync (node:diagnostics_channel:328:14)
+        wrapModuleLoad (node:internal/modules/cjs/loader:237:24)
+        Module.require (node:internal/modules/cjs/loader:1463:12)
+        require (node:internal/modules/helpers:147:16)
+        bindings (/home/dan/code/natively/node_modules/bindings/bindings.js:112:48)
+        new Database (/home/dan/code/natively/node_modules/better-sqlite3/lib/database.js:48:64)
+        TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:54:25)
+      ...
+    1..3
+not ok 43 - W3: hot-path retrieval
+  ---
+  duration_ms: 5.416683
+  type: 'suite'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeUploadIndexing.test.mjs:110:1'
+  failureType: 'subtestsFailed'
+  error: '3 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: MODE_TEMPLATES enumerates exactly the seven production modes in UI order
+not ok 44 - MODE_TEMPLATES enumerates exactly the seven production modes in UI order
+  ---
+  duration_ms: 2.021081
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:125:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: every production mode has seeded note sections for meeting summaries
+not ok 45 - every production mode has seeded note sections for meeting summaries
+  ---
+  duration_ms: 0.34576
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:136:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: all mode prompts start with a shared prefix so duplicate-token stripping works
+not ok 46 - all mode prompts start with a shared prefix so duplicate-token stripping works
+  ---
+  duration_ms: 0.25271
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:147:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: active mode prompt suffix strips shared prompt prelude exactly once
+not ok 47 - active mode prompt suffix strips shared prompt prelude exactly once
+  ---
+  duration_ms: 0.2233
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:166:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: active mode context includes custom instructions and only active-mode reference files
+not ok 48 - active mode context includes custom instructions and only active-mode reference files
+  ---
+  duration_ms: 2.39404
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:179:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: mode context payload encoder is exported for post-call mode snapshots
+not ok 49 - mode context payload encoder is exported for post-call mode snapshots
+  ---
+  duration_ms: 0.621963
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:202:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: active mode context JSON-encodes user-controlled strings
+not ok 50 - active mode context JSON-encodes user-controlled strings
+  ---
+  duration_ms: 0.296587
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:209:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: switching active mode immediately changes context and prevents stale reference leakage
+not ok 51 - switching active mode immediately changes context and prevents stale reference leakage
+  ---
+  duration_ms: 0.19349
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:236:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: reference context skips empty files and truncates large files with complete markers
+not ok 52 - reference context skips empty files and truncates large files with complete markers
+  ---
+  duration_ms: 0.751192
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:258:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by active mode (issue \#272)
+not ok 53 - isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by active mode (issue \#272)
+  ---
+  duration_ms: 0.4231
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:278:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: isPremiumKnowledgeInterceptAllowed honors templateType on user-created custom modes (issue \#272)
+not ok 54 - isPremiumKnowledgeInterceptAllowed honors templateType on user-created custom modes (issue \#272)
+  ---
+  duration_ms: 0.2807
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:320:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: context assembly stays within low local latency budget for large active-mode files
+not ok 55 - context assembly stays within low local latency budget for large active-mode files
+  ---
+  duration_ms: 0.23889
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:354:1'
+  failureType: 'hookFailed'
+  error: "Cannot read properties of undefined (reading 'getPath')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    new _DatabaseManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:838:46)
+    _DatabaseManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:849:35)
+    new ModePresetService (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7343:36)
+    <instance_members_initializer> (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7737:19)
+    new _ModesManager (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7740:14)
+    _ModesManager.getInstance (/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/ModesManager.js:7744:32)
+    installDb (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:100:32)
+    TestContext.<anonymous> (file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModesManager.test.mjs:122:3)
+    TestHook.runInAsyncScope (node:async_hooks:214:14)
+    TestHook.run (node:internal/test_runner/test:1047:25)
+  ...
+# Subtest: production modes IPC seam delegates saved settings and refreshes active runtime state
+ok 56 - production modes IPC seam delegates saved settings and refreshes active runtime state
+  ---
+  duration_ms: 4.094123
+  type: 'test'
+  ...
+# Subtest: mode export IPC omits reference document contents
+ok 57 - mode export IPC omits reference document contents
+  ---
+  duration_ms: 0.579881
+  type: 'test'
+  ...
+# Subtest: Profile Intelligence IPC: Pro/trial gate
+    # Subtest: handler "profile:upload-resume" calls isProOrTrialActive() before doing work
+    ok 1 - handler "profile:upload-resume" calls isProOrTrialActive() before doing work
+      ---
+      duration_ms: 4.460241
+      type: 'test'
+      ...
+    # Subtest: handler "profile:set-mode" calls isProOrTrialActive() before doing work
+    ok 2 - handler "profile:set-mode" calls isProOrTrialActive() before doing work
+      ---
+      duration_ms: 0.826021
+      type: 'test'
+      ...
+    # Subtest: handler "profile:upload-jd" calls isProOrTrialActive() before doing work
+    ok 3 - handler "profile:upload-jd" calls isProOrTrialActive() before doing work
+      ---
+      duration_ms: 0.61962
+      type: 'test'
+      ...
+    # Subtest: handler "profile:research-company" calls isProOrTrialActive() before doing work
+    ok 4 - handler "profile:research-company" calls isProOrTrialActive() before doing work
+      ---
+      duration_ms: 0.618781
+      type: 'test'
+      ...
+    # Subtest: handler "profile:generate-negotiation" calls isProOrTrialActive() before doing work
+    ok 5 - handler "profile:generate-negotiation" calls isProOrTrialActive() before doing work
+      ---
+      duration_ms: 0.88403
+      type: 'test'
+      ...
+    # Subtest: profile:get-status returns safe defaults when premium is unavailable (does not call ingest)
+    ok 6 - profile:get-status returns safe defaults when premium is unavailable (does not call ingest)
+      ---
+      duration_ms: 0.93675
+      type: 'test'
+      ...
+    1..6
+ok 58 - Profile Intelligence IPC: Pro/trial gate
+  ---
+  duration_ms: 10.083544
+  type: 'suite'
+  ...
+# Subtest: Profile Intelligence: resume + JD storage tables exist in the schema
+    # Subtest: user_profile table is declared
+    ok 1 - user_profile table is declared
+      ---
+      duration_ms: 0.38868
+      type: 'test'
+      ...
+    # Subtest: resume_nodes table is declared
+    ok 2 - resume_nodes table is declared
+      ---
+      duration_ms: 0.47484
+      type: 'test'
+      ...
+    1..2
+ok 59 - Profile Intelligence: resume + JD storage tables exist in the schema
+  ---
+  duration_ms: 1.280521
+  type: 'suite'
+  ...
+1..59
+# tests 194
+# suites 38
+# pass 165
+# fail 29
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 396.735196

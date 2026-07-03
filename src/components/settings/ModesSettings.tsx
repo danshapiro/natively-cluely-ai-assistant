@@ -3,7 +3,8 @@ import {
     X, Plus, Trash2, Upload, FileText, Check, Settings2,
     LayoutGrid, Briefcase, ShoppingCart, Users, Presentation,
     GraduationCap, Code2, Sparkles, ChevronRight, Loader2, FileUp,
-    Zap, Clock, Type, Activity, HelpCircle, Cpu, ToggleLeft, ToggleRight
+    Zap, Clock, Type, Activity, HelpCircle, Cpu, ToggleLeft, ToggleRight,
+    Castle, RotateCcw, Download
 } from 'lucide-react';
 
 interface Mode {
@@ -14,6 +15,19 @@ interface Mode {
     isActive: boolean;
     createdAt: string;
     referenceFileCount: number;
+    modeKind?: string;
+    description?: string;
+    icon?: string;
+    settingsRevision?: number;
+}
+
+interface ModePreset {
+    id: string;
+    label: string;
+    description: string;
+    icon?: string;
+    category?: string;
+    settings?: any;
 }
 
 interface ReferenceFile {
@@ -40,6 +54,7 @@ const TEMPLATE_ICONS: Record<string, React.FC<any>> = {
     'team-meet': Presentation,
     lecture: GraduationCap,
     'technical-interview': Code2,
+    'dnd-dm-helper': Castle,
 };
 
 const TEMPLATE_LABELS: Record<string, string> = {
@@ -50,6 +65,7 @@ const TEMPLATE_LABELS: Record<string, string> = {
     'team-meet': 'Team Meeting',
     lecture: 'Lecture',
     'technical-interview': 'Technical Interview',
+    'dnd-dm-helper': 'D&D DM Helper',
 };
 
 const TEMPLATE_DESCRIPTIONS: Record<string, string> = {
@@ -60,6 +76,7 @@ const TEMPLATE_DESCRIPTIONS: Record<string, string> = {
     'team-meet': 'Meeting notes and action items',
     lecture: 'Learning and study assistant',
     'technical-interview': 'Coding interview copilot',
+    'dnd-dm-helper': 'DM-facing advice grounded in campaign docs and table transcript',
 };
 
 interface TriggerCriterion {
@@ -104,11 +121,15 @@ interface ModesSettingsProps {
 
 export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [modes, setModes] = useState<Mode[]>([]);
+    const [modePresets, setModePresets] = useState<ModePreset[]>([]);
     const [selectedModeId, setSelectedModeId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [editName, setEditName] = useState('');
     const [editTemplate, setEditTemplate] = useState('general');
     const [editCustomContext, setEditCustomContext] = useState('');
+    const [editSystemPrompt, setEditSystemPrompt] = useState('');
+    const [settingsRevision, setSettingsRevision] = useState<number | undefined>(undefined);
+    const [savingSystemPrompt, setSavingSystemPrompt] = useState(false);
     const [savingContext, setSavingContext] = useState(false);
     const [referenceFiles, setReferenceFiles] = useState<ReferenceFile[]>([]);
     const [noteSections, setNoteSections] = useState<NoteSection[]>([]);
@@ -123,9 +144,36 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
     const triggerSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    const templateOptions = modePresets.length > 0
+        ? modePresets.map(preset => ({
+            value: preset.id,
+            label: preset.label,
+            description: preset.description,
+            Icon: TEMPLATE_ICONS[preset.id] || Sparkles,
+        }))
+        : Object.entries(TEMPLATE_LABELS).map(([value, label]) => ({
+            value,
+            label,
+            description: TEMPLATE_DESCRIPTIONS[value],
+            Icon: TEMPLATE_ICONS[value] || Sparkles,
+        }));
+
+    const templateMeta = (template: string) => {
+        return templateOptions.find(option => option.value === template) ?? {
+            value: template,
+            label: TEMPLATE_LABELS[template] ?? template,
+            description: TEMPLATE_DESCRIPTIONS[template] ?? '',
+            Icon: TEMPLATE_ICONS[template] || Sparkles,
+        };
+    };
+
     const fetchModes = useCallback(async () => {
         try {
             const result = await window.electronAPI?.modesGetAll?.();
+            const presetsResult = await window.electronAPI?.modesGetPresets?.().catch(() => null);
+            if (presetsResult?.success && presetsResult.presets) {
+                setModePresets(presetsResult.presets as ModePreset[]);
+            }
             if (result) {
                 setModes(result as Mode[]);
                 if (!selectedModeId && result.length > 0) {
@@ -173,6 +221,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 setTriggerConfig(result.config as TriggerConfig);
             }
         }).catch(() => {});
+
+        window.electronAPI?.modesGetSettings?.(selectedMode.id).then(result => {
+            if (result?.success && result.settings) {
+                setEditSystemPrompt(String(result.settings.systemPrompt ?? ''));
+                setSettingsRevision(result.revision);
+                if (typeof result.settings.customContext === 'string') {
+                    setEditCustomContext(result.settings.customContext);
+                }
+            }
+        }).catch(() => {});
     }, [selectedModeId, selectedMode]);
 
     const updateTriggerConfig = (updates: Partial<TriggerConfig>) => {
@@ -213,22 +271,76 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         setCreating(true);
         setError(null);
         try {
-            const result = await window.electronAPI?.modesCreate?.({
-                name: newModeName.trim(),
-                templateType: newModeTemplate,
-            });
-            if (result?.success && result.mode) {
+            const savedPresetResult = window.electronAPI?.modesCreateFromPreset
+                ? await window.electronAPI.modesCreateFromPreset({ presetId: newModeTemplate, name: newModeName.trim() })
+                : await window.electronAPI?.modesCreate?.({
+                    name: newModeName.trim(),
+                    templateType: newModeTemplate,
+                });
+            if (savedPresetResult?.success && savedPresetResult.mode) {
                 await fetchModes();
-                setSelectedModeId(result.mode.id);
+                setSelectedModeId(savedPresetResult.mode.id);
                 setShowCreateForm(false);
                 setNewModeName('');
-            } else if (result?.error) {
-                setError(result.error);
+            } else if (savedPresetResult?.error) {
+                setError(savedPresetResult.error);
             }
         } catch (e) {
             setError('Failed to create mode');
         } finally {
             setCreating(false);
+        }
+    };
+
+    const debouncedSaveSystemPrompt = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const handleSystemPromptChange = (value: string) => {
+        setEditSystemPrompt(value);
+        if (debouncedSaveSystemPrompt.current) clearTimeout(debouncedSaveSystemPrompt.current);
+        setSavingSystemPrompt(true);
+        debouncedSaveSystemPrompt.current = setTimeout(async () => {
+            if (!selectedMode) return;
+            try {
+                const result = await window.electronAPI?.modesUpdateSettings?.(
+                    selectedMode.id,
+                    { systemPrompt: value, customContext: editCustomContext },
+                    settingsRevision,
+                );
+                if (result?.success) setSettingsRevision(result.revision);
+            } catch (e) {
+                console.error('Failed to save system prompt:', e);
+            } finally {
+                setSavingSystemPrompt(false);
+            }
+        }, 800);
+    };
+
+    const handleResetMode = async () => {
+        if (!selectedMode) return;
+        try {
+            const result = await window.electronAPI?.modesResetToPreset?.(selectedMode.id, selectedMode.modeKind || selectedMode.templateType);
+            if (result?.success) {
+                const settings = await window.electronAPI?.modesGetSettings?.(selectedMode.id);
+                if (settings?.success && settings.settings) {
+                    setEditSystemPrompt(String(settings.settings.systemPrompt ?? ''));
+                    setEditCustomContext(String(settings.settings.customContext ?? ''));
+                    setSettingsRevision(settings.revision);
+                }
+                await fetchModes();
+            }
+        } catch (e) {
+            console.error('Failed to reset mode:', e);
+        }
+    };
+
+    const handleExportMode = async () => {
+        if (!selectedMode) return;
+        try {
+            const result = await window.electronAPI?.modesExport?.(selectedMode.id);
+            if (result?.success) {
+                console.log('[ModesSettings] mode export', result.export);
+            }
+        } catch (e) {
+            console.error('Failed to export mode:', e);
         }
     };
 
@@ -374,7 +486,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                 <div className="flex-1 overflow-y-auto px-2 pb-2 custom-scrollbar">
                     {modes.map(mode => {
-                        const Icon = TEMPLATE_ICONS[mode.templateType] || Sparkles;
+                        const meta = templateMeta(mode.modeKind || mode.templateType);
+                        const Icon = meta.Icon;
                         return (
                             <button
                                 key={mode.id}
@@ -413,7 +526,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 onChange={e => setNewModeTemplate(e.target.value)}
                                 className="w-full bg-white/[0.06] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-[12px] text-white focus:outline-none focus:border-white/20"
                             >
-                                {Object.entries(TEMPLATE_LABELS).map(([value, label]) => (
+                                {templateOptions.map(({ value, label }) => (
                                     <option key={value} value={value} className="bg-[#1a1a1a]">{label}</option>
                                 ))}
                             </select>
@@ -494,8 +607,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         <div>
                             <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide mb-2 block">Template</label>
                             <div className="grid grid-cols-2 gap-1.5">
-                                {Object.entries(TEMPLATE_LABELS).map(([value, label]) => {
-                                    const Icon = TEMPLATE_ICONS[value] || Sparkles;
+                                {templateOptions.map(({ value, label, Icon }) => {
                                     const isActive = editTemplate === value;
                                     return (
                                         <button
@@ -513,7 +625,35 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     );
                                 })}
                             </div>
-                            <p className="text-[11px] text-white/30 mt-1.5">{TEMPLATE_DESCRIPTIONS[editTemplate]}</p>
+                            <p className="text-[11px] text-white/30 mt-1.5">{templateMeta(editTemplate).description}</p>
+                        </div>
+
+                        {/* System Prompt */}
+                        <div>
+                            <div className="flex items-center justify-between mb-2">
+                                <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide">System Prompt</label>
+                                <div className="flex items-center gap-1.5">
+                                    {savingSystemPrompt && (
+                                        <span className="text-[10px] text-white/30 flex items-center gap-1">
+                                            <Loader2 size={10} className="animate-spin" /> saving…
+                                        </span>
+                                    )}
+                                    <button onClick={handleResetMode} className="p-1 rounded-md text-white/40 hover:text-white hover:bg-white/[0.06]" title="Reset to recommended">
+                                        <RotateCcw size={13} />
+                                    </button>
+                                    <button onClick={handleExportMode} className="p-1 rounded-md text-white/40 hover:text-white hover:bg-white/[0.06]" title="Export mode settings">
+                                        <Download size={13} />
+                                    </button>
+                                </div>
+                            </div>
+                            <textarea
+                                value={editSystemPrompt}
+                                onChange={e => handleSystemPromptChange(e.target.value)}
+                                placeholder="Mode behavior and answer style..."
+                                rows={6}
+                                maxLength={60000}
+                                className="w-full bg-white/[0.04] border border-white/[0.06] rounded-lg px-3 py-2.5 text-[12px] text-white/90 placeholder-white/25 focus:outline-none focus:border-white/15 focus:ring-1 focus:ring-white/5 resize-y leading-relaxed"
+                            />
                         </div>
 
                         {/* Custom Context */}

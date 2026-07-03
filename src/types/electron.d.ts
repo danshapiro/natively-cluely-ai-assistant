@@ -229,6 +229,13 @@ export interface ElectronAPI {
   modesGetAll: () => Promise<Array<{ id: string; name: string; templateType: string; customContext: string; isActive: boolean; createdAt: string; referenceFileCount: number }>>
   modesGetActive: () => Promise<{ id: string; name: string; templateType: string; customContext: string; isActive: boolean; createdAt: string } | null>
   modesCreate: (params: { name: string; templateType: string }) => Promise<{ success: boolean; mode?: any; error?: string }>
+  modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>
+  modesCreateFromPreset: (params: { presetId: string; name: string }) => Promise<{ success: boolean; mode?: any; error?: string }>
+  modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string }>
+  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>
+  modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>
+  modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>
+  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; referenceFilesIncluded?: false; error?: string }>
   modesUpdate: (id: string, updates: { name?: string; templateType?: string; customContext?: string }) => Promise<{ success: boolean; error?: string }>
   modesDelete: (id: string) => Promise<{ success: boolean; error?: string }>
   modesSetActive: (id: string | null) => Promise<{ success: boolean; error?: string }>

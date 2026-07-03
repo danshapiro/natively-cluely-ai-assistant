@@ -1,0 +1,43 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const settingsPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeSettings.js');
+const detectorPath = path.resolve(__dirname, '../../../dist-electron/electron/services/dynamic-actions/DynamicActionDetector.js');
+const settings = await import(pathToFileURL(settingsPath).href);
+const detectorMod = await import(pathToFileURL(detectorPath).href);
+
+describe('saved dynamic action compiler', () => {
+  test('compiles phrase and regex patterns while skipping unsafe invalid patterns', () => {
+    const { triggers, warnings } = settings.compileSavedDynamicActionTriggers([
+      {
+        id: 'scene-break',
+        enabled: true,
+        type: 'dm_scene_break',
+        label: 'Scene break advice',
+        priority: 0.91,
+        promptInstruction: 'Offer a DM-facing scene transition suggestion.',
+        patterns: [
+          { kind: 'phrase', value: 'what do I see' },
+          { kind: 'regex', value: '\\broll initiative\\b' },
+          { kind: 'regex', value: '(' },
+        ],
+        answerStyle: { maxWords: 90, format: 'bullets', tone: 'helpful' },
+      },
+    ]);
+
+    assert.equal(triggers.length, 1);
+    assert.equal(triggers[0].patterns.length, 2);
+    assert.equal(warnings.length, 1);
+
+    const detector = new detectorMod.DynamicActionDetector({ 'dnd-dm-helper': triggers });
+    const hits = detector.detectTriggers({
+      modeTemplateType: 'dnd-dm-helper',
+      transcript: 'The party opens the door. What do I see? Also, roll initiative.',
+    });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].trigger.type, 'dm_scene_break');
+  });
+});

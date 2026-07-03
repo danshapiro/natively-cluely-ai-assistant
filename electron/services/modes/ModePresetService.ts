@@ -1,0 +1,302 @@
+import * as crypto from 'crypto';
+import { DatabaseManager } from '../../db/DatabaseManager';
+import { FACTORY_MODE_PRESETS, getFactoryPreset, getFactoryPresetLibrary } from './factoryModePresets';
+import { buildModeRuntimeSnapshot, type ModeRuntimeSnapshot } from './ModeRuntimeAdapter';
+import { classifyLegacyModeRow, modeKindToTemplateType, normalizeModeKind } from './ModeKind';
+import {
+    clonePresetToModeSettings,
+    normalizeModePreset,
+    normalizeModeSettings,
+    safeParseModeSettingsJson,
+    type ModePreset,
+    type ModeSettings,
+} from './ModeSettings';
+
+export interface ModeExportPayload {
+    format: 'natively.mode.v1';
+    exportedAt: string;
+    mode: {
+        name: string;
+        modeKind: string;
+        templateType: string;
+        description: string;
+        icon: string;
+        settings: ModeSettings;
+    };
+    referenceFiles: {
+        referenceFilesIncluded: false;
+        files: Array<{ id: string; fileName: string; byteSize: number; createdAt?: string }>;
+    };
+}
+
+export class ModePresetService {
+    constructor(
+        private readonly db: DatabaseManager = DatabaseManager.getInstance(),
+    ) {}
+
+    public ensureSeeded(): { complete: boolean; warnings: Array<{ severity: 'warning'; code: string; modeId?: string }> } {
+        const warnings: Array<{ severity: 'warning'; code: string; modeId?: string }> = [];
+
+        for (const preset of getFactoryPresetLibrary()) {
+            this.db.upsertModePreset({
+                id: preset.id,
+                version: preset.version,
+                modeKind: preset.modeKind,
+                label: preset.label,
+                description: preset.description,
+                icon: preset.icon,
+                category: preset.category,
+                settingsJson: JSON.stringify(preset.settings),
+                isFactory: true,
+            });
+        }
+
+        const modes = this.db.getModes();
+        const existingStableIds = new Set(modes.map((m: any) => m.id));
+        const existingBuiltinKinds = new Set<string>();
+
+        for (const row of modes) {
+            const classification = classifyLegacyModeRow(row);
+            if (classification.ownership === 'builtin') existingBuiltinKinds.add(classification.modeKind);
+            const parsed = safeParseModeSettingsJson(row.settings_json);
+            if (parsed.warning) warnings.push({ severity: 'warning', code: parsed.warning, modeId: row.id });
+            if (!parsed.settings) {
+                const fallback = this.findPresetForRow(row);
+                const settings = normalizeModeSettings({
+                    ...fallback.settings,
+                    customContext: row.custom_context ?? fallback.settings.customContext,
+                }, fallback.settings);
+                this.db.applyModeSettingsMutation({
+                    modeId: row.id,
+                    settingsJson: JSON.stringify(settings),
+                    customContext: settings.customContext,
+                    templateType: row.template_type ?? fallback.templateType,
+                    modeKind: settings.modeKind,
+                    presetId: classification.ownership === 'builtin' ? fallback.id : null,
+                    presetVersion: classification.ownership === 'builtin' ? fallback.version : 0,
+                });
+            }
+        }
+
+        for (const preset of FACTORY_MODE_PRESETS) {
+            const stableId = `mode_builtin_${preset.id.replace(/[^a-z0-9]+/g, '_')}`;
+            if (existingBuiltinKinds.has(preset.modeKind) || existingStableIds.has(stableId)) continue;
+            this.db.createMode({
+                id: stableId,
+                name: preset.label,
+                templateType: preset.templateType,
+                customContext: preset.settings.customContext,
+                settingsJson: JSON.stringify(preset.settings),
+                presetId: preset.id,
+                presetVersion: preset.version,
+                isBuiltin: true,
+                modeKind: preset.modeKind,
+                description: preset.description,
+                icon: preset.icon,
+            });
+            preset.settings.summarySections.forEach((section, i) => {
+                this.db.addNoteSection({
+                    id: `ns_${stableId}_${i}`,
+                    modeId: stableId,
+                    title: section.title,
+                    description: section.description,
+                    sortOrder: i,
+                });
+            });
+        }
+
+        return { complete: true, warnings };
+    }
+
+    public getPresetLibrary(): ModePreset[] {
+        const rows = this.db.getModePresets();
+        if (!rows.length) return getFactoryPresetLibrary();
+        return rows.map((row: any) => normalizeModePreset({
+            id: row.id,
+            version: row.version,
+            modeKind: row.mode_kind,
+            templateType: row.mode_kind,
+            label: row.label,
+            description: row.description,
+            icon: row.icon,
+            category: row.category,
+            settings: JSON.parse(row.settings_json),
+        }));
+    }
+
+    public createFromPreset(params: { presetId: string; name: string }): any {
+        const preset = this.getPresetLibrary().find(p => p.id === params.presetId) ?? getFactoryPreset(params.presetId);
+        const settings = clonePresetToModeSettings(preset);
+        const id = `mode_${crypto.randomUUID()}`;
+        this.db.createMode({
+            id,
+            name: params.name.trim() || preset.label,
+            templateType: modeKindToTemplateType(settings.modeKind),
+            customContext: settings.customContext,
+            settingsJson: JSON.stringify(settings),
+            presetId: preset.id,
+            presetVersion: preset.version,
+            isBuiltin: false,
+            modeKind: settings.modeKind,
+            description: preset.description,
+            icon: preset.icon,
+        });
+        settings.summarySections.forEach((section, i) => {
+            this.db.addNoteSection({
+                id: `ns_${crypto.randomUUID()}`,
+                modeId: id,
+                title: section.title,
+                description: section.description,
+                sortOrder: i,
+            });
+        });
+        return { id, name: params.name.trim() || preset.label, templateType: modeKindToTemplateType(settings.modeKind), customContext: settings.customContext, isActive: false, createdAt: new Date().toISOString() };
+    }
+
+    public getRuntimeSnapshot(modeId: string): ModeRuntimeSnapshot | null {
+        const row = this.db.getModes().find((m: any) => m.id === modeId);
+        if (!row) return null;
+        const preset = this.findPresetForRow(row);
+        return buildModeRuntimeSnapshot({
+            modeRow: row,
+            noteSections: this.db.getNoteSections(modeId),
+            presetFallback: preset,
+        });
+    }
+
+    public getActiveRuntimeSnapshot(): ModeRuntimeSnapshot | null {
+        const row = this.db.getActiveMode();
+        return row ? this.getRuntimeSnapshot(row.id) : null;
+    }
+
+    public updateSettings(modeId: string, updates: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const row = this.db.getModes().find((m: any) => m.id === modeId);
+        if (!row) return { success: false, error: 'mode_not_found' };
+        const fallback = this.findPresetForRow(row);
+        const parsed = safeParseModeSettingsJson(row.settings_json);
+        const settings = normalizeModeSettings({ ...(parsed.settings ?? fallback.settings), ...updates }, fallback.settings);
+        return this.db.applyModeSettingsMutation({
+            modeId,
+            settingsJson: JSON.stringify(settings),
+            customContext: settings.customContext,
+            templateType: modeKindToTemplateType(settings.modeKind),
+            modeKind: settings.modeKind,
+            expectedRevision,
+        });
+    }
+
+    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: string; customContext?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const row = this.db.getModes().find((m: any) => m.id === id);
+        if (!row) return { success: false, error: 'mode_not_found' };
+        const fallback = this.findPresetForRow(row);
+        const parsed = safeParseModeSettingsJson(row.settings_json);
+        const nextKind = normalizeModeKind(updates.templateType ?? row.mode_kind ?? row.template_type);
+        const settings = normalizeModeSettings({
+            ...(parsed.settings ?? fallback.settings),
+            modeKind: nextKind,
+            templateType: modeKindToTemplateType(nextKind),
+            customContext: updates.customContext ?? row.custom_context ?? '',
+        }, fallback.settings);
+        return this.db.applyModeSettingsMutation({
+            modeId: id,
+            settingsJson: JSON.stringify(settings),
+            customContext: settings.customContext,
+            templateType: settings.templateType,
+            modeKind: settings.modeKind,
+            name: updates.name,
+        });
+    }
+
+    public resetToPreset(modeId: string, presetId?: string): { success: boolean; revision?: number; error?: string } {
+        const row = this.db.getModes().find((m: any) => m.id === modeId);
+        if (!row) return { success: false, error: 'mode_not_found' };
+        const preset = presetId ? getFactoryPreset(presetId) : this.findPresetForRow(row);
+        const settings = clonePresetToModeSettings(preset);
+        return this.db.applyModeSettingsMutation({
+            modeId,
+            settingsJson: JSON.stringify(settings),
+            customContext: settings.customContext,
+            templateType: modeKindToTemplateType(settings.modeKind),
+            modeKind: settings.modeKind,
+            presetId: preset.id,
+            presetVersion: preset.version,
+        });
+    }
+
+    public exportMode(modeId: string): ModeExportPayload {
+        const row = this.db.getModes().find((m: any) => m.id === modeId);
+        if (!row) throw new Error('mode_not_found');
+        const snapshot = this.getRuntimeSnapshot(modeId);
+        if (!snapshot) throw new Error('mode_not_found');
+        const files = this.db.getReferenceFiles(modeId).map((file: any) => ({
+            id: file.id,
+            fileName: file.file_name,
+            byteSize: Buffer.byteLength(file.content ?? '', 'utf8'),
+            createdAt: file.created_at,
+        }));
+        return {
+            format: 'natively.mode.v1',
+            exportedAt: new Date().toISOString(),
+            mode: {
+                name: row.name,
+                modeKind: snapshot.modeKind,
+                templateType: snapshot.templateType,
+                description: row.description ?? '',
+                icon: row.icon ?? '',
+                settings: normalizeModeSettings({
+                    modeKind: snapshot.modeKind,
+                    templateType: snapshot.templateType,
+                    systemPrompt: snapshot.prompt.systemPrompt,
+                    customContext: snapshot.prompt.customContext,
+                    triggerConfig: snapshot.triggerConfig,
+                    transcriptPolicy: snapshot.transcriptPolicy,
+                    dynamicActions: snapshot.dynamicActions,
+                    routingProfile: snapshot.routingProfile,
+                    summarySections: snapshot.summarySections,
+                }),
+            },
+            referenceFiles: {
+                referenceFilesIncluded: false,
+                files,
+            },
+        };
+    }
+
+    public importMode(payload: any): { success: boolean; mode?: any; referenceFilesIncluded: false; error?: string } {
+        if (!payload || payload.format !== 'natively.mode.v1' || !payload.mode?.settings) {
+            return { success: false, referenceFilesIncluded: false, error: 'invalid_mode_export' };
+        }
+        const settings = normalizeModeSettings(payload.mode.settings);
+        const id = `mode_${crypto.randomUUID()}`;
+        const name = String(payload.mode.name || 'Imported mode').trim() || 'Imported mode';
+        this.db.createMode({
+            id,
+            name,
+            templateType: modeKindToTemplateType(settings.modeKind),
+            customContext: settings.customContext,
+            settingsJson: JSON.stringify(settings),
+            presetId: null,
+            presetVersion: 0,
+            isBuiltin: false,
+            modeKind: settings.modeKind,
+            description: String(payload.mode.description ?? ''),
+            icon: String(payload.mode.icon ?? ''),
+        });
+        settings.summarySections.forEach((section, i) => {
+            this.db.addNoteSection({
+                id: `ns_${crypto.randomUUID()}`,
+                modeId: id,
+                title: section.title,
+                description: section.description,
+                sortOrder: i,
+            });
+        });
+        const mode = { id, name, templateType: modeKindToTemplateType(settings.modeKind), customContext: settings.customContext, isActive: false, createdAt: new Date().toISOString() };
+        return { success: true, mode, referenceFilesIncluded: false };
+    }
+
+    private findPresetForRow(row: any): ModePreset {
+        const kind = normalizeModeKind(row.mode_kind ?? row.template_type);
+        return getFactoryPresetLibrary().find(p => p.id === kind || p.modeKind === kind) ?? getFactoryPreset('general');
+    }
+}

@@ -817,6 +817,13 @@ interface ElectronAPI {
     name: string;
     templateType: string;
   }) => Promise<{ success: boolean; mode?: any; error?: string }>;
+  modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>;
+  modesCreateFromPreset: (params: { presetId: string; name: string }) => Promise<{ success: boolean; mode?: any; error?: string }>;
+  modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string }>;
+  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>;
+  modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>;
+  modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>;
+  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; referenceFilesIncluded?: false; error?: string }>;
   modesUpdate: (
     id: string,
     updates: { name?: string; templateType?: string; customContext?: string },
@@ -2187,6 +2194,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesGetActive: () => ipcRenderer.invoke('modes:get-active'),
   modesCreate: (params: { name: string; templateType: string }) =>
     ipcRenderer.invoke('modes:create', params),
+  modesGetPresets: () => ipcRenderer.invoke('modes:get-presets'),
+  modesCreateFromPreset: (params: { presetId: string; name: string }) =>
+    ipcRenderer.invoke('modes:create-from-preset', params),
+  modesGetSettings: (modeId: string) => ipcRenderer.invoke('modes:get-settings', modeId),
+  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) =>
+    ipcRenderer.invoke('modes:update-settings', modeId, settings, expectedRevision),
+  modesResetToPreset: (modeId: string, presetId?: string) =>
+    ipcRenderer.invoke('modes:reset-to-preset', modeId, presetId),
+  modesExport: (modeId: string) => ipcRenderer.invoke('modes:export', modeId),
+  modesImport: (payload: any) => ipcRenderer.invoke('modes:import', payload),
   modesUpdate: (
     id: string,
     updates: { name?: string; templateType?: string; customContext?: string },

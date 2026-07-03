@@ -742,6 +742,40 @@ export class DatabaseManager {
             this.db.pragma('user_version = 18');
         }
 
+        // Version 18 → 19: Saved mode settings and factory/user preset metadata.
+        // Schema only. Runtime-safe seeding/backfill happens later through
+        // ModePresetService, after app-ready services can read legacy settings.
+        if (version < 19) {
+            console.log('[DatabaseManager] Applying migration v18 → v19: Add saved mode settings columns');
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN settings_json TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN preset_id TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN preset_version INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN is_builtin INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN mode_kind TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN description TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN icon TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN settings_revision INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            this.db.exec(`
+                CREATE TABLE IF NOT EXISTS mode_presets (
+                    id TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    mode_kind TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    icon TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT '',
+                    settings_json TEXT NOT NULL,
+                    is_factory INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_modes_mode_kind ON modes(mode_kind);
+                CREATE INDEX IF NOT EXISTS idx_modes_preset_id ON modes(preset_id);
+            `);
+            this.db.pragma('user_version = 19');
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -826,13 +860,29 @@ export class DatabaseManager {
         }
     }
 
-    public createMode(mode: { id: string; name: string; templateType: string; customContext: string }): void {
+    public createMode(mode: { id: string; name: string; templateType: string; customContext: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): void {
         if (!this.db) return;
         try {
             this.db.prepare(`
-                INSERT INTO modes (id, name, template_type, custom_context, is_active)
-                VALUES (?, ?, ?, ?, 0)
-            `).run(mode.id, mode.name, mode.templateType, mode.customContext);
+                INSERT INTO modes (
+                    id, name, template_type, custom_context, is_active,
+                    settings_json, preset_id, preset_version, is_builtin, mode_kind,
+                    description, icon, updated_at, settings_revision
+                )
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 0)
+            `).run(
+                mode.id,
+                mode.name,
+                mode.templateType,
+                mode.customContext,
+                mode.settingsJson ?? null,
+                mode.presetId ?? null,
+                mode.presetVersion ?? 0,
+                mode.isBuiltin ? 1 : 0,
+                mode.modeKind ?? mode.templateType,
+                mode.description ?? '',
+                mode.icon ?? '',
+            );
         } catch (e) {
             console.error('[DatabaseManager] createMode failed:', e);
         }
@@ -850,8 +900,101 @@ export class DatabaseManager {
             if (updates.customContext !== undefined) {
                 this.db.prepare('UPDATE modes SET custom_context = ? WHERE id = ?').run(updates.customContext, id);
             }
+            try { this.db.prepare("UPDATE modes SET updated_at = datetime('now') WHERE id = ?").run(id); } catch { /* older schema */ }
         } catch (e) {
             console.error('[DatabaseManager] updateMode failed:', e);
+        }
+    }
+
+    public getModePresets(): any[] {
+        if (!this.db) return [];
+        try {
+            return this.db.prepare('SELECT * FROM mode_presets ORDER BY is_factory DESC, category ASC, label ASC').all();
+        } catch (e) {
+            console.error('[DatabaseManager] getModePresets failed:', e);
+            return [];
+        }
+    }
+
+    public upsertModePreset(preset: { id: string; version: number; modeKind: string; label: string; description: string; icon: string; category: string; settingsJson: string; isFactory: boolean }): void {
+        if (!this.db) return;
+        try {
+            this.db.prepare(`
+                INSERT INTO mode_presets (id, version, mode_kind, label, description, icon, category, settings_json, is_factory, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(id) DO UPDATE SET
+                    version = excluded.version,
+                    mode_kind = excluded.mode_kind,
+                    label = excluded.label,
+                    description = excluded.description,
+                    icon = excluded.icon,
+                    category = excluded.category,
+                    settings_json = excluded.settings_json,
+                    is_factory = excluded.is_factory,
+                    updated_at = excluded.updated_at
+            `).run(preset.id, preset.version, preset.modeKind, preset.label, preset.description, preset.icon, preset.category, preset.settingsJson, preset.isFactory ? 1 : 0);
+        } catch (e) {
+            console.error('[DatabaseManager] upsertModePreset failed:', e);
+        }
+    }
+
+    public applyModeSettingsMutation(params: {
+        modeId: string;
+        settingsJson: string;
+        customContext?: string;
+        templateType?: string;
+        modeKind?: string;
+        name?: string;
+        description?: string;
+        icon?: string;
+        presetId?: string | null;
+        presetVersion?: number;
+        expectedRevision?: number;
+    }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
+        try {
+            const existing = this.db.prepare('SELECT settings_revision FROM modes WHERE id = ?').get(params.modeId) as { settings_revision?: number } | undefined;
+            if (!existing) return { success: false, error: 'mode_not_found' };
+            const currentRevision = Number(existing.settings_revision ?? 0);
+            if (params.expectedRevision !== undefined && params.expectedRevision !== currentRevision) {
+                return { success: false, conflict: true, revision: currentRevision };
+            }
+            const nextRevision = currentRevision + 1;
+            const tx = this.db.transaction(() => {
+                this.db!.prepare(`
+                    UPDATE modes
+                    SET
+                        settings_json = ?,
+                        custom_context = COALESCE(?, custom_context),
+                        template_type = COALESCE(?, template_type),
+                        mode_kind = COALESCE(?, mode_kind),
+                        name = COALESCE(?, name),
+                        description = COALESCE(?, description),
+                        icon = COALESCE(?, icon),
+                        preset_id = ?,
+                        preset_version = COALESCE(?, preset_version),
+                        updated_at = datetime('now'),
+                        settings_revision = ?
+                    WHERE id = ?
+                `).run(
+                    params.settingsJson,
+                    params.customContext ?? null,
+                    params.templateType ?? null,
+                    params.modeKind ?? null,
+                    params.name ?? null,
+                    params.description ?? null,
+                    params.icon ?? null,
+                    params.presetId ?? null,
+                    params.presetVersion ?? null,
+                    nextRevision,
+                    params.modeId,
+                );
+            });
+            tx();
+            return { success: true, revision: nextRevision };
+        } catch (e: any) {
+            console.error('[DatabaseManager] applyModeSettingsMutation failed:', e);
+            return { success: false, error: e?.message ?? 'mutation_failed' };
         }
     }
 

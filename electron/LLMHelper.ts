@@ -3943,6 +3943,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // grounding, so the skip is bypassed (the route still scopes sensitivity).
     const isModeScopedAnswer = routeOptions?.answerType === 'sales_answer'
       || routeOptions?.answerType === 'product_candidate_mix_answer'
+      || routeOptions?.answerType === 'dm_advice_answer'
       || routeOptions?.answerType === 'lecture_answer';
     const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && !isModeScopedAnswer);
 

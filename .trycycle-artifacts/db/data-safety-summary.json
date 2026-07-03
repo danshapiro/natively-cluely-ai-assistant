@@ -1,0 +1,27 @@
+{
+  "artifact": "data-safety-snapshot-summary",
+  "producedBy": "schema review plus ModePresetService conservative backfill implementation",
+  "additiveSchema": [
+    "modes.settings_json",
+    "modes.preset_id",
+    "modes.preset_version",
+    "modes.is_builtin",
+    "modes.mode_kind",
+    "modes.description",
+    "modes.icon",
+    "modes.updated_at",
+    "modes.settings_revision",
+    "mode_presets table"
+  ],
+  "preservedTables": [
+    "meetings",
+    "transcripts",
+    "ai_interactions",
+    "mode_reference_files",
+    "mode_reference_chunks",
+    "mode_note_sections",
+    "recordings when present"
+  ],
+  "backfillPolicy": "missing/invalid settings_json receives normalized settings; reference file contents and note section rows are not rewritten; ambiguous legacy rows remain user-owned",
+  "wslNativeDbCaveat": "DB-backed better-sqlite3 tests could not run in this WSL Node because node_modules better-sqlite3 was built for NODE_MODULE_VERSION 130 while Node requires 127; Windows/native-compatible build remains required."
+}

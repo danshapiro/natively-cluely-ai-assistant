@@ -1,0 +1,39 @@
+{
+  "artifact": "dm-advice-request-snapshot",
+  "producedBy": "synthetic pre-provider service snapshot based on ModeDmHelperRuntime/ModeRuntimeAdapter tests",
+  "answerType": "dm_advice_answer",
+  "requiredContextLayers": [
+    "live_transcript",
+    "custom_context",
+    "reference_files",
+    "active_mode"
+  ],
+  "forbiddenContextLayers": [
+    "resume",
+    "jd",
+    "negotiation"
+  ],
+  "activeMode": {
+    "id": "mode_campaign",
+    "modeKind": "dnd-dm-helper",
+    "name": "Ravenloft table"
+  },
+  "transcriptPolicy": {
+    "fastGateWindowSeconds": 45,
+    "answerContextWindowSeconds": 420,
+    "retrievalQueryWindowSeconds": 240
+  },
+  "included": {
+    "savedSystemPrompt": "DM-facing Dungeon Master Helper prompt present (redacted)",
+    "realTimePrompt": "Do not reveal the villain yet. Secret chapel password is DUSK.",
+    "campaignReferenceSnippet": "Synthetic chapel note says the password is DUSK and the villain remains hidden.",
+    "boundedTranscript": "Players found the chapel door and are unsure what to do next."
+  },
+  "excluded": [
+    "candidate resume",
+    "job description",
+    "negotiation/salary context",
+    "unrelated mode documents"
+  ],
+  "duplicationCheck": "customContext is pinned once and not re-exported as document content"
+}

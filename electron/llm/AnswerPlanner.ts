@@ -23,6 +23,7 @@ export type AnswerType =
   | 'debugging_question_answer'
   | 'negotiation_answer'
   | 'sales_answer'
+  | 'dm_advice_answer'
   | 'product_candidate_mix_answer'
   | 'lecture_answer'
   | 'follow_up_answer'
@@ -347,6 +348,16 @@ Rules:
 - Handle objections (price, speed, competitors) with empathy + value reframe + one concrete differentiator from the context when available.
 - 2-5 sentences, confident, speakable, no headings or bullet markers unless asked.
 - Never pull the user's resume, JD, or salary data into a sales answer.`;
+
+const DM_ADVICE_TEMPLATE = `You are advising a Dungeon Master during a live D&D/tabletop session.
+
+Rules:
+- Speak to the DM, not the players.
+- Use the live transcript, active mode prompt, real-time prompt, and campaign reference files when present.
+- Preserve secrets and campaign continuity. Do not reveal hidden villain, clue, password, or twist information unless the DM asks to surface it.
+- Give table-ready options for rulings, NPC dialogue, pacing, consequences, descriptions, clues, encounter balance, or improvisation.
+- Do not use candidate résumé, job description, salary negotiation, or profile context.
+- Keep the answer short enough to use at the table.`;
 
 // Release 2026-06-06b — safety route for stealth/undetectability/evasion asks.
 const ETHICAL_USAGE_TEMPLATE = `The user is asking how to make this tool hidden, undetectable, invisible to an interviewer, or how to evade detection / proctoring / screen-share / network monitoring.
@@ -1386,6 +1397,8 @@ const templateFor = (answerType: AnswerType): string => {
     case 'sales_answer':
     case 'product_candidate_mix_answer':
       return SALES_TEMPLATE;
+    case 'dm_advice_answer':
+      return DM_ADVICE_TEMPLATE;
     case 'lecture_answer':
       return GENERAL_TEMPLATE;
     case 'ethical_usage_answer':
@@ -1429,6 +1442,8 @@ const requiredLayersFor = (answerType: AnswerType): ContextLayer[] => {
       return ['negotiation', 'jd', 'custom_context', 'ai_persona'];
     case 'sales_answer':
       return ['custom_context', 'reference_files', 'active_mode', 'ai_persona'];
+    case 'dm_advice_answer':
+      return ['live_transcript', 'custom_context', 'reference_files', 'active_mode'];
     case 'product_candidate_mix_answer':
       // Sales/product context + persona/custom for FOUNDER credibility framing —
       // NOT the résumé (no full profile dump in a selling answer).
@@ -1493,6 +1508,8 @@ const forbiddenLayersFor = (answerType: AnswerType): ContextLayer[] => {
     case 'sales_answer':
       // Sales answers must not pull the user's resume/JD or negotiation/salary.
       return ['resume', 'jd', 'negotiation'];
+    case 'dm_advice_answer':
+      return ['resume', 'jd', 'negotiation'];
     case 'product_candidate_mix_answer':
       // Founder/credibility-for-selling: no résumé/JD DUMP, no salary. Credibility
       // comes from persona/custom-context framing, not a profile list.
@@ -1555,6 +1572,7 @@ export const profileContextPolicyFor = (answerType: AnswerType): ProfileContextP
     case 'system_design_answer':
     case 'debugging_question_answer':
     case 'sales_answer':
+    case 'dm_advice_answer':
     case 'product_candidate_mix_answer':
     case 'lecture_answer':
     case 'general_meeting_answer':

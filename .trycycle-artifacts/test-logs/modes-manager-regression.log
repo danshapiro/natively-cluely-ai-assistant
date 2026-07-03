@@ -1,0 +1,82 @@
+TAP version 13
+# Subtest: MODE_TEMPLATES enumerates the saved production modes in UI order
+ok 1 - MODE_TEMPLATES enumerates the saved production modes in UI order
+  ---
+  duration_ms: 1.706411
+  type: 'test'
+  ...
+# Subtest: every production mode has seeded note sections for meeting summaries
+ok 2 - every production mode has seeded note sections for meeting summaries
+  ---
+  duration_ms: 0.32991
+  type: 'test'
+  ...
+# Subtest: all mode prompts start with a shared prefix so duplicate-token stripping works
+ok 3 - all mode prompts start with a shared prefix so duplicate-token stripping works
+  ---
+  duration_ms: 1.321126
+  type: 'test'
+  ...
+# Subtest: active mode prompt suffix strips shared prompt prelude exactly once
+ok 4 - active mode prompt suffix strips shared prompt prelude exactly once
+  ---
+  duration_ms: 0.52496
+  type: 'test'
+  ...
+# Subtest: active mode context includes custom instructions and only active-mode reference files
+ok 5 - active mode context includes custom instructions and only active-mode reference files
+  ---
+  duration_ms: 0.791531
+  type: 'test'
+  ...
+# Subtest: mode context payload encoder is exported for post-call mode snapshots
+ok 6 - mode context payload encoder is exported for post-call mode snapshots
+  ---
+  duration_ms: 0.2838
+  type: 'test'
+  ...
+# Subtest: active mode context JSON-encodes user-controlled strings
+ok 7 - active mode context JSON-encodes user-controlled strings
+  ---
+  duration_ms: 0.29832
+  type: 'test'
+  ...
+# Subtest: switching active mode immediately changes context and prevents stale reference leakage
+ok 8 - switching active mode immediately changes context and prevents stale reference leakage
+  ---
+  duration_ms: 0.29319
+  type: 'test'
+  ...
+# Subtest: reference context skips empty files and truncates large files with complete markers
+ok 9 - reference context skips empty files and truncates large files with complete markers
+  ---
+  duration_ms: 0.40013
+  type: 'test'
+  ...
+# Subtest: isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by active mode (issue \#272)
+ok 10 - isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by active mode (issue \#272)
+  ---
+  duration_ms: 0.50272
+  type: 'test'
+  ...
+# Subtest: isPremiumKnowledgeInterceptAllowed honors templateType on user-created custom modes (issue \#272)
+ok 11 - isPremiumKnowledgeInterceptAllowed honors templateType on user-created custom modes (issue \#272)
+  ---
+  duration_ms: 0.17371
+  type: 'test'
+  ...
+# Subtest: context assembly stays within low local latency budget for large active-mode files
+ok 12 - context assembly stays within low local latency budget for large active-mode files
+  ---
+  duration_ms: 1.911055
+  type: 'test'
+  ...
+1..12
+# tests 12
+# suites 0
+# pass 12
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 111.814707

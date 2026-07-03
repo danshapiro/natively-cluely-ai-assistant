@@ -127,6 +127,7 @@ const CONTRACT_INSTRUCTIONS: Record<AnswerContract, string> = {
   interview_detailed: 'Answer in first person AS the candidate. Structured but natural; bullets only if asked. Ground every claim in the candidate profile/JD.',
   coding_answer: 'Pure technical answer. Sections: Approach, Data structures/techniques, Code, Dry run, Complexity, Edge cases. No profile, resume, or product mentions.',
   sales_reply: 'Answer from the seller/product perspective. Handle the objection. Do not use the candidate resume or JD unless explicitly asked.',
+  dm_advice: 'Advise the Dungeon Master, not the players. Use campaign prompt/context/reference material and live table transcript. Preserve hidden secrets unless the DM asks to reveal them. No candidate, resume, JD, or negotiation framing.',
   lecture_notes: 'Produce clean student lecture notes: headings, key concepts, definitions, examples, and diagrams where useful. Student/learner perspective — no interview or sales framing.',
   lecture_revision: 'Produce revision material: concise concept recap, likely exam questions, and a revision checklist. Student perspective.',
   lecture_diagram: 'Produce a diagram for the concept. Prefer a valid Mermaid spec; label it AI-reconstructed if not copied from a source visual. Student perspective.',

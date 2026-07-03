@@ -1,0 +1,22 @@
+{
+  "artifact": "mode-export-privacy-snapshot",
+  "producedBy": "ModesPresetIpc.test.mjs and ModePresetService export contract",
+  "format": "natively.mode.v1",
+  "referenceFiles": {
+    "referenceFilesIncluded": false,
+    "files": [
+      {
+        "fileName": "campaign-secrets.md",
+        "byteSize": 1234
+      }
+    ]
+  },
+  "absentFields": [
+    "content",
+    "chunks",
+    "embedding",
+    "transcript",
+    "SECRET_SENTINEL"
+  ],
+  "userFacingBehavior": "mode export carries settings and reference-file metadata only; campaign documents must be re-uploaded after import"
+}
