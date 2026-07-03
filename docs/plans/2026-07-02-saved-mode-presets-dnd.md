@@ -54,6 +54,19 @@ The risky boundaries are:
 - LB9: Decompose `ModesSettings.tsx` behind the current UI behavior before adding preset, transcript-policy, dynamic-action, reset, import, and export controls. Keep the first UI task behavior-preserving, then add saved-settings controls through focused subcomponents.
 - Verified LB10: Keep WSL source/type/unit checks and leave packaged Electron validation to the Windows checkout as the final manual gate.
 
+## Current-State Evidence From Revalidation
+
+This section records the facts the implementation must treat as proven, so later tasks do not depend on stale assumptions.
+
+- Startup order is currently unsafe for saved-mode runtime reads. `electron/main.ts` calls `AppState.getInstance()` after credentials initialization, and `AppState` constructs `this.intelligenceManager = new IntelligenceManager(...)` inside its constructor. The current `ModesManager.getInstance().ensureSeeded()` call happens later and is wrapped as non-fatal. Therefore the startup initializer must run before `AppState.getInstance()` or at the very top of the `AppState` constructor before the `new IntelligenceManager` line. A late no-op/assertion is allowed; a late first seed/backfill is not.
+- Trigger config is currently not a live saved-mode contract. `IntelligenceEngine.loadTriggerConfig()` reads `SettingsManager.get('triggerConfigs')`, looks up the active mode id, and falls back to `DEFAULT_TRIGGER_CONFIG`. Compatibility trigger configs can remain as backfill input, but the engine must read `ModesManager.getActiveRuntimeSnapshot()` after Task 2A.
+- `trigger:set-config` currently persists only to `SettingsManager.triggerConfigs` and does not reload the live engine. `modes:set-active` manually clears session context, broadcasts `mode-changed`, rebinds dynamic actions, reloads trigger config, starts prewarm, and emits telemetry. `modes:update`, `modes:delete`, and compatibility trigger writes do not perform equivalent refresh. The refresh coordinator must cover all active-mode mutations, not only mode switching.
+- The generated-advice transcript window is currently hard-coded in several places: `planSuggestionTrigger()` uses `session.getContext(180)`; WTA generation uses `session.getContext(180)`, `buildTemporalContext(..., 180)`, and `LiveTranscriptBrain.getCurrentQuestion(180)`; follow-up refinement uses 120 seconds; assist mode uses 60 seconds. Only WTA/manual advice/auto-advice/retrieval-query paths are controlled by the user's "Advice considers last N minutes" setting. Other windows must stay named and tested as separate behavior.
+- `SessionTracker.getContext(lastSeconds)` cannot currently honor windows above roughly 120 seconds because `evictOldEntries()` prunes `contextItems` to `contextWindowDuration = 120`. `SessionTracker.getDurableContext(lastSeconds)` reads `fullTranscript` and already exists for longer windows. The saved advice-window work must route prepared advice context through a durable-window path before exposing values above 120 seconds in the UI.
+- Dynamic action runtime keys currently do not line up with saved/built-in mode identifiers. Production mode switch passes `activeMode.templateType` such as `team-meet` and `technical-interview` to `setDynamicActionContext()`, while `MODE_TRIGGERS` is keyed as `team_meeting`, `technical_interview`, `interview`, and `negotiation`. Static tests call the underscore ids directly, so parity tests must include the real production binding path as well as the legacy pack ids.
+- DM Helper cannot be represented safely by current routing alone. `AnswerType` has no `dm_advice_answer`; `ContextRouter.AnswerContract` has no `dm_advice`; `PromptAssemblerV2` only maps to interview/coding/sales/lecture/team/general contracts; current mode fallbacks are static `MODE_CONTEXT_PROFILES`. The existing prompt assembly can pin custom mode instructions and retrieve mode reference files, but a DM contract is required to avoid candidate/interview/profile behavior.
+- IPC handlers are currently registered inside `initializeIpcHandlers(appState)` through a local `safeHandle` that closes over `ipcMain`, `SettingsManager`, `BrowserWindow`, and singleton managers. Existing tests mostly scan source slices. New mode-settings IPC must first extract an injectable registration seam, such as `registerModePresetIpcHandlers({ ipc, appState, deps })`, so tests invoke the actual production handlers with fake managers.
+
 ## User-Visible Behavior
 
 - Modes settings shows saved modes as editable settings bundles, not immutable templates.
@@ -87,7 +100,8 @@ The risky boundaries are:
 - A lightweight app-state marker records completion of the settings backfill, e.g. `saved_mode_settings_backfill_v1`. If the marker is absent, `ModePresetService.ensureSeeded()` must fill only missing/invalid `settings_json` and seed missing built-ins idempotently. It must be safe to call on every startup and must be covered by a before/after data-preservation fixture.
 - If a mode has invalid JSON/settings, log a warning and use a normalized factory fallback for that mode only; do not crash and do not mutate user settings unless the user saves/reset.
 - Mode switch must reload trigger settings, dynamic action settings, routing prior, transcript policy, and prompt settings immediately through `ModeRuntimeRefreshCoordinator`.
-- Saving, resetting, or importing settings for the active mode must also invalidate the active runtime snapshot and refresh the live IntelligenceEngine trigger/dynamic-action context immediately. Do not require a mode switch or app restart for edited prompt, routing, transcript-window, or jump-in rules to take effect.
+- Saving, resetting, importing settings, editing legacy mode metadata, deleting the active mode, or using compatibility trigger IPC for the active mode must also invalidate the active runtime snapshot and refresh or clear the live IntelligenceEngine trigger/dynamic-action context immediately. Do not require a mode switch or app restart for edited prompt, routing, transcript-window, or jump-in rules to take effect.
+- Renderer windows must receive `mode-settings-changed` after any active-mode settings write and `mode-changed` after mode activation/deactivation/deletion. These are notification events only; runtime correctness must come from the main-process refresh coordinator.
 - `ActiveModeInfo` should expose the canonical `modeKind` and a compatibility `templateType` mirror during this cutover, because existing hot paths still pass `templateType` to screen, memory, and telemetry helpers. New routing logic should prefer `modeKind`.
 - `ModeSettings.transcriptPolicy.answerContextWindowSeconds` drives generated WTA/auto-advice context. `fastGateWindowSeconds` drives cheap trigger gating. `retrievalQueryWindowSeconds` drives retrieval query construction when that path uses transcript-derived search text. Any remaining hard-coded transcript window must be named, tested, and documented as unrelated to "advice considers last N minutes".
 - Saved dynamic-action regex patterns must be validated and compiled through one helper. Invalid patterns are skipped with a safe warning; they must never crash live detection.
@@ -189,8 +203,17 @@ The risky boundaries are:
   - Keep existing `mode_note_sections` rows as the persisted summary source.
 
 - Modify `electron/ipcHandlers.ts`, `electron/preload.ts`, `src/types/electron.d.ts`
-  - Add IPC for preset library, create-from-preset, update settings, reset sections/all, export/import, and dynamic action trigger validation.
-  - Update `trigger:get-config` and `trigger:set-config` to delegate to saved mode settings while preserving channel names for the existing UI.
+  - Keep `initializeIpcHandlers(appState)` as the app entry point, but delegate the modes/presets/trigger section to an injectable registration module so production handlers can be invoked in tests with fake managers.
+  - Update legacy bridge wiring for `modes:create`, `modes:update`, `modes:delete`, `modes:set-active`, `trigger:get-config`, and `trigger:set-config` while preserving channel names for the existing UI.
+
+- Create `electron/ipc/modesIpc.ts`
+  - Registers all modes, preset, saved-settings, reference-file metadata, note-section, and compatibility trigger handlers through injected dependencies.
+  - Owns active-mode refresh calls and renderer broadcasts for mode settings changes.
+  - Must not import singleton managers directly except through a small default-dependency factory used by `ipcHandlers.ts`.
+
+- Create `electron/services/__tests__/ModesPresetIpc.test.mjs`
+  - Installs the production `modesIpc` handlers against a fake IPC registry and fake managers.
+  - Invokes registered handlers directly and asserts return shapes, validation failures, active-mode refresh calls, and renderer events.
 
 - Modify `src/components/settings/ModesSettings.tsx`
   - Replace local hard-coded template labels/icons/descriptions with preset library data from IPC.
@@ -395,6 +418,35 @@ test('transcript policy separates gate, answer, and retrieval windows', async ()
   assert.equal(policy.answerContextWindowSeconds, 420);
   assert.equal(policy.retrievalQueryWindowSeconds, 180);
 });
+
+test('refresh coordinator centralizes live runtime invalidation hooks', () => {
+  const calls = [];
+  const coordinator = new ModeRuntimeRefreshCoordinator({
+    getActiveRuntimeSnapshot: () => ({
+      modeId: 'mode_dm',
+      templateType: 'dnd-dm-helper',
+      settings: validDmSettings,
+    }),
+    intelligenceManager: {
+      reloadTriggerConfig: () => calls.push('reload-trigger'),
+      setDynamicActionContext: (ctx) => calls.push(`dynamic:${ctx.modeId}`),
+      clearSessionContext: () => calls.push('clear-session'),
+      clearDynamicActionContext: () => calls.push('clear-dynamic'),
+    },
+    notifyRenderer: (channel, payload) => calls.push(`${channel}:${payload?.modeId ?? 'none'}`),
+  });
+
+  coordinator.settingsChanged('mode_dm');
+  coordinator.modeDeleted('mode_dm');
+  assert.deepEqual(calls, [
+    'reload-trigger',
+    'dynamic:mode_dm',
+    'mode-settings-changed:mode_dm',
+    'clear-session',
+    'clear-dynamic',
+    'mode-changed:mode_dm',
+  ]);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -420,7 +472,9 @@ Implement:
   - Copies legacy trigger config only when saved trigger config is missing/invalid.
   - Preserves passed note-section rows as canonical note sections.
   - Returns safe fallback settings without writing to the database.
-- `ModeRuntimeRefreshCoordinator.ts` with no-op-safe hooks that can be injected/stubbed by tests, plus methods for `modeSwitched`, `settingsChanged`, `triggerConfigChanged`, and `dynamicActionsChanged`.
+- `ModeRuntimeRefreshCoordinator.ts` with no-op-safe hooks that can be injected/stubbed by tests, plus methods for `modeSwitched`, `settingsChanged`, `triggerConfigChanged`, `dynamicActionsChanged`, and `modeDeleted`.
+  - Constructor accepts injected hooks for `getActiveRuntimeSnapshot`, `intelligenceManager`, `notifyRenderer`, and safe logging.
+  - `modeDeleted` and deactivation paths clear session/dynamic-action context instead of rebinding stale mode settings.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -813,6 +867,15 @@ test('app startup initializes saved modes before constructing IntelligenceManage
   assert.equal(/ModesManager\.getInstance\(\)\.ensureSeeded\(\);[\s\S]{0,160}non-fatal/.test(mainSource), false);
 });
 
+test('startup does not allow a late first seed after AppState construction', () => {
+  const startup = makeStartupHarness({
+    modeInitializer: () => calls.push('saved-mode-init'),
+    appStateFactory: () => { calls.push('app-state'); return fakeAppState(); },
+  });
+  startup.bootAfterReady();
+  assert.deepEqual(calls.slice(0, 2), ['saved-mode-init', 'app-state']);
+});
+
 test('startup initializer reports complete_with_warnings without exposing user content', () => {
   const result = initializeSavedModesForStartup({
     modesManager: fakeModesManager({ warnings: [{ modeId: 'bad-json', code: 'invalid_settings_json' }] }),
@@ -861,7 +924,7 @@ Create `ModeStartupInitializer.ts`:
 
 Modify `electron/main.ts`:
 
-- Run `initializeSavedModesForStartup` inside `AppState` before `this.intelligenceManager = new IntelligenceManager(...)`.
+- Prefer running `initializeSavedModesForStartup` after `app.whenReady()` / schema setup and before `AppState.getInstance()`. If that refactor is impractical because `AppState` owns the required manager construction, run it at the very top of the `AppState` constructor before `this.intelligenceManager = new IntelligenceManager(...)`.
 - Remove the later post-`AppState.getInstance()` first-call seeding block or change it to a debug assertion that calls `ModesManager.getInstance().getSeedState()` and never performs the first seed/backfill.
 - Keep credentials loading order intact; do not move user secrets or LLM initialization into the mode initializer.
 
@@ -983,8 +1046,16 @@ In `ModesManager`:
 - Keep `getActiveModeInfo().templateType` as a compatibility mirror supplied by `ModeKind.ts` for existing callers during this cutover, and update new mode-aware code to read `modeKind` first. This prevents screen understanding, memory, telemetry, and tests from breaking while runtime mode behavior moves to saved settings.
 - Change `isPremiumKnowledgeInterceptAllowed` to read `snapshot.routingProfile.premiumKnowledgeInterceptAllowed`.
 - Add `updateModeSettings(modeId, settings)` and reset/import wrappers that delegate to `ModePresetService`, synchronize legacy mirror fields such as `custom_context` and `template_type`, and invalidate runtime snapshot caches whenever the changed mode is active.
+- Return structured mutation results from `updateMode`, `deleteMode`, `setActiveMode`, `updateModeSettings`, reset, import, and compatibility trigger updates: `{ activeModeChanged, activeModeDeleted, runtimeSettingsChanged, modeId }`. The IPC layer uses these results to call `ModeRuntimeRefreshCoordinator`; persistence methods should not import Electron `BrowserWindow` or renderer APIs.
 - Use `ModeRuntimeRefreshCoordinator` after active settings updates; do not make callers know which live hooks need refresh.
 - Keep `MODE_TEMPLATES` as a compatibility export backed by factory preset metadata until renderer is migrated.
+
+In `ModeRuntimeRefreshCoordinator`:
+
+- Implement `modeSwitched(modeId | null)`, `settingsChanged(modeId)`, `triggerConfigChanged(modeId)`, `dynamicActionsChanged(modeId)`, and `modeDeleted(modeId)`.
+- On active settings/trigger/dynamic-action changes, call `intelligenceManager.reloadTriggerConfig()` and rebind `setDynamicActionContext()` with the active runtime snapshot's saved dynamic triggers.
+- On active deletion/deactivation, call `intelligenceManager.clearSessionContext()` and `clearDynamicActionContext()` and emit the same renderer notifications that mode switch currently emits.
+- Keep all methods no-op-safe for startup/tests where an intelligence manager or renderer window is unavailable.
 
 In `modeProfiles.ts`:
 
@@ -1032,10 +1103,13 @@ git commit -m "feat: route active mode behavior through saved snapshots"
 
 **Files:**
 - Modify: `electron/IntelligenceEngine.ts`
+- Modify: `electron/SessionTracker.ts`
+- Modify: `electron/utils/preparedTranscriptContext.ts`
 - Modify: `electron/services/modes/TranscriptPolicy.ts`
 - Modify: `electron/ipcHandlers.ts`
 - Test: `electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs`
 - Test: `electron/llm/__tests__/TriggerGate.test.mjs`
+- Test: `electron/intelligence/__tests__/DurableMemoryWiring.test.mjs` or a new focused durable prepared-context test
 
 - [ ] **Step 1: Identify or write the failing test**
 
@@ -1073,8 +1147,20 @@ test('advice transcript window can exceed current session retention without lyin
   const session = makeSessionWithRetentionSpy({ retainedSeconds: 120 });
   const engine = makeEngineWithSessionSpy({ session, answerContextWindowSeconds: 420 });
   await engine.runWhatShouldISay('What happened earlier in the scene?', 0.9, undefined, { skipCooldown: true });
-  assert.ok(session.ensureRetentionCalls.some(call => call.minimumSeconds >= 420));
-  assert.ok(session.getContextCalls.includes(420));
+  assert.ok(session.getPreparedContextCalls.some(call => call.lastSeconds === 420 && call.source === 'durable'));
+});
+
+test('prepared advice context uses durable transcript when requested window exceeds rolling retention', () => {
+  const session = makeSessionWithRollingRetention({
+    rollingSeconds: 120,
+    durableTurns: [
+      { role: 'interviewer', text: 'Ancient clue from seven minutes ago', timestamp: Date.now() - 420_000 },
+      { role: 'interviewer', text: 'Current chapel question', timestamp: Date.now() - 1_000 },
+    ],
+  });
+  const context = buildPreparedTranscriptContext(session, 420);
+  assert.match(context, /Ancient clue/);
+  assert.match(context, /Current chapel question/);
 });
 ```
 
@@ -1121,7 +1207,12 @@ private getFastGateTranscriptWindowSeconds(): number {
   - `this.session.getFormattedContext(180)` fallback path
   - `buildRetrievedActiveModeContextBlockHybrid(... preparedTranscript ...)` transcript/query window dependencies where applicable
   - live transcript brain `getCurrentQuestion(180)`
-- Audit `SessionTracker` retention. If its normal context buffer evicts at 120 seconds, add a narrow `ensureRecentContextRetention(minSeconds)` or equivalent prepared-context path before exposing `answerContextWindowSeconds > 120` in the UI. The "Advice considers last N minutes" control must not claim a longer window than generated advice can actually read.
+- Add a durable prepared-context path before exposing `answerContextWindowSeconds > 120` in the UI:
+  - Keep `SessionTracker.getContext()` as the rolling 120-second hot buffer.
+  - Use `SessionTracker.getDurableContext(lastSeconds)` for advice windows above the rolling retention limit.
+  - Extend `getContextWithInterim(lastSeconds)` or add `getPreparedContextItems(lastSeconds)` so `buildPreparedTranscriptContext()` can include durable finalized turns plus the latest interim interviewer turn without duplicating the last finalized turn.
+  - Add a small test helper or metadata marker so tests can prove which source was used; do not expose this metadata to providers.
+- The "Advice considers last N minutes" control must not claim a longer window than generated advice can actually read. If durable context cannot be used in a path, clamp the UI/server value to the proven readable window and surface that clamp in returned settings.
 - Build an inventory comment or test fixture for every remaining transcript window in `IntelligenceEngine`; retained constants must be recap/follow-up/session-retention paths that do not control the user's "Advice considers last N minutes" setting.
 - Keep `triggerCooldown` reading from the saved `bigModel.cooldown` getter; verify no separate stale cooldown cache remains.
 - Preserve `shouldThrottleTrigger` behavior exactly for manual skip and speculative bypass.
@@ -1153,7 +1244,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/IntelligenceEngine.ts electron/services/modes/TranscriptPolicy.ts electron/ipcHandlers.ts electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs electron/llm/__tests__/TriggerGate.test.mjs
+git add electron/IntelligenceEngine.ts electron/SessionTracker.ts electron/utils/preparedTranscriptContext.ts electron/services/modes/TranscriptPolicy.ts electron/ipcHandlers.ts electron/services/__tests__/IntelligenceEnginePreparedContext.test.mjs electron/llm/__tests__/TriggerGate.test.mjs electron/intelligence/__tests__/DurableMemoryWiring.test.mjs
 git commit -m "feat: honor saved transcript policy"
 ```
 
@@ -1216,6 +1307,27 @@ test('saved pattern compiler preserves current factory trigger behavior', async 
   }
 });
 
+test('production mode ids no longer miss legacy dynamic-action packs', async () => {
+  const engine = new DynamicActionEngine();
+  engine.setModeTriggers(factoryTeamMeetPreset.settings.dynamicActions.triggers);
+  const teamActions = engine.detectActions({
+    transcript: 'Who owns this and by when?',
+    modeTemplateType: 'team-meet',
+    modeId: 'mode_team',
+    sessionId: 'session_team',
+  });
+  assert.ok(teamActions.some(action => action.type === 'owner_deadline_check'));
+
+  engine.setModeTriggers(factoryTechnicalInterviewPreset.settings.dynamicActions.triggers);
+  const techActions = engine.detectActions({
+    transcript: 'What is the time complexity?',
+    modeTemplateType: 'technical-interview',
+    modeId: 'mode_tech',
+    sessionId: 'session_tech',
+  });
+  assert.ok(techActions.some(action => action.type === 'complexity_analysis'));
+});
+
 test('invalid saved regex is skipped without crashing detection', async () => {
   const trigger = { ...validDmTrigger, patterns: [{ kind: 'regex', value: '[invalid' }] };
   const compiled = compileSavedDynamicActionTriggers([trigger]);
@@ -1244,6 +1356,8 @@ In `DynamicActionDetector`:
 
 - Accept compiled trigger definitions from `DynamicActionPatternCompiler`.
 - Keep legacy static trigger detection available only in tests/factory comparison until parity is proven.
+- Stop looking up trigger packs by `modeTemplateType` in runtime detection. `modeTemplateType` remains payload metadata only; the detector receives the already-compiled active trigger list.
+- Add a temporary compatibility helper in tests/factory conversion that maps `team-meet` -> `team_meeting`, `technical-interview` -> `technical_interview`, and `looking-for-work` -> `interview` only for proving legacy parity. Do not use that mapping on the live path after saved triggers are bound.
 
 In `DynamicActionEngine`:
 
@@ -1253,12 +1367,13 @@ In `DynamicActionEngine`:
 
 In `IntelligenceEngine.setDynamicActionContext`:
 
-- Fetch active mode settings.
+- Accept either explicit `dynamicActionTriggers` from the refresh coordinator/IPC binding or fetch the active runtime snapshot by `modeId`.
 - Pass `snapshot.settings.dynamicActions.enabled ? snapshot.settings.dynamicActions.triggers : []` to the engine.
+- Preserve the existing behavior where changing `sessionId` clears the per-session action store, but do not clear the store merely because settings changed for the same session unless trigger ids changed. Add a test for both cases.
 
 In `ipcHandlers.ts`:
 
-- On mode switch, pass saved dynamic action triggers when rebinding dynamic action context.
+- On mode switch and active-mode settings refresh, pass saved dynamic action triggers when rebinding dynamic action context.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -1432,14 +1547,16 @@ git commit -m "feat: add dungeon master helper mode"
 ## Task 7: Add Preset and Saved Settings IPC
 
 **Files:**
+- Create: `electron/ipc/modesIpc.ts`
 - Modify: `electron/ipcHandlers.ts`
 - Modify: `electron/preload.ts`
 - Modify: `src/types/electron.d.ts`
-- Test: `electron/services/__tests__/SkillsIpcWiring.test.mjs` or new `electron/services/__tests__/ModesPresetIpc.test.mjs`
+- Test: `electron/services/__tests__/SkillsIpcWiring.test.mjs` or extend it for preload parity
+- Test: `electron/services/__tests__/ModesPresetIpc.test.mjs`
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Add IPC bridge tests that prove the channels are exposed and delegate to `ModesManager`/`ModePresetService`. Do not stop at a test that only checks `ipcHandlers.ts` contains channel-name strings.
+Add IPC bridge tests that prove the production handlers can be installed into a fake IPC registry and delegate to `ModesManager`/`ModePresetService`. Do not stop at a test that only checks `ipcHandlers.ts` contains channel-name strings.
 
 ```js
 test('mode preset IPC delegates to saved settings services', async () => {
@@ -1465,6 +1582,32 @@ test('mode preset IPC delegates to saved settings services', async () => {
   assert.equal((await ipc.invoke('modes:import', { mode: { name: 'Imported DM' }, settings: validDmSettings })).mode.id, 'mode_imported');
 
   assert.deepEqual(calls.map(c => c[0]), ['create', 'update', 'reset', 'import']);
+});
+
+test('legacy modes metadata IPC refreshes active runtime state', async () => {
+  const calls = [];
+  const fakeModesManager = {
+    getActiveMode: () => ({ id: 'mode_dm', name: 'Old name', templateType: 'dnd-dm-helper' }),
+    getModeSettings: () => validDmSettings,
+    updateMode: (id, updates) => calls.push(['update-mode', id, updates.name]),
+    deleteMode: (id) => calls.push(['delete-mode', id]),
+  };
+  const fakeRefreshCoordinator = {
+    settingsChanged: (id) => calls.push(['settings-refresh', id]),
+    modeDeleted: (id) => calls.push(['mode-deleted', id]),
+  };
+  const fakeWindows = captureWebContentsSends();
+  const ipc = await installIpcHandlersWithFakes({
+    modesManager: fakeModesManager,
+    refreshCoordinator: fakeRefreshCoordinator,
+    browserWindows: fakeWindows,
+  });
+
+  assert.equal((await ipc.invoke('modes:update', 'mode_dm', { name: 'New name' })).success, true);
+  assert.equal((await ipc.invoke('modes:delete', 'mode_dm')).success, true);
+  assert.deepEqual(calls.map(c => c[0]), ['update-mode', 'settings-refresh', 'delete-mode', 'mode-deleted']);
+  assert.ok(fakeWindows.sent.some(event => event.channel === 'mode-settings-changed'));
+  assert.ok(fakeWindows.sent.some(event => event.channel === 'mode-changed'));
 });
 
 test('mode preset IPC rejects oversized import payloads before service delegation', async () => {
@@ -1524,6 +1667,13 @@ Expected: FAIL because channels and delegation seams do not exist.
 
 - [ ] **Step 3: Write minimal implementation**
 
+Create `electron/ipc/modesIpc.ts`:
+
+- Export `registerModeIpcHandlers({ ipc, appState, deps })`.
+- `ipc` is a tiny adapter with `handle`, `removeHandler`, `on`, and `removeAllListeners`; production passes Electron `ipcMain`, tests pass a fake registry with `invoke(channel, ...args)`.
+- `deps` includes `modesManager`, `refreshCoordinator`, `settingsManager`, `browserWindows`, `dialog`, `fs`, `path`, and `isProOrTrialActive`. Provide `createDefaultModeIpcDeps(appState)` for production so `ipcHandlers.ts` remains a thin wrapper.
+- Move the existing mode/reference-file/note-section/trigger handler bodies into this module in the same task, preserving current behavior before adding new channels. This is the registration seam required before new IPC can be covered with real handler tests.
+
 Add IPC:
 
 - `modes:get-presets`
@@ -1533,7 +1683,7 @@ Add IPC:
 - `modes:reset-to-preset`
 - `modes:export`
 - `modes:import`
-- Keep existing `modes:create`, `modes:update`, `trigger:get-config`, and `trigger:set-config` as compatibility wrappers.
+- Keep existing `modes:create`, `modes:update`, `modes:delete`, `modes:set-active`, `trigger:get-config`, and `trigger:set-config` as compatibility wrappers.
 
 Validation:
 
@@ -1542,9 +1692,10 @@ Validation:
 - Reject import payloads above a reasonable size, e.g. 512 KB without reference files.
 - Export metadata and settings only; do not embed uploaded document contents by default. Include document names and counts. This prevents accidental leakage and keeps imports small.
 - Add or reuse an IPC test harness that stubs `ipcMain.handle` and invokes registered handlers directly. The test should verify return shapes, service calls, and validation failures, not merely scan source for channel names.
-- After `modes:update-settings`, `modes:reset-to-preset`, `modes:import` for an active mode, or compatibility `trigger:set-config`, refresh live runtime state:
+- After `modes:update`, `modes:delete`, `modes:update-settings`, `modes:reset-to-preset`, `modes:import` for an active mode, or compatibility `trigger:set-config`, refresh live runtime state:
   - call `ModeRuntimeRefreshCoordinator.settingsChanged(modeId)` or the narrower trigger/dynamic-action method;
   - the coordinator calls `intelligenceManager.reloadTriggerConfig()` and rebinds dynamic action context with the active mode's saved triggers;
+  - when the active mode is deleted or deactivated, the coordinator clears mode-specific session context and dynamic-action context rather than rebinding stale settings;
   - broadcast a lightweight `mode-settings-changed` event to renderer windows so open settings panels and overlays can reload derived state;
   - keep prompt/routing cache invalidation inside `ModesManager`, not in renderer code.
 
@@ -1562,10 +1713,14 @@ Run: `npm run typecheck:electron`
 
 Expected: PASS.
 
+Run: `npm run build:electron && node --test electron/services/__tests__/SkillsIpcWiring.test.mjs`
+
+Expected: PASS, proving preload invokes still have matching handlers after moving modes IPC into the registration module.
+
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts electron/services/__tests__/ModesPresetIpc.test.mjs
+git add electron/ipc/modesIpc.ts electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts electron/services/__tests__/ModesPresetIpc.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs
 git commit -m "feat: expose saved mode preset ipc"
 ```
 
