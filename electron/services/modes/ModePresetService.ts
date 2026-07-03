@@ -12,6 +12,7 @@ import {
     type ModePreset,
     type ModeSettings,
 } from './ModeSettings';
+import type { TranscriptPolicy } from './TranscriptPolicy';
 
 export interface ModeExportPayload {
     format: 'natively.mode.v1';
@@ -64,12 +65,35 @@ export class ModePresetService {
             if (parsed.warning) warnings.push({ severity: 'warning', code: parsed.warning, modeId: row.id });
             const hasSavedTriggerConfig = Boolean(parsed.settings && typeof (parsed.settings as any).triggerConfig === 'object' && (parsed.settings as any).triggerConfig);
             const legacyTriggerConfig = this.getLegacyTriggerConfigForRow(row);
-            if (!parsed.settings || (!hasSavedTriggerConfig && legacyTriggerConfig)) {
-                const fallback = this.findPresetForRow(row);
+            const fallback = this.findPresetForRow(row);
+            const effectiveTriggerConfig = (hasSavedTriggerConfig
+                ? (parsed.settings as any).triggerConfig
+                : legacyTriggerConfig) as ModeTriggerConfig | undefined;
+            const transcriptPolicy = effectiveTriggerConfig
+                ? this.mergeTranscriptPolicyFromTriggerConfig((parsed.settings ?? fallback.settings).transcriptPolicy, effectiveTriggerConfig)
+                : undefined;
+            const currentPolicy = (parsed.settings ?? fallback.settings).transcriptPolicy;
+            const shouldSyncTranscriptPolicy = Boolean(transcriptPolicy && (
+                currentPolicy.fastGateWindowSeconds !== transcriptPolicy.fastGateWindowSeconds ||
+                currentPolicy.answerContextWindowSeconds !== transcriptPolicy.answerContextWindowSeconds
+            ));
+            const hasEmptySavedDynamicActions = Boolean(
+                parsed.settings &&
+                Array.isArray((parsed.settings as any).dynamicActions) &&
+                (parsed.settings as any).dynamicActions.length === 0
+            );
+            const shouldBackfillDynamicActions = Boolean(
+                classification.ownership === 'builtin' &&
+                hasEmptySavedDynamicActions &&
+                fallback.settings.dynamicActions.length > 0
+            );
+            if (!parsed.settings || (!hasSavedTriggerConfig && legacyTriggerConfig) || shouldSyncTranscriptPolicy || shouldBackfillDynamicActions) {
                 const settings = normalizeModeSettings({
                     ...(parsed.settings ?? fallback.settings),
                     customContext: row.custom_context ?? fallback.settings.customContext,
                     ...(!hasSavedTriggerConfig && legacyTriggerConfig ? { triggerConfig: legacyTriggerConfig as ModeTriggerConfig } : {}),
+                    ...(shouldSyncTranscriptPolicy && transcriptPolicy ? { transcriptPolicy } : {}),
+                    ...(shouldBackfillDynamicActions ? { dynamicActions: fallback.settings.dynamicActions } : {}),
                 }, fallback.settings);
                 this.db.applyModeSettingsMutation({
                     modeId: row.id,
@@ -329,6 +353,14 @@ export class ModePresetService {
     private getPresetForKind(modeKind: string): ModePreset {
         const kind = normalizeModeKind(modeKind);
         return getFactoryPresetLibrary().find(p => p.id === kind || p.modeKind === kind) ?? getFactoryPreset('general');
+    }
+
+    private mergeTranscriptPolicyFromTriggerConfig(policy: TranscriptPolicy, triggerConfig: ModeTriggerConfig): TranscriptPolicy {
+        return {
+            ...policy,
+            fastGateWindowSeconds: triggerConfig.fastModelGate?.transcriptWindow ?? policy.fastGateWindowSeconds,
+            answerContextWindowSeconds: triggerConfig.bigModel?.transcriptWindow ?? policy.answerContextWindowSeconds,
+        };
     }
 
     private replaceNoteSections(modeId: string, sections: ModeSettings['summarySections']): void {

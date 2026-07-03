@@ -634,6 +634,15 @@ interface ElectronAPI {
       defaultAccelerator: string;
     }>
   >;
+  setRecommendedKeybinds: () => Promise<
+    Array<{
+      id: string;
+      label: string;
+      accelerator: string;
+      isGlobal: boolean;
+      defaultAccelerator: string;
+    }>
+  >;
   onKeybindsUpdate: (callback: (keybinds: Array<any>) => void) => () => void;
 
   // Global shortcut events (stealth: fired even when window is not focused)
@@ -1983,6 +1992,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setKeybind: (id: string, accelerator: string) =>
     ipcRenderer.invoke('keybinds:set', id, accelerator),
   resetKeybinds: () => ipcRenderer.invoke('keybinds:reset'),
+  setRecommendedKeybinds: () => ipcRenderer.invoke('keybinds:recommended'),
   onKeybindsUpdate: (callback: (keybinds: Array<any>) => void) => {
     const subscription = (_: any, keybinds: any) => callback(keybinds);
     ipcRenderer.on('keybinds:update', subscription);

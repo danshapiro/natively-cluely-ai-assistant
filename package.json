@@ -1,8 +1,8 @@
 {
-  "name": "natively",
+  "name": "iago",
   "version": "2.8.0",
   "main": "dist-electron/electron/main.js",
-  "description": "Natively is a meeting notes app that uses AI to generate notes from your meetings.",
+  "description": "Iago is a meeting notes app that uses AI to generate notes from your meetings.",
   "scripts": {
     "clean": "rimraf dist dist-electron",
     "dev": "vite",
@@ -81,7 +81,7 @@
     "generateUpdatesFilesForAllChannels": true,
     "appId": "com.electron.meeting-notes",
     "afterPack": "./scripts/ad-hoc-sign.js",
-    "productName": "Natively",
+    "productName": "Iago",
     "files": [
       "dist",
       "dist-electron",
@@ -109,8 +109,8 @@
         "to": "assets/"
       },
       {
-        "from": "assets/natively.icns",
-        "to": "natively.icns"
+        "from": "assets/iago.icns",
+        "to": "iago.icns"
       },
       {
         "from": "resources/models/",
@@ -135,13 +135,13 @@
           ]
         }
       ],
-      "icon": "assets/natively.icns",
+      "icon": "assets/iago.icns",
       "identity": null,
       "hardenedRuntime": false,
       "extendInfo": {
-        "NSScreenCaptureUsageDescription": "Natively needs Screen Recording permission to capture system audio for meeting transcription.",
-        "NSMicrophoneUsageDescription": "Natively needs microphone access to transcribe your voice during meetings.",
-        "NSAudioCaptureUsageDescription": "Natively needs system audio access to transcribe meeting audio."
+        "NSScreenCaptureUsageDescription": "Iago needs Screen Recording permission to capture system audio for meeting transcription.",
+        "NSMicrophoneUsageDescription": "Iago needs microphone access to transcribe your voice during meetings.",
+        "NSAudioCaptureUsageDescription": "Iago needs system audio access to transcribe meeting audio."
       }
     },
     "win": {

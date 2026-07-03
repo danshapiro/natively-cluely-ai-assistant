@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
     X, RefreshCw, Upload, Briefcase, Trash2, Pencil, Check, Globe,
-    Building2, Search, AlertCircle, Gift, Info, Star, Sparkles, User, CheckCircle, ArrowUpRight
+    Building2, Search, AlertCircle, Gift, Info, Star, Sparkles, User, ArrowUpRight
 } from 'lucide-react';
-import { ProfileVisualizer, PremiumUpgradeModal } from '../premium';
+import { ProfileVisualizer } from '../premium';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -85,7 +85,7 @@ const PI_CSS = `
     }
     .pi-bento-content { position: relative; z-index: 1; height: 100%; }
 
-    /* ── Button-in-Button CTA (Manage Pro / Unlock Pro) ── */
+    /* ── Header status pill styles ── */
     .pi-cta-group {
         padding: 5px 5px 5px 18px;
         height: 40px;
@@ -503,7 +503,7 @@ const StarRating = ({ value, size = 11 }: { value: number; size?: number }) => {
 };
 
 // Cache premium state in localStorage so the CTA renders in its correct
-// state on first paint — avoids the "Unlock Pro" → "Manage Pro" flash for
+// state on first paint.
 // activated users while the async licenseGetDetails() call is in flight.
 // Cleared whenever the canonical check returns non-premium (or on deactivate).
 const PI_PREMIUM_CACHE_KEY = 'pi:isPremium';
@@ -542,7 +542,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     const [isPremium, setIsPremium] = useState(cachedPremium.isPremium);
     const [premiumPlan, setPremiumPlan] = useState<string>(cachedPremium.plan);
     const [isTrialActive, setIsTrialActive] = useState(false);
-    const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
     const hasProfileAccess = true;
     const isLight = useResolvedTheme() === 'light';
 
@@ -681,20 +680,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                     </div>
                 </div>
                 <div className="flex items-center gap-3">
-                    <button
-                        onClick={() => setIsPremiumModalOpen(true)}
-                        className={`pi-cta-group${isTrialActive && !isPremium ? ' pi-cta-group--trial' : ''}`}
-                        aria-label={isPremium ? 'Manage Pro' : isTrialActive ? 'Upgrade trial' : 'Unlock Pro'}
-                    >
-                        <span>{isPremium ? 'Manage Pro' : isTrialActive ? 'Upgrade' : 'Unlock Pro'}</span>
-                        <span className="pi-cta-icon-ring">
-                            {isPremium
-                                ? <CheckCircle size={14} strokeWidth={2.5} />
-                                : isTrialActive
-                                ? <Sparkles size={14} strokeWidth={2.5} />
-                                : <ArrowUpRight size={14} strokeWidth={2.5} />}
-                        </span>
-                    </button>
                     <button
                         onClick={onClose}
                         className="pi-close-btn"
@@ -879,7 +864,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         </h4>
                                                         <p className="text-xs text-text-secondary leading-relaxed pr-2">
                                                             {!hasProfileAccess
-                                                                ? 'Resume ingestion is a Natively Pro feature. The Custom Context box below stays free.'
+                                                                ? 'Resume ingestion is unavailable in this build. The Custom Context box below stays available.'
                                                                 : 'Provide a resume file to seed the intelligence engine.'}
                                                         </p>
                                                     </div>
@@ -889,7 +874,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     style={{ marginTop: 'auto' }}
                                                     onClick={async () => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setProfileError('Profile document ingestion is unavailable in this build.');
                                                             return;
                                                         }
                                                         setProfileError('');
@@ -973,7 +958,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         ) : (
                                                             <p className="text-xs text-text-secondary leading-relaxed pr-2">
                                                                 {!hasProfileAccess
-                                                                    ? 'Job description parsing is a Natively Pro feature. The Custom Context box below stays free.'
+                                                                    ? 'Job description parsing is unavailable in this build. The Custom Context box below stays available.'
                                                                     : 'Upload a JD to enable persona tuning and company research.'}
                                                             </p>
                                                         )}
@@ -998,7 +983,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     style={{ marginTop: 'auto' }}
                                                     onClick={async () => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setJdError('Job description parsing is unavailable in this build.');
                                                             return;
                                                         }
                                                         setJdError('');
@@ -1131,7 +1116,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     value={persona}
                                                     onChange={(e) => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setPersonaSaved(false);
                                                             return;
                                                         }
                                                         const val = e.target.value;
@@ -1147,13 +1132,13 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                                     setTimeout(() => setPersonaSaved(false), 2000);
                                                                 } else if (res?.error === 'pro_required') {
                                                                     setPersona('');
-                                                                    setIsPremiumModalOpen(true);
+                                                                    setPersonaSaved(false);
                                                                 }
                                                             } catch (_) {}
                                                         }, 800);
                                                     }}
                                                     onFocus={() => {
-                                                        if (!hasProfileAccess) setIsPremiumModalOpen(true);
+                                                        if (!hasProfileAccess) setPersonaSaved(false);
                                                     }}
                                                     placeholder="Example: You are a senior hiring manager. Keep answers concise and ask one focused follow-up when needed."
                                                     rows={5}
@@ -1162,7 +1147,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                 />
                                                 <div className="flex items-center justify-between px-0.5 mt-3">
                                                     <p className="text-[10px] text-text-tertiary">
-                                                        {hasProfileAccess ? 'Auto-saved · Treated as user-provided context' : 'Upgrade to Pro to personalize AI persona'}
+                                                        {hasProfileAccess ? 'Auto-saved · Treated as user-provided context' : 'Persona customization is unavailable in this build'}
                                                     </p>
                                                     <span className={`text-[10px] tabular-nums ${persona.length > 3600 ? 'text-amber-500' : 'text-text-tertiary'}`}>
                                                         {persona.length}/4000
@@ -1735,34 +1720,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                     </div>
                 </div>
             </div>
-
-            <PremiumUpgradeModal
-                isOpen={isPremiumModalOpen}
-                onClose={() => setIsPremiumModalOpen(false)}
-                isPremium={isPremium}
-                onActivated={async () => {
-                    setIsPremium(true);
-                    // Refresh plan + cache from the canonical source so the
-                    // header reflects the new state on every subsequent mount.
-                    try {
-                        const details = await window.electronAPI?.licenseGetDetails?.();
-                        const plan = details?.plan ?? '';
-                        if (plan) setPremiumPlan(plan);
-                        writePremiumCache(true, plan);
-                    } catch {
-                        writePremiumCache(true, premiumPlan);
-                    }
-                    const status = await window.electronAPI?.profileGetStatus?.();
-                    if (status) setProfileStatus(status);
-                }}
-                onDeactivated={() => {
-                    setIsPremium(false);
-                    setPremiumPlan('');
-                    writePremiumCache(false, '');
-                    // Auto-disable profile mode in UI when license is removed
-                    setProfileStatus(prev => ({ ...prev, profileMode: false }));
-                }}
-            />
         </div>
     );
 }

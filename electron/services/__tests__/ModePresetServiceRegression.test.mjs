@@ -141,4 +141,113 @@ describe('ModePresetService regression coverage', () => {
       'Pacing and next beats',
     ]);
   });
+
+  test('seed migration syncs legacy trigger transcript windows into transcript policy', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db, () => ({
+      sales: {
+        enabled: true,
+        criteria: [],
+        fastModelGate: {
+          enabled: true,
+          model: 'legacy/small',
+          gatePrompt: 'legacy gate',
+          transcriptWindow: 211,
+        },
+        bigModel: {
+          transcriptWindow: 733,
+          cooldown: 9000,
+        },
+        debounceMs: 100,
+      },
+    }));
+
+    db.modes.push({
+      id: 'mode_builtin_sales',
+      name: 'Sales',
+      template_type: 'sales',
+      mode_kind: 'sales',
+      custom_context: '',
+      settings_json: JSON.stringify({
+        schemaVersion: 1,
+        modeKind: 'sales',
+        templateType: 'sales',
+        customContext: '',
+        triggerConfig: {
+          enabled: true,
+          criteria: [],
+          fastModelGate: {
+            enabled: true,
+            model: 'legacy/small',
+            gatePrompt: 'legacy gate',
+            transcriptWindow: 211,
+          },
+          bigModel: {
+            transcriptWindow: 733,
+            cooldown: 9000,
+          },
+          debounceMs: 100,
+        },
+        transcriptPolicy: {
+          fastGateWindowSeconds: 60,
+          answerContextWindowSeconds: 180,
+          retrievalContextWindowSeconds: 900,
+          summaryWindowSeconds: 1800,
+        },
+        dynamicActions: [],
+      }),
+      settings_revision: 0,
+      preset_id: 'sales',
+      preset_version: 1,
+      is_builtin: 1,
+      description: '',
+      icon: '',
+      is_active: 0,
+      created_at: '2026-07-03T00:00:00.000Z',
+    });
+
+    const result = service.ensureSeeded();
+
+    assert.equal(result.complete, true);
+    const saved = JSON.parse(db.modes.find(row => row.id === 'mode_builtin_sales').settings_json);
+    assert.equal(saved.triggerConfig.fastModelGate.transcriptWindow, 211);
+    assert.equal(saved.triggerConfig.bigModel.transcriptWindow, 733);
+    assert.equal(saved.transcriptPolicy.fastGateWindowSeconds, 211);
+    assert.equal(saved.transcriptPolicy.answerContextWindowSeconds, 733);
+  });
+
+  test('seed migration backfills empty built-in dynamic actions from the preset', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+
+    db.modes.push({
+      id: 'mode_builtin_sales',
+      name: 'Sales',
+      template_type: 'sales',
+      mode_kind: 'sales',
+      custom_context: '',
+      settings_json: JSON.stringify({
+        schemaVersion: 1,
+        modeKind: 'sales',
+        templateType: 'sales',
+        systemPrompt: 'old sales prompt',
+        customContext: '',
+        dynamicActions: [],
+      }),
+      settings_revision: 0,
+      preset_id: 'sales',
+      preset_version: 1,
+      is_builtin: 1,
+      description: '',
+      icon: '',
+      is_active: 0,
+      created_at: '2026-07-03T00:00:00.000Z',
+    });
+
+    const result = service.ensureSeeded();
+
+    assert.equal(result.complete, true);
+    const saved = JSON.parse(db.modes.find(row => row.id === 'mode_builtin_sales').settings_json);
+    assert.ok(saved.dynamicActions.some(action => action.type === 'pricing_objection'));
+  });
 });

@@ -10,6 +10,13 @@ export interface KeybindConfig {
     defaultAccelerator: string;
 }
 
+const LEGACY_DEFAULT_ACCELERATORS: Record<string, string[]> = {
+    'window:move-up': ['CommandOrControl+Shift+Up'],
+    'window:move-down': ['CommandOrControl+Shift+Down'],
+    'window:move-left': ['CommandOrControl+Shift+Left'],
+    'window:move-right': ['CommandOrControl+Shift+Right'],
+};
+
 export const DEFAULT_KEYBINDS: KeybindConfig[] = [
     // General
     { id: 'general:toggle-visibility', label: 'Toggle Visibility', accelerator: 'CommandOrControl+B', isGlobal: true, defaultAccelerator: 'CommandOrControl+B' },
@@ -54,10 +61,10 @@ export const DEFAULT_KEYBINDS: KeybindConfig[] = [
     { id: 'chat:focusInput', label: 'Toggle Stealth Typing', accelerator: 'CommandOrControl+Shift+Space', isGlobal: true, defaultAccelerator: 'CommandOrControl+Shift+Space' },
 
     // Window Movement - Global shortcuts (stealth window positioning)
-    { id: 'window:move-up', label: 'Move Window Up', accelerator: 'CommandOrControl+Shift+Up', isGlobal: true, defaultAccelerator: 'CommandOrControl+Shift+Up' },
-    { id: 'window:move-down', label: 'Move Window Down', accelerator: 'CommandOrControl+Shift+Down', isGlobal: true, defaultAccelerator: 'CommandOrControl+Shift+Down' },
-    { id: 'window:move-left', label: 'Move Window Left', accelerator: 'CommandOrControl+Shift+Left', isGlobal: true, defaultAccelerator: 'CommandOrControl+Shift+Left' },
-    { id: 'window:move-right', label: 'Move Window Right', accelerator: 'CommandOrControl+Shift+Right', isGlobal: true, defaultAccelerator: 'CommandOrControl+Shift+Right' },
+    { id: 'window:move-up', label: 'Move Window Up', accelerator: 'Control+Alt+Shift+Up', isGlobal: true, defaultAccelerator: 'Control+Alt+Shift+Up' },
+    { id: 'window:move-down', label: 'Move Window Down', accelerator: 'Control+Alt+Shift+Down', isGlobal: true, defaultAccelerator: 'Control+Alt+Shift+Down' },
+    { id: 'window:move-left', label: 'Move Window Left', accelerator: 'Control+Alt+Shift+Left', isGlobal: true, defaultAccelerator: 'Control+Alt+Shift+Left' },
+    { id: 'window:move-right', label: 'Move Window Right', accelerator: 'Control+Alt+Shift+Right', isGlobal: true, defaultAccelerator: 'Control+Alt+Shift+Right' },
 ];
 
 export class KeybindManager {
@@ -69,6 +76,7 @@ export class KeybindManager {
     private onShortcutTriggeredCallbacks: ((actionId: string) => void)[] = [];
     private activeMode: 'launcher' | 'overlay' = 'launcher';
     private healthCheckTimer: NodeJS.Timeout | null = null;
+    private recommendedApplied = false;
     // How often to poll that OS-registered shortcuts are still alive (ms).
     // 10 s is aggressive enough to recover within one poll cycle after a
     // passthrough toggle, sleep/wake, or workspace switch.
@@ -139,13 +147,16 @@ export class KeybindManager {
     }
 
     private load() {
-        // 1. Load Defaults
-        DEFAULT_KEYBINDS.forEach(kb => this.keybinds.set(kb.id, { ...kb }));
+        // 1. Load a cleared baseline. Users can opt into the recommended set.
+        DEFAULT_KEYBINDS.forEach(kb => this.keybinds.set(kb.id, { ...kb, accelerator: '', defaultAccelerator: '' }));
 
         // 2. Load Overrides
         try {
             if (fs.existsSync(this.filePath)) {
-                const data = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+                const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
+                const loadedLegacyArray = Array.isArray(raw);
+                const data = loadedLegacyArray ? raw : Array.isArray(raw?.keybinds) ? raw.keybinds : [];
+                this.recommendedApplied = raw?.recommendedApplied === true;
 
                 // Migrate renamed IDs so saved user customizations survive renames
                 const ID_MIGRATIONS: Record<string, string> = {
@@ -183,12 +194,17 @@ export class KeybindManager {
                             }
                         }
 
-                        current.accelerator = fileKb.accelerator;
+                        if (loadedLegacyArray && this.isLegacyDefaultAccelerator(fileKb.id, fileKb.accelerator)) {
+                            current.accelerator = '';
+                            hadConflicts = true;
+                        } else {
+                            current.accelerator = fileKb.accelerator;
+                        }
                         this.keybinds.set(fileKb.id, current);
                     }
                 }
 
-                // EC-03 fix: persist resolved conflicts so they are not re-detected on next launch
+                // Persist resolved conflicts/migrations so they are not re-detected on next launch.
                 if (hadConflicts) {
                     this.save();
                 }
@@ -204,12 +220,31 @@ export class KeybindManager {
                 id: kb.id,
                 accelerator: kb.accelerator
             }));
+            const payload = {
+                version: 2,
+                recommendedApplied: this.recommendedApplied,
+                keybinds: data,
+            };
             const tmpPath = this.filePath + '.tmp';
-            fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
+            fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2));
             fs.renameSync(tmpPath, this.filePath);
         } catch (error) {
             console.error('[KeybindManager] Failed to save keybinds:', error);
         }
+    }
+
+    private getRecommendedAccelerator(id: string): string {
+        return DEFAULT_KEYBINDS.find(kb => kb.id === id)?.defaultAccelerator ?? '';
+    }
+
+    private isLegacyDefaultAccelerator(id: string, accelerator: string): boolean {
+        if (!accelerator || accelerator.trim() === '') return false;
+        const candidates = [
+            this.getRecommendedAccelerator(id),
+            ...(LEGACY_DEFAULT_ACCELERATORS[id] ?? []),
+        ];
+        const normalized = this.normalizeAccelerator(accelerator);
+        return candidates.some(candidate => candidate && this.normalizeAccelerator(candidate) === normalized);
     }
 
     public getKeybind(id: string): string | undefined {
@@ -254,7 +289,17 @@ export class KeybindManager {
 
     public resetKeybinds() {
         this.keybinds.clear();
+        DEFAULT_KEYBINDS.forEach(kb => this.keybinds.set(kb.id, { ...kb, accelerator: '', defaultAccelerator: '' }));
+        this.recommendedApplied = false;
+        this.save();
+        this.registerGlobalShortcuts();
+        this.broadcastUpdate();
+    }
+
+    public applyRecommendedKeybinds() {
+        this.keybinds.clear();
         DEFAULT_KEYBINDS.forEach(kb => this.keybinds.set(kb.id, { ...kb }));
+        this.recommendedApplied = true;
         this.save();
         this.registerGlobalShortcuts();
         this.broadcastUpdate();
@@ -496,8 +541,14 @@ export class KeybindManager {
         });
 
         ipcMain.handle('keybinds:reset', () => {
-            console.log('[KeybindManager] Reset defaults');
+            console.log('[KeybindManager] Clear keybinds');
             this.resetKeybinds();
+            return this.getAllKeybinds();
+        });
+
+        ipcMain.handle('keybinds:recommended', () => {
+            console.log('[KeybindManager] Apply recommended keybinds');
+            this.applyRecommendedKeybinds();
             return this.getAllKeybinds();
         });
     }
