@@ -6,6 +6,7 @@ import {
     Zap, Clock, Type, Activity, HelpCircle, Cpu, ToggleLeft, ToggleRight,
     Castle, RotateCcw, Download
 } from 'lucide-react';
+import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 
 interface Mode {
     id: string;
@@ -120,6 +121,7 @@ interface ModesSettingsProps {
 }
 
 export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
+    const resolvedTheme = useResolvedTheme();
     const [modes, setModes] = useState<Mode[]>([]);
     const [modePresets, setModePresets] = useState<ModePreset[]>([]);
     const [selectedModeId, setSelectedModeId] = useState<string | null>(null);
@@ -143,6 +145,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [error, setError] = useState<string | null>(null);
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
     const triggerSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const selectOptionClass = resolvedTheme === 'light' ? 'bg-white text-slate-950' : 'bg-[#1a1a1a] text-white';
 
     const templateOptions = modePresets.length > 0
         ? modePresets.map(preset => ({
@@ -467,30 +470,30 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     if (loading) {
         return (
-            <div className="w-full h-full flex items-center justify-center bg-[#141414]">
-                <Loader2 className="animate-spin text-white/40" size={24} />
+            <div className="w-full h-full flex items-center justify-center bg-bg-main">
+                <Loader2 className="animate-spin text-text-tertiary" size={24} />
             </div>
         );
     }
 
     return (
-        <div className="w-full h-full flex bg-[#141414] text-white relative">
+        <div className="w-full h-full flex bg-bg-main text-text-primary relative" data-theme={resolvedTheme}>
             {/* Close button */}
             <button
                 onClick={onClose}
-                className="absolute top-4 right-4 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"
+                className="absolute top-4 right-4 z-20 p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors"
             >
                 <X size={18} />
             </button>
 
             {/* Left sidebar — Mode list */}
-            <div className="w-[260px] h-full border-r border-white/[0.06] flex flex-col">
+            <div className="w-[260px] h-full border-r border-border-subtle bg-bg-sidebar flex flex-col">
                 <div className="px-5 pt-5 pb-3">
-                    <h2 className="text-[15px] font-semibold text-white flex items-center gap-2">
-                        <LayoutGrid size={16} className="text-white/50" />
+                    <h2 className="text-[15px] font-semibold text-text-primary flex items-center gap-2">
+                        <LayoutGrid size={16} className="text-text-tertiary" />
                         Modes
                     </h2>
-                    <p className="text-[11px] text-white/40 mt-0.5">AI personas for your sessions</p>
+                    <p className="text-[11px] text-text-secondary mt-0.5">AI personas for your sessions</p>
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-2 pb-2 custom-scrollbar">
@@ -503,11 +506,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 onClick={() => setSelectedModeId(mode.id)}
                                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors group ${
                                     selectedModeId === mode.id
-                                        ? 'bg-white/[0.08] text-white'
-                                        : 'text-white/60 hover:bg-white/[0.04] hover:text-white/80'
+                                        ? 'bg-bg-item-active text-text-primary'
+                                        : 'text-text-secondary hover:bg-bg-item-surface hover:text-text-primary'
                                 }`}
                             >
-                                <Icon size={15} className="shrink-0 opacity-60" />
+                                <Icon size={15} className="shrink-0 opacity-70" />
                                 <span className="flex-1 text-[13px] font-medium truncate">{mode.name}</span>
                                 {mode.isActive && (
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
@@ -518,9 +521,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 </div>
 
                 {/* Create mode */}
-                <div className="p-3 border-t border-white/[0.06]">
+                <div className="p-3 border-t border-border-subtle">
                     {showCreateForm ? (
-                        <div className="space-y-2 p-2 rounded-lg bg-white/[0.04] border border-white/[0.06]">
+                        <div className="space-y-2 p-2 rounded-lg bg-bg-card border border-border-subtle">
                             <input
                                 type="text"
                                 value={newModeName}
@@ -528,15 +531,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Mode name…"
                                 autoFocus
                                 onKeyDown={e => { if (e.key === 'Enter') handleCreateMode(); if (e.key === 'Escape') setShowCreateForm(false); }}
-                                className="w-full bg-white/[0.06] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-[12px] text-white placeholder-white/30 focus:outline-none focus:border-white/20"
+                                className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                             />
                             <select
                                 value={newModeTemplate}
                                 onChange={e => setNewModeTemplate(e.target.value)}
-                                className="w-full bg-white/[0.06] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-[12px] text-white focus:outline-none focus:border-white/20"
+                                className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary focus:outline-none focus:border-accent-primary"
                             >
                                 {templateOptions.map(({ value, label }) => (
-                                    <option key={value} value={value} className="bg-[#1a1a1a]">{label}</option>
+                                    <option key={value} value={value} className={selectOptionClass}>{label}</option>
                                 ))}
                             </select>
                             {error && <p className="text-[11px] text-red-400">{error}</p>}
@@ -544,14 +547,14 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 <button
                                     onClick={handleCreateMode}
                                     disabled={!newModeName.trim() || creating}
-                                    className="flex-1 bg-white/10 hover:bg-white/15 disabled:opacity-40 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors flex items-center justify-center gap-1"
+                                    className="flex-1 bg-bg-item-active hover:bg-bg-item-surface disabled:opacity-40 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors flex items-center justify-center gap-1 text-text-primary"
                                 >
                                     {creating ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
                                     Create
                                 </button>
                                 <button
                                     onClick={() => { setShowCreateForm(false); setNewModeName(''); setError(null); }}
-                                    className="px-2 py-1.5 text-[11px] text-white/40 hover:text-white/60 rounded-md transition-colors"
+                                    className="px-2 py-1.5 text-[11px] text-text-secondary hover:text-text-primary rounded-md transition-colors"
                                 >
                                     Cancel
                                 </button>
@@ -560,7 +563,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                     ) : (
                         <button
                             onClick={() => setShowCreateForm(true)}
-                            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-white/50 hover:text-white hover:bg-white/[0.06] transition-colors text-[12px] font-medium"
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-bg-item-surface transition-colors text-[12px] font-medium"
                         >
                             <Plus size={14} />
                             New Mode
@@ -590,14 +593,14 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     onChange={e => setEditName(e.target.value)}
                                     onBlur={handleSaveName}
                                     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                    className="text-xl font-semibold bg-transparent border-none focus:outline-none focus:bg-white/[0.04] rounded-md px-1 -mx-1 text-white"
+                                    className="text-xl font-semibold bg-transparent border-none focus:outline-none focus:bg-bg-input rounded-md px-1 -mx-1 text-text-primary"
                                 />
                             </div>
                             <div className="flex gap-2">
                                 {selectedMode.isActive ? (
                                     <button
                                         onClick={() => handleSetActive(null)}
-                                        className="text-[11px] font-medium text-white/50 hover:text-white px-3 py-1.5 rounded-lg hover:bg-white/[0.06] transition-colors"
+                                        className="text-[11px] font-medium text-text-secondary hover:text-text-primary px-3 py-1.5 rounded-lg hover:bg-bg-item-surface transition-colors"
                                     >
                                         Deactivate
                                     </button>
@@ -614,7 +617,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                         {/* Template selector */}
                         <div>
-                            <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide mb-2 block">Template</label>
+                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Template</label>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {templateOptions.map(({ value, label, Icon }) => {
                                     const isActive = editTemplate === value;
@@ -624,8 +627,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                             onClick={() => handleSaveTemplate(value)}
                                             className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors border ${
                                                 isActive
-                                                    ? 'bg-white/[0.08] border-white/20 text-white'
-                                                    : 'bg-white/[0.02] border-transparent text-white/50 hover:bg-white/[0.04] hover:text-white/70'
+                                                    ? 'bg-bg-item-active border-border-muted text-text-primary'
+                                                    : 'bg-bg-card border-border-subtle text-text-secondary hover:bg-bg-item-surface hover:text-text-primary'
                                             }`}
                                         >
                                             <Icon size={14} className="shrink-0 opacity-60" />
@@ -634,23 +637,23 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     );
                                 })}
                             </div>
-                            <p className="text-[11px] text-white/30 mt-1.5">{templateMeta(editTemplate).description}</p>
+                            <p className="text-[11px] text-text-tertiary mt-1.5">{templateMeta(editTemplate).description}</p>
                         </div>
 
                         {/* System Prompt */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide">System Prompt</label>
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">System Prompt</label>
                                 <div className="flex items-center gap-1.5">
                                     {savingSystemPrompt && (
-                                        <span className="text-[10px] text-white/30 flex items-center gap-1">
+                                        <span className="text-[10px] text-text-tertiary flex items-center gap-1">
                                             <Loader2 size={10} className="animate-spin" /> saving…
                                         </span>
                                     )}
-                                    <button onClick={handleResetMode} className="p-1 rounded-md text-white/40 hover:text-white hover:bg-white/[0.06]" title="Reset to recommended">
+                                    <button onClick={handleResetMode} className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface" title="Reset to recommended">
                                         <RotateCcw size={13} />
                                     </button>
-                                    <button onClick={handleExportMode} className="p-1 rounded-md text-white/40 hover:text-white hover:bg-white/[0.06]" title="Export mode settings">
+                                    <button onClick={handleExportMode} className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface" title="Export mode settings">
                                         <Download size={13} />
                                     </button>
                                 </div>
@@ -661,16 +664,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Mode behavior and answer style..."
                                 rows={6}
                                 maxLength={60000}
-                                className="w-full bg-white/[0.04] border border-white/[0.06] rounded-lg px-3 py-2.5 text-[12px] text-white/90 placeholder-white/25 focus:outline-none focus:border-white/15 focus:ring-1 focus:ring-white/5 resize-y leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-secondary resize-y leading-relaxed"
                             />
                         </div>
 
                         {/* Custom Context */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide">Real-time Prompt</label>
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Real-time Prompt</label>
                                 {savingContext && (
-                                    <span className="text-[10px] text-white/30 flex items-center gap-1">
+                                    <span className="text-[10px] text-text-tertiary flex items-center gap-1">
                                         <Loader2 size={10} className="animate-spin" /> saving…
                                     </span>
                                 )}
@@ -681,37 +684,37 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
                                 rows={4}
                                 maxLength={1200}
-                                className="w-full bg-white/[0.04] border border-white/[0.06] rounded-lg px-3 py-2.5 text-[12px] text-white/90 placeholder-white/25 focus:outline-none focus:border-white/15 focus:ring-1 focus:ring-white/5 resize-none leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-secondary resize-none leading-relaxed"
                             />
-                            <p className="text-[10px] text-white/25 mt-1">{editCustomContext.length}/1200 chars · Auto-saved</p>
+                            <p className="text-[10px] text-text-tertiary mt-1">{editCustomContext.length}/1200 chars · Auto-saved</p>
                         </div>
 
                         {/* Reference Files */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide">Reference Documents</label>
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Reference Documents</label>
                                 <button
                                     onClick={handleUploadFile}
                                     disabled={uploadingFile}
-                                    className="flex items-center gap-1.5 text-[11px] font-medium text-white/50 hover:text-white px-2.5 py-1 rounded-md hover:bg-white/[0.06] transition-colors disabled:opacity-40"
+                                    className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors disabled:opacity-40"
                                 >
                                     {uploadingFile ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
                                     Upload
                                 </button>
                             </div>
                             {referenceFiles.length === 0 ? (
-                                <p className="text-[12px] text-white/25 px-3 py-4 bg-white/[0.02] rounded-lg border border-dashed border-white/[0.06] text-center">
+                                <p className="text-[12px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
                                     No documents uploaded. PDF, DOCX, TXT, MD supported.
                                 </p>
                             ) : (
                                 <div className="space-y-1">
                                     {referenceFiles.map(file => (
-                                        <div key={file.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.04] group">
-                                            <FileText size={14} className="text-white/40 shrink-0" />
-                                            <span className="flex-1 text-[12px] text-white/70 truncate">{file.fileName}</span>
+                                        <div key={file.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
+                                            <FileText size={14} className="text-text-tertiary shrink-0" />
+                                            <span className="flex-1 text-[12px] text-text-secondary truncate">{file.fileName}</span>
                                             <button
                                                 onClick={() => handleDeleteFile(file.id)}
-                                                className="opacity-0 group-hover:opacity-100 text-white/30 hover:text-red-400 transition-all"
+                                                className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -723,20 +726,20 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                         {/* Note Sections */}
                         <div>
-                            <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide mb-2 block">Note Sections</label>
+                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Note Sections</label>
                             {noteSections.length > 0 && (
                                 <div className="space-y-1 mb-2">
                                     {noteSections.map(section => (
-                                        <div key={section.id} className="flex items-start gap-2 px-3 py-2 rounded-lg bg-white/[0.03] border border-white/[0.04] group">
+                                        <div key={section.id} className="flex items-start gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
                                             <div className="flex-1">
-                                                <p className="text-[12px] font-medium text-white/70">{section.title}</p>
+                                                <p className="text-[12px] font-medium text-text-primary">{section.title}</p>
                                                 {section.description && (
-                                                    <p className="text-[11px] text-white/35 mt-0.5">{section.description}</p>
+                                                    <p className="text-[11px] text-text-secondary mt-0.5">{section.description}</p>
                                                 )}
                                             </div>
                                             <button
                                                 onClick={() => handleDeleteSection(section.id)}
-                                                className="opacity-0 group-hover:opacity-100 text-white/30 hover:text-red-400 transition-all mt-0.5"
+                                                className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all mt-0.5"
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -744,14 +747,14 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     ))}
                                 </div>
                             )}
-                            <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-white/[0.02] border border-dashed border-white/[0.06]">
+                            <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-bg-card border border-dashed border-border-subtle">
                                 <input
                                     type="text"
                                     value={newSectionTitle}
                                     onChange={e => setNewSectionTitle(e.target.value)}
                                     placeholder="Section title…"
                                     onKeyDown={e => { if (e.key === 'Enter') handleAddSection(); }}
-                                    className="bg-white/[0.04] border border-white/[0.06] rounded-md px-2.5 py-1.5 text-[12px] text-white placeholder-white/25 focus:outline-none focus:border-white/15"
+                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                 />
                                 <input
                                     type="text"
@@ -759,12 +762,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     onChange={e => setNewSectionDesc(e.target.value)}
                                     placeholder="Description (optional)…"
                                     onKeyDown={e => { if (e.key === 'Enter') handleAddSection(); }}
-                                    className="bg-white/[0.04] border border-white/[0.06] rounded-md px-2.5 py-1.5 text-[12px] text-white placeholder-white/25 focus:outline-none focus:border-white/15"
+                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                 />
                                 <button
                                     onClick={handleAddSection}
                                     disabled={!newSectionTitle.trim()}
-                                    className="flex items-center justify-center gap-1 text-[11px] font-medium text-white/60 hover:text-white disabled:opacity-30 py-1 transition-colors"
+                                    className="flex items-center justify-center gap-1 text-[11px] font-medium text-text-secondary hover:text-text-primary disabled:opacity-30 py-1 transition-colors"
                                 >
                                     <Plus size={12} /> Add Section
                                 </button>
@@ -773,9 +776,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                         {/* Trigger Configuration */}
                         {triggerConfig && (
-                            <div className="pt-4 border-t border-white/[0.06]">
+                            <div className="pt-4 border-t border-border-subtle">
                                 <div className="flex items-center justify-between mb-3">
-                                    <label className="text-[11px] font-semibold text-white/40 uppercase tracking-wide flex items-center gap-1.5">
+                                    <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
                                         <Zap size={12} /> Auto-Suggestions
                                     </label>
                                     <button
@@ -785,7 +788,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         {triggerConfig.enabled ? (
                                             <ToggleRight size={20} className="text-emerald-400" />
                                         ) : (
-                                            <ToggleLeft size={20} className="text-white/30" />
+                                            <ToggleLeft size={20} className="text-text-tertiary" />
                                         )}
                                     </button>
                                 </div>
@@ -794,23 +797,23 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     <div className="space-y-4">
                                         {/* Criteria */}
                                         <div>
-                                            <p className="text-[10px] text-white/30 mb-1.5">Triggers when ANY criterion matches:</p>
+                                            <p className="text-[10px] text-text-tertiary mb-1.5">Triggers when ANY criterion matches:</p>
                                             <div className="space-y-1">
                                                 {triggerConfig.criteria.map(criterion => (
-                                                    <div key={criterion.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-white/[0.02] border border-white/[0.04] group">
+                                                    <div key={criterion.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-bg-card border border-border-subtle group">
                                                         <button
                                                             onClick={() => updateCriterion(criterion.id, { enabled: !criterion.enabled })}
-                                                            className={`w-3.5 h-3.5 rounded ${criterion.enabled ? 'bg-emerald-500' : 'bg-white/10'} flex items-center justify-center shrink-0`}
+                                                            className={`w-3.5 h-3.5 rounded ${criterion.enabled ? 'bg-emerald-500' : 'bg-bg-item-surface'} flex items-center justify-center shrink-0`}
                                                         >
                                                             {criterion.enabled && <Check size={9} className="text-white" />}
                                                         </button>
                                                         <select
                                                             value={criterion.type}
                                                             onChange={e => updateCriterion(criterion.id, { type: e.target.value as any })}
-                                                            className="flex-1 bg-transparent text-[12px] text-white/70 focus:outline-none"
+                                                            className="flex-1 bg-transparent text-[12px] text-text-secondary focus:outline-none"
                                                         >
                                                             {Object.entries(CRITERION_LABELS).map(([value, label]) => (
-                                                                <option key={value} value={value} className="bg-[#1a1a1a]">{label}</option>
+                                                                <option key={value} value={value} className={selectOptionClass}>{label}</option>
                                                             ))}
                                                         </select>
                                                         {(criterion.type === 'silence' || criterion.type === 'interval' || criterion.type === 'wordCount' || criterion.type === 'confidence') && (
@@ -820,12 +823,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                                 onChange={e => updateCriterion(criterion.id, { threshold: parseFloat(e.target.value) || 0 })}
                                                                 step={criterion.type === 'confidence' ? 0.05 : 1}
                                                                 min={0}
-                                                                className="w-14 bg-white/[0.04] border border-white/[0.06] rounded px-1.5 py-0.5 text-[11px] text-white/60 text-right focus:outline-none focus:border-white/15"
+                                                                className="w-14 bg-bg-input border border-border-muted rounded px-1.5 py-0.5 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary"
                                                             />
                                                         )}
                                                         <button
                                                             onClick={() => removeCriterion(criterion.id)}
-                                                            className="opacity-0 group-hover:opacity-100 text-white/30 hover:text-red-400 transition-all"
+                                                            className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
                                                         >
                                                             <Trash2 size={12} />
                                                         </button>
@@ -834,23 +837,23 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                             </div>
                                             <button
                                                 onClick={addCriterion}
-                                                className="flex items-center gap-1 text-[11px] text-white/40 hover:text-white/60 mt-1.5"
+                                                className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary mt-1.5"
                                             >
                                                 <Plus size={11} /> Add criterion
                                             </button>
                                         </div>
 
                                         {/* Fast-model gate */}
-                                        <div className="p-2.5 rounded-lg bg-white/[0.02] border border-white/[0.04]">
+                                        <div className="p-2.5 rounded-lg bg-bg-card border border-border-subtle">
                                             <div className="flex items-center justify-between mb-2">
-                                                <span className="text-[11px] font-medium text-white/50 flex items-center gap-1.5">
+                                                <span className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
                                                     <Cpu size={12} /> Fast-model gate
                                                 </span>
                                                 <button onClick={() => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, enabled: !triggerConfig.fastModelGate.enabled } })}>
                                                     {triggerConfig.fastModelGate.enabled ? (
                                                         <ToggleRight size={18} className="text-emerald-400" />
                                                     ) : (
-                                                        <ToggleLeft size={18} className="text-white/30" />
+                                                        <ToggleLeft size={18} className="text-text-tertiary" />
                                                     )}
                                                 </button>
                                             </div>
@@ -861,16 +864,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         value={triggerConfig.fastModelGate.model}
                                                         onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, model: e.target.value } })}
                                                         placeholder="provider/model (e.g. groq/llama-3.1-8b-instant)"
-                                                        className="w-full bg-white/[0.04] border border-white/[0.06] rounded-md px-2.5 py-1.5 text-[11px] text-white/70 placeholder-white/25 focus:outline-none focus:border-white/15"
+                                                        className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                                     />
                                                     <textarea
                                                         value={triggerConfig.fastModelGate.gatePrompt}
                                                         onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, gatePrompt: e.target.value } })}
                                                         rows={2}
-                                                        className="w-full bg-white/[0.04] border border-white/[0.06] rounded-md px-2.5 py-1.5 text-[11px] text-white/70 placeholder-white/25 focus:outline-none focus:border-white/15 resize-none leading-relaxed"
+                                                        className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
                                                     />
                                                     <div className="flex items-center gap-2">
-                                                        <label className="text-[10px] text-white/30">Transcript window:</label>
+                                                        <label className="text-[10px] text-text-tertiary">Transcript window:</label>
                                                         <input
                                                             type="range"
                                                             min={10}
@@ -879,7 +882,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                             onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, transcriptWindow: parseInt(e.target.value) } })}
                                                             className="flex-1"
                                                         />
-                                                        <span className="text-[10px] text-white/40 w-16 text-right">{triggerConfig.fastModelGate.transcriptWindow}s</span>
+                                                        <span className="text-[10px] text-text-secondary w-16 text-right">{triggerConfig.fastModelGate.transcriptWindow}s</span>
                                                     </div>
                                                 </div>
                                             )}
@@ -888,7 +891,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         {/* Big model settings */}
                                         <div className="flex items-center gap-4">
                                             <div className="flex items-center gap-2 flex-1">
-                                                <label className="text-[10px] text-white/30">Transcript:</label>
+                                                <label className="text-[10px] text-text-tertiary">Transcript:</label>
                                                 <input
                                                     type="range"
                                                     min={30}
@@ -897,10 +900,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                     onChange={e => updateTriggerConfig({ bigModel: { ...triggerConfig.bigModel, transcriptWindow: parseInt(e.target.value) } })}
                                                     className="flex-1"
                                                 />
-                                                <span className="text-[10px] text-white/40 w-16 text-right">{triggerConfig.bigModel.transcriptWindow}s</span>
+                                                <span className="text-[10px] text-text-secondary w-16 text-right">{triggerConfig.bigModel.transcriptWindow}s</span>
                                             </div>
                                             <div className="flex items-center gap-2 flex-1">
-                                                <label className="text-[10px] text-white/30">Cooldown:</label>
+                                                <label className="text-[10px] text-text-tertiary">Cooldown:</label>
                                                 <input
                                                     type="range"
                                                     min={1000}
@@ -910,7 +913,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                     onChange={e => updateTriggerConfig({ bigModel: { ...triggerConfig.bigModel, cooldown: parseInt(e.target.value) } })}
                                                     className="flex-1"
                                                 />
-                                                <span className="text-[10px] text-white/40 w-16 text-right">{(triggerConfig.bigModel.cooldown / 1000).toFixed(1)}s</span>
+                                                <span className="text-[10px] text-text-secondary w-16 text-right">{(triggerConfig.bigModel.cooldown / 1000).toFixed(1)}s</span>
                                             </div>
                                         </div>
                                     </div>
@@ -920,7 +923,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                         {/* Danger zone */}
                         {selectedMode.templateType !== 'general' || selectedMode.name !== 'General' ? (
-                            <div className="pt-4 border-t border-white/[0.06]">
+                            <div className="pt-4 border-t border-border-subtle">
                                 <button
                                     onClick={() => handleDeleteMode(selectedMode.id)}
                                     className="flex items-center gap-2 text-[12px] font-medium text-red-400/60 hover:text-red-400 transition-colors"
@@ -935,8 +938,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             ) : (
                 <div className="flex-1 flex items-center justify-center">
                     <div className="text-center">
-                        <LayoutGrid size={32} className="text-white/15 mx-auto mb-3" />
-                        <p className="text-white/30 text-sm">Select a mode or create a new one</p>
+                        <LayoutGrid size={32} className="text-text-tertiary mx-auto mb-3 opacity-40" />
+                        <p className="text-text-tertiary text-sm">Select a mode or create a new one</p>
                     </div>
                 </div>
             )}
