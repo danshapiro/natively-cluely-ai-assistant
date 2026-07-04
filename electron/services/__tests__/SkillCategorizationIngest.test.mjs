@@ -19,7 +19,7 @@ import Database from 'better-sqlite3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const RESUME_FIXTURE = `Evin John\nsoftware engineer\nSKILLS\nPython, TypeScript, React, AWS, PostgreSQL, PyTorch, Docker\n`;
+const RESUME_FIXTURE = `Alex Rivera\nsoftware engineer\nSKILLS\nPython, TypeScript, React, AWS, PostgreSQL, PyTorch, Docker\n`;
 
 function makeTempFile(content, ext = '.txt') {
     const tmp = path.join(__dirname, `__skfix_${Date.now()}_${Math.random().toString(36).slice(2)}${ext}`);
@@ -35,7 +35,7 @@ const { createDocumentNodes } = await import(P('../../../dist-electron/premium/e
 
 // Extractor returns the NEW categorized shape (as the upgraded prompt instructs).
 const MOCK_GENERATE_CONTENT = async () => JSON.stringify({
-    identity: { name: 'Evin John', email: '', phone: '', location: '', linkedin: '', github: '', website: '', summary: '' },
+    identity: { name: 'Alex Rivera', email: '', phone: '', location: '', linkedin: '', github: '', website: '', summary: '' },
     skills: {
         languages: ['Python', 'TypeScript'],
         frameworks: ['React'],

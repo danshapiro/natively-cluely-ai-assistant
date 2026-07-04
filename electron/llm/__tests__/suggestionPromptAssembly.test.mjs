@@ -216,7 +216,7 @@ test('WhatToAnswerLLM sends dynamic action prompt instruction as user content', 
 test('WhatToAnswerLLM assembles runtime intent, prior responses, and screen context as user content', async () => {
   const { WhatToAnswerLLM } = require(distWhatToAnswerPath);
   const calls = [];
-  const imagePaths = ['/tmp/natively-screen.png'];
+  const imagePaths = ['/tmp/iago-screen.png'];
 
   const llmHelper = {
     getCapabilities: () => ({ outputBudgetTokens: 2000, supportsImages: true }),
@@ -287,7 +287,7 @@ test('WhatToAnswerLLM delegates attached images to streamChat (vision fallback o
   // NEW CONTRACT: WhatToAnswerLLM no longer gates on the selected model's vision
   // capability. Every image-bearing request is handed to streamChat, whose
   // unified streaming vision fallback chain (OpenAI → Claude → Gemini → Groq →
-  // Natively → local) picks a vision-capable provider, retries, and degrades
+  // Iago → local) picks a vision-capable provider, retries, and degrades
   // gracefully. The premature "switch to a vision model" refusal is gone — that
   // dead-ended screenshots whenever the picked model couldn't see images.
   const { WhatToAnswerLLM } = require(distWhatToAnswerPath);

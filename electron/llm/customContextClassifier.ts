@@ -115,6 +115,7 @@ export const classifyCustomContext = (raw: string): ClassifiedCustomContext => {
 // answers — never for coding, identity, behavioral, JD-fit, etc.
 const SENSITIVE_ALLOWED_TYPES = new Set<AnswerType>([
   'negotiation_answer',
+  'dm_advice_answer',
 ]);
 
 // Answer types where NO custom context (not even pinned) should appear, because

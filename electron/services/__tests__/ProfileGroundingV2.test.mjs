@@ -41,7 +41,7 @@ const RESUME_DOC = {
     id: 1, type: 'resume', source_uri: 'r.pdf', created_at: 0,
     structured_data: {
         _schema_version: 2,
-        identity: { name: 'Evin John', email: '', location: 'Kochi', summary: 'Software engineer.' },
+        identity: { name: 'Alex Rivera', email: '', location: 'Kochi', summary: 'Software engineer.' },
         skills: { languages: ['Python', 'TypeScript', 'SQL'], frameworks: ['React'], cloud: ['AWS', 'GCP'], databases: ['PostgreSQL'], ml: ['PyTorch'], devops: ['Docker'], tools: [] },
         experience: [{ company: 'Acme', role: 'Software Engineer Intern', start_date: '2024-06', end_date: '2024-09', bullets: ['Built internal tooling'], is_internship: true }],
         projects: [{ name: 'RedisMart', description: 'E-commerce engine', technologies: ['Redis', 'Node.js'] }],
@@ -66,7 +66,7 @@ describe('P2: ProfileContextBuilder renders the full typed profile', () => {
     test('candidate profile block includes name, ALL skill categories, experience, projects, education', () => {
         const b = buildCandidateProfileBlock(RESUME_DOC);
         assert.match(b, /<candidate_profile>/);
-        assert.match(b, /Evin John/);
+        assert.match(b, /Alex Rivera/);
         assert.match(b, /Python, TypeScript, SQL/);     // languages complete
         assert.match(b, /AWS, GCP/);                    // cloud distinct
         assert.match(b, /RedisMart/);

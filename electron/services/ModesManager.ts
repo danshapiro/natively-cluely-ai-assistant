@@ -29,6 +29,11 @@ import {
     SHARED_MODE_PREFIX,
     SHARED_MODE_PREFIX_SHORT,
 } from '../llm/prompts';
+import { ModePresetService } from './modes/ModePresetService';
+import { FACTORY_MODE_PRESETS, FACTORY_NOTE_SECTIONS } from './modes/factoryModePresets';
+import type { ModeRuntimeSnapshot } from './modes/ModeRuntimeAdapter';
+import { compileSavedDynamicActionTriggers, normalizeModeSettings, type ModeSettings } from './modes/ModeSettings';
+import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
 
 export type ModeTemplateType =
     | 'general'
@@ -37,7 +42,8 @@ export type ModeTemplateType =
     | 'recruiting'
     | 'team-meet'
     | 'lecture'
-    | 'technical-interview';
+    | 'technical-interview'
+    | 'dnd-dm-helper';
 
 export interface Mode {
     id: string;
@@ -46,6 +52,10 @@ export interface Mode {
     customContext: string;
     isActive: boolean;
     createdAt: string;
+    modeKind?: ModeKind;
+    description?: string;
+    icon?: string;
+    settingsRevision?: number;
 }
 
 export interface ModeReferenceFile {
@@ -71,15 +81,11 @@ export const MODE_TEMPLATES: Array<{
     type: ModeTemplateType;
     label: string;
     description: string;
-}> = [
-    { type: 'general',              label: 'General',              description: 'Universal adaptive copilot for any meeting or conversation.' },
-    { type: 'sales',                label: 'Sales',                description: 'Close deals with strategic discovery and objection handling.' },
-    { type: 'recruiting',           label: 'Recruiting',           description: 'Evaluate candidates with structured interview insights.' },
-    { type: 'team-meet',            label: 'Team Meet',            description: 'Track action items and key decisions from meetings.' },
-    { type: 'looking-for-work',     label: 'Looking for work',     description: 'Answer interview questions with confidence and clarity.' },
-    { type: 'technical-interview',  label: 'Technical Interview',  description: 'Whiteboard-style coding and system design support.' },
-    { type: 'lecture',              label: 'Lecture',              description: 'Capture key concepts and content from lectures.' },
-];
+}> = FACTORY_MODE_PRESETS.map(preset => ({
+    type: preset.templateType as ModeTemplateType,
+    label: preset.label,
+    description: preset.description,
+}));
 
 // Default note sections seeded when a mode is created from a template
 export const TEMPLATE_NOTE_SECTIONS: Record<ModeTemplateType, Array<{ title: string; description: string }>> = {
@@ -147,6 +153,7 @@ export const TEMPLATE_NOTE_SECTIONS: Record<ModeTemplateType, Array<{ title: str
         { title: 'Referral / follow-up', description: 'Referral requests, thank-you notes, materials to send, or networking follow-up.' },
         { title: 'Next steps', description: 'Concrete next steps, owners, dates, and preparation items.' },
     ],
+    'dnd-dm-helper': FACTORY_NOTE_SECTIONS['dnd-dm-helper'],
 };
 
 const TEMPLATE_SYSTEM_PROMPTS: Record<ModeTemplateType, string> = {
@@ -159,6 +166,7 @@ const TEMPLATE_SYSTEM_PROMPTS: Record<ModeTemplateType, string> = {
     recruiting: MODE_RECRUITING_PROMPT,
     'team-meet': MODE_TEAM_MEET_PROMPT,
     lecture: MODE_LECTURE_PROMPT,
+    'dnd-dm-helper': FACTORY_MODE_PRESETS.find(preset => preset.id === 'dnd-dm-helper')!.settings.systemPrompt,
 };
 
 // Startup invariant: every MODE_*_PROMPT must begin with one of the two shared
@@ -181,13 +189,18 @@ export function encodeModeContextPayload(value: unknown): string {
 }
 
 function rowToMode(row: any): Mode {
+    const modeKind = normalizeModeKind(row.mode_kind ?? row.template_type);
     return {
         id: row.id,
         name: row.name,
-        templateType: row.template_type as ModeTemplateType,
+        templateType: (row.template_type ?? modeKindToTemplateType(modeKind)) as ModeTemplateType,
         customContext: row.custom_context ?? '',
         isActive: row.is_active === 1,
         createdAt: row.created_at,
+        modeKind,
+        description: row.description ?? '',
+        icon: row.icon ?? '',
+        settingsRevision: Number(row.settings_revision ?? 0),
     };
 }
 
@@ -216,6 +229,9 @@ function rowToSection(row: any): ModeNoteSection {
 export class ModesManager {
     private static instance: ModesManager;
     private readonly modeContextRetriever = new ModeContextRetriever();
+    private presetService: ModePresetService | null = null;
+    private _activeRuntimeSnapshotCache: ModeRuntimeSnapshot | null = null;
+    private _activeRuntimeSnapshotCacheValid = false;
 
     private constructor() {}
 
@@ -224,6 +240,20 @@ export class ModesManager {
             ModesManager.instance = new ModesManager();
         }
         return ModesManager.instance;
+    }
+
+    private getPresetService(): ModePresetService {
+        if (!this.presetService) {
+            this.presetService = new ModePresetService(undefined, () => {
+                try {
+                    const { SettingsManager } = require('./SettingsManager');
+                    return SettingsManager.getInstance().get('triggerConfigs');
+                } catch {
+                    return undefined;
+                }
+            });
+        }
+        return this.presetService;
     }
 
     // ── Modes ─────────────────────────────────────────────────────
@@ -248,10 +278,110 @@ export class ModesManager {
 
     // Seed the un-deletable General mode once at app init. Idempotent.
     public ensureSeeded(): void {
-        const modes = DatabaseManager.getInstance().getModes().map(rowToMode);
-        if (!modes.some(m => m.templateType === 'general')) {
-            this.createMode({ name: 'General', templateType: 'general' });
+        this.getPresetService().ensureSeeded();
+        this.invalidateActiveModeCache();
+    }
+
+    public getPresetLibrary(): any[] {
+        return this.getPresetService().getPresetLibrary();
+    }
+
+    public createModeFromPreset(params: { presetId: string; name: string }): Mode {
+        const mode = this.getPresetService().createFromPreset(params);
+        this.invalidateActiveModeCache();
+        return mode;
+    }
+
+    public getActiveRuntimeSnapshot(): ModeRuntimeSnapshot | null {
+        if (this._activeRuntimeSnapshotCacheValid) return this._activeRuntimeSnapshotCache;
+        try {
+            this._activeRuntimeSnapshotCache = this.getPresetService().getActiveRuntimeSnapshot();
+        } catch {
+            this._activeRuntimeSnapshotCache = null;
         }
+        this._activeRuntimeSnapshotCacheValid = true;
+        return this._activeRuntimeSnapshotCache;
+    }
+
+    public getRuntimeSnapshot(modeId: string): ModeRuntimeSnapshot | null {
+        try {
+            return this.getPresetService().getRuntimeSnapshot(modeId);
+        } catch {
+            return null;
+        }
+    }
+
+    public getModeSettings(modeId: string): { id: string; settings: ModeSettings; revision: number } {
+        const snapshot = this.getRuntimeSnapshot(modeId);
+        if (!snapshot) throw new Error('mode_not_found');
+        const row = DatabaseManager.getInstance().getModes().find((m: any) => m.id === modeId);
+        return {
+            id: modeId,
+            revision: Number(row?.settings_revision ?? 0),
+            settings: normalizeModeSettings({
+                modeKind: snapshot.modeKind,
+                templateType: snapshot.templateType,
+                systemPrompt: snapshot.prompt.systemPrompt,
+                customContext: snapshot.prompt.customContext,
+                triggerConfig: snapshot.triggerConfig,
+                transcriptPolicy: snapshot.transcriptPolicy,
+                dynamicActions: snapshot.dynamicActions,
+                routingProfile: snapshot.routingProfile,
+                summarySections: snapshot.summarySections,
+            }),
+        };
+    }
+
+    public updateModeSettings(modeId: string, settings: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const result = this.getPresetService().updateSettings(modeId, settings, expectedRevision);
+        if (result.success) this.invalidateActiveModeCache();
+        return result;
+    }
+
+    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const result = this.getPresetService().applyLegacyModeUpdate(id, updates);
+        if (result.success) this.invalidateActiveModeCache();
+        return result;
+    }
+
+    public resetModeToPreset(modeId: string, presetId?: string): { success: boolean; revision?: number; error?: string } {
+        const result = this.getPresetService().resetToPreset(modeId, presetId);
+        if (result.success) this.invalidateActiveModeCache();
+        return result;
+    }
+
+    public exportMode(modeId: string): any {
+        return this.getPresetService().exportMode(modeId);
+    }
+
+    public importMode(payload: any): any {
+        const result = this.getPresetService().importMode(payload);
+        if (result.success) this.invalidateActiveModeCache();
+        return result;
+    }
+
+    public getTriggerConfig(modeId?: string): any {
+        const snapshot = modeId ? this.getRuntimeSnapshot(modeId) : this.getActiveRuntimeSnapshot();
+        return snapshot?.triggerConfig ?? null;
+    }
+
+    public setTriggerConfig(modeId: string, config: any): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const currentPolicy = this.getRuntimeSnapshot(modeId)?.transcriptPolicy;
+        const transcriptPolicy = {
+            ...currentPolicy,
+            ...(config?.fastModelGate?.transcriptWindow !== undefined
+                ? { fastGateWindowSeconds: config.fastModelGate.transcriptWindow }
+                : {}),
+            ...(config?.bigModel?.transcriptWindow !== undefined
+                ? { answerContextWindowSeconds: config.bigModel.transcriptWindow }
+                : {}),
+        };
+        return this.updateModeSettings(modeId, { triggerConfig: config, transcriptPolicy });
+    }
+
+    public getActiveDynamicActionTriggers(): ReturnType<typeof compileSavedDynamicActionTriggers> {
+        const snapshot = this.getActiveRuntimeSnapshot();
+        return compileSavedDynamicActionTriggers(snapshot?.dynamicActions ?? []);
     }
 
     public getActiveMode(): Mode | null {
@@ -287,6 +417,8 @@ export class ModesManager {
     private invalidateActiveModeCache(): void {
         this._activeModeInfoCache = null;
         this._activeModeInfoCacheValid = false;
+        this._activeRuntimeSnapshotCache = null;
+        this._activeRuntimeSnapshotCacheValid = false;
     }
 
     /**
@@ -301,8 +433,10 @@ export class ModesManager {
         this._activeModeInfoCache = mode ? {
             id: mode.id,
             templateType: mode.templateType,
+            modeKind: mode.modeKind as any,
             name: mode.name,
             isCustom: mode.templateType === 'general' && mode.name !== 'General',
+            routingProfile: this.getActiveRuntimeSnapshot()?.routingProfile ?? null,
         } : null;
         this._activeModeInfoCacheValid = true;
         return this._activeModeInfoCache;
@@ -322,6 +456,7 @@ export class ModesManager {
         'technical-interview',
         'team-meet',
         'lecture',
+        'dnd-dm-helper',
     ]);
 
     /**
@@ -338,40 +473,16 @@ export class ModesManager {
     }
 
     public createMode(params: { name: string; templateType: ModeTemplateType }): Mode {
-        const id = `mode_${crypto.randomUUID()}`;
-        DatabaseManager.getInstance().createMode({
-            id,
-            name: params.name,
-            templateType: params.templateType,
-            customContext: '',
-        });
-        // Seed default note sections for this template type
-        const defaultSections = TEMPLATE_NOTE_SECTIONS[params.templateType] ?? [];
-        defaultSections.forEach((s, i) => {
-            const sectionId = `ns_${crypto.randomUUID()}`;
-            DatabaseManager.getInstance().addNoteSection({
-                id: sectionId,
-                modeId: id,
-                title: s.title,
-                description: s.description,
-                sortOrder: i,
-            });
-        });
+        const mode = this.createModeFromPreset({ presetId: params.templateType, name: params.name });
         // Compile extraction instructions for all seeded sections in parallel (fire-and-forget,
         // bounded concurrency). Never blocks mode creation / UI.
-        this.compileAllSectionsAsync(id);
-        return {
-            id,
-            name: params.name,
-            templateType: params.templateType,
-            customContext: '',
-            isActive: false,
-            createdAt: new Date().toISOString(),
-        };
+        this.compileAllSectionsAsync(mode.id);
+        return mode;
     }
 
     public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string }): void {
-        DatabaseManager.getInstance().updateMode(id, updates);
+        const result = this.applyLegacyModeUpdate(id, updates);
+        if (!result.success) DatabaseManager.getInstance().updateMode(id, updates);
         this.invalidateActiveModeCache();
     }
 
@@ -589,7 +700,8 @@ export class ModesManager {
     public getActiveModeSystemPromptSuffix(pinnedModeId?: string): string {
         const mode = this.resolveMode(pinnedModeId);
         if (!mode) return '';
-        const full = TEMPLATE_SYSTEM_PROMPTS[mode.templateType] ?? '';
+        const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
+        const full = snapshot?.prompt.systemPrompt || '';
         // Strip the shared prefix that's already in HARD_SYSTEM_PROMPT, otherwise
         // CORE_IDENTITY + EXECUTION_CONTRACT + CONTEXT_INTELLIGENCE_LAYER (+
         // SHARED_CODING_RULES for coding modes) ship twice per request — ~1.6K
@@ -630,7 +742,8 @@ export class ModesManager {
     public getActiveModePinnedInstructions(answerType?: AnswerType, pinnedModeId?: string): string {
         const mode = this.resolveMode(pinnedModeId);
         if (!mode) return '';
-        const raw = (mode.customContext || '').trim();
+        const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
+        const raw = (snapshot?.prompt.customContext || mode.customContext || '').trim();
         if (!raw) return '';
         const scoped = answerType
             ? selectCustomContextForAnswer(classifyCustomContext(raw), answerType).included.map(c => c.text).join('\n')

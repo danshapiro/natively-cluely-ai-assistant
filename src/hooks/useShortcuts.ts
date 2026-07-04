@@ -36,8 +36,42 @@ export interface ShortcutConfig {
 }
 
 function buildDefaultShortcuts(): ShortcutConfig {
+    return {
+        whatToAnswer: [],
+        autoAnswerMode: [],
+        clarify: [],
+        dynamicAction4: [],
+        followUp: [],
+        answer: [],
+        codeHint: [],
+        brainstorm: [],
+        shorten: [],
+        recap: [],
+        scrollUp: [],
+        scrollDown: [],
+        scrollLeft: [],
+        scrollRight: [],
+        focusInput: [],
+        moveWindowUp: [],
+        moveWindowDown: [],
+        moveWindowLeft: [],
+        moveWindowRight: [],
+        toggleVisibility: [],
+        toggleMousePassthrough: [],
+        processScreenshots: [],
+        captureAndProcess: [],
+        capturePage: [],
+        resetCancel: [],
+        takeScreenshot: [],
+        selectiveScreenshot: []
+    };
+}
+
+function buildRecommendedShortcuts(): ShortcutConfig {
     const mod = isMac ? '⌘' : 'Ctrl';
     const shift = isMac ? '⇧' : 'Shift';
+    const ctrl = isMac ? '⌃' : 'Ctrl';
+    const alt = isMac ? '⌥' : 'Alt';
     return {
         whatToAnswer: [mod, '1'],
         autoAnswerMode: [mod, 'f'],
@@ -54,10 +88,10 @@ function buildDefaultShortcuts(): ShortcutConfig {
         scrollLeft: [mod, isMac ? '⌥' : 'Alt', '←'],
         scrollRight: [mod, isMac ? '⌥' : 'Alt', '→'],
         focusInput: [mod, shift, 'Space'],
-        moveWindowUp: [mod, shift, '↑'],
-        moveWindowDown: [mod, shift, '↓'],
-        moveWindowLeft: [mod, shift, '←'],
-        moveWindowRight: [mod, shift, '→'],
+        moveWindowUp: [ctrl, alt, shift, '↑'],
+        moveWindowDown: [ctrl, alt, shift, '↓'],
+        moveWindowLeft: [ctrl, alt, shift, '←'],
+        moveWindowRight: [ctrl, alt, shift, '→'],
         toggleVisibility: [mod, 'B'],
         toggleMousePassthrough: [mod, shift, 'B'],
         processScreenshots: [mod, 'Enter'],
@@ -82,6 +116,7 @@ function buildDefaultShortcuts(): ShortcutConfig {
  * keeps the two code paths consistent.
  */
 export const DEFAULT_SHORTCUTS: ShortcutConfig = buildDefaultShortcuts();
+export const RECOMMENDED_SHORTCUTS: ShortcutConfig = buildRecommendedShortcuts();
 
 export const useShortcuts = () => {
     // Initialize state with platform-aware defaults
@@ -205,13 +240,22 @@ export const useShortcuts = () => {
         }
     }, []);
 
-    // Function to reset all shortcuts to defaults
+    // Function to clear all shortcuts
     const resetShortcuts = useCallback(async () => {
         try {
-            const defaults = await window.electronAPI.resetKeybinds();
-            mapBackendToFrontend(defaults);
+            const cleared = await window.electronAPI.resetKeybinds();
+            mapBackendToFrontend(cleared);
         } catch (error) {
             console.error('Failed to reset keybinds:', error);
+        }
+    }, [mapBackendToFrontend]);
+
+    const setRecommendedShortcuts = useCallback(async () => {
+        try {
+            const recommended = await window.electronAPI.setRecommendedKeybinds();
+            mapBackendToFrontend(recommended);
+        } catch (error) {
+            console.error('Failed to set recommended keybinds:', error);
         }
     }, [mapBackendToFrontend]);
 
@@ -278,6 +322,7 @@ export const useShortcuts = () => {
         shortcuts,
         updateShortcut,
         resetShortcuts,
+        setRecommendedShortcuts,
         isShortcutPressed
     };
 };

@@ -1,7 +1,7 @@
 // electron/llm/codeVerification/__tests__/VerificationFlag.test.mjs
 //
 // Kill-switch for verified code execution: default ON, disableable at runtime
-// (no redeploy) via env NATIVELY_CODE_VERIFY=off. When off, the hidden
+// (no redeploy) via env IAGO_CODE_VERIFY=off. When off, the hidden
 // <verification_spec> instruction is also omitted from the coding prompt so the
 // model wastes no tokens on a spec nothing will run.
 //
@@ -20,11 +20,11 @@ describe('isCodeVerificationEnabled', () => {
   });
 
   for (const off of ['off', 'false', '0', 'disabled']) {
-    test(`env NATIVELY_CODE_VERIFY=${off} disables it (child process for clean cache)`, () => {
+    test(`env IAGO_CODE_VERIFY=${off} disables it (child process for clean cache)`, () => {
       const out = execFileSync(process.execPath, [
         '--input-type=module', '-e',
         `import { isCodeVerificationEnabled } from './dist-electron/electron/llm/codeVerification/verificationEnabled.js'; process.stdout.write(String(isCodeVerificationEnabled()));`,
-      ], { cwd: process.cwd(), env: { ...process.env, NATIVELY_CODE_VERIFY: off } }).toString();
+      ], { cwd: process.cwd(), env: { ...process.env, IAGO_CODE_VERIFY: off } }).toString();
       assert.equal(out, 'false');
     });
   }
@@ -33,7 +33,7 @@ describe('isCodeVerificationEnabled', () => {
     const out = execFileSync(process.execPath, [
       '--input-type=module', '-e',
       `import { isCodeVerificationEnabled } from './dist-electron/electron/llm/codeVerification/verificationEnabled.js'; process.stdout.write(String(isCodeVerificationEnabled()));`,
-    ], { cwd: process.cwd(), env: { ...process.env, NATIVELY_CODE_VERIFY: 'on' } }).toString();
+    ], { cwd: process.cwd(), env: { ...process.env, IAGO_CODE_VERIFY: 'on' } }).toString();
     assert.equal(out, 'true');
   });
 });

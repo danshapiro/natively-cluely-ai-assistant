@@ -1,5 +1,5 @@
 // MeetingSummaryV3.ts
-// Canonical, spec-aligned schema for Natively post-meeting notes (Phase 5).
+// Canonical, spec-aligned schema for Iago post-meeting notes (Phase 5).
 //
 // This is the single source of truth for the MeetingSummaryV3 shape and its runtime
 // validation/repair. It deliberately uses a hand-written validator (no new dependency)

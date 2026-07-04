@@ -23,7 +23,7 @@ export class GoogleSTT extends EventEmitter {
     private label = 'default';
     private writeCount = 0;
 
-    // Diagnostic raw-PCM dump. Opt-in via NATIVELY_STT_DUMP=1. Captures the
+    // Diagnostic raw-PCM dump. Opt-in via IAGO_STT_DUMP=1. Captures the
     // EXACT bytes forwarded to Google's gRPC stream (post keepalive-drop), so
     // we can play the file back and hear what Google actually receives —
     // settling "is the audio garbled or is Google misconfigured?" empirically
@@ -165,7 +165,7 @@ export class GoogleSTT extends EventEmitter {
 
     /** Opt-in diagnostic: open a raw-PCM dump of the exact bytes sent to Google. */
     private openDumpStream(): void {
-        if (process.env.NATIVELY_STT_DUMP !== '1' || this.dumpStream) return;
+        if (process.env.IAGO_STT_DUMP !== '1' || this.dumpStream) return;
         try {
             const file = path.join(os.homedir(), `google_stt_${this.label}_${this.sampleRateHertz}hz.raw`);
             this.dumpStream = fs.createWriteStream(file);
@@ -265,7 +265,7 @@ export class GoogleSTT extends EventEmitter {
         // (FrameAction::SendSilence → vec![0u8; chunk_size*2]). For system audio
         // the suppressor runs with VAD disabled and a permissive RMS floor, so it
         // oscillates between real low-amplitude Send frames and these silent
-        // keepalives. Google's streamingRecognize (unlike Deepgram/Natively, which
+        // keepalives. Google's streamingRecognize (unlike Deepgram/Iago, which
         // endpoint cleanly on silence) hallucinates tiny interim fragments —
         // "he", "heh", "hehehe" — when real audio is interleaved with zero frames.
         // Google holds the gRPC stream open on its own (10s idle timeout) and

@@ -79,8 +79,8 @@ interface ElectronAPI {
   setDeepseekApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
   setLitellmConfig: (config: { apiKey: string; baseURL: string; maxTokens?: number }) => Promise<{ success: boolean; error?: string }>;
   getAvailableLiteLLMModels: () => Promise<string[]>;
-  setNativelyApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  getNativelyPricing: () => Promise<{
+  setIagoApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
+  getIagoPricing: () => Promise<{
     ok: boolean;
     currency?: string;
     fetchedAt?: string;
@@ -99,7 +99,7 @@ interface ElectronAPI {
     error?: string;
     status?: number;
   }>;
-  getNativelyUsage: () => Promise<{
+  getIagoUsage: () => Promise<{
     ok: boolean;
     plan?: string;
     quota?: {
@@ -118,7 +118,7 @@ interface ElectronAPI {
     hasOpenaiKey: boolean;
     hasClaudeKey: boolean;
     hasDeepseekKey: boolean;
-    hasNativelyKey: boolean;
+    hasIagoKey: boolean;
     googleServiceAccountPath: string | null;
     sttProvider: string;
     hasSttGroqKey: boolean;
@@ -185,7 +185,7 @@ interface ElectronAPI {
       | 'azure'
       | 'ibmwatson'
       | 'soniox'
-      | 'natively'
+      | 'iago'
       | 'local-whisper',
   ) => Promise<{ success: boolean; error?: string }>;
   localWhisperGetModels: () => Promise<{ models: any[]; activeModelId: string }>;
@@ -423,7 +423,8 @@ interface ElectronAPI {
   setDefaultModel: (modelId: string) => Promise<{ success: boolean; error?: string }>;
   toggleModelSelector: (coords: { x: number; y: number; activate?: boolean }) => Promise<void>;
   modelSelectorCloseIfOpen: () => Promise<void>;
-  forceRestartOllama: () => Promise<void>;
+  forceRestartOllama: () => Promise<boolean>;
+  ensureOllamaRunning: () => Promise<{ success: boolean; message?: string }>;
 
   // Settings Window
   toggleSettingsWindow: (coords?: { x: number; y: number }) => Promise<void>;
@@ -634,6 +635,15 @@ interface ElectronAPI {
       defaultAccelerator: string;
     }>
   >;
+  setRecommendedKeybinds: () => Promise<
+    Array<{
+      id: string;
+      label: string;
+      accelerator: string;
+      isGlobal: boolean;
+      defaultAccelerator: string;
+    }>
+  >;
   onKeybindsUpdate: (callback: (keybinds: Array<any>) => void) => () => void;
 
   // Global shortcut events (stealth: fired even when window is not focused)
@@ -655,15 +665,6 @@ interface ElectronAPI {
   onStealthKeyCaptured: (
     cb: (ev: { keyCode: number; chars: string; flags: number; isKeyDown: boolean }) => void,
   ) => () => void;
-
-  // Donation API
-  getDonationStatus: () => Promise<{
-    shouldShow: boolean;
-    hasDonated: boolean;
-    lifetimeShows: number;
-  }>;
-  markDonationToastShown: () => Promise<{ success: boolean }>;
-  setDonationComplete: () => Promise<{ success: boolean }>;
 
   // Profile Engine API
   profileUploadResume: (filePath: string) => Promise<{ success: boolean; error?: string }>;
@@ -817,6 +818,13 @@ interface ElectronAPI {
     name: string;
     templateType: string;
   }) => Promise<{ success: boolean; mode?: any; error?: string }>;
+  modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>;
+  modesCreateFromPreset: (params: { presetId: string; name: string }) => Promise<{ success: boolean; mode?: any; error?: string }>;
+  modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string }>;
+  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>;
+  modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>;
+  modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>;
+  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; referenceFilesIncluded?: false; error?: string }>;
   modesUpdate: (
     id: string,
     updates: { name?: string; templateType?: string; customContext?: string },
@@ -1160,9 +1168,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setDeepseekApiKey: (apiKey: string) => ipcRenderer.invoke('set-deepseek-api-key', apiKey),
   setLitellmConfig: (config: { apiKey: string; baseURL: string; maxTokens?: number }) => ipcRenderer.invoke('set-litellm-config', config),
   getAvailableLiteLLMModels: () => ipcRenderer.invoke('get-available-litellm-models'),
-  setNativelyApiKey: (apiKey: string) => ipcRenderer.invoke('set-natively-api-key', apiKey),
-  getNativelyPricing: () => ipcRenderer.invoke('get-natively-pricing'),
-  getNativelyUsage: () => ipcRenderer.invoke('get-natively-usage'),
+  setIagoApiKey: (apiKey: string) => ipcRenderer.invoke('set-iago-api-key', apiKey),
+  getIagoPricing: () => ipcRenderer.invoke('get-iago-pricing'),
+  getIagoUsage: () => ipcRenderer.invoke('get-iago-usage'),
   getStoredCredentials: () => ipcRenderer.invoke('get-stored-credentials'),
 
   // Permissions
@@ -1194,7 +1202,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | 'azure'
       | 'ibmwatson'
       | 'soniox'
-      | 'natively'
+      | 'iago'
       | 'local-whisper',
   ) => ipcRenderer.invoke('set-stt-provider', provider),
   getSttProvider: () => ipcRenderer.invoke('get-stt-provider'),
@@ -1448,6 +1456,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('mode-changed', subscription);
     return () => {
       ipcRenderer.removeListener('mode-changed', subscription);
+    };
+  },
+  onModeSettingsChanged: (callback: (data: { modeId: string; reason?: string }) => void) => {
+    const subscription = (_: any, data: { modeId: string; reason?: string }) => callback(data);
+    ipcRenderer.on('mode-settings-changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('mode-settings-changed', subscription);
     };
   },
 
@@ -1707,6 +1722,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('toggle-model-selector', coords),
   modelSelectorCloseIfOpen: () => ipcRenderer.invoke('model-selector:close-if-open'),
   forceRestartOllama: () => ipcRenderer.invoke('force-restart-ollama'),
+  ensureOllamaRunning: () => ipcRenderer.invoke('ensure-ollama-running'),
 
   // Settings Window
   toggleSettingsWindow: (coords?: { x: number; y: number }) =>
@@ -1969,6 +1985,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setKeybind: (id: string, accelerator: string) =>
     ipcRenderer.invoke('keybinds:set', id, accelerator),
   resetKeybinds: () => ipcRenderer.invoke('keybinds:reset'),
+  setRecommendedKeybinds: () => ipcRenderer.invoke('keybinds:recommended'),
   onKeybindsUpdate: (callback: (keybinds: Array<any>) => void) => {
     const subscription = (_: any, keybinds: any) => callback(keybinds);
     ipcRenderer.on('keybinds:update', subscription);
@@ -2020,11 +2037,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('stealth-key-captured', sub);
     };
   },
-
-  // Donation API
-  getDonationStatus: () => ipcRenderer.invoke('get-donation-status'),
-  markDonationToastShown: () => ipcRenderer.invoke('mark-donation-toast-shown'),
-  setDonationComplete: () => ipcRenderer.invoke('set-donation-complete'),
 
   // Profile Engine API
   profileUploadResume: (filePath: string) => ipcRenderer.invoke('profile:upload-resume', filePath),
@@ -2187,6 +2199,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesGetActive: () => ipcRenderer.invoke('modes:get-active'),
   modesCreate: (params: { name: string; templateType: string }) =>
     ipcRenderer.invoke('modes:create', params),
+  modesGetPresets: () => ipcRenderer.invoke('modes:get-presets'),
+  modesCreateFromPreset: (params: { presetId: string; name: string }) =>
+    ipcRenderer.invoke('modes:create-from-preset', params),
+  modesGetSettings: (modeId: string) => ipcRenderer.invoke('modes:get-settings', modeId),
+  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) =>
+    ipcRenderer.invoke('modes:update-settings', modeId, settings, expectedRevision),
+  modesResetToPreset: (modeId: string, presetId?: string) =>
+    ipcRenderer.invoke('modes:reset-to-preset', modeId, presetId),
+  modesExport: (modeId: string) => ipcRenderer.invoke('modes:export', modeId),
+  modesImport: (payload: any) => ipcRenderer.invoke('modes:import', payload),
   modesUpdate: (
     id: string,
     updates: { name?: string; templateType?: string; customContext?: string },
@@ -2256,7 +2278,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
 // Renderer-side console forwarding to main-process log file.
 // When verbose logging is on, patch console.log/warn/error so that renderer
-// output appears in ~/Documents/natively_debug.log alongside main-process logs.
+// output appears in ~/Documents/iago_debug.log alongside main-process logs.
 (function patchRendererConsole() {
   let _verbose = false;
 

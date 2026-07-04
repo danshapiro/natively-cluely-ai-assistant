@@ -68,7 +68,7 @@ export class IntelligenceManager extends EventEmitter {
             'mode_changed', 'error',
             // Sprint 7: dedicated channel for negotiation coaching payloads.
             'negotiation_coaching',
-            // Phase 3: Cluely-style dynamic action card emissions.
+            // Phase 3: dynamic dynamic action card emissions.
             'dynamic_action_emitted',
         ];
 

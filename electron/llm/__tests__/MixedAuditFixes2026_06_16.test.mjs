@@ -1,6 +1,6 @@
 /**
  * MixedAuditFixes2026_06_16.test.mjs — regression tests for the confirmed fixes from
- * the mixed-7000 audit. Property-based (no hardcoded answers, no Evin-specific strings).
+ * the mixed-7000 audit. Property-based (no hardcoded answers, no person-specific strings).
  *
  * H6: simple factual profile questions render as speakable prose, not a STAR scaffold.
  * H2: compressToSpeakable strips model-invented markdown headers/tables/bold-labels

@@ -182,7 +182,7 @@ export function buildAttribution(input: AttributionInput): IntelligenceAttributi
  * `[IntelligenceAttribution]` line. Never throws. Returns the record (handy for tests).
  *
  * The log line is gated on the `trace` intelligence flag OR an explicit
- * NATIVELY_INTELLIGENCE_ATTRIBUTION=true env (so it can be turned on without enabling
+ * IAGO_INTELLIGENCE_ATTRIBUTION=true env (so it can be turned on without enabling
  * the full trace ring). The RING is always populated (cheap, content-free) so the
  * verify:memory-context harness can read attribution even with logging off.
  */
@@ -200,8 +200,8 @@ export function recordAttribution(input: AttributionInput): IntelligenceAttribut
   try {
     let on = false;
     try {
-      const env = (process.env.NATIVELY_INTELLIGENCE_ATTRIBUTION || '').trim().toLowerCase();
-      const traceEnv = (process.env.NATIVELY_INTELLIGENCE_TRACE || '').trim().toLowerCase();
+      const env = (process.env.IAGO_INTELLIGENCE_ATTRIBUTION || '').trim().toLowerCase();
+      const traceEnv = (process.env.IAGO_INTELLIGENCE_TRACE || '').trim().toLowerCase();
       on = env === 'true' || env === '1' || traceEnv === 'true' || traceEnv === '1';
     } catch { /* ignore */ }
     if (on) {

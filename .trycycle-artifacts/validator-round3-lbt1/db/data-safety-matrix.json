@@ -1,0 +1,248 @@
+{
+  "generatedAt": "2026-07-03T11:00:06.874Z",
+  "fixtures": [
+    {
+      "legacyVersion": 10,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 11,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 12,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 13,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 14,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 15,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 16,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 17,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    },
+    {
+      "legacyVersion": 18,
+      "migratedUserVersion": 19,
+      "preserved": {
+        "meetings": 1,
+        "transcripts": 1,
+        "aiInteractions": 1,
+        "referenceFiles": 1,
+        "referenceChunks": 1,
+        "noteSections": 1,
+        "recordings": 1,
+        "legacyModes": 2
+      },
+      "copiedLegacyTriggerConfig": {
+        "criterionIds": [
+          "legacy-silence",
+          "legacy-question"
+        ],
+        "fastModelGateModel": "legacy-fast-model",
+        "fastModelGateWindow": 77,
+        "answerWindow": 333,
+        "cooldown": 12345,
+        "debounceMs": 987
+      },
+      "seededDndMode": true,
+      "presetCount": 8
+    }
+  ]
+}

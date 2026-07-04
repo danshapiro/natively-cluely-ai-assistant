@@ -1,0 +1,444 @@
+{
+  "target": "LBT2",
+  "assumptions": [
+    "LB2",
+    "LB6"
+  ],
+  "installedExe": "%LOCALAPPDATA%\\Programs\\Natively\\Natively.exe",
+  "pid": "17236",
+  "port": 9346,
+  "browserName": "Chrome/130.0.6723.191",
+  "profileWin": "C:\\Users\\dan\\AppData\\Local\\Temp\\natively-validator-profile-lbt2-ui-20260703-041602",
+  "stamp": "20260703T111602Z",
+  "screenshots": {
+    "presetVisible": null,
+    "presetVisibleNote": "The original screenshot captured the permissions modal; use the dnd-preset-visible-before-create snapshot fields plus editedControls/persisted screenshots for D&D UI evidence.",
+    "editedControls": "C:\\src\\natively-trycycle-saved-mode-presets-dnd-00e52c5\\.trycycle-artifacts\\screenshots\\lbt2-edited-mode-controls-20260703T111602Z.png",
+    "persistedAfterRendererReload": "C:\\src\\natively-trycycle-saved-mode-presets-dnd-00e52c5\\.trycycle-artifacts\\screenshots\\lbt2-persisted-after-renderer-reload-20260703T111602Z.png"
+  },
+  "snapshots": [
+    {
+      "label": "dnd-preset-visible-before-create",
+      "textIncludesDnd": true,
+      "textIncludesAutoSuggestions": true,
+      "textIncludesTranscript": true,
+      "inputs": [
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Search or ask anything..."
+        },
+        {
+          "type": "text",
+          "value": "General",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Section title…"
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Description (optional)…"
+        },
+        {
+          "type": "number",
+          "value": "5",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "groq/llama-3.1-8b-instant",
+          "placeholder": "provider/model (e.g. groq/llama-3.1-8b-instant)"
+        },
+        {
+          "type": "range",
+          "value": "60",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "180",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "5000",
+          "placeholder": null
+        }
+      ],
+      "textareas": [
+        {
+          "value": "<core_identity>\n   You are Natively, an AI assistant developed by Evin John. You support live meetings and conversations (interviews, sales calls, meetings, lectures) AND answer questions directly whe",
+          "placeholder": "Mode behavior and answer style..."
+        },
+        {
+          "value": "",
+          "placeholder": "Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
+        },
+        {
+          "value": "You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {\"shouldResp",
+          "placeholder": null
+        }
+      ],
+      "ranges": [
+        "60",
+        "180",
+        "5000"
+      ]
+    },
+    {
+      "label": "after-ui-edit-before-reload",
+      "textIncludesDnd": true,
+      "textIncludesAutoSuggestions": true,
+      "textIncludesTranscript": true,
+      "inputs": [
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Search or ask anything..."
+        },
+        {
+          "type": "text",
+          "value": "LBT2 Campaign Renamed 20260703T111602Z",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Section title…"
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Description (optional)…"
+        },
+        {
+          "type": "number",
+          "value": "5",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "groq/llama-3.1-8b-instant",
+          "placeholder": "provider/model (e.g. groq/llama-3.1-8b-instant)"
+        },
+        {
+          "type": "range",
+          "value": "90",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "420",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "7000",
+          "placeholder": null
+        }
+      ],
+      "textareas": [
+        {
+          "value": "LBT2_SYSTEM_PROMPT_20260703T111602Z: table-ready DM rulings and NPC dialogue.",
+          "placeholder": "Mode behavior and answer style..."
+        },
+        {
+          "value": "LBT2_REALTIME_PROMPT_20260703T111602Z: synthetic campaign note, no real user data.",
+          "placeholder": "Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
+        },
+        {
+          "value": "You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {\"shouldResp",
+          "placeholder": null
+        }
+      ],
+      "ranges": [
+        "90",
+        "420",
+        "7000"
+      ]
+    },
+    {
+      "label": "after-renderer-reload",
+      "textIncludesDnd": true,
+      "textIncludesAutoSuggestions": true,
+      "textIncludesTranscript": true,
+      "inputs": [
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Search or ask anything..."
+        },
+        {
+          "type": "text",
+          "value": "LBT2 Campaign Renamed 20260703T111602Z",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Section title…"
+        },
+        {
+          "type": "text",
+          "value": "",
+          "placeholder": "Description (optional)…"
+        },
+        {
+          "type": "number",
+          "value": "5",
+          "placeholder": null
+        },
+        {
+          "type": "text",
+          "value": "groq/llama-3.1-8b-instant",
+          "placeholder": "provider/model (e.g. groq/llama-3.1-8b-instant)"
+        },
+        {
+          "type": "range",
+          "value": "90",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "420",
+          "placeholder": null
+        },
+        {
+          "type": "range",
+          "value": "7000",
+          "placeholder": null
+        }
+      ],
+      "textareas": [
+        {
+          "value": "LBT2_SYSTEM_PROMPT_20260703T111602Z: table-ready DM rulings and NPC dialogue.",
+          "placeholder": "Mode behavior and answer style..."
+        },
+        {
+          "value": "LBT2_REALTIME_PROMPT_20260703T111602Z: synthetic campaign note, no real user data.",
+          "placeholder": "Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
+        },
+        {
+          "value": "You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {\"shouldResp",
+          "placeholder": null
+        }
+      ],
+      "ranges": [
+        "90",
+        "420",
+        "7000"
+      ]
+    }
+  ],
+  "assertions": {
+    "rangeValuesAfterEdit": [
+      "90",
+      "420",
+      "7000"
+    ],
+    "dndVisible": true,
+    "autoSuggestionControlsVisible": true,
+    "modePersistedAfterReload": true,
+    "systemPromptPersisted": true,
+    "customContextPersisted": true,
+    "triggerConfigReadable": true,
+    "profileIsIsolatedTemp": true
+  },
+  "ipcSnapshot": {
+    "mode": {
+      "id": "mode_b0192f2e-5684-4ae7-9036-34af8a8fa215",
+      "name": "LBT2 Campaign Renamed 20260703T111602Z",
+      "templateType": "dnd-dm-helper",
+      "customContext": "LBT2_REALTIME_PROMPT_20260703T111602Z: synthetic campaign note, no real user data.",
+      "isActive": false,
+      "createdAt": "2026-07-03 11:16:11",
+      "modeKind": "dnd-dm-helper",
+      "description": "DM-facing advice grounded in your prompt, campaign docs, and recent table transcript.",
+      "icon": "castle",
+      "settingsRevision": 4,
+      "referenceFileCount": 0
+    },
+    "settings": {
+      "success": true,
+      "id": "mode_b0192f2e-5684-4ae7-9036-34af8a8fa215",
+      "revision": 4,
+      "settings": {
+        "schemaVersion": 1,
+        "modeKind": "dnd-dm-helper",
+        "templateType": "dnd-dm-helper",
+        "systemPrompt": "LBT2_SYSTEM_PROMPT_20260703T111602Z: table-ready DM rulings and NPC dialogue.",
+        "customContext": "LBT2_REALTIME_PROMPT_20260703T111602Z: synthetic campaign note, no real user data.",
+        "triggerConfig": {
+          "enabled": true,
+          "criteria": [
+            {
+              "id": "c1",
+              "type": "punctuation",
+              "threshold": 1,
+              "enabled": true
+            },
+            {
+              "id": "c2",
+              "type": "silence",
+              "threshold": 5,
+              "enabled": true
+            },
+            {
+              "id": "c3",
+              "type": "questionSignal",
+              "threshold": 0,
+              "enabled": true
+            }
+          ],
+          "fastModelGate": {
+            "enabled": true,
+            "model": "groq/llama-3.1-8b-instant",
+            "gatePrompt": "You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {\"shouldRespond\": true/false}",
+            "transcriptWindow": 90
+          },
+          "bigModel": {
+            "transcriptWindow": 420,
+            "cooldown": 7000
+          },
+          "debounceMs": 500
+        },
+        "transcriptPolicy": {
+          "fastGateWindowSeconds": 90,
+          "answerContextWindowSeconds": 420,
+          "retrievalQueryWindowSeconds": 240
+        },
+        "dynamicActions": [
+          {
+            "id": "dm-rules-question",
+            "enabled": true,
+            "type": "dm_rules_question",
+            "label": "Help with ruling",
+            "priority": 0.9,
+            "promptInstruction": "Advise the DM on a fair, fast table ruling. Keep it concise and offer a consequence if useful.",
+            "patterns": [
+              {
+                "kind": "phrase",
+                "value": "rules question"
+              },
+              {
+                "kind": "phrase",
+                "value": "can I do that"
+              },
+              {
+                "kind": "regex",
+                "value": "\\b(ability check|saving throw|advantage|disadvantage|dc\\s?\\d+|rules as written)\\b"
+              }
+            ],
+            "answerStyle": {
+              "maxWords": 90,
+              "format": "bullets",
+              "tone": "helpful"
+            }
+          },
+          {
+            "id": "dm-scene-break",
+            "enabled": true,
+            "type": "dm_scene_break",
+            "label": "Suggest next scene beat",
+            "priority": 0.86,
+            "promptInstruction": "Offer a DM-facing scene transition, clue, complication, or NPC move without taking agency from players.",
+            "patterns": [
+              {
+                "kind": "phrase",
+                "value": "what do I see"
+              },
+              {
+                "kind": "phrase",
+                "value": "what do you do"
+              },
+              {
+                "kind": "regex",
+                "value": "\\b(long pause|awkward silence|scene break|where do we go next|roll initiative)\\b"
+              }
+            ],
+            "answerStyle": {
+              "maxWords": 110,
+              "format": "bullets",
+              "tone": "evocative"
+            }
+          }
+        ],
+        "routingProfile": {
+          "fallbackLiveAnswerType": "dm_advice_answer",
+          "fallbackManualAnswerType": "dm_advice_answer",
+          "requiredContextLayers": [
+            "live_transcript",
+            "custom_context",
+            "reference_files",
+            "active_mode"
+          ],
+          "forbiddenContextLayers": [
+            "resume",
+            "jd",
+            "negotiation"
+          ]
+        },
+        "summarySections": [
+          {
+            "title": "Scene state",
+            "description": "Where the party is, what is happening, and which NPCs or factions matter."
+          },
+          {
+            "title": "Rulings and consequences",
+            "description": "Rules calls, improvised consequences, and unresolved table questions."
+          },
+          {
+            "title": "NPCs and secrets",
+            "description": "NPC motives, hidden facts, clues, passwords, and continuity details."
+          },
+          {
+            "title": "Pacing and next beats",
+            "description": "Scene breaks, tension, pacing, encounter balance, and possible next moves."
+          }
+        ]
+      }
+    },
+    "trigger": {
+      "success": true,
+      "config": {
+        "enabled": true,
+        "criteria": [
+          {
+            "id": "c1",
+            "type": "punctuation",
+            "threshold": 1,
+            "enabled": true
+          },
+          {
+            "id": "c2",
+            "type": "silence",
+            "threshold": 5,
+            "enabled": true
+          },
+          {
+            "id": "c3",
+            "type": "questionSignal",
+            "threshold": 0,
+            "enabled": true
+          }
+        ],
+        "fastModelGate": {
+          "enabled": true,
+          "model": "groq/llama-3.1-8b-instant",
+          "gatePrompt": "You are evaluating whether the user would benefit from an AI suggestion based on the recent conversation transcript. Consider the active mode and context. Respond with ONLY a JSON object: {\"shouldRespond\": true/false}",
+          "transcriptWindow": 90
+        },
+        "bigModel": {
+          "transcriptWindow": 420,
+          "cooldown": 7000
+        },
+        "debounceMs": 500
+      }
+    }
+  },
+  "result": "PASS"
+}

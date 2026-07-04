@@ -1,0 +1,544 @@
+{
+  "userVersion": 19,
+  "meetings": [
+    {
+      "id": "meeting_1",
+      "title": "Synthetic migration safety meeting",
+      "summary_json_hash": "afdc1705d4ae1383fd31101613769c6fb1d776a5fee2871f9c093161f3481f49",
+      "is_processed": 1,
+      "summary_status": "completed"
+    }
+  ],
+  "transcripts": [
+    {
+      "id": 1,
+      "meeting_id": "meeting_1",
+      "speaker": "DM",
+      "content_hash": "1ae37846ae7aae9a94cba796c403677595d0c11baa1733d3da857642052b77b6",
+      "timestamp_ms": 1100
+    }
+  ],
+  "ai_interactions": [
+    {
+      "id": 1,
+      "meeting_id": "meeting_1",
+      "type": "assist",
+      "user_query_hash": "a1be19bb0ad4ccebd1389289fa0a9094044de87b810fabe2d680831b30942f7e",
+      "ai_response_hash": "b155813bf6ebd3d7d5479b1ebcf0c1b8ce6b8e68d19cc31eff728547e9581ace",
+      "metadata_json_hash": "f8d5e07b8c8c7c65354c0f46de0d6818e2e16d7fa8939bc57b44681bd33c5995"
+    }
+  ],
+  "modes": [
+    {
+      "id": "mode_builtin_dnd_dm_helper",
+      "name": "D&D DM Helper",
+      "template_type": "dnd-dm-helper",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "dnd-dm-helper",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_general",
+      "name": "General",
+      "template_type": "general",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "general",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_lecture",
+      "name": "Lecture",
+      "template_type": "lecture",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "lecture",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_looking_for_work",
+      "name": "Looking for work",
+      "template_type": "looking-for-work",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "looking-for-work",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_recruiting",
+      "name": "Recruiting",
+      "template_type": "recruiting",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "recruiting",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_sales",
+      "name": "Sales",
+      "template_type": "sales",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "sales",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_team_meet",
+      "name": "Team Meet",
+      "template_type": "team-meet",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "team-meet",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_builtin_technical_interview",
+      "name": "Technical Interview",
+      "template_type": "technical-interview",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "technical-interview",
+      "is_builtin": 1
+    },
+    {
+      "id": "mode_campaign",
+      "name": "Renamed Campaign Sales",
+      "template_type": "sales",
+      "custom_context_hash": "c8bae6e6b3f4fa5ea9829a6e2ecd4dbf01c1cca1afa918c5e030887f2afb9953",
+      "is_active": 1,
+      "has_settings_json": true,
+      "mode_kind": "sales",
+      "is_builtin": 0
+    },
+    {
+      "id": "mode_custom",
+      "name": "Odd Custom",
+      "template_type": "custom-table-mode",
+      "custom_context_hash": "33c2654a49c3bfd7b326d1b798e52d9fb5a9206844856954c15c314d5dce8785",
+      "is_active": 0,
+      "has_settings_json": true,
+      "mode_kind": "general",
+      "is_builtin": 0
+    }
+  ],
+  "legacyModeIdentity": [
+    {
+      "id": "mode_builtin_dnd_dm_helper",
+      "name": "D&D DM Helper",
+      "template_type": "dnd-dm-helper",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_general",
+      "name": "General",
+      "template_type": "general",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_lecture",
+      "name": "Lecture",
+      "template_type": "lecture",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_looking_for_work",
+      "name": "Looking for work",
+      "template_type": "looking-for-work",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_recruiting",
+      "name": "Recruiting",
+      "template_type": "recruiting",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_sales",
+      "name": "Sales",
+      "template_type": "sales",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_team_meet",
+      "name": "Team Meet",
+      "template_type": "team-meet",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_builtin_technical_interview",
+      "name": "Technical Interview",
+      "template_type": "technical-interview",
+      "custom_context_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "is_active": 0
+    },
+    {
+      "id": "mode_campaign",
+      "name": "Renamed Campaign Sales",
+      "template_type": "sales",
+      "custom_context_hash": "c8bae6e6b3f4fa5ea9829a6e2ecd4dbf01c1cca1afa918c5e030887f2afb9953",
+      "is_active": 1
+    },
+    {
+      "id": "mode_custom",
+      "name": "Odd Custom",
+      "template_type": "custom-table-mode",
+      "custom_context_hash": "33c2654a49c3bfd7b326d1b798e52d9fb5a9206844856954c15c314d5dce8785",
+      "is_active": 0
+    }
+  ],
+  "referenceFiles": [
+    {
+      "id": "file_campaign",
+      "mode_id": "mode_campaign",
+      "file_name": "campaign.md",
+      "content_hash": "40327b0a761b536acad9217cfb9a15335d7980b1efcaab3ab8fdf6aea1ab7b41"
+    }
+  ],
+  "referenceChunks": [
+    {
+      "file_id": "file_campaign",
+      "chunk_index": 0,
+      "text_hash": "bd0880fdd566a9285daf80ac58cc9b9c9c8d78d24acb1a748204014993e8b879",
+      "embedding_space": "fixture-space"
+    }
+  ],
+  "noteSections": [
+    {
+      "id": "note_campaign",
+      "mode_id": "mode_campaign",
+      "title": "Secrets",
+      "description": "Hidden campaign continuity.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "1b9c39bf938fe5c378d89fc7507e7587a178cc08b70c3d0ae0cabf8f01c9f1e5"
+    },
+    {
+      "id": "ns_mode_builtin_dnd_dm_helper_0",
+      "mode_id": "mode_builtin_dnd_dm_helper",
+      "title": "Scene state",
+      "description": "Where the party is, what is happening, and which NPCs or factions matter.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_dnd_dm_helper_1",
+      "mode_id": "mode_builtin_dnd_dm_helper",
+      "title": "Rulings and consequences",
+      "description": "Rules calls, improvised consequences, and unresolved table questions.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_dnd_dm_helper_2",
+      "mode_id": "mode_builtin_dnd_dm_helper",
+      "title": "NPCs and secrets",
+      "description": "NPC motives, hidden facts, clues, passwords, and continuity details.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_dnd_dm_helper_3",
+      "mode_id": "mode_builtin_dnd_dm_helper",
+      "title": "Pacing and next beats",
+      "description": "Scene breaks, tension, pacing, encounter balance, and possible next moves.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_0",
+      "mode_id": "mode_builtin_general",
+      "title": "What changed",
+      "description": "Concrete outcomes, updates, or shifts from the meeting.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_1",
+      "mode_id": "mode_builtin_general",
+      "title": "Decisions",
+      "description": "Confirmed decisions only.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_2",
+      "mode_id": "mode_builtin_general",
+      "title": "Action items",
+      "description": "Follow-ups with owner/deadline when present.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_3",
+      "mode_id": "mode_builtin_general",
+      "title": "Open questions",
+      "description": "Questions that remain unresolved, deferred, or need follow-up.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_4",
+      "mode_id": "mode_builtin_general",
+      "title": "Risks / blockers",
+      "description": "Blockers, dependencies, privacy concerns, timeline risks, or unresolved constraints.",
+      "sort_order": 4,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_general_5",
+      "mode_id": "mode_builtin_general",
+      "title": "Notes",
+      "description": "Useful supporting context that does not fit a stronger outcome section.",
+      "sort_order": 5,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_lecture_0",
+      "mode_id": "mode_builtin_lecture",
+      "title": "Core concepts",
+      "description": "Main concepts, frameworks, and claims from the lecture.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_lecture_1",
+      "mode_id": "mode_builtin_lecture",
+      "title": "Definitions",
+      "description": "Terms, definitions, formulas, and distinctions introduced.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_lecture_2",
+      "mode_id": "mode_builtin_lecture",
+      "title": "Examples",
+      "description": "Concrete examples, analogies, demonstrations, or case studies.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_lecture_3",
+      "mode_id": "mode_builtin_lecture",
+      "title": "Questions to review",
+      "description": "Open questions, exam prep prompts, or self-study questions.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_looking_for_work_0",
+      "mode_id": "mode_builtin_looking_for_work",
+      "title": "Opportunity summary",
+      "description": "Company, role, team, interview stage, and opportunity context.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_looking_for_work_1",
+      "mode_id": "mode_builtin_looking_for_work",
+      "title": "Fit signals",
+      "description": "Evidence that my experience or preferences fit the opportunity.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_looking_for_work_2",
+      "mode_id": "mode_builtin_looking_for_work",
+      "title": "Concerns",
+      "description": "Risks, gaps, objections, or areas to prepare for.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_looking_for_work_3",
+      "mode_id": "mode_builtin_looking_for_work",
+      "title": "Next steps",
+      "description": "Concrete next steps, owners, dates, and preparation items.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_recruiting_0",
+      "mode_id": "mode_builtin_recruiting",
+      "title": "Candidate profile",
+      "description": "Candidate background, experience, current role, motivations, and logistics.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_recruiting_1",
+      "mode_id": "mode_builtin_recruiting",
+      "title": "Role fit",
+      "description": "Evidence for or against fit with the role, team, and level.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_recruiting_2",
+      "mode_id": "mode_builtin_recruiting",
+      "title": "Strengths",
+      "description": "Concrete strengths shown in answers or experience.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_recruiting_3",
+      "mode_id": "mode_builtin_recruiting",
+      "title": "Concerns",
+      "description": "Risks, gaps, inconsistencies, or follow-up areas.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_recruiting_4",
+      "mode_id": "mode_builtin_recruiting",
+      "title": "Next steps",
+      "description": "Recruiting follow-ups, owners, deadlines, next interview stage, or materials.",
+      "sort_order": 4,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_sales_0",
+      "mode_id": "mode_builtin_sales",
+      "title": "Account context",
+      "description": "Company, stakeholders, use case, current workflow, and business context.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_sales_1",
+      "mode_id": "mode_builtin_sales",
+      "title": "Pain points",
+      "description": "Customer pain, needs, current gaps, and why the problem matters.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_sales_2",
+      "mode_id": "mode_builtin_sales",
+      "title": "Buying signals",
+      "description": "Positive intent, urgency, evaluation signals, pilot/trial interest, or expansion signals.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_sales_3",
+      "mode_id": "mode_builtin_sales",
+      "title": "Objections",
+      "description": "Concerns about price, competitors, timing, security, procurement, or fit.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_sales_4",
+      "mode_id": "mode_builtin_sales",
+      "title": "Next steps",
+      "description": "Specific sales follow-ups, owners, deadlines, and promised materials.",
+      "sort_order": 4,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_team_meet_0",
+      "mode_id": "mode_builtin_team_meet",
+      "title": "Progress since last sync",
+      "description": "Team member progress, shipped work, changed status, and notable updates.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_team_meet_1",
+      "mode_id": "mode_builtin_team_meet",
+      "title": "Decisions",
+      "description": "Decisions and agreements reached by the team.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_team_meet_2",
+      "mode_id": "mode_builtin_team_meet",
+      "title": "Owners and next steps",
+      "description": "Concrete next steps, owners, dependencies, and deadlines if stated.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_team_meet_3",
+      "mode_id": "mode_builtin_team_meet",
+      "title": "Blockers",
+      "description": "Anything blocked, delayed, at risk, or requiring escalation.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_team_meet_4",
+      "mode_id": "mode_builtin_team_meet",
+      "title": "Follow-up needed",
+      "description": "Follow-ups that should happen after the meeting even if not assigned.",
+      "sort_order": 4,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_technical_interview_0",
+      "mode_id": "mode_builtin_technical_interview",
+      "title": "Problem discussed",
+      "description": "Problem statement, constraints, clarifications, and target outcome.",
+      "sort_order": 0,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_technical_interview_1",
+      "mode_id": "mode_builtin_technical_interview",
+      "title": "Approach",
+      "description": "Candidate approach, algorithm, system design, alternatives, and tradeoffs.",
+      "sort_order": 1,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_technical_interview_2",
+      "mode_id": "mode_builtin_technical_interview",
+      "title": "Correctness",
+      "description": "Correctness reasoning, edge cases, bugs found, or unresolved correctness issues.",
+      "sort_order": 2,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_technical_interview_3",
+      "mode_id": "mode_builtin_technical_interview",
+      "title": "Complexity",
+      "description": "Time/space complexity, scaling assumptions, and performance tradeoffs.",
+      "sort_order": 3,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "ns_mode_builtin_technical_interview_4",
+      "mode_id": "mode_builtin_technical_interview",
+      "title": "Hiring signal",
+      "description": "Overall hire/no-hire signal and evidence.",
+      "sort_order": 4,
+      "compiled_prompt_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "recordings": [
+    {
+      "id": "recording_1",
+      "meeting_id": "meeting_1",
+      "path_hash": "80a8dfc7bbaae8bedd6590e75393077ed9c5121e3f01be0ca048418f0596bc8b",
+      "byte_size": 1234
+    }
+  ],
+  "presetCount": 8
+}

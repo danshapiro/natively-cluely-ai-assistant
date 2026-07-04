@@ -33,7 +33,9 @@ export type ModeTemplateType =
     | 'recruiting'
     | 'team-meet'
     | 'lecture'
-    | 'technical-interview';
+    | 'technical-interview'
+    | 'dnd-dm-helper'
+    | 'custom';
 
 /** The slice of the active mode the planner needs. Built by
  *  ModesManager.getActiveModeInfo() (cached) and threaded through
@@ -41,10 +43,12 @@ export type ModeTemplateType =
 export interface ActiveModeInfo {
     id: string;
     templateType: ModeTemplateType;
+    modeKind?: ModeTemplateType;
     name: string;
     /** A user-created mode (custom name/content on the 'general' template, or a
      *  renamed template mode) — surfaced so prompt builders can name it. */
     isCustom: boolean;
+    routingProfile?: ModeContextProfile | null;
 }
 
 export interface ModeContextProfile {
@@ -84,6 +88,7 @@ const NEUTRAL: ModeContextProfile = {
  */
 export const MODE_CONTEXT_PROFILES: Record<ModeTemplateType, ModeContextProfile> = {
     'general': NEUTRAL,
+    'custom': NEUTRAL,
     'technical-interview': NEUTRAL,
     'looking-for-work': NEUTRAL,
     'sales': {
@@ -101,6 +106,10 @@ export const MODE_CONTEXT_PROFILES: Record<ModeTemplateType, ModeContextProfile>
     'team-meet': {
         fallbackLiveAnswerType: 'general_meeting_answer',
         fallbackManualAnswerType: 'general_meeting_answer',
+    },
+    'dnd-dm-helper': {
+        fallbackLiveAnswerType: 'dm_advice_answer',
+        fallbackManualAnswerType: 'dm_advice_answer',
     },
 };
 
@@ -130,7 +139,7 @@ export function applyModeFallback(
 ): AnswerType {
     if (!fellThrough || !activeMode) return answerType;
     if (!FALLTHROUGH_TYPES.has(answerType)) return answerType;
-    const profile = MODE_CONTEXT_PROFILES[activeMode.templateType];
+    const profile = activeMode.routingProfile;
     if (!profile) return answerType;
     const fallback = source === 'manual_input'
         ? profile.fallbackManualAnswerType

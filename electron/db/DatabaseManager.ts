@@ -71,7 +71,7 @@ export class DatabaseManager {
 
     private constructor() {
         const userDataPath = app.getPath('userData');
-        this.dbPath = path.join(userDataPath, 'natively.db');
+        this.dbPath = path.join(userDataPath, 'iago.db');
         // IMPORTANT: never throw out of the constructor. If init() throws and
         // escapes, `DatabaseManager.instance` is never assigned — so every
         // subsequent getInstance() call re-enters the constructor and re-emits
@@ -742,6 +742,47 @@ export class DatabaseManager {
             this.db.pragma('user_version = 18');
         }
 
+        // Version 18 → 19: Saved mode settings and factory/user preset metadata.
+        // Schema only. Runtime-safe seeding/backfill happens later through
+        // ModePresetService, after app-ready services can read legacy settings.
+        if (version < 19) {
+            console.log('[DatabaseManager] Applying migration v18 → v19: Add saved mode settings columns');
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN settings_json TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN preset_id TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN preset_version INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN is_builtin INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN mode_kind TEXT"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN description TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN icon TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
+            try {
+                this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP");
+            } catch (e) {
+                try {
+                    this.db.exec("ALTER TABLE modes ADD COLUMN updated_at TEXT");
+                    this.db.exec("UPDATE modes SET updated_at = COALESCE(created_at, datetime('now')) WHERE updated_at IS NULL");
+                } catch (_) { /* column already exists */ }
+            }
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN settings_revision INTEGER DEFAULT 0"); } catch (e) { /* column already exists */ }
+            this.db.exec(`
+                CREATE TABLE IF NOT EXISTS mode_presets (
+                    id TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    mode_kind TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    icon TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT '',
+                    settings_json TEXT NOT NULL,
+                    is_factory INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_modes_mode_kind ON modes(mode_kind);
+                CREATE INDEX IF NOT EXISTS idx_modes_preset_id ON modes(preset_id);
+            `);
+            this.db.pragma('user_version = 19');
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -826,13 +867,29 @@ export class DatabaseManager {
         }
     }
 
-    public createMode(mode: { id: string; name: string; templateType: string; customContext: string }): void {
+    public createMode(mode: { id: string; name: string; templateType: string; customContext: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): void {
         if (!this.db) return;
         try {
             this.db.prepare(`
-                INSERT INTO modes (id, name, template_type, custom_context, is_active)
-                VALUES (?, ?, ?, ?, 0)
-            `).run(mode.id, mode.name, mode.templateType, mode.customContext);
+                INSERT INTO modes (
+                    id, name, template_type, custom_context, is_active,
+                    settings_json, preset_id, preset_version, is_builtin, mode_kind,
+                    description, icon, updated_at, settings_revision
+                )
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 0)
+            `).run(
+                mode.id,
+                mode.name,
+                mode.templateType,
+                mode.customContext,
+                mode.settingsJson ?? null,
+                mode.presetId ?? null,
+                mode.presetVersion ?? 0,
+                mode.isBuiltin ? 1 : 0,
+                mode.modeKind ?? mode.templateType,
+                mode.description ?? '',
+                mode.icon ?? '',
+            );
         } catch (e) {
             console.error('[DatabaseManager] createMode failed:', e);
         }
@@ -850,8 +907,101 @@ export class DatabaseManager {
             if (updates.customContext !== undefined) {
                 this.db.prepare('UPDATE modes SET custom_context = ? WHERE id = ?').run(updates.customContext, id);
             }
+            try { this.db.prepare("UPDATE modes SET updated_at = datetime('now') WHERE id = ?").run(id); } catch { /* older schema */ }
         } catch (e) {
             console.error('[DatabaseManager] updateMode failed:', e);
+        }
+    }
+
+    public getModePresets(): any[] {
+        if (!this.db) return [];
+        try {
+            return this.db.prepare('SELECT * FROM mode_presets ORDER BY is_factory DESC, category ASC, label ASC').all();
+        } catch (e) {
+            console.error('[DatabaseManager] getModePresets failed:', e);
+            return [];
+        }
+    }
+
+    public upsertModePreset(preset: { id: string; version: number; modeKind: string; label: string; description: string; icon: string; category: string; settingsJson: string; isFactory: boolean }): void {
+        if (!this.db) return;
+        try {
+            this.db.prepare(`
+                INSERT INTO mode_presets (id, version, mode_kind, label, description, icon, category, settings_json, is_factory, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(id) DO UPDATE SET
+                    version = excluded.version,
+                    mode_kind = excluded.mode_kind,
+                    label = excluded.label,
+                    description = excluded.description,
+                    icon = excluded.icon,
+                    category = excluded.category,
+                    settings_json = excluded.settings_json,
+                    is_factory = excluded.is_factory,
+                    updated_at = excluded.updated_at
+            `).run(preset.id, preset.version, preset.modeKind, preset.label, preset.description, preset.icon, preset.category, preset.settingsJson, preset.isFactory ? 1 : 0);
+        } catch (e) {
+            console.error('[DatabaseManager] upsertModePreset failed:', e);
+        }
+    }
+
+    public applyModeSettingsMutation(params: {
+        modeId: string;
+        settingsJson: string;
+        customContext?: string;
+        templateType?: string;
+        modeKind?: string;
+        name?: string;
+        description?: string;
+        icon?: string;
+        presetId?: string | null;
+        presetVersion?: number;
+        expectedRevision?: number;
+    }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
+        try {
+            const existing = this.db.prepare('SELECT settings_revision FROM modes WHERE id = ?').get(params.modeId) as { settings_revision?: number } | undefined;
+            if (!existing) return { success: false, error: 'mode_not_found' };
+            const currentRevision = Number(existing.settings_revision ?? 0);
+            if (params.expectedRevision !== undefined && params.expectedRevision !== currentRevision) {
+                return { success: false, conflict: true, revision: currentRevision };
+            }
+            const nextRevision = currentRevision + 1;
+            const tx = this.db.transaction(() => {
+                this.db!.prepare(`
+                    UPDATE modes
+                    SET
+                        settings_json = ?,
+                        custom_context = COALESCE(?, custom_context),
+                        template_type = COALESCE(?, template_type),
+                        mode_kind = COALESCE(?, mode_kind),
+                        name = COALESCE(?, name),
+                        description = COALESCE(?, description),
+                        icon = COALESCE(?, icon),
+                        preset_id = ?,
+                        preset_version = COALESCE(?, preset_version),
+                        updated_at = datetime('now'),
+                        settings_revision = ?
+                    WHERE id = ?
+                `).run(
+                    params.settingsJson,
+                    params.customContext ?? null,
+                    params.templateType ?? null,
+                    params.modeKind ?? null,
+                    params.name ?? null,
+                    params.description ?? null,
+                    params.icon ?? null,
+                    params.presetId ?? null,
+                    params.presetVersion ?? null,
+                    nextRevision,
+                    params.modeId,
+                );
+            });
+            tx();
+            return { success: true, revision: nextRevision };
+        } catch (e: any) {
+            console.error('[DatabaseManager] applyModeSettingsMutation failed:', e);
+            return { success: false, error: e?.message ?? 'mutation_failed' };
         }
     }
 
@@ -1643,7 +1793,7 @@ export class DatabaseManager {
 
         const summaryMarkdown = `# Overview
 
-Natively is a real-time AI meeting assistant designed to help you stay focused, informed, and fast-moving during calls. Get live insights while you speak, instant answers to questions, and structured notes after every meeting.
+Iago is a real-time AI meeting assistant designed to help you stay focused, informed, and fast-moving during calls. Get live insights while you speak, instant answers to questions, and structured notes after every meeting.
 
 # Getting Started
 
@@ -1653,7 +1803,7 @@ Join a scheduled meeting and start directly from the meeting notification.
 
 ### During a Meeting
 - Use the **five quick action buttons** for real-time assistance
-- Show or hide Natively at any time:
+- Show or hide Iago at any time:
   - **Mac**: Cmd + B
   - **Windows**: Ctrl + B
 - Move the widget anywhere on your screen by hovering over the top pill and dragging
@@ -1671,7 +1821,7 @@ Join a scheduled meeting and start directly from the meeting notification.
 - **Smart Note Taking**: Automatically captures key points, action items, and structured summaries.
 - **Summary**: A concise high-level brief of the entire meeting.
 - **Transcript**: Full real-time speech-to-text transcript, available during and after the call.
-- **Usage**: Track your interaction history and see how Natively assisted you.
+- **Usage**: Track your interaction history and see how Iago assisted you.
 
 ## Live Insights
 Click **Live Insights** during a call to view:
@@ -1688,7 +1838,7 @@ Click **Live Insights** during a call to view:
 - **Full Screen Screenshot**: Cmd + H
 - **Selective Screenshot**: Cmd + Shift + H
 
-# Making the Most of Natively
+# Making the Most of Iago
 
 ### Custom Context
 Upload resumes, project briefs, sales scripts, or other documents to tailor responses to your workflow. (coming soon).
@@ -1699,7 +1849,7 @@ Go to **Settings → Language Preferences** to:
 - Enable real-time translation during calls
 
 ### Undetectability
-Unlock the **Undetectability** add-on to keep Natively invisible during screen sharing.
+Unlock the **Undetectability** add-on to keep Iago invisible during screen sharing.
 
 # Interface Basics
 
@@ -1733,7 +1883,7 @@ If you don’t already have one, follow the steps below to create it.
 ## 3. Create a Service Account
 - Navigate to **IAM & Admin → Service Accounts**
 - Click **Create Service Account**
-- **Name**: natively-stt
+- **Name**: iago-stt
 - **Description**: optional
 
 ## 4. Assign Permissions
@@ -1745,7 +1895,7 @@ If you don’t already have one, follow the steps below to create it.
 - Select **JSON**
 - Download the file
 
-**Once downloaded, return to Settings → Credentials in Natively and select this file to complete setup.**
+**Once downloaded, return to Settings → Credentials in Iago and select this file to complete setup.**
 
 # Free Google Cloud Credit (New Users)
 
@@ -1762,22 +1912,21 @@ The credit can be used for Speech-to-Text and is sufficient for extended testing
 
 # Support
 
-If you need help with setup or usage, contact us anytime at:
-natively.contact@gmail.com`;
+Use Settings for setup and keep credentials local.`;
 
         const demoMeeting: Meeting = {
             id: demoId,
-            title: "Natively Demo & Guide",
+            title: "Iago Demo & Guide",
             date: today.toISOString(),
             duration: "5:00",
-            summary: "Complete guide to using Natively - your real-time AI meeting assistant.",
+            summary: "Complete guide to using Iago - your real-time AI meeting assistant.",
             detailedSummary: {
                 overview: summaryMarkdown,
                 actionItems: [],
                 keyPoints: []
             },
             transcript: [
-                { speaker: 'interviewer', text: "Welcome to Natively! Let me show you how it works.", timestamp: 0 },
+                { speaker: 'interviewer', text: "Welcome to Iago! Let me show you how it works.", timestamp: 0 },
                 { speaker: 'user', text: "Thanks! I'm excited to try it out.", timestamp: 5000 },
                 { speaker: 'interviewer', text: "You have 5 quick action buttons. 'What to answer' listens to the conversation and suggests what you should say.", timestamp: 10000 },
                 { speaker: 'user', text: "That sounds helpful for interviews.", timestamp: 18000 },
@@ -1787,13 +1936,13 @@ natively.contact@gmail.com`;
                 { speaker: 'interviewer', text: "'Follow Up Questions' suggests questions you can ask. 'Answer' lets you speak a question and get an instant response.", timestamp: 35000 },
                 { speaker: 'user', text: "Can I take screenshots during calls?", timestamp: 45000 },
                 { speaker: 'interviewer', text: "Yes! Press Cmd+H for full screen or Cmd+Shift+H to select an area. The AI will analyze it and help you.", timestamp: 50000 },
-                { speaker: 'user', text: "How do I hide Natively during screen share?", timestamp: 60000 },
+                { speaker: 'user', text: "How do I hide Iago during screen share?", timestamp: 60000 },
                 { speaker: 'interviewer', text: "Press Cmd+B to toggle visibility anytime. You can also enable undetectable mode in settings.", timestamp: 65000 },
                 { speaker: 'user', text: "This is amazing. What happens after the call?", timestamp: 75000 },
                 { speaker: 'interviewer', text: "You get detailed meeting notes with action items, key points, full transcript, and a log of all AI interactions.", timestamp: 80000 }
             ],
             usage: [
-                { type: 'assist', timestamp: 15000, question: 'What features does Natively have?', answer: 'Natively offers 5 quick action buttons, screenshot analysis, real-time transcription, and comprehensive meeting notes.' },
+                { type: 'assist', timestamp: 15000, question: 'What features does Iago have?', answer: 'Iago offers 5 quick action buttons, screenshot analysis, real-time transcription, and comprehensive meeting notes.' },
                 { type: 'followup', timestamp: 40000, question: 'How do the action buttons work?', answer: 'Each button serves a specific purpose: suggest answers, clarify questions, recap conversations, generate follow-up questions, or get instant voice-to-answer responses.' }
             ],
             isProcessed: true

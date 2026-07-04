@@ -1,6 +1,6 @@
 // scripts/spoken-quality-dataset.mjs
 //
-// Question set for verify:spoken-quality. Generic, paraphrased prompts — NO Evin-specific
+// Question set for verify:spoken-quality. Generic, paraphrased prompts — NO person-specific
 // facts, no expected fixed answers. Each item declares only the STYLE/length/coding
 // properties the real backend output must satisfy (rubric-based, anti-hardcoding compliant).
 //

@@ -13,7 +13,7 @@ interface ResizeToggleProps {
   interfaceTheme?: string;
   /**
    * Live right-offset motion value so the button tracks the panel's top-right
-   * corner as the width spring animates. Computed in NativelyInterface from the
+   * corner as the width spring animates. Computed in IagoInterface from the
    * live shellWidth so the button sits in the side gutter just OUTSIDE the
    * panel's right edge. When provided, overrides the className's right positioning.
    */
@@ -21,7 +21,7 @@ interface ResizeToggleProps {
   /**
    * Live top-offset motion value (px from the viewport top) so the button aligns
    * with the panel CARD's top edge — which sits below the TopPill + gap, not at
-   * the window top. Measured from the panel rect in NativelyInterface. When
+   * the window top. Measured from the panel rect in IagoInterface. When
    * provided, overrides the className's top positioning.
    */
   topOffset?: MotionValue<number>;
@@ -38,7 +38,7 @@ interface ResizeToggleProps {
  *    sitting outside the content area.
  *  - Electron content-protection (`setContentProtection`) applies to the whole
  *    BrowserWindow, so this element inherits screen-capture protection for free.
- *  - Stealth pass-through: the hover hit-test in NativelyInterface includes this
+ *  - Stealth pass-through: the hover hit-test in IagoInterface includes this
  *    button's rect (via forwarded ref) so hovering it keeps the window interactive
  *    and the stealth passthrough path still wins when undetectable is on.
  *

@@ -14,7 +14,7 @@ console.log(
 
 // Force production mode if running as packaged app or inside app bundle
 const isDev = isEnvDev && !isPackaged;
-const overlayResizeTracePath = '/tmp/natively-overlay-resize-trace.log';
+const overlayResizeTracePath = '/tmp/iago-overlay-resize-trace.log';
 
 function traceOverlayResize(event: string, data: Record<string, unknown>): void {
   if (!isDev) return;
@@ -63,7 +63,7 @@ export class WindowHelper {
   // Constants
   // FIXED OVERLAY WINDOW WIDTH — the OS window is BORN at this width, SHOWN at
   // this width, and NEVER width-resized for the lifetime of the overlay. It
-  // MUST equal the renderer's SHELL_WIDTH_EXPANDED (NativelyInterface.tsx).
+  // MUST equal the renderer's SHELL_WIDTH_EXPANDED (IagoInterface.tsx).
   //
   // WHY FIXED (the third-and-final fix for the resize jump/flicker): the panel
   // animates 600↔780 purely in CSS, centered (mx-auto) inside this fixed 780
@@ -264,7 +264,7 @@ export class WindowHelper {
   // setOverlayDimensionsCentered, so the width delta is always 0, X never moves,
   // and only HEIGHT ever changes (content/streaming growth). A height-only
   // setBounds is top-anchored and does not move X, so it cannot cause the
-  // sideways jump. See NativelyInterface.startTransition (CSS-only) for the
+  // sideways jump. See IagoInterface.startTransition (CSS-only) for the
   // renderer side of this contract.
 
   public createWindow(): void {
@@ -326,8 +326,8 @@ export class WindowHelper {
         if (mode === 'none') {
           if (isMac) {
             return app.isPackaged
-              ? path.join(process.resourcesPath, 'natively.icns')
-              : path.resolve(__dirname, '../../assets/natively.icns');
+              ? path.join(process.resourcesPath, 'iago.icns')
+              : path.resolve(__dirname, '../../assets/iago.icns');
           } else if (isWin) {
             return app.isPackaged
               ? path.join(process.resourcesPath, 'assets/icons/win/icon.ico')
@@ -416,7 +416,7 @@ export class WindowHelper {
       skipTaskbar: true, // Don't show separately in dock/taskbar
       hasShadow: false, // Prevent shadow from adding perceived size/artifacts
       // macOS NSPanel + nonactivating: lets the overlay become the key window
-      // (and receive keystrokes for the chat input) without activating Natively
+      // (and receive keystrokes for the chat input) without activating Iago
       // in the dock / menu bar / screen-share, so the user's foreground app
       // stays "in front." Required for the chat:focusInput stealth-typing path.
       // Windows/Linux fall back to a regular focusable window.
@@ -449,7 +449,7 @@ export class WindowHelper {
       // promote the panel to key window → user's foreground app keeps key
       // state in the dock, menu bar, screen-share, focus-followers),
       // hidesOnDeactivate=NO, and the right collectionBehavior. Without this,
-      // ANY click on the overlay (button, input, anywhere) activates Natively
+      // ANY click on the overlay (button, input, anywhere) activates Iago
       // and dims the user's foreground app — even with type:'panel' set.
       //
       // DEFERRED to `ready-to-show`: getNativeWindowHandle() returns the
@@ -776,7 +776,7 @@ export class WindowHelper {
     if (this.isWindowVisible) {
       this.hideMainWindow();
     } else {
-      // Always show without stealing focus — Natively is a ghost overlay.
+      // Always show without stealing focus — Iago is a ghost overlay.
       // The user is in another app; show the window on top but leave OS focus alone.
       // They can click the window to focus it if they need to type.
       this.showMainWindow(true);

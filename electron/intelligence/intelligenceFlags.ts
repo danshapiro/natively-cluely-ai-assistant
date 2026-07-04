@@ -1,9 +1,9 @@
 // electron/intelligence/intelligenceFlags.ts
 //
-// Central feature-flag module for the Natively Intelligence OS consolidation
+// Central feature-flag module for the Iago Intelligence OS consolidation
 // (spec Phase 15). Follows the EXACT convention already established by
 // profileGroundingV2.ts / liveSessionMemoryConfig.ts / verificationEnabled.ts:
-//   • read process.env.NATIVELY_* first, then SettingsManager opt-in,
+//   • read process.env.IAGO_* first, then SettingsManager opt-in,
 //   • read DEFENSIVELY (never throw — settings may be unavailable in headless
 //     benchmarks / tests / early boot),
 //   • expose a __reset*Cache() hook so a test can change env mid-process.
@@ -61,7 +61,7 @@ export type IntelligenceFlagKey =
   | 'hindsightPostMeetingRetain';  // Phase 16 — async retain after meetings/lectures
 
 interface FlagSpec {
-  /** env var name (NATIVELY_* convention). */
+  /** env var name (IAGO_* convention). */
   env: string;
   /** SettingsManager key for a UI/persisted opt-in. */
   setting: string;
@@ -71,47 +71,47 @@ interface FlagSpec {
 
 const FLAGS: Record<IntelligenceFlagKey, FlagSpec> = {
   trace: {
-    env: 'NATIVELY_INTELLIGENCE_TRACE',
+    env: 'IAGO_INTELLIGENCE_TRACE',
     setting: 'intelligenceTraceEnabled',
     default: false,
   },
   durableMemoryWindow: {
-    env: 'NATIVELY_DURABLE_MEMORY_WINDOW',
+    env: 'IAGO_DURABLE_MEMORY_WINDOW',
     setting: 'intelligenceDurableMemoryWindow',
     default: false,
   },
-  intelligenceOsEnabled: { env: 'NATIVELY_INTELLIGENCE_OS', setting: 'intelligenceOsEnabled', default: false },
-  profileTreeV2: { env: 'NATIVELY_PROFILE_TREE_V2', setting: 'profileTreeV2Enabled', default: false },
-  contextRouterV2: { env: 'NATIVELY_CONTEXT_ROUTER_V2', setting: 'contextRouterV2Enabled', default: false },
-  liveTranscriptBrain: { env: 'NATIVELY_LIVE_TRANSCRIPT_BRAIN', setting: 'liveTranscriptBrainEnabled', default: false },
-  promptAssemblerV2: { env: 'NATIVELY_PROMPT_ASSEMBLER_V2', setting: 'promptAssemblerV2Enabled', default: false },
-  answerDiversityGuard: { env: 'NATIVELY_ANSWER_DIVERSITY_GUARD', setting: 'answerDiversityGuardEnabled', default: false },
-  meetingMemoryV2: { env: 'NATIVELY_MEETING_MEMORY_V2', setting: 'meetingMemoryV2Enabled', default: false },
+  intelligenceOsEnabled: { env: 'IAGO_INTELLIGENCE_OS', setting: 'intelligenceOsEnabled', default: false },
+  profileTreeV2: { env: 'IAGO_PROFILE_TREE_V2', setting: 'profileTreeV2Enabled', default: false },
+  contextRouterV2: { env: 'IAGO_CONTEXT_ROUTER_V2', setting: 'contextRouterV2Enabled', default: false },
+  liveTranscriptBrain: { env: 'IAGO_LIVE_TRANSCRIPT_BRAIN', setting: 'liveTranscriptBrainEnabled', default: false },
+  promptAssemblerV2: { env: 'IAGO_PROMPT_ASSEMBLER_V2', setting: 'promptAssemblerV2Enabled', default: false },
+  answerDiversityGuard: { env: 'IAGO_ANSWER_DIVERSITY_GUARD', setting: 'answerDiversityGuardEnabled', default: false },
+  meetingMemoryV2: { env: 'IAGO_MEETING_MEMORY_V2', setting: 'meetingMemoryV2Enabled', default: false },
   // Meeting Notes V3 ships ON by default (product decision 2026-06-20). Each remains
-  // env/settings-overridable; set NATIVELY_MEETING_SUMMARY_V3=0 to revert to the legacy
+  // env/settings-overridable; set IAGO_MEETING_SUMMARY_V3=0 to revert to the legacy
   // single-pass summary path. All paths keep a deterministic fallback and honor the
   // post_call_summary data scope.
-  meetingSummaryV3: { env: 'NATIVELY_MEETING_SUMMARY_V3', setting: 'meetingSummaryV3Enabled', default: true },
-  meetingModeAutoDetect: { env: 'NATIVELY_MEETING_MODE_AUTODETECT', setting: 'meetingModeAutoDetectEnabled', default: true },
-  followUpDraftV2: { env: 'NATIVELY_FOLLOWUP_DRAFT_V2', setting: 'followUpDraftV2Enabled', default: true },
-  speakerLabelsV1: { env: 'NATIVELY_SPEAKER_LABELS_V1', setting: 'speakerLabelsV1Enabled', default: true },
+  meetingSummaryV3: { env: 'IAGO_MEETING_SUMMARY_V3', setting: 'meetingSummaryV3Enabled', default: true },
+  meetingModeAutoDetect: { env: 'IAGO_MEETING_MODE_AUTODETECT', setting: 'meetingModeAutoDetectEnabled', default: true },
+  followUpDraftV2: { env: 'IAGO_FOLLOWUP_DRAFT_V2', setting: 'followUpDraftV2Enabled', default: true },
+  speakerLabelsV1: { env: 'IAGO_SPEAKER_LABELS_V1', setting: 'speakerLabelsV1Enabled', default: true },
   // Provider-native JSON mode is not implemented (the validate→repair→fallback ladder makes
   // it unnecessary for correctness); kept OFF as a reserved flag.
-  meetingNotesStructuredOutput: { env: 'NATIVELY_MEETING_NOTES_STRUCTURED_OUTPUT', setting: 'meetingNotesStructuredOutputEnabled', default: false },
+  meetingNotesStructuredOutput: { env: 'IAGO_MEETING_NOTES_STRUCTURED_OUTPUT', setting: 'meetingNotesStructuredOutputEnabled', default: false },
   // Constrained LLM polish of the Summary (note-content-only, "no new tokens" gated). ON by
   // default — it can only improve readability and always falls back to the deterministic
   // summary, so it never hallucinates or blocks.
-  meetingSummaryLlmPolish: { env: 'NATIVELY_MEETING_SUMMARY_LLM_POLISH', setting: 'meetingSummaryLlmPolishEnabled', default: true },
+  meetingSummaryLlmPolish: { env: 'IAGO_MEETING_SUMMARY_LLM_POLISH', setting: 'meetingSummaryLlmPolishEnabled', default: true },
   // Provider diarization (Deepgram) — opt-in; touches the realtime STT path so default OFF.
-  speakerDiarizationV1: { env: 'NATIVELY_SPEAKER_DIARIZATION_V1', setting: 'speakerDiarizationV1Enabled', default: false },
-  globalSearchV2: { env: 'NATIVELY_GLOBAL_SEARCH_V2', setting: 'globalSearchV2Enabled', default: false },
-  inMeetingSearchV2: { env: 'NATIVELY_IN_MEETING_SEARCH_V2', setting: 'inMeetingSearchV2Enabled', default: false },
-  conversationMemoryV2: { env: 'NATIVELY_CONVERSATION_MEMORY_V2', setting: 'conversationMemoryV2Enabled', default: false },
-  lectureIntelligenceV2: { env: 'NATIVELY_LECTURE_INTELLIGENCE_V2', setting: 'lectureIntelligenceV2Enabled', default: false },
-  diagramIntelligence: { env: 'NATIVELY_DIAGRAM_INTELLIGENCE', setting: 'diagramIntelligenceEnabled', default: false },
-  hindsightMemory: { env: 'NATIVELY_HINDSIGHT_MEMORY', setting: 'hindsightMemoryEnabled', default: false },
-  hindsightLiveRecall: { env: 'NATIVELY_HINDSIGHT_LIVE_RECALL', setting: 'hindsightLiveRecallEnabled', default: false },
-  hindsightPostMeetingRetain: { env: 'NATIVELY_HINDSIGHT_POST_MEETING_RETAIN', setting: 'hindsightPostMeetingRetainEnabled', default: false },
+  speakerDiarizationV1: { env: 'IAGO_SPEAKER_DIARIZATION_V1', setting: 'speakerDiarizationV1Enabled', default: false },
+  globalSearchV2: { env: 'IAGO_GLOBAL_SEARCH_V2', setting: 'globalSearchV2Enabled', default: false },
+  inMeetingSearchV2: { env: 'IAGO_IN_MEETING_SEARCH_V2', setting: 'inMeetingSearchV2Enabled', default: false },
+  conversationMemoryV2: { env: 'IAGO_CONVERSATION_MEMORY_V2', setting: 'conversationMemoryV2Enabled', default: false },
+  lectureIntelligenceV2: { env: 'IAGO_LECTURE_INTELLIGENCE_V2', setting: 'lectureIntelligenceV2Enabled', default: false },
+  diagramIntelligence: { env: 'IAGO_DIAGRAM_INTELLIGENCE', setting: 'diagramIntelligenceEnabled', default: false },
+  hindsightMemory: { env: 'IAGO_HINDSIGHT_MEMORY', setting: 'hindsightMemoryEnabled', default: false },
+  hindsightLiveRecall: { env: 'IAGO_HINDSIGHT_LIVE_RECALL', setting: 'hindsightLiveRecallEnabled', default: false },
+  hindsightPostMeetingRetain: { env: 'IAGO_HINDSIGHT_POST_MEETING_RETAIN', setting: 'hindsightPostMeetingRetainEnabled', default: false },
 };
 
 const ON_VALUES = new Set(['1', 'true', 'on', 'enabled', 'yes']);
@@ -228,7 +228,7 @@ export function setIntelligenceFlag(key: IntelligenceFlagKey, value: boolean | n
 
 /**
  * Test-only no-op. Env is read fresh on every call, so there is no cache to clear —
- * a test can change `process.env.NATIVELY_*` and the next read reflects it
+ * a test can change `process.env.IAGO_*` and the next read reflects it
  * immediately. Kept for API stability with callers that defensively reset.
  */
 export function __resetIntelligenceFlagsCache(): void {

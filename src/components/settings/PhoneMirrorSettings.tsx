@@ -181,7 +181,7 @@ export const PhoneMirrorSettings: React.FC = () => {
 
   // "Connect browser extension" — arm the 60s one-click pairing window on the
   // desktop, then run a local countdown so the user knows how long they have to
-  // click "Connect to Natively" in the extension popup.
+  // click "Connect to Iago" in the extension popup.
   const onArmExtension = useCallback(async () => {
     setArmError(null);
     try {
@@ -244,7 +244,7 @@ export const PhoneMirrorSettings: React.FC = () => {
             </span>
           </div>
           <p className="text-text-secondary text-sm mt-1 leading-relaxed">
-            Connect Natively to your phone and your browser. Stream live AI responses to a phone
+            Connect Iago to your phone and your browser. Stream live AI responses to a phone
             browser on the same network, and pair the companion browser extension to send the
             active tab's page context to the desktop.
           </p>
@@ -451,7 +451,7 @@ export const PhoneMirrorSettings: React.FC = () => {
               )}
             </div>
             <div className="text-text-secondary text-xs mt-1 leading-relaxed">
-              Pair the Natively companion extension to send the active tab's page content
+              Pair the Iago companion extension to send the active tab's page content
               to the desktop. Press{' '}
               <kbd className="px-1 py-0.5 rounded bg-bg-main border border-border-subtle font-mono text-[10px]">
                 {isMac ? '⌘' : 'Ctrl'}+Shift+Y
@@ -477,7 +477,7 @@ export const PhoneMirrorSettings: React.FC = () => {
               {armCountdown > 0 ? (
                 <>
                   <Zap size={14} className="animate-pulse" />
-                  Open the extension and click “Connect to Natively” · {armCountdown}s
+                  Open the extension and click “Connect to Iago” · {armCountdown}s
                 </>
               ) : (
                 <>

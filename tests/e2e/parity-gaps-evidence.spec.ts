@@ -1,6 +1,6 @@
 // tests/e2e/parity-gaps-evidence.spec.ts
 //
-// Opt-in live Electron evidence for the Cluely-parity gap fixes.
+// Opt-in live Electron evidence for the live-parity gap fixes.
 //
 // What this exercises (via the real renderer → preload → main-process IPC):
 //   1. providerDataScopes round-trip (set / get / broadcast).
@@ -11,7 +11,7 @@
 // dynamic-action accept, post-call summary canary, and log-canary checks
 // requires either fake-LLM seams or a packaged Electron binary with a
 // temp userData path. Both are outside the scope of this minimal pass —
-// see docs/engineering/NATIVELY_CLUELY_PARITY_ROADMAP.md for the next
+// see docs/engineering/IAGO_CLUELY_PARITY_ROADMAP.md for the next
 // milestone. This spec proves the renderer-facing contract for the new
 // IPC surfaces is real and reachable, which is what the previous unit
 // tests could not show on their own.
@@ -28,7 +28,7 @@ import { test, expect } from '@playwright/test';
 const E2E_ENABLED = process.env.ELECTRON_E2E === '1';
 const APP_PORT = parseInt(process.env.ELECTRON_APP_PORT ?? '0', 10);
 
-test.describe('Cluely-parity gap E2E evidence', () => {
+test.describe('live-parity gap E2E evidence', () => {
   test.beforeEach(() => {
     if (!E2E_ENABLED) {
       test.skip(true, 'Set ELECTRON_E2E=1 to run live parity-gap evidence');

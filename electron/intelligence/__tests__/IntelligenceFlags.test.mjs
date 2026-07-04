@@ -12,15 +12,15 @@ import {
 } from '../../../dist-electron/electron/intelligence/intelligenceFlags.js';
 
 const ENV_KEYS = [
-  'NATIVELY_INTELLIGENCE_TRACE', 'NATIVELY_DURABLE_MEMORY_WINDOW', 'NATIVELY_INTELLIGENCE_OS',
-  'NATIVELY_PROFILE_TREE_V2', 'NATIVELY_CONTEXT_ROUTER_V2', 'NATIVELY_LIVE_TRANSCRIPT_BRAIN',
-  'NATIVELY_PROMPT_ASSEMBLER_V2', 'NATIVELY_ANSWER_DIVERSITY_GUARD', 'NATIVELY_MEETING_MEMORY_V2',
-  'NATIVELY_MEETING_SUMMARY_V3', 'NATIVELY_MEETING_MODE_AUTODETECT', 'NATIVELY_FOLLOWUP_DRAFT_V2',
-  'NATIVELY_SPEAKER_LABELS_V1', 'NATIVELY_MEETING_NOTES_STRUCTURED_OUTPUT',
-  'NATIVELY_MEETING_SUMMARY_LLM_POLISH', 'NATIVELY_SPEAKER_DIARIZATION_V1',
-  'NATIVELY_GLOBAL_SEARCH_V2', 'NATIVELY_IN_MEETING_SEARCH_V2', 'NATIVELY_CONVERSATION_MEMORY_V2',
-  'NATIVELY_LECTURE_INTELLIGENCE_V2', 'NATIVELY_DIAGRAM_INTELLIGENCE', 'NATIVELY_HINDSIGHT_MEMORY',
-  'NATIVELY_HINDSIGHT_LIVE_RECALL', 'NATIVELY_HINDSIGHT_POST_MEETING_RETAIN',
+  'IAGO_INTELLIGENCE_TRACE', 'IAGO_DURABLE_MEMORY_WINDOW', 'IAGO_INTELLIGENCE_OS',
+  'IAGO_PROFILE_TREE_V2', 'IAGO_CONTEXT_ROUTER_V2', 'IAGO_LIVE_TRANSCRIPT_BRAIN',
+  'IAGO_PROMPT_ASSEMBLER_V2', 'IAGO_ANSWER_DIVERSITY_GUARD', 'IAGO_MEETING_MEMORY_V2',
+  'IAGO_MEETING_SUMMARY_V3', 'IAGO_MEETING_MODE_AUTODETECT', 'IAGO_FOLLOWUP_DRAFT_V2',
+  'IAGO_SPEAKER_LABELS_V1', 'IAGO_MEETING_NOTES_STRUCTURED_OUTPUT',
+  'IAGO_MEETING_SUMMARY_LLM_POLISH', 'IAGO_SPEAKER_DIARIZATION_V1',
+  'IAGO_GLOBAL_SEARCH_V2', 'IAGO_IN_MEETING_SEARCH_V2', 'IAGO_CONVERSATION_MEMORY_V2',
+  'IAGO_LECTURE_INTELLIGENCE_V2', 'IAGO_DIAGRAM_INTELLIGENCE', 'IAGO_HINDSIGHT_MEMORY',
+  'IAGO_HINDSIGHT_LIVE_RECALL', 'IAGO_HINDSIGHT_POST_MEETING_RETAIN',
 ];
 
 // The full flag set — Meeting Notes V3 product flags intentionally ship default ON;
@@ -73,7 +73,7 @@ describe('intelligenceFlags', () => {
   });
 
   test('a newly-added flag can be toggled by env independently', () => {
-    process.env.NATIVELY_CONTEXT_ROUTER_V2 = 'on';
+    process.env.IAGO_CONTEXT_ROUTER_V2 = 'on';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('contextRouterV2'), true);
     // Others stay off.
@@ -81,14 +81,14 @@ describe('intelligenceFlags', () => {
   });
 
   test('env override turns a flag ON', () => {
-    process.env.NATIVELY_INTELLIGENCE_TRACE = '1';
+    process.env.IAGO_INTELLIGENCE_TRACE = '1';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceTraceEnabled(), true);
   });
 
   test('env override accepts on/true/enabled/yes', () => {
     for (const v of ['on', 'true', 'enabled', 'yes', '1']) {
-      process.env.NATIVELY_DURABLE_MEMORY_WINDOW = v;
+      process.env.IAGO_DURABLE_MEMORY_WINDOW = v;
       __resetIntelligenceFlagsCache();
       assert.equal(isDurableMemoryWindowEnabled(), true, `value ${v} should enable`);
     }
@@ -96,14 +96,14 @@ describe('intelligenceFlags', () => {
 
   test('env override OFF wins even if default were ON', () => {
     for (const v of ['off', 'false', '0', 'disabled', 'no']) {
-      process.env.NATIVELY_INTELLIGENCE_TRACE = v;
+      process.env.IAGO_INTELLIGENCE_TRACE = v;
       __resetIntelligenceFlagsCache();
       assert.equal(isIntelligenceTraceEnabled(), false, `value ${v} should disable`);
     }
   });
 
   test('unknown env value falls through to default OFF', () => {
-    process.env.NATIVELY_INTELLIGENCE_TRACE = 'maybe';
+    process.env.IAGO_INTELLIGENCE_TRACE = 'maybe';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceTraceEnabled(), false);
   });
@@ -111,7 +111,7 @@ describe('intelligenceFlags', () => {
   test('snapshot reflects resolved state', () => {
     const snap0 = intelligenceFlagSnapshot();
     for (const [key, val] of Object.entries(snap0)) assert.equal(val, expectedDefault(key));
-    process.env.NATIVELY_INTELLIGENCE_TRACE = 'on';
+    process.env.IAGO_INTELLIGENCE_TRACE = 'on';
     __resetIntelligenceFlagsCache();
     const snap1 = intelligenceFlagSnapshot();
     assert.equal(snap1.trace, true);

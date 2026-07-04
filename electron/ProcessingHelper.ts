@@ -10,7 +10,7 @@ if (!app.isPackaged) {
   require("dotenv").config()
 }
 
-const isDev = process.env.NODE_ENV === "development"
+const isDev = process.env.NODE_ENV === "development" && !app.isPackaged
 const isDevTest = process.env.IS_DEV_TEST === "true"
 const MOCK_API_WAIT_TIME = Number(process.env.MOCK_API_WAIT_TIME) || 500
 
@@ -92,10 +92,10 @@ export class ProcessingHelper {
       this.llmHelper.setLitellmConfig(credManager.getLitellmApiKey() || '', litellmBaseURL, credManager.getLitellmMaxTokens());
     }
 
-    const nativelyKey = credManager.getNativelyApiKey();
-    if (nativelyKey) {
-      console.log("[ProcessingHelper] Loading stored Natively API Key from CredentialsManager");
-      this.llmHelper.setNativelyKey(nativelyKey);
+    const iagoKey = credManager.getIagoApiKey();
+    if (iagoKey) {
+      console.log("[ProcessingHelper] Loading stored Iago API key from CredentialsManager");
+      this.llmHelper.setIagoKey(iagoKey);
     }
 
     // CRITICAL: Re-initialize IntelligenceManager now that keys are loaded

@@ -1,0 +1,2 @@
+> natively@2.8.0 typecheck:electron
+> tsc -p electron/tsconfig.json --noEmit

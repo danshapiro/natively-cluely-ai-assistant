@@ -21,6 +21,7 @@ const EXPECTED_MODE_TYPES = [
   'looking-for-work',
   'technical-interview',
   'lecture',
+  'dnd-dm-helper',
 ];
 
 const BASE_TIME = '2026-05-14T00:00:00.000Z';
@@ -122,9 +123,9 @@ beforeEach(() => {
   installDb(makeDb());
 });
 
-test('MODE_TEMPLATES enumerates exactly the seven production modes in UI order', () => {
+test('MODE_TEMPLATES enumerates the saved production modes in UI order', () => {
   assert.deepEqual(MODE_TEMPLATES.map(mode => mode.type), EXPECTED_MODE_TYPES);
-  assert.equal(new Set(MODE_TEMPLATES.map(mode => mode.type)).size, 7);
+  assert.equal(new Set(MODE_TEMPLATES.map(mode => mode.type)).size, EXPECTED_MODE_TYPES.length);
   for (const mode of MODE_TEMPLATES) {
     assert.equal(typeof mode.label, 'string');
     assert.ok(mode.label.length > 0);
@@ -165,15 +166,26 @@ test('all mode prompts start with a shared prefix so duplicate-token stripping w
 
 test('active mode prompt suffix strips shared prompt prelude exactly once', () => {
   installDb(makeDb({ modes: [modeRow({ id: 'sales-mode', template_type: 'sales', is_active: 1 })] }));
+  const manager = ModesManager.getInstance();
+  const originalSnapshot = manager.getActiveRuntimeSnapshot;
+  manager.getActiveRuntimeSnapshot = () => ({
+    prompt: { systemPrompt: promptsMod.MODE_SALES_PROMPT, customContext: '' },
+    summarySections: [],
+    routingProfile: { fallbackLiveAnswerType: 'sales_answer', fallbackManualAnswerType: 'sales_answer' },
+  });
 
-  const suffix = ModesManager.getInstance().getActiveModeSystemPromptSuffix();
+  try {
+    const suffix = manager.getActiveModeSystemPromptSuffix();
 
-  assert.ok(suffix.includes('<mode_definition>'));
-  assert.ok(suffix.includes('deal'));
-  assert.ok(suffix.includes('objection'));
-  assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX));
-  assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX_SHORT));
-  assert.equal((suffix.match(/<core_identity>/g) ?? []).length, 0);
+    assert.ok(suffix.includes('<mode_definition>'));
+    assert.ok(suffix.includes('deal'));
+    assert.ok(suffix.includes('objection'));
+    assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX));
+    assert.ok(!suffix.startsWith(promptsMod.SHARED_MODE_PREFIX_SHORT));
+    assert.equal((suffix.match(/<core_identity>/g) ?? []).length, 0);
+  } finally {
+    manager.getActiveRuntimeSnapshot = originalSnapshot;
+  }
 });
 
 test('active mode context includes custom instructions and only active-mode reference files', () => {
@@ -288,7 +300,7 @@ test('isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by ac
   );
 
   const INTERCEPT_ALLOWED = new Set(['general', 'sales', 'recruiting', 'looking-for-work']);
-  const INTERCEPT_BLOCKED = new Set(['technical-interview', 'team-meet', 'lecture']);
+  const INTERCEPT_BLOCKED = new Set(['technical-interview', 'team-meet', 'lecture', 'dnd-dm-helper']);
 
   // Every production mode must land on one side of the gate — guards against
   // a future template silently inheriting the wrong default.

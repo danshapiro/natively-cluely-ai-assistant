@@ -1,0 +1,46 @@
+{
+  "target": "LBT2",
+  "assumptions": [
+    "LB2"
+  ],
+  "sourceCommit": "00e52c595eb0d1e93152f797c207025c0ac7978d",
+  "isolatedWindowsWorktree": "C:/src/natively-trycycle-saved-mode-presets-dnd-00e52c5",
+  "primaryWindowsCheckout": {
+    "path": "C:/src/natively-cluely-ai-assistant",
+    "inspectedHead": "b1feb05aa5ca4328f6686ecd058fd1f78482a641",
+    "state": "dirty; not mutated for fallback"
+  },
+  "installer": "C:/src/natively-trycycle-saved-mode-presets-dnd-00e52c5/release/Natively-Setup-2.8.0.exe",
+  "portable": "C:/src/natively-trycycle-saved-mode-presets-dnd-00e52c5/release/Natively 2.8.0.exe",
+  "installedExe": "C:/Users/dan/AppData/Local/Programs/Natively/Natively.exe",
+  "installedExeLastWriteUtc": "2026-07-03T11:14:30.0000000Z",
+  "installedExeLength": 189108224,
+  "isolatedUserData": "C:/Users/dan/AppData/Local/Temp/natively-validator-profile-lbt2-ui-20260703-041602",
+  "result": "build_install_launch_ui_smoke_passed",
+  "smokeResult": "PASS",
+  "smokeAssertions": {
+    "rangeValuesAfterEdit": [
+      "90",
+      "420",
+      "7000"
+    ],
+    "dndVisible": true,
+    "autoSuggestionControlsVisible": true,
+    "modePersistedAfterReload": true,
+    "systemPromptPersisted": true,
+    "customContextPersisted": true,
+    "triggerConfigReadable": true,
+    "profileIsIsolatedTemp": true
+  },
+  "artifacts": {
+    "windowsBuildInstallLog": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/windows/windows-build-install-final-00e52c5.log",
+    "smokeJson": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/playwright/lbt2-installed-ui-smoke-20260703T111602Z.json",
+    "smokeLog": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/playwright/lbt2-installed-ui-smoke-20260703T111602Z.log",
+    "screenshots": {
+      "presetVisible": null,
+      "presetVisibleNote": "The original screenshot captured the permissions modal; D&D visibility is evidenced by the Playwright snapshot fields plus the edited/persisted screenshots.",
+      "editedControls": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/screenshots/lbt2-edited-mode-controls-20260703T111602Z.png",
+      "persistedAfterRendererReload": "/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/.trycycle-artifacts/screenshots/lbt2-persisted-after-renderer-reload-20260703T111602Z.png"
+    }
+  }
+}

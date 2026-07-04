@@ -1,11 +1,11 @@
 // Regression test for the "app hangs / crashes the system right after entering
-// the Natively API key or Pro license" bug (2026-06-05).
+// the Iago API key or Pro license" bug (2026-06-05).
 //
-// ROOT CAUSE: saving a Natively API key fired up to TWO audio-pipeline rebuilds
+// ROOT CAUSE: saving an Iago API key fired up to TWO audio-pipeline rebuilds
 // nearly simultaneously:
-//   1. main-process `set-natively-api-key` handler auto-promotes the STT
-//      provider to 'natively' and calls `reconfigureSttProvider()`.
-//   2. the renderer's `handleSave` then ALSO fired `setSttProvider('natively')`,
+//   1. main-process `set-iago-api-key` handler auto-promotes the STT
+//      provider to 'iago' and calls `reconfigureSttProvider()`.
+//   2. the renderer's `handleSave` then ALSO fired `setSttProvider('iago')`,
 //      whose handler calls `reconfigureSttProvider()` a second time.
 // `reconfigureSttProvider` tears down and reconstructs the native captures
 // (SystemAudioCapture / MicrophoneCapture → CoreAudio / ScreenCaptureKit /
@@ -33,7 +33,7 @@ const root = path.resolve(__dirname, '../../..');
 const mainSrc = fs.readFileSync(path.join(root, 'electron/main.ts'), 'utf8');
 const ipcSrc = fs.readFileSync(path.join(root, 'electron/ipcHandlers.ts'), 'utf8');
 const settingsSrc = fs.readFileSync(
-  path.join(root, 'src/components/settings/NativelyApiSettings.tsx'),
+  path.join(root, 'src/components/SettingsOverlay.tsx'),
   'utf8',
 );
 
@@ -149,51 +149,51 @@ describe('Fix #1: serialization semantics (behavioral)', () => {
   });
 });
 
-describe('Fix #2: renderer no longer double-fires; server compensates the UI refresh', () => {
-  it('handleSave does not call setSttProvider/setDefaultModel after saving the key', () => {
-    const start = settingsSrc.indexOf('const handleSave');
-    assert.ok(start >= 0, 'handleSave must exist in NativelyApiSettings.tsx');
-    const end = settingsSrc.indexOf('const handleClear', start);
-    const handleSaveBody = settingsSrc.slice(start, end > start ? end : start + 1500);
-    // Match the actual IPC CALL form (`electronAPI?.setSttProvider`), not bare
-    // mentions — the explanatory comment legitimately names the removed calls.
+describe('Fix #2: active renderer no longer double-fires; server compensates the UI refresh', () => {
+  it('SettingsOverlay has no active Iago API key-save flow that can double-reconfigure STT', () => {
     assert.ok(
-      !/electronAPI\s*\?\.\s*setSttProvider/.test(handleSaveBody),
-      'BUG: handleSave fires electronAPI.setSttProvider again after set-natively-api-key. The main ' +
+      !/electronAPI\s*\?\.\s*setIagoApiKey/.test(settingsSrc),
+      'BUG: SettingsOverlay reintroduced an active renderer set-iago-api-key call. If it saves ' +
+        'that key, it must not also fire setSttProvider/setDefaultModel afterward; otherwise the main ' +
         'process already promotes + reconfigures STT server-side; the redundant call races a SECOND ' +
         'audio-pipeline rebuild — the crash/hang this whole fix removes.',
     );
     assert.ok(
-      !/electronAPI\s*\?\.\s*setDefaultModel/.test(handleSaveBody),
-      'BUG: handleSave fires electronAPI.setDefaultModel again after set-natively-api-key. The main ' +
-        'process already syncs the default model server-side; the redundant call is unnecessary work.',
+      !/setIagoApiKey[\s\S]{0,1800}electronAPI\s*\?\.\s*setSttProvider/.test(settingsSrc),
+      'BUG: a renderer Iago API key-save flow fires electronAPI.setSttProvider after set-iago-api-key. ' +
+        'The main process already promotes + reconfigures STT server-side.',
+    );
+    assert.ok(
+      !/setIagoApiKey[\s\S]{0,1800}electronAPI\s*\?\.\s*setDefaultModel/.test(settingsSrc),
+      'BUG: a renderer Iago API key-save flow fires electronAPI.setDefaultModel after set-iago-api-key. ' +
+        'The main process already syncs the default model server-side.',
     );
   });
 
-  it("set-natively-api-key broadcasts 'credentials-changed' so the SettingsOverlay STT dropdown refreshes", () => {
+  it("set-iago-api-key broadcasts 'credentials-changed' so the SettingsOverlay STT dropdown refreshes", () => {
     // The SettingsOverlay STT dropdown re-reads credentials ONLY on the
     // 'credentials-changed' event. Removing the renderer's setSttProvider call
     // (above) deleted the transitive source of that event for this flow, so the
     // handler must now emit it directly — otherwise the dropdown shows a stale
     // provider after a key save/clear.
-    const start = ipcSrc.indexOf("safeHandle('set-natively-api-key'");
-    assert.ok(start >= 0, 'set-natively-api-key handler must exist');
-    const end = ipcSrc.indexOf("safeHandle('get-natively-pricing'", start);
+    const start = ipcSrc.indexOf("safeHandle('set-iago-api-key'");
+    assert.ok(start >= 0, 'set-iago-api-key handler must exist');
+    const end = ipcSrc.indexOf("safeHandle('get-iago-pricing'", start);
     const handlerBody = ipcSrc.slice(start, end > start ? end : start + 4000);
     assert.match(
       handlerBody,
       /send\(\s*['"]credentials-changed['"]\s*\)/,
-      "BUG: set-natively-api-key no longer broadcasts 'credentials-changed'. The Settings STT " +
-        'dropdown will show a stale provider after the Natively key is saved or cleared.',
+      "BUG: set-iago-api-key no longer broadcasts 'credentials-changed'. The Settings STT " +
+        'dropdown will show a stale provider after the Iago key is saved or cleared.',
     );
   });
 });
 
 describe('Fix #3: Pro license activation stays awaited inline (no detached billing race)', () => {
   it('activateWithApiKey is awaited inline, not detached in a fire-and-forget IIFE', () => {
-    const start = ipcSrc.indexOf("safeHandle('set-natively-api-key'");
-    assert.ok(start >= 0, 'set-natively-api-key handler must exist');
-    const end = ipcSrc.indexOf("safeHandle('get-natively-pricing'", start);
+    const start = ipcSrc.indexOf("safeHandle('set-iago-api-key'");
+    assert.ok(start >= 0, 'set-iago-api-key handler must exist');
+    const end = ipcSrc.indexOf("safeHandle('get-iago-pricing'", start);
     const handlerBody = ipcSrc.slice(start, end > start ? end : start + 4000);
 
     // The inline await is the backpressure that serializes rapid set→clear:

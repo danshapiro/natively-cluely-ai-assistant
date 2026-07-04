@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
     X, RefreshCw, Upload, Briefcase, Trash2, Pencil, Check, Globe,
-    Building2, Search, AlertCircle, Gift, Info, Star, Sparkles, User, CheckCircle, ArrowUpRight
+    Building2, Search, AlertCircle, Gift, Info, Star, Sparkles, User, ArrowUpRight
 } from 'lucide-react';
-import { ProfileVisualizer, PremiumUpgradeModal } from '../premium';
+import { ProfileVisualizer } from '../premium';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -85,7 +85,7 @@ const PI_CSS = `
     }
     .pi-bento-content { position: relative; z-index: 1; height: 100%; }
 
-    /* ── Button-in-Button CTA (Manage Pro / Unlock Pro) ── */
+    /* ── Header status pill styles ── */
     .pi-cta-group {
         padding: 5px 5px 5px 18px;
         height: 40px;
@@ -377,55 +377,6 @@ const PI_CSS = `
     .pi-upload-spinner { animation: pi-spin 0.9s linear infinite; }
     @keyframes pi-spin { to { transform: rotate(360deg); } }
 
-    /* ── "Pro" badge shown next to upload card titles for Free Tier (jelly) ── */
-    .pi-upload-pill__pro-badge {
-        display: inline-flex; align-items: center;
-        height: 18px;
-        padding: 0 7px;
-        margin-left: 8px;
-        border-radius: 999px;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        line-height: 1;
-        position: relative;
-        overflow: hidden;
-        background:
-            linear-gradient(180deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.04) 50%, rgba(0,0,0,0.16) 100%),
-            rgba(139,92,246,0.28);
-        color: #c4b5fd;
-        border: 1px solid rgba(196,181,253,0.40);
-        box-shadow:
-            inset 0 1px 0.5px rgba(255,255,255,0.68),
-            inset 0 -1px 2px rgba(0,0,0,0.38),
-            inset 0 0 0 1px rgba(255,255,255,0.12),
-            0 2px 8px rgba(139,92,246,0.30);
-        vertical-align: middle;
-    }
-    .pi-upload-pill__pro-badge::before {
-        content: '';
-        position: absolute;
-        inset: 0;
-        height: 45%;
-        background: linear-gradient(180deg, rgba(255,255,255,0.26) 0%, rgba(255,255,255,0) 100%);
-        border-radius: 999px 999px 0 0;
-        pointer-events: none;
-        z-index: 1;
-    }
-    .pi-root[data-theme='light'] .pi-upload-pill__pro-badge {
-        color: #6d28d9;
-        background:
-            linear-gradient(180deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.10) 50%, rgba(0,0,0,0.05) 100%),
-            rgba(139,92,246,0.16);
-        border: 1px solid rgba(139,92,246,0.28);
-        box-shadow:
-            inset 0 1px 0.5px rgba(255,255,255,0.90),
-            inset 0 -1px 2px rgba(0,0,0,0.08),
-            inset 0 0 0 1px rgba(255,255,255,0.40),
-            0 2px 8px rgba(139,92,246,0.18);
-    }
-
     /* ── Header close button (mirrors ModesSettings manager closeBtn — flat, no shadow) ── */
     .pi-close-btn {
         display: flex; align-items: center; justify-content: center;
@@ -503,7 +454,7 @@ const StarRating = ({ value, size = 11 }: { value: number; size?: number }) => {
 };
 
 // Cache premium state in localStorage so the CTA renders in its correct
-// state on first paint — avoids the "Unlock Pro" → "Manage Pro" flash for
+// state on first paint.
 // activated users while the async licenseGetDetails() call is in flight.
 // Cleared whenever the canonical check returns non-premium (or on deactivate).
 const PI_PREMIUM_CACHE_KEY = 'pi:isPremium';
@@ -542,7 +493,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     const [isPremium, setIsPremium] = useState(cachedPremium.isPremium);
     const [premiumPlan, setPremiumPlan] = useState<string>(cachedPremium.plan);
     const [isTrialActive, setIsTrialActive] = useState(false);
-    const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
     const hasProfileAccess = true;
     const isLight = useResolvedTheme() === 'light';
 
@@ -682,20 +632,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                 </div>
                 <div className="flex items-center gap-3">
                     <button
-                        onClick={() => setIsPremiumModalOpen(true)}
-                        className={`pi-cta-group${isTrialActive && !isPremium ? ' pi-cta-group--trial' : ''}`}
-                        aria-label={isPremium ? 'Manage Pro' : isTrialActive ? 'Upgrade trial' : 'Unlock Pro'}
-                    >
-                        <span>{isPremium ? 'Manage Pro' : isTrialActive ? 'Upgrade' : 'Unlock Pro'}</span>
-                        <span className="pi-cta-icon-ring">
-                            {isPremium
-                                ? <CheckCircle size={14} strokeWidth={2.5} />
-                                : isTrialActive
-                                ? <Sparkles size={14} strokeWidth={2.5} />
-                                : <ArrowUpRight size={14} strokeWidth={2.5} />}
-                        </span>
-                    </button>
-                    <button
                         onClick={onClose}
                         className="pi-close-btn"
                         aria-label="Close"
@@ -756,7 +692,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         )}
 
                                                         {/* High-fidelity Toggle */}
-                                                        <div className={`flex items-center gap-2 bg-bg-input px-3 py-1.5 rounded-full border border-border-subtle ${!hasProfileAccess ? 'opacity-40 cursor-not-allowed' : ''}`} title={!hasProfileAccess ? 'Requires Pro license' : ''}>
+                                                        <div className={`flex items-center gap-2 bg-bg-input px-3 py-1.5 rounded-full border border-border-subtle ${!hasProfileAccess ? 'opacity-40 cursor-not-allowed' : ''}`}>
                                                             <span className="text-xs font-medium text-text-secondary">Persona Engine</span>
                                                             <div
                                                                 onClick={async () => {
@@ -873,13 +809,10 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="min-w-0 flex-1">
                                                         <h4 className="text-[15px] font-bold text-text-primary mb-1 tracking-tight flex items-center flex-wrap gap-1.5">
                                                             <span>{profileStatus.hasProfile ? 'Overwrite Source Document' : 'Initialize Knowledge Base'}</span>
-                                                            {!hasProfileAccess && (
-                                                                <span className="pi-upload-pill__pro-badge !ml-0" aria-label="Pro feature">Pro</span>
-                                                            )}
                                                         </h4>
                                                         <p className="text-xs text-text-secondary leading-relaxed pr-2">
                                                             {!hasProfileAccess
-                                                                ? 'Resume ingestion is a Natively Pro feature. The Custom Context box below stays free.'
+                                                                ? 'Resume ingestion is unavailable in this build. The Custom Context box below stays available.'
                                                                 : 'Provide a resume file to seed the intelligence engine.'}
                                                         </p>
                                                     </div>
@@ -889,7 +822,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     style={{ marginTop: 'auto' }}
                                                     onClick={async () => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setProfileError('Profile document ingestion is unavailable in this build.');
                                                             return;
                                                         }
                                                         setProfileError('');
@@ -955,9 +888,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="min-w-0 flex-1">
                                                         <h4 className="text-[15px] font-bold text-text-primary mb-1 tracking-tight flex items-center flex-wrap gap-1.5">
                                                             <span>{profileData?.hasActiveJD ? `${profileData.activeJD?.title} @ ${profileData.activeJD?.company}` : 'Upload Job Description'}</span>
-                                                            {!hasProfileAccess && (
-                                                                <span className="pi-upload-pill__pro-badge !ml-0" aria-label="Pro feature">Pro</span>
-                                                            )}
                                                         </h4>
                                                         {profileData?.hasActiveJD ? (
                                                             <div className="flex items-center gap-3 mt-1 flex-wrap">
@@ -973,7 +903,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         ) : (
                                                             <p className="text-xs text-text-secondary leading-relaxed pr-2">
                                                                 {!hasProfileAccess
-                                                                    ? 'Job description parsing is a Natively Pro feature. The Custom Context box below stays free.'
+                                                                    ? 'Job description parsing is unavailable in this build. The Custom Context box below stays available.'
                                                                     : 'Upload a JD to enable persona tuning and company research.'}
                                                             </p>
                                                         )}
@@ -998,7 +928,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     style={{ marginTop: 'auto' }}
                                                     onClick={async () => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setJdError('Job description parsing is unavailable in this build.');
                                                             return;
                                                         }
                                                         setJdError('');
@@ -1131,7 +1061,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     value={persona}
                                                     onChange={(e) => {
                                                         if (!hasProfileAccess) {
-                                                            setIsPremiumModalOpen(true);
+                                                            setPersonaSaved(false);
                                                             return;
                                                         }
                                                         const val = e.target.value;
@@ -1147,13 +1077,13 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                                     setTimeout(() => setPersonaSaved(false), 2000);
                                                                 } else if (res?.error === 'pro_required') {
                                                                     setPersona('');
-                                                                    setIsPremiumModalOpen(true);
+                                                                    setPersonaSaved(false);
                                                                 }
                                                             } catch (_) {}
                                                         }, 800);
                                                     }}
                                                     onFocus={() => {
-                                                        if (!hasProfileAccess) setIsPremiumModalOpen(true);
+                                                        if (!hasProfileAccess) setPersonaSaved(false);
                                                     }}
                                                     placeholder="Example: You are a senior hiring manager. Keep answers concise and ask one focused follow-up when needed."
                                                     rows={5}
@@ -1162,7 +1092,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                 />
                                                 <div className="flex items-center justify-between px-0.5 mt-3">
                                                     <p className="text-[10px] text-text-tertiary">
-                                                        {hasProfileAccess ? 'Auto-saved · Treated as user-provided context' : 'Upgrade to Pro to personalize AI persona'}
+                                                        {hasProfileAccess ? 'Auto-saved · Treated as user-provided context' : 'Persona customization is unavailable in this build'}
                                                     </p>
                                                     <span className={`text-[10px] tabular-nums ${persona.length > 3600 ? 'text-amber-500' : 'text-text-tertiary'}`}>
                                                         {persona.length}/4000
@@ -1302,8 +1232,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-amber-500/8 border border-amber-500/20 text-[11px] text-amber-400 leading-relaxed">
                                                         <span className="shrink-0 mt-[1px]">⚠</span>
                                                         <span>
-                                                            Web search credits exhausted for this month — showing AI-only research instead.
-                                                            Resets next billing cycle or <span className="underline cursor-pointer" onClick={() => (window.electronAPI as any)?.openExternal?.('https://checkout.dodopayments.com/buy/pdt_0NbFixGmD8CSeawb5qvVl')}>upgrade your plan</span>.
+                                                            Web search credits exhausted for this month. Showing AI-only research instead.
                                                         </span>
                                                     </div>
                                                 )}
@@ -1735,34 +1664,6 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                     </div>
                 </div>
             </div>
-
-            <PremiumUpgradeModal
-                isOpen={isPremiumModalOpen}
-                onClose={() => setIsPremiumModalOpen(false)}
-                isPremium={isPremium}
-                onActivated={async () => {
-                    setIsPremium(true);
-                    // Refresh plan + cache from the canonical source so the
-                    // header reflects the new state on every subsequent mount.
-                    try {
-                        const details = await window.electronAPI?.licenseGetDetails?.();
-                        const plan = details?.plan ?? '';
-                        if (plan) setPremiumPlan(plan);
-                        writePremiumCache(true, plan);
-                    } catch {
-                        writePremiumCache(true, premiumPlan);
-                    }
-                    const status = await window.electronAPI?.profileGetStatus?.();
-                    if (status) setProfileStatus(status);
-                }}
-                onDeactivated={() => {
-                    setIsPremium(false);
-                    setPremiumPlan('');
-                    writePremiumCache(false, '');
-                    // Auto-disable profile mode in UI when license is removed
-                    setProfileStatus(prev => ({ ...prev, profileMode: false }));
-                }}
-            />
         </div>
     );
 }

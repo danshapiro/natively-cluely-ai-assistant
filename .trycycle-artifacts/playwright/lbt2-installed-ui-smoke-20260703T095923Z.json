@@ -1,0 +1,15 @@
+{
+  "target": "LBT2",
+  "assumptions": [
+    "LB2",
+    "LB6"
+  ],
+  "installedExe": "%LOCALAPPDATA%\\Programs\\Natively\\Natively.exe",
+  "profileWin": "C:\\Users\\dan\\AppData\\Local\\Temp\\natively-validator-profile-lbt2-20260703-025923",
+  "stamp": "20260703T095923Z",
+  "screenshots": {},
+  "snapshots": [],
+  "assertions": {},
+  "result": "FAIL",
+  "error": "Error: connect ECONNREFUSED 127.0.0.1:9341\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1637:16)"
+}

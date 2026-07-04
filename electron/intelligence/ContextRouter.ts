@@ -21,7 +21,7 @@
 
 import { planAnswer, isCodingAnswerType, type AnswerType, type AnswerSource } from '../llm/AnswerPlanner';
 import { decideProfileIntelligence, type ProfileIntelligenceDecision } from '../llm/ProfileIntelligenceRouter';
-import type { ActiveModeInfo } from '../llm/modeProfiles';
+import { MODE_CONTEXT_PROFILES, type ActiveModeInfo } from '../llm/modeProfiles';
 import { beginTrace, type IntelligenceTrace } from './IntelligenceTrace';
 
 export type LatencyMode = 'fast' | 'balanced' | 'deep';
@@ -32,6 +32,7 @@ export type AnswerContract =
   | 'interview_detailed'
   | 'coding_answer'
   | 'sales_reply'
+  | 'dm_advice'
   | 'lecture_notes'
   | 'lecture_revision'
   | 'lecture_diagram'
@@ -55,6 +56,8 @@ export interface ContextRouterInput {
   hasBrowserDom?: boolean;
   source?: AnswerSource;
   latencyMode?: LatencyMode;
+  /** Preferred saved runtime mode info from ModesManager.getActiveModeInfo(). */
+  activeModeInfo?: ActiveModeInfo | null;
 }
 
 export interface ContextRouterDecision {
@@ -115,14 +118,24 @@ const LECTURE_RECALL_RE = /\b(which lecture|last lecture|previous lecture|across
 
 // Mode template ids planAnswer/decideProfileIntelligence accept as a routing prior.
 const MODE_TEMPLATE_TYPES = new Set([
-  'general', 'looking-for-work', 'sales', 'recruiting', 'team-meet', 'lecture', 'technical-interview',
+  'general', 'looking-for-work', 'sales', 'recruiting', 'team-meet', 'lecture', 'technical-interview', 'dnd-dm-helper', 'custom',
 ]);
 
 /** Normalize a mode-id string into the ActiveModeInfo planAnswer expects (or null). */
 function toActiveModeInfo(mode?: string): ActiveModeInfo | null {
   const id = (mode || '').trim();
   if (!id || !MODE_TEMPLATE_TYPES.has(id)) return null;
-  return { id, templateType: id as ActiveModeInfo['templateType'], name: id, isCustom: false };
+  const templateType = id as ActiveModeInfo['templateType'];
+  return {
+    id,
+    templateType,
+    modeKind: templateType as ActiveModeInfo['modeKind'],
+    name: id,
+    isCustom: false,
+    // Legacy string-only shadow callers do not have saved settings. Production
+    // callers should pass `activeModeInfo` so saved routing remains authoritative.
+    routingProfile: MODE_CONTEXT_PROFILES[templateType] ?? null,
+  };
 }
 
 // `templateType` is the NORMALIZED mode template id (from activeModeInfo), not the
@@ -145,6 +158,8 @@ function answerContractFor(answerType: AnswerType, templateType?: string): Answe
     case 'sales_answer':
     case 'product_candidate_mix_answer':
       return 'sales_reply';
+    case 'dm_advice_answer':
+      return 'dm_advice';
     case 'lecture_answer':
       return 'lecture_notes';
     case 'general_meeting_answer':
@@ -216,7 +231,7 @@ export function routeContext(
   const t = trace ?? beginTrace(input.userQuery);
 
   const source: AnswerSource = input.source ?? 'manual_input';
-  const activeModeInfo = toActiveModeInfo(input.mode);
+  const activeModeInfo = input.activeModeInfo ?? toActiveModeInfo(input.mode);
 
   // The two deciders are pure today, but they're large and outside this slice's
   // control. Wrap them so a future regression in either can NEVER throw out of a

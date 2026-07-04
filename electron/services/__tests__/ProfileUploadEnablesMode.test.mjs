@@ -28,9 +28,9 @@ import Database from 'better-sqlite3';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const RESUME_FIXTURE = `
-Evin John
+Alex Rivera
 software engineer
-kochi, india | evin@example.com
+kochi, india | alex@example.com
 
 EXPERIENCE
 Software Engineer Intern | Acme | 2024-06 - 2024-09
@@ -76,7 +76,7 @@ const MOCK_GENERATE_CONTENT = async (contents) => {
     const prompt = contents[0]?.text || '';
     if (/resume|RESUME TEXT/i.test(prompt) && !/job description|JD TEXT/i.test(prompt)) {
         return JSON.stringify({
-            identity: { name: 'Evin John', email: 'evin@example.com', phone: '', location: 'Kochi, India', linkedin: '', github: '', website: '', summary: '' },
+            identity: { name: 'Alex Rivera', email: 'alex@example.com', phone: '', location: 'Kochi, India', linkedin: '', github: '', website: '', summary: '' },
             skills: ['TypeScript', 'Python', 'AWS', 'PostgreSQL'],
             experience: [{ company: 'Acme', role: 'Software Engineer Intern', start_date: '2024-06', end_date: '2024-09', bullets: ['Built internal tooling'] }],
             projects: [],
@@ -146,7 +146,7 @@ describe('RC-8: upload enables mode + JD-only visibility', () => {
         await orchestrator.ingestDocument(tmpJd, DocType.JD);
         const profile = orchestrator.getProfileData();
         assert.ok(profile);
-        assert.equal(profile.identity.name, 'Evin John');
+        assert.equal(profile.identity.name, 'Alex Rivera');
         assert.equal(profile.hasActiveJD, true);
         assert.equal(profile.activeJD.title, 'Data Analyst');
     });

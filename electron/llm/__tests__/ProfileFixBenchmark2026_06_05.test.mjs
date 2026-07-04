@@ -74,7 +74,7 @@ describe('fix: JD-fit routing', () => {
     'Do you fit what this Data Analyst position needs?', 'How good are you for this job?',
     'Are you good for this job?', 'Why you for this job, not generally, this one?',
     'You said full stack, but this is data analyst, connect it.',
-    'Natively is not data analysis, so why is it relevant?',
+    'Iago is not data analysis, so why is it relevant?',
     'Full-stack is different from data analyst, explain the connection.',
     'Your experience seems engineering-heavy, why data?',
     "You don't seem like pure analyst, convince me.",
@@ -228,7 +228,7 @@ describe('fix: single-project fast path (deterministic, zero latency)', () => {
   const profile = {
     identity: { name: 'Test Candidate' },
     projects: [
-      { name: 'Natively – Open Source AI Meeting Copilot', description: 'a privacy-first AI meeting assistant', technologies: ['Electron', 'TypeScript', 'Rust'] },
+      { name: 'Iago – Open Source AI Meeting Copilot', description: 'a privacy-first AI meeting assistant', technologies: ['Electron', 'TypeScript', 'Rust'] },
       { name: 'TalentScope', description: 'a technical interview platform', technologies: ['React', 'Node'] },
     ],
     experience: [{ company: 'Acme', role: 'Engineer' }],
@@ -237,23 +237,23 @@ describe('fix: single-project fast path (deterministic, zero latency)', () => {
   };
   const fp = (q) => mpi.tryBuildManualProfileFastPathAnswer({ question: q, profile, jobDescription: null, source: 'manual_input' });
 
-  test('"Tell me about Natively." → deterministic answer naming the project + stack', () => {
-    const r = fp('Tell me about Natively.');
+  test('"Tell me about Iago." → deterministic answer naming the project + stack', () => {
+    const r = fp('Tell me about Iago.');
     assert.ok(r && r.answer, 'expected a fast-path answer');
-    assert.match(r.answer, /Natively/);
+    assert.match(r.answer, /Iago/);
     assert.match(r.answer, /Electron|TypeScript|Rust/);
   });
-  test('"What tech stack did you use in Natively?" → deterministic stack answer', () => {
-    const r = fp('What tech stack did you use in Natively?');
+  test('"What tech stack did you use in Iago?" → deterministic stack answer', () => {
+    const r = fp('What tech stack did you use in Iago?');
     assert.ok(r && r.answer, 'expected a fast-path answer');
     assert.match(r.answer, /Electron|TypeScript|Rust/);
   });
-  test('narrative drill-in "What was your role in Natively?" defers to LLM (no fast path)', () => {
-    const r = fp('What was your role in Natively?');
+  test('narrative drill-in "What was your role in Iago?" defers to LLM (no fast path)', () => {
+    const r = fp('What was your role in Iago?');
     assert.equal(r, null, 'narrative drill-in should reach the grounded LLM');
   });
-  test('"how was Natively developed?" defers to LLM (narrative)', () => {
-    const r = fp('how was Natively developed?');
+  test('"how was Iago developed?" defers to LLM (narrative)', () => {
+    const r = fp('how was Iago developed?');
     assert.equal(r, null);
   });
 });

@@ -1,0 +1,25 @@
+Windows checkout rebuild/reinstall was not attempted.
+Reason: /mnt/c/src/natively-cluely-ai-assistant has unrelated uncommitted changes, including overlapping files.
+
+main
+ M electron/CropperWindowHelper.ts
+ M electron/IntelligenceEngine.ts
+ M electron/IntelligenceManager.ts
+ M electron/ModelSelectorWindowHelper.ts
+ M electron/SettingsWindowHelper.ts
+ M electron/WindowHelper.ts
+ M electron/ipcHandlers.ts
+ M electron/preload.ts
+ M electron/services/CodexCliService.ts
+ M electron/services/SettingsManager.ts
+ M native-module/index.d.ts
+ M native-module/index.js
+ M package-lock.json
+ M src/App.tsx
+ M src/components/Launcher.tsx
+ M src/components/ProfileIntelligenceSettings.tsx
+ M src/components/SettingsOverlay.tsx
+ M src/components/SettingsPopup.tsx
+ M src/components/settings/ModesSettings.tsx
+ M src/components/ui/KeyRecorder.tsx
+ M src/types/electron.d.ts

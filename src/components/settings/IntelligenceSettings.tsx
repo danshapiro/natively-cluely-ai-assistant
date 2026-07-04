@@ -435,7 +435,7 @@ export const IntelligenceSettings: React.FC = () => {
     try { window.electronAPI.openExternal?.(url); } catch { /* noop */ }
   }, []);
 
-  // A flag is forced by env when a NATIVELY_* env var is set — we can't tell the raw env
+  // A flag is forced by env when a IAGO_* env var is set — we can't tell the raw env
   // value from the renderer, but the get payload's `setting` is the SettingsManager key;
   // when present we allow toggling. (Env-forced detection is best-effort: if a future
   // payload exposes an `envForced` field, honor it; for now toggles are always enabled.)
@@ -478,7 +478,7 @@ export const IntelligenceSettings: React.FC = () => {
                 Requires Python 3.11 or later. Your AI provider key (from the AI Providers screen) is used automatically — no extra key needed.
               </li>
               <li>
-                <span className="font-medium text-text-primary">2. Start it.</span> From the Natively project folder, run the bundled launcher and keep it running while you use the app:
+                <span className="font-medium text-text-primary">2. Start it.</span> From the Iago project folder, run the bundled launcher and keep it running while you use the app:
                 <code className="mt-1 block rounded-md border border-border-subtle bg-bg-main px-2.5 py-2 font-mono text-[11px] text-text-primary">bash scripts/hindsight-start.sh</code>
                 This starts the embedded memory server on port 8888 and wires your AI provider chain automatically.
               </li>

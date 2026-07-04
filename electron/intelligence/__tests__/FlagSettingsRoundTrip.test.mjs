@@ -6,7 +6,7 @@
 //
 // WHAT PHASE 14 SHIPS: a backend contract so a flag can be toggled by PERSISTING its
 // SettingsManager key — no env edit / redeploy needed. The flags already resolve in the
-// precedence: env override (NATIVELY_*) → SettingsManager.get(<settingKey>) → default(false).
+// precedence: env override (IAGO_*) → SettingsManager.get(<settingKey>) → default(false).
 // This test pins the parts of that contract that are EXECUTABLE headless (under plain
 // node:test, no Electron) and is explicit about the one part that is NOT.
 //
@@ -17,7 +17,7 @@
 //   • setIntelligenceFlag()   — DEFENSIVE: returns false (never throws) when
 //                               SettingsManager is unavailable (headless), because its
 //                               constructor calls Electron's app.isReady().
-//   • the ENV-OVERRIDE resolution chain — set NATIVELY_*=1 → enabled true; unset → false.
+//   • the ENV-OVERRIDE resolution chain — set IAGO_*=1 → enabled true; unset → false.
 //     This is the PRIMARY mechanism the resolution chain shares with the settings path.
 //
 // READ-VERIFIED ONLY (NOT executable here — documented, not asserted):
@@ -75,7 +75,7 @@ const EXPECTED_KEYS = [
   'hindsightPostMeetingRetain',
 ];
 
-// All NATIVELY_* env vars these flags read — cleared before/after so a leaked env from the
+// All IAGO_* env vars these flags read — cleared before/after so a leaked env from the
 // host (or another test) can't make an assertion pass/fail spuriously.
 const DEFAULT_ON_KEYS = new Set([
   'meetingSummaryV3',
@@ -86,30 +86,30 @@ const DEFAULT_ON_KEYS = new Set([
 ]);
 
 const ALL_ENV_VARS = [
-  'NATIVELY_INTELLIGENCE_TRACE',
-  'NATIVELY_DURABLE_MEMORY_WINDOW',
-  'NATIVELY_INTELLIGENCE_OS',
-  'NATIVELY_PROFILE_TREE_V2',
-  'NATIVELY_CONTEXT_ROUTER_V2',
-  'NATIVELY_LIVE_TRANSCRIPT_BRAIN',
-  'NATIVELY_PROMPT_ASSEMBLER_V2',
-  'NATIVELY_ANSWER_DIVERSITY_GUARD',
-  'NATIVELY_MEETING_MEMORY_V2',
-  'NATIVELY_MEETING_SUMMARY_V3',
-  'NATIVELY_MEETING_MODE_AUTODETECT',
-  'NATIVELY_FOLLOWUP_DRAFT_V2',
-  'NATIVELY_SPEAKER_LABELS_V1',
-  'NATIVELY_MEETING_NOTES_STRUCTURED_OUTPUT',
-  'NATIVELY_MEETING_SUMMARY_LLM_POLISH',
-  'NATIVELY_SPEAKER_DIARIZATION_V1',
-  'NATIVELY_GLOBAL_SEARCH_V2',
-  'NATIVELY_IN_MEETING_SEARCH_V2',
-  'NATIVELY_CONVERSATION_MEMORY_V2',
-  'NATIVELY_LECTURE_INTELLIGENCE_V2',
-  'NATIVELY_DIAGRAM_INTELLIGENCE',
-  'NATIVELY_HINDSIGHT_MEMORY',
-  'NATIVELY_HINDSIGHT_LIVE_RECALL',
-  'NATIVELY_HINDSIGHT_POST_MEETING_RETAIN',
+  'IAGO_INTELLIGENCE_TRACE',
+  'IAGO_DURABLE_MEMORY_WINDOW',
+  'IAGO_INTELLIGENCE_OS',
+  'IAGO_PROFILE_TREE_V2',
+  'IAGO_CONTEXT_ROUTER_V2',
+  'IAGO_LIVE_TRANSCRIPT_BRAIN',
+  'IAGO_PROMPT_ASSEMBLER_V2',
+  'IAGO_ANSWER_DIVERSITY_GUARD',
+  'IAGO_MEETING_MEMORY_V2',
+  'IAGO_MEETING_SUMMARY_V3',
+  'IAGO_MEETING_MODE_AUTODETECT',
+  'IAGO_FOLLOWUP_DRAFT_V2',
+  'IAGO_SPEAKER_LABELS_V1',
+  'IAGO_MEETING_NOTES_STRUCTURED_OUTPUT',
+  'IAGO_MEETING_SUMMARY_LLM_POLISH',
+  'IAGO_SPEAKER_DIARIZATION_V1',
+  'IAGO_GLOBAL_SEARCH_V2',
+  'IAGO_IN_MEETING_SEARCH_V2',
+  'IAGO_CONVERSATION_MEMORY_V2',
+  'IAGO_LECTURE_INTELLIGENCE_V2',
+  'IAGO_DIAGRAM_INTELLIGENCE',
+  'IAGO_HINDSIGHT_MEMORY',
+  'IAGO_HINDSIGHT_LIVE_RECALL',
+  'IAGO_HINDSIGHT_POST_MEETING_RETAIN',
 ];
 
 function clearAllEnv() {
@@ -139,7 +139,7 @@ describe('Phase 14 — intelligence flag settings contract (key + meta surface)'
       const meta = intelligenceFlagMeta(key);
       assert.equal(typeof meta.setting, 'string', `${key}.setting is a string`);
       assert.ok(meta.setting.length > 0, `${key}.setting non-empty`);
-      assert.ok(meta.env.startsWith('NATIVELY_'), `${key}.env follows NATIVELY_ convention (${meta.env})`);
+      assert.ok(meta.env.startsWith('IAGO_'), `${key}.env follows IAGO_ convention (${meta.env})`);
       const expectedDefault = DEFAULT_ON_KEYS.has(key) ? true : false;
       assert.equal(meta.default, expectedDefault, `${key}.default matches documented rollout posture`);
     }
@@ -147,17 +147,17 @@ describe('Phase 14 — intelligence flag settings contract (key + meta surface)'
 
   test('intelligenceFlagMeta exact values for several named flags', () => {
     assert.deepEqual(intelligenceFlagMeta('trace'),
-      { setting: 'intelligenceTraceEnabled', env: 'NATIVELY_INTELLIGENCE_TRACE', default: false });
+      { setting: 'intelligenceTraceEnabled', env: 'IAGO_INTELLIGENCE_TRACE', default: false });
     assert.deepEqual(intelligenceFlagMeta('durableMemoryWindow'),
-      { setting: 'intelligenceDurableMemoryWindow', env: 'NATIVELY_DURABLE_MEMORY_WINDOW', default: false });
+      { setting: 'intelligenceDurableMemoryWindow', env: 'IAGO_DURABLE_MEMORY_WINDOW', default: false });
     assert.deepEqual(intelligenceFlagMeta('conversationMemoryV2'),
-      { setting: 'conversationMemoryV2Enabled', env: 'NATIVELY_CONVERSATION_MEMORY_V2', default: false });
+      { setting: 'conversationMemoryV2Enabled', env: 'IAGO_CONVERSATION_MEMORY_V2', default: false });
     assert.deepEqual(intelligenceFlagMeta('lectureIntelligenceV2'),
-      { setting: 'lectureIntelligenceV2Enabled', env: 'NATIVELY_LECTURE_INTELLIGENCE_V2', default: false });
+      { setting: 'lectureIntelligenceV2Enabled', env: 'IAGO_LECTURE_INTELLIGENCE_V2', default: false });
     assert.deepEqual(intelligenceFlagMeta('diagramIntelligence'),
-      { setting: 'diagramIntelligenceEnabled', env: 'NATIVELY_DIAGRAM_INTELLIGENCE', default: false });
+      { setting: 'diagramIntelligenceEnabled', env: 'IAGO_DIAGRAM_INTELLIGENCE', default: false });
     assert.deepEqual(intelligenceFlagMeta('hindsightMemory'),
-      { setting: 'hindsightMemoryEnabled', env: 'NATIVELY_HINDSIGHT_MEMORY', default: false });
+      { setting: 'hindsightMemoryEnabled', env: 'IAGO_HINDSIGHT_MEMORY', default: false });
   });
 
   test('flag setting-keys are UNIQUE (no two flags share a SettingsManager key)', () => {
@@ -217,47 +217,47 @@ describe('Phase 14 — ENV override resolution chain (the mechanism the UI/IPC r
 
   test('trace: env=1 → true, then unset → false (fresh read each call, no cache)', () => {
     assert.equal(isIntelligenceFlagEnabled('trace'), false, 'starts false');
-    process.env.NATIVELY_INTELLIGENCE_TRACE = '1';
+    process.env.IAGO_INTELLIGENCE_TRACE = '1';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('trace'), true, 'env=1 → true');
     assert.equal(isIntelligenceTraceEnabled(), true, 'helper agrees');
-    delete process.env.NATIVELY_INTELLIGENCE_TRACE;
+    delete process.env.IAGO_INTELLIGENCE_TRACE;
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('trace'), false, 'unset → false (fresh read)');
   });
 
   test('env accepts on/true/yes/enabled and off/false/no/disabled, case-insensitive', () => {
     for (const on of ['1', 'true', 'TRUE', 'on', 'On', 'yes', 'enabled']) {
-      process.env.NATIVELY_CONVERSATION_MEMORY_V2 = on;
+      process.env.IAGO_CONVERSATION_MEMORY_V2 = on;
       __resetIntelligenceFlagsCache();
       assert.equal(isIntelligenceFlagEnabled('conversationMemoryV2'), true, `"${on}" → true`);
     }
     for (const off of ['0', 'false', 'FALSE', 'off', 'no', 'disabled']) {
-      process.env.NATIVELY_CONVERSATION_MEMORY_V2 = off;
+      process.env.IAGO_CONVERSATION_MEMORY_V2 = off;
       __resetIntelligenceFlagsCache();
       assert.equal(isIntelligenceFlagEnabled('conversationMemoryV2'), false, `"${off}" → false`);
     }
-    delete process.env.NATIVELY_CONVERSATION_MEMORY_V2;
+    delete process.env.IAGO_CONVERSATION_MEMORY_V2;
   });
 
   test('env override is PER-FLAG (toggling one does not affect another)', () => {
-    process.env.NATIVELY_LECTURE_INTELLIGENCE_V2 = '1';
+    process.env.IAGO_LECTURE_INTELLIGENCE_V2 = '1';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('lectureIntelligenceV2'), true);
     assert.equal(isIntelligenceFlagEnabled('diagramIntelligence'), false, 'sibling unaffected');
-    delete process.env.NATIVELY_LECTURE_INTELLIGENCE_V2;
+    delete process.env.IAGO_LECTURE_INTELLIGENCE_V2;
   });
 
   test('intelligenceFlagSnapshot() reflects the resolved state of the env override', () => {
     let snap = intelligenceFlagSnapshot();
     assert.equal(snap.trace, false, 'snapshot default false');
-    process.env.NATIVELY_INTELLIGENCE_TRACE = 'on';
+    process.env.IAGO_INTELLIGENCE_TRACE = 'on';
     __resetIntelligenceFlagsCache();
     snap = intelligenceFlagSnapshot();
     assert.equal(snap.trace, true, 'snapshot tracks env=on');
     // Snapshot covers EVERY key (so the diagnostics surface can never silently drop one).
     assert.deepEqual(Object.keys(snap).sort(), [...EXPECTED_KEYS].sort());
-    delete process.env.NATIVELY_INTELLIGENCE_TRACE;
+    delete process.env.IAGO_INTELLIGENCE_TRACE;
   });
 });
 

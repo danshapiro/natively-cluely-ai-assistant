@@ -109,7 +109,7 @@ test('Bluetooth HFP name heuristic covers real devices without flagging built-in
     'OnePlus Buds Pro 2',
     'One Plus Buds 3',
     'TWS Earbuds',
-    'Evin’s AirPods Pro:output',
+    'Alex’s AirPods Pro:output',
     'Sony WF-1000XM5',
     'Bluetooth Hands-Free Audio',
   ]) {

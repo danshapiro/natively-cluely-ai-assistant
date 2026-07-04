@@ -1,0 +1,179 @@
+### electron/services/__tests__/ModeKind.test.mjs
+TAP version 13
+# Subtest: ModeKind
+    # Subtest: normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+    ok 1 - normalizes legacy aliases and dynamic-action pack ids to canonical kinds
+      ---
+      duration_ms: 0.54543
+      type: 'test'
+      ...
+    # Subtest: keeps compatibility template types explicit during cutover
+    ok 2 - keeps compatibility template types explicit during cutover
+      ---
+      duration_ms: 0.1606
+      type: 'test'
+      ...
+    # Subtest: classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+    ok 3 - classifies ambiguous legacy rows as user-owned unless stable metadata proves builtin
+      ---
+      duration_ms: 0.18339
+      type: 'test'
+      ...
+    1..3
+ok 1 - ModeKind
+  ---
+  duration_ms: 1.756591
+  type: 'suite'
+  ...
+1..1
+# tests 3
+# suites 1
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 58.123287
+### electron/services/__tests__/TranscriptPolicy.test.mjs
+TAP version 13
+# Subtest: TranscriptPolicy
+    # Subtest: normalizes separate fast-gate, advice, and retrieval windows
+    ok 1 - normalizes separate fast-gate, advice, and retrieval windows
+      ---
+      duration_ms: 0.57402
+      type: 'test'
+      ...
+    # Subtest: uses path-specific windows and names intentionally retained legacy windows
+    ok 2 - uses path-specific windows and names intentionally retained legacy windows
+      ---
+      duration_ms: 0.57681
+      type: 'test'
+      ...
+    1..2
+ok 1 - TranscriptPolicy
+  ---
+  duration_ms: 1.94212
+  type: 'suite'
+  ...
+1..1
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 65.544325
+### electron/services/__tests__/ModeRuntimeAdapter.test.mjs
+TAP version 13
+# Subtest: ModeRuntimeAdapter
+    # Subtest: builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+    ok 1 - builds a DM Helper runtime snapshot from saved settings, note rows, and fallback preset
+      ---
+      duration_ms: 1.448351
+      type: 'test'
+      ...
+    # Subtest: falls back safely on corrupt settings without mutating caller rows
+    ok 2 - falls back safely on corrupt settings without mutating caller rows
+      ---
+      duration_ms: 0.36714
+      type: 'test'
+      ...
+    1..2
+ok 1 - ModeRuntimeAdapter
+  ---
+  duration_ms: 2.620591
+  type: 'suite'
+  ...
+1..1
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 73.852399
+### electron/services/__tests__/ModeDynamicActionCompiler.test.mjs
+TAP version 13
+# Subtest: saved dynamic action compiler
+    # Subtest: compiles phrase and regex patterns while skipping unsafe invalid patterns
+    ok 1 - compiles phrase and regex patterns while skipping unsafe invalid patterns
+      ---
+      duration_ms: 0.920681
+      type: 'test'
+      ...
+    1..1
+ok 1 - saved dynamic action compiler
+  ---
+  duration_ms: 1.587201
+  type: 'suite'
+  ...
+1..1
+# tests 1
+# suites 1
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 63.388163
+### electron/services/__tests__/ModesPresetIpc.test.mjs
+TAP version 13
+# Subtest: production modes IPC seam delegates saved settings and refreshes active runtime state
+ok 1 - production modes IPC seam delegates saved settings and refreshes active runtime state
+  ---
+  duration_ms: 1.786091
+  type: 'test'
+  ...
+# Subtest: mode export IPC omits reference document contents
+ok 2 - mode export IPC omits reference document contents
+  ---
+  duration_ms: 0.32195
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 64.954785
+### electron/services/__tests__/ModeDmHelperRuntime.test.mjs
+TAP version 13
+# Subtest: D&D DM Helper runtime routing
+    # Subtest: ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+    ok 1 - ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers
+      ---
+      duration_ms: 51.15856
+      type: 'test'
+      ...
+    # Subtest: DM advice may include campaign-secret custom context while coding remains forbidden
+    ok 2 - DM advice may include campaign-secret custom context while coding remains forbidden
+      ---
+      duration_ms: 2.688471
+      type: 'test'
+      ...
+    # Subtest: context router exposes a dm_advice answer contract
+    ok 3 - context router exposes a dm_advice answer contract
+      ---
+      duration_ms: 26.114059
+      type: 'test'
+      ...
+    1..3
+ok 1 - D&D DM Helper runtime routing
+  ---
+  duration_ms: 80.99546
+  type: 'suite'
+  ...
+1..1
+# tests 3
+# suites 1
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 162.643614

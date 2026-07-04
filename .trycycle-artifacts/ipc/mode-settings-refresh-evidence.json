@@ -1,0 +1,72 @@
+{
+  "managerCalls": [
+    [
+      "createModeFromPreset",
+      {
+        "presetId": "dnd-dm-helper",
+        "name": "Curse of Strahd"
+      }
+    ],
+    [
+      "updateModeSettings",
+      "mode_dnd",
+      {
+        "customContext": "keep vampire secret"
+      },
+      2
+    ],
+    [
+      "resetModeToPreset",
+      "mode_dnd",
+      "dnd-dm-helper"
+    ],
+    [
+      "setTriggerConfig",
+      "mode_dnd",
+      {
+        "enabled": true
+      }
+    ]
+  ],
+  "refreshCalls": [
+    "mode-created-from-preset:mode_dnd",
+    "settings-updated:mode_dnd",
+    "settings-reset:mode_dnd",
+    "trigger-config-updated:mode_dnd"
+  ],
+  "rendererEvents": [
+    [
+      "mode-settings-changed",
+      {
+        "modeId": "mode_dnd",
+        "reason": "mode-created-from-preset"
+      }
+    ],
+    [
+      "mode-settings-changed",
+      {
+        "modeId": "mode_dnd",
+        "reason": "settings-updated"
+      }
+    ],
+    [
+      "mode-settings-changed",
+      {
+        "modeId": "mode_dnd",
+        "reason": "settings-reset"
+      }
+    ],
+    [
+      "mode-settings-changed",
+      {
+        "modeId": "mode_dnd",
+        "reason": "trigger-config-updated"
+      }
+    ]
+  ],
+  "proves": [
+    "modes:update-settings refreshes active runtime state",
+    "trigger:set-config refreshes active runtime state",
+    "production IPC emits mode-settings-changed with modeId payload for renderer reload"
+  ]
+}

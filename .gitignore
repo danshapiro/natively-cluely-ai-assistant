@@ -9,18 +9,17 @@ FIXES.md
 python-installer.pkg
 Sales20260405-60-494j8t.csv
 /Sales20260405-60-494j8t.csv
-natively-api
-/natively-api
-/natively
-natively/
-.natively
+iago-api
+/iago-api
+/iago
+iago/
+.iago
 settings.json
-natively/pro_licenses.json
+iago/pro_licenses.json
 env
 /env
 *.log
-/Users/evin/natively-cluely-ai-assistant/natively
-natively
+iago
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -34,8 +33,8 @@ tmp
 .cursorrules
 .windsurfrules
 change.md
-# nativelyapi is a separate git repo — exclude from parent repo tracking
-/nativelyapi
+# iagoapi is a separate git repo — exclude from parent repo tracking
+/iagoapi
 
 # Local premium dev copy — never commit to public repo
 /premium
@@ -120,7 +119,7 @@ web_modules/
 # Local-only npm config (e.g. onnxruntime_node_install=skip on WSL/Linux)
 .npmrc
 
-evinresume.pdf
+local-resume.pdf
 TPA Campus JD - SalesCode.pdf
 
 
@@ -239,8 +238,6 @@ cluelyprompts/
 pitch-deck.html
 /pitch-deck.html
 Pitch Deck.html
-Cluely.html
-/Cluely.html
 scratch_clean.js
 scratch_clean2.js
 scratch_extract.js
@@ -322,23 +319,23 @@ FINAL_PROFILE_INTELLIGENCE_RELEASE_REPORT.md
 _verify_backend_architect.md
 _verify_code_review.md
 _verify_test_engineer.md
-\# Natively Intelligence OS — Phase-by-Ph.md
+\# Iago Intelligence OS — Phase-by-Ph.md
 ANSWER_DIVERSITY_REPORT.md
 BACKGROUND_JOB_ISOLATION_REPORT.md
 FINAL_PROFILE_INTELLIGENCE_PRODUCT_QUALITY_REPORT.md
 LATENCY_DEGRADATION_REPORT.md
 MANUAL_SEQUENTIAL_STRESS_REPORT.md
-NATIVELY_EXTERNAL_RESEARCH_NOTES.md
-NATIVELY_INTELLIGENCE_OS_E2E_VERIFICATION_REPORT.md
-NATIVELY_INTELLIGENCE_OS_FINAL_REPORT.md
-NATIVELY_INTELLIGENCE_OS_IMPLEMENTATION_PLAN.md
-NATIVELY_INTELLIGENCE_OS_LIVE_VERIFICATION.md
-NATIVELY_INTELLIGENCE_OS_OBSERVABILITY.md
-NATIVELY_INTELLIGENCE_OS_ROLLOUT.md
-NATIVELY_INTELLIGENCE_OS_WIRING_FINAL_REPORT.md
-NATIVELY_INTELLIGENCE_OS_WIRING_STATUS.md
-natively-intelligence-e2e-results.json
-natively-intelligence-e2e-verdict.json
+IAGO_EXTERNAL_RESEARCH_NOTES.md
+IAGO_INTELLIGENCE_OS_E2E_VERIFICATION_REPORT.md
+IAGO_INTELLIGENCE_OS_FINAL_REPORT.md
+IAGO_INTELLIGENCE_OS_IMPLEMENTATION_PLAN.md
+IAGO_INTELLIGENCE_OS_LIVE_VERIFICATION.md
+IAGO_INTELLIGENCE_OS_OBSERVABILITY.md
+IAGO_INTELLIGENCE_OS_ROLLOUT.md
+IAGO_INTELLIGENCE_OS_WIRING_FINAL_REPORT.md
+IAGO_INTELLIGENCE_OS_WIRING_STATUS.md
+iago-intelligence-e2e-results.json
+iago-intelligence-e2e-verdict.json
 REAL_LONG_SESSION_MANUAL_TEST_REPORT.md
 Untitled-1.md
 
@@ -366,13 +363,12 @@ _external_research/
 CREDENTIALS-INTAKE.local.md
 
 # Local sprint reports / scratch notes / leaked-prompt reference (not vendored)
-NATIVELY_*_REPORT.md
+IAGO_*_REPORT.md
 CORE_PIPELINE_AUDIT_REPORT.md
 reportforgpt.md
 PHASE_STATUS.md
 meetily.md
 testengineer.prompt
-cluely/
 docs/
 
 # Agent worktrees

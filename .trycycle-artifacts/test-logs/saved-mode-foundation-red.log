@@ -1,0 +1,164 @@
+### electron/services/__tests__/ModeKind.test.mjs
+TAP version 13
+# node:internal/modules/esm/resolve:274
+#     throw new ERR_MODULE_NOT_FOUND(
+#           ^
+# Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeKind.js' imported from /home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeKind.test.mjs
+#     at finalizeResolution (node:internal/modules/esm/resolve:274:11)
+#     at moduleResolve (node:internal/modules/esm/resolve:859:10)
+#     at defaultResolve (node:internal/modules/esm/resolve:983:11)
+#     at \#cachedDefaultResolve (node:internal/modules/esm/loader:731:20)
+#     at ModuleLoader.resolve (node:internal/modules/esm/loader:708:38)
+#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:310:38)
+#     at onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:664:36)
+#     at TracingChannel.tracePromise (node:diagnostics_channel:350:14)
+#     at ModuleLoader.import (node:internal/modules/esm/loader:663:21)
+#     at defaultImportModuleDynamicallyForModule (node:internal/modules/esm/utils:222:31) {
+#   code: 'ERR_MODULE_NOT_FOUND',
+#   url: 'file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeKind.js'
+# }
+# Node.js v22.21.1
+# Subtest: electron/services/__tests__/ModeKind.test.mjs
+not ok 1 - electron/services/__tests__/ModeKind.test.mjs
+  ---
+  duration_ms: 36.808576
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeKind.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 43.355568
+### electron/services/__tests__/TranscriptPolicy.test.mjs
+TAP version 13
+# node:internal/modules/esm/resolve:274
+#     throw new ERR_MODULE_NOT_FOUND(
+#           ^
+# Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/TranscriptPolicy.js' imported from /home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/TranscriptPolicy.test.mjs
+#     at finalizeResolution (node:internal/modules/esm/resolve:274:11)
+#     at moduleResolve (node:internal/modules/esm/resolve:859:10)
+#     at defaultResolve (node:internal/modules/esm/resolve:983:11)
+#     at \#cachedDefaultResolve (node:internal/modules/esm/loader:731:20)
+#     at ModuleLoader.resolve (node:internal/modules/esm/loader:708:38)
+#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:310:38)
+#     at onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:664:36)
+#     at TracingChannel.tracePromise (node:diagnostics_channel:350:14)
+#     at ModuleLoader.import (node:internal/modules/esm/loader:663:21)
+#     at defaultImportModuleDynamicallyForModule (node:internal/modules/esm/utils:222:31) {
+#   code: 'ERR_MODULE_NOT_FOUND',
+#   url: 'file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/TranscriptPolicy.js'
+# }
+# Node.js v22.21.1
+# Subtest: electron/services/__tests__/TranscriptPolicy.test.mjs
+not ok 1 - electron/services/__tests__/TranscriptPolicy.test.mjs
+  ---
+  duration_ms: 38.842076
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/TranscriptPolicy.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 46.15644
+### electron/services/__tests__/ModeRuntimeAdapter.test.mjs
+TAP version 13
+# node:internal/modules/esm/resolve:274
+#     throw new ERR_MODULE_NOT_FOUND(
+#           ^
+# Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeRuntimeAdapter.js' imported from /home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeRuntimeAdapter.test.mjs
+#     at finalizeResolution (node:internal/modules/esm/resolve:274:11)
+#     at moduleResolve (node:internal/modules/esm/resolve:859:10)
+#     at defaultResolve (node:internal/modules/esm/resolve:983:11)
+#     at \#cachedDefaultResolve (node:internal/modules/esm/loader:731:20)
+#     at ModuleLoader.resolve (node:internal/modules/esm/loader:708:38)
+#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:310:38)
+#     at onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:664:36)
+#     at TracingChannel.tracePromise (node:diagnostics_channel:350:14)
+#     at ModuleLoader.import (node:internal/modules/esm/loader:663:21)
+#     at defaultImportModuleDynamicallyForModule (node:internal/modules/esm/utils:222:31) {
+#   code: 'ERR_MODULE_NOT_FOUND',
+#   url: 'file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeRuntimeAdapter.js'
+# }
+# Node.js v22.21.1
+# Subtest: electron/services/__tests__/ModeRuntimeAdapter.test.mjs
+not ok 1 - electron/services/__tests__/ModeRuntimeAdapter.test.mjs
+  ---
+  duration_ms: 36.291656
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeRuntimeAdapter.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 42.726888
+### electron/services/__tests__/ModeDynamicActionCompiler.test.mjs
+TAP version 13
+# node:internal/modules/esm/resolve:274
+#     throw new ERR_MODULE_NOT_FOUND(
+#           ^
+# Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeSettings.js' imported from /home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeDynamicActionCompiler.test.mjs
+#     at finalizeResolution (node:internal/modules/esm/resolve:274:11)
+#     at moduleResolve (node:internal/modules/esm/resolve:859:10)
+#     at defaultResolve (node:internal/modules/esm/resolve:983:11)
+#     at \#cachedDefaultResolve (node:internal/modules/esm/loader:731:20)
+#     at ModuleLoader.resolve (node:internal/modules/esm/loader:708:38)
+#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:310:38)
+#     at onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:664:36)
+#     at TracingChannel.tracePromise (node:diagnostics_channel:350:14)
+#     at ModuleLoader.import (node:internal/modules/esm/loader:663:21)
+#     at defaultImportModuleDynamicallyForModule (node:internal/modules/esm/utils:222:31) {
+#   code: 'ERR_MODULE_NOT_FOUND',
+#   url: 'file:///home/dan/code/natively/.worktrees/saved-mode-presets-dnd/dist-electron/electron/services/modes/ModeSettings.js'
+# }
+# Node.js v22.21.1
+# Subtest: electron/services/__tests__/ModeDynamicActionCompiler.test.mjs
+not ok 1 - electron/services/__tests__/ModeDynamicActionCompiler.test.mjs
+  ---
+  duration_ms: 38.392196
+  type: 'test'
+  location: '/home/dan/code/natively/.worktrees/saved-mode-presets-dnd/electron/services/__tests__/ModeDynamicActionCompiler.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 45.519265

@@ -214,7 +214,7 @@ export class MeetingPersistence {
             let modeNoteSections: Array<{ title: string; description: string; compiledPrompt?: string }> = [];
             let modeContextBlock = '';
             try {
-                const { ModesManager, TEMPLATE_NOTE_SECTIONS } = require('./services/ModesManager');
+                const { ModesManager } = require('./services/ModesManager');
                 const modesMgr = ModesManager.getInstance();
 
                 // Use snapshot mode if available, otherwise fall back to current active mode (for recovery scenarios)
@@ -226,12 +226,13 @@ export class MeetingPersistence {
                     const templateType = modeSnapshot?.templateType ?? modesMgr.getModes().find((m: { id: string; templateType?: string }) => m.id === targetModeId)?.templateType;
                     const modeName = modeSnapshot?.name ?? modesMgr.getModes().find((m: { id: string; name?: string }) => m.id === targetModeId)?.name ?? 'Unknown';
 
-                    // Prefer user's customized DB sections (carry compiledPrompt); fall back to canonical template
+                    const runtimeSnapshot = modesMgr.getRuntimeSnapshot(targetModeId);
+                    // Prefer user's customized DB sections (carry compiledPrompt); fall back to saved runtime settings.
                     const dbSections: Array<{ title: string; description: string; compiledPrompt?: string }> = modesMgr.getNoteSections(targetModeId);
                     modeNoteSections = dbSections.length > 0
                         ? dbSections
-                        : (templateType ? (TEMPLATE_NOTE_SECTIONS[templateType as keyof typeof TEMPLATE_NOTE_SECTIONS] ?? []) : []);
-                    console.log(`[MeetingPersistence] Summary mode: "${modeName}" (${templateType}), sections: ${modeNoteSections.length} (${dbSections.length > 0 ? 'custom DB' : 'canonical template'})`);
+                        : (runtimeSnapshot?.summarySections ?? []);
+                    console.log(`[MeetingPersistence] Summary mode: "${modeName}" (${templateType}), sections: ${modeNoteSections.length} (${dbSections.length > 0 ? 'custom DB' : 'saved settings'})`);
 
                     // Build the summary-safe mode context block.
                     // Phase 6 — never inject raw reference-file bodies into post-call summary
@@ -769,13 +770,13 @@ Return ONLY valid JSON (no markdown code blocks):
         let modeNoteSections: Array<{ title: string; description: string; compiledPrompt?: string }> = [];
         let modeContextBlock = '';
         try {
-            const { ModesManager, TEMPLATE_NOTE_SECTIONS } = require('./services/ModesManager');
+            const { ModesManager } = require('./services/ModesManager');
             const modesMgr = ModesManager.getInstance();
             const storedMode = (details.detailedSummary as any)?.mode;
             if (!templateType) templateType = storedMode?.selectedTemplateType || modesMgr.getActiveMode()?.templateType;
             const match = modesMgr.getModes().find((m: { id: string; name: string; templateType: string }) => m.templateType === templateType);
             if (match) { modeId = match.id; modeName = match.name; modeNoteSections = modesMgr.getNoteSections(match.id); }
-            if (modeNoteSections.length === 0 && templateType) modeNoteSections = TEMPLATE_NOTE_SECTIONS[templateType as keyof typeof TEMPLATE_NOTE_SECTIONS] ?? [];
+            if (modeNoteSections.length === 0 && modeId) modeNoteSections = modesMgr.getRuntimeSnapshot(modeId)?.summarySections ?? [];
         } catch (e: any) {
             console.warn('[MeetingPersistence] regenerate mode load failed:', e?.message);
         }

@@ -1,0 +1,37 @@
+{
+  "generatedAt": "2026-07-03T10:43:27.244Z",
+  "rawAudit": ".trycycle-artifacts/test-logs/final-round-hard-coded-runtime-audit.log",
+  "conclusion": "No prompt, trigger, dynamic-action, or primary routing runtime path reads factory settings as the source of truth when saved runtime snapshots are available. Remaining hits are compatibility exports, legacy shadow fallbacks, named non-advice transcript windows, tests, or explicit mode-scoped answer-type gates.",
+  "hits": [
+    {
+      "pattern": "MODE_CONTEXT_PROFILES",
+      "status": "legacy-string-only-shadow-fallback",
+      "explanation": "AnswerPlanner.applyModeFallback now uses activeMode.routingProfile only. ContextRouter accepts activeModeInfo and production manual shadow routing passes ModesManager.getActiveModeInfo(); the table remains for string-only legacy shadow callers and tests."
+    },
+    {
+      "pattern": "MODE_TRIGGERS",
+      "status": "compatibility-export-not-runtime-source",
+      "explanation": "DynamicActionDetector defaults to an empty trigger map, and focused tests prove the runtime engine does not fall back to static trigger packs without saved settings."
+    },
+    {
+      "pattern": "TEMPLATE_SYSTEM_PROMPTS/TEMPLATE_NOTE_SECTIONS",
+      "status": "factory-compatibility-and-startup-invariant",
+      "explanation": "Factory prompts/sections remain for seeding, reset, fallback validation, and legacy tests; runtime snapshots and mode note rows are used for active mode behavior."
+    },
+    {
+      "pattern": "triggerConfigs",
+      "status": "legacy-migration-source",
+      "explanation": "SettingsManager.triggerConfigs remains as rollback-safe legacy data. ModePresetService copies matching legacy trigger configs into saved settings only when saved trigger settings are absent."
+    },
+    {
+      "pattern": "getContext(180)/getFormattedContext(180)",
+      "status": "named-retained-non-advice-windows",
+      "explanation": "Remaining 180-second windows are retained overlay/live-brain/shadow contexts called out by the test plan as unrelated to the user-facing advice transcript policy."
+    },
+    {
+      "pattern": "isModeScopedAnswer",
+      "status": "answer-type-context-injection-gate",
+      "explanation": "The gate includes dm_advice_answer and controls manual prompt/context injection by answer type, not mode template hard-coding."
+    }
+  ]
+}

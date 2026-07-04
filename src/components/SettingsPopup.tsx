@@ -10,11 +10,11 @@ const SettingsPopup = () => {
     const isLightTheme = useResolvedTheme() === 'light';
     const [isUndetectable, setIsUndetectable] = useState(false);
     const [useGroqFastText, setUseGroqFastText] = useState(() => {
-        return localStorage.getItem('natively_groq_fast_text') === 'true';
+        return localStorage.getItem('iago_groq_fast_text') === 'true';
     });
     const [profileMode, setProfileMode] = useState(false);
     const [hasProfile, setHasProfile] = useState(false);
-    const [isPremium, setIsPremium] = useState(true);
+    const isPremium = true;
 
     const isFirstRender = React.useRef(true);
 
@@ -35,7 +35,7 @@ const SettingsPopup = () => {
                     openai: !!creds.hasOpenaiKey,
                     claude: !!creds.hasClaudeKey,
                     deepseek: !!creds.hasDeepseekKey,
-                    natively: !!creds.hasNativelyKey
+                    iago: !!creds.hasIagoKey
                 });
             }
         } catch (e) {
@@ -58,9 +58,6 @@ const SettingsPopup = () => {
                     setHasProfile(status.hasProfile);
                     setProfileMode(status.profileMode);
                 }
-                // Check premium status
-                const premium = await window.electronAPI?.licenseCheckPremium?.();
-                setIsPremium(!!premium);
             } catch (e) { console.warn('[SettingsPopup] Failed to load profile/premium status:', e); }
 
         };
@@ -102,7 +99,7 @@ const SettingsPopup = () => {
         if (window.electronAPI?.onUndetectableChanged) {
             const unsubscribe = window.electronAPI.onUndetectableChanged((newState: boolean) => {
                 setIsUndetectable(newState);
-                localStorage.setItem('natively_undetectable', String(newState));
+                localStorage.setItem('iago_undetectable', String(newState));
             });
             return () => unsubscribe();
         }
@@ -113,7 +110,7 @@ const SettingsPopup = () => {
         if (window.electronAPI?.onGroqFastTextChanged) {
             const unsubscribe = window.electronAPI.onGroqFastTextChanged((enabled: boolean) => {
                 setUseGroqFastText(enabled);
-                localStorage.setItem('natively_groq_fast_text', String(enabled));
+                localStorage.setItem('iago_groq_fast_text', String(enabled));
             });
             return () => unsubscribe();
         }
@@ -125,8 +122,7 @@ const SettingsPopup = () => {
             isFirstRender.current = false;
             // Ensure backend is synced on mount (even if no change)
             try {
-                // @ts-ignore
-                window.electronAPI?.invoke('set-groq-fast-text-mode', useGroqFastText);
+                window.electronAPI?.setGroqFastTextMode?.(useGroqFastText);
             } catch (e) {
                 console.error(e);
             }
@@ -134,10 +130,9 @@ const SettingsPopup = () => {
         }
 
         // Apply Groq Text Mode
-        localStorage.setItem('natively_groq_fast_text', String(useGroqFastText));
+        localStorage.setItem('iago_groq_fast_text', String(useGroqFastText));
         try {
-            // @ts-ignore - electronAPI not typed in this file yet
-            window.electronAPI?.invoke('set-groq-fast-text-mode', useGroqFastText);
+            window.electronAPI?.setGroqFastTextMode?.(useGroqFastText);
         } catch (e) {
             console.error(e);
         }
@@ -146,13 +141,13 @@ const SettingsPopup = () => {
     const [actionButtonMode, setActionButtonModeState] = useState<'recap' | 'brainstorm'>('recap');
 
     const [showTranscript, setShowTranscript] = useState(() => {
-        const stored = localStorage.getItem('natively_interviewer_transcript');
+        const stored = localStorage.getItem('iago_interviewer_transcript');
         return stored !== 'false'; // Default to true if not set
     });
 
     useEffect(() => {
         const handleStorage = () => {
-            const stored = localStorage.getItem('natively_interviewer_transcript');
+            const stored = localStorage.getItem('iago_interviewer_transcript');
             setShowTranscript(stored !== 'false');
         };
 
@@ -240,7 +235,7 @@ const SettingsPopup = () => {
                         onClick={() => {
                             const newState = !isUndetectable;
                             setIsUndetectable(newState);
-                            localStorage.setItem('natively_undetectable', String(newState));
+                            localStorage.setItem('iago_undetectable', String(newState));
                             window.electronAPI?.setUndetectable(newState);
                         }}
                         className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${isUndetectable
@@ -252,8 +247,8 @@ const SettingsPopup = () => {
                 </div>
 
 
-                {/* Groq (Fast Text) Toggle — enabled with Groq key OR Natively API key */}
-                <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${!(hasStoredKey.groq || hasStoredKey.natively) ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} ${glassRowClass} cursor-default`}`} title={!(hasStoredKey.groq || hasStoredKey.natively) ? "Requires Groq or Natively API key" : ""}>
+                {/* Groq (Fast Text) Toggle — enabled with Groq key OR Iago API key */}
+                <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${!(hasStoredKey.groq || hasStoredKey.iago) ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} ${glassRowClass} cursor-default`}`} title={!(hasStoredKey.groq || hasStoredKey.iago) ? "Requires Groq or Iago API key" : ""}>
                     <div className="flex items-center gap-2.5">
                         <Zap
                             className={`w-4 h-4 transition-colors ${useGroqFastText ? 'text-orange-500' : inactiveIconColorClass}`}
@@ -263,11 +258,11 @@ const SettingsPopup = () => {
                     </div>
                     <button
                         onClick={() => {
-                            if (!(hasStoredKey.groq || hasStoredKey.natively)) return;
+                            if (!(hasStoredKey.groq || hasStoredKey.iago)) return;
                             setUseGroqFastText(!useGroqFastText);
                         }}
                         className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${useGroqFastText ? 'bg-orange-500 shadow-[0_2px_10px_rgba(249,115,22,0.3)]' : defaultToggleTrackClass}`}
-                        disabled={!(hasStoredKey.groq || hasStoredKey.natively)}
+                        disabled={!(hasStoredKey.groq || hasStoredKey.iago)}
                     >
                         <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${useGroqFastText ? 'translate-x-[12px]' : 'translate-x-0'}`} />
                     </button>
@@ -286,7 +281,7 @@ const SettingsPopup = () => {
                         onClick={() => {
                             const newState = !showTranscript;
                             setShowTranscript(newState);
-                            localStorage.setItem('natively_interviewer_transcript', String(newState));
+                            localStorage.setItem('iago_interviewer_transcript', String(newState));
                             // Dispatch event for same-window listeners
                             window.dispatchEvent(new Event('storage'));
                         }}
@@ -333,7 +328,7 @@ const SettingsPopup = () => {
 
                 {/* Profile Mode Toggle */}
                 {hasProfile && (
-                    <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${!isPremium ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} ${glassRowClass} cursor-default`}`} title={!isPremium ? 'Requires Pro license to be active' : ''}>
+                    <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${itemHoverClass} ${glassRowClass} cursor-default`}>
                         <div className="flex items-center gap-2.5">
                             <User
                                 className={`w-3.5 h-3.5 transition-colors ${profileMode && isPremium ? 'text-accent-primary' : inactiveIconColorClass}`}
@@ -343,7 +338,6 @@ const SettingsPopup = () => {
                         </div>
                         <button
                             onClick={async () => {
-                                if (!isPremium) return;
                                 const newState = !profileMode;
                                 setProfileMode(newState);
                                 try {
@@ -352,7 +346,6 @@ const SettingsPopup = () => {
                                 } catch (e) { console.error(e); }
                             }}
                             className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${profileMode && isPremium ? 'bg-accent-primary shadow-[0_2px_10px_rgba(var(--color-accent-primary),0.3)]' : defaultToggleTrackClass}`}
-                            disabled={!isPremium}
                         >
                             <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${profileMode && isPremium ? 'translate-x-[12px]' : 'translate-x-0'}`} />
                         </button>
@@ -361,7 +354,7 @@ const SettingsPopup = () => {
 
                 <div className={`h-px my-0.5 mx-1.5 ${dividerClass}`} />
 
-                {/* Show/Hide Natively */}
+                {/* Show/Hide Iago */}
                 <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group interaction-base interaction-press ${itemHoverClass} ${glassRowClass}`}>
                     <div className="flex items-center gap-2.5">
                         <MessageSquare className={`w-3.5 h-3.5 transition-colors ${inactiveIconColorClass}`} />

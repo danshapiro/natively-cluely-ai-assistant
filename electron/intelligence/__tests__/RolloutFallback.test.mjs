@@ -21,32 +21,32 @@ const DEFAULT_ON_KEYS = new Set([
 const expectedDefault = (key) => DEFAULT_ON_KEYS.has(key) ? true : false;
 
 const FLAG_ENV = {
-  intelligenceOsEnabled: 'NATIVELY_INTELLIGENCE_OS',
-  profileTreeV2: 'NATIVELY_PROFILE_TREE_V2',
-  contextRouterV2: 'NATIVELY_CONTEXT_ROUTER_V2',
-  liveTranscriptBrain: 'NATIVELY_LIVE_TRANSCRIPT_BRAIN',
-  promptAssemblerV2: 'NATIVELY_PROMPT_ASSEMBLER_V2',
-  answerDiversityGuard: 'NATIVELY_ANSWER_DIVERSITY_GUARD',
-  meetingMemoryV2: 'NATIVELY_MEETING_MEMORY_V2',
-  globalSearchV2: 'NATIVELY_GLOBAL_SEARCH_V2',
-  inMeetingSearchV2: 'NATIVELY_IN_MEETING_SEARCH_V2',
-  lectureIntelligenceV2: 'NATIVELY_LECTURE_INTELLIGENCE_V2',
-  diagramIntelligence: 'NATIVELY_DIAGRAM_INTELLIGENCE',
-  hindsightMemory: 'NATIVELY_HINDSIGHT_MEMORY',
-  hindsightLiveRecall: 'NATIVELY_HINDSIGHT_LIVE_RECALL',
-  hindsightPostMeetingRetain: 'NATIVELY_HINDSIGHT_POST_MEETING_RETAIN',
-  trace: 'NATIVELY_INTELLIGENCE_TRACE',
-  durableMemoryWindow: 'NATIVELY_DURABLE_MEMORY_WINDOW',
+  intelligenceOsEnabled: 'IAGO_INTELLIGENCE_OS',
+  profileTreeV2: 'IAGO_PROFILE_TREE_V2',
+  contextRouterV2: 'IAGO_CONTEXT_ROUTER_V2',
+  liveTranscriptBrain: 'IAGO_LIVE_TRANSCRIPT_BRAIN',
+  promptAssemblerV2: 'IAGO_PROMPT_ASSEMBLER_V2',
+  answerDiversityGuard: 'IAGO_ANSWER_DIVERSITY_GUARD',
+  meetingMemoryV2: 'IAGO_MEETING_MEMORY_V2',
+  globalSearchV2: 'IAGO_GLOBAL_SEARCH_V2',
+  inMeetingSearchV2: 'IAGO_IN_MEETING_SEARCH_V2',
+  lectureIntelligenceV2: 'IAGO_LECTURE_INTELLIGENCE_V2',
+  diagramIntelligence: 'IAGO_DIAGRAM_INTELLIGENCE',
+  hindsightMemory: 'IAGO_HINDSIGHT_MEMORY',
+  hindsightLiveRecall: 'IAGO_HINDSIGHT_LIVE_RECALL',
+  hindsightPostMeetingRetain: 'IAGO_HINDSIGHT_POST_MEETING_RETAIN',
+  trace: 'IAGO_INTELLIGENCE_TRACE',
+  durableMemoryWindow: 'IAGO_DURABLE_MEMORY_WINDOW',
 };
 
 const EXTRA_FLAG_ENV = [
-  'NATIVELY_MEETING_SUMMARY_V3',
-  'NATIVELY_MEETING_MODE_AUTODETECT',
-  'NATIVELY_FOLLOWUP_DRAFT_V2',
-  'NATIVELY_SPEAKER_LABELS_V1',
-  'NATIVELY_MEETING_NOTES_STRUCTURED_OUTPUT',
-  'NATIVELY_MEETING_SUMMARY_LLM_POLISH',
-  'NATIVELY_SPEAKER_DIARIZATION_V1',
+  'IAGO_MEETING_SUMMARY_V3',
+  'IAGO_MEETING_MODE_AUTODETECT',
+  'IAGO_FOLLOWUP_DRAFT_V2',
+  'IAGO_SPEAKER_LABELS_V1',
+  'IAGO_MEETING_NOTES_STRUCTURED_OUTPUT',
+  'IAGO_MEETING_SUMMARY_LLM_POLISH',
+  'IAGO_SPEAKER_DIARIZATION_V1',
 ];
 
 function clearAll() {
@@ -90,8 +90,8 @@ describe('Rollout — enabled mode (per-flag, independent)', () => {
 
   test('the recommended rollout order is all independently gated (no hard coupling)', () => {
     // Enable the first few in the spec's recommended order; later ones stay off.
-    process.env.NATIVELY_INTELLIGENCE_TRACE = 'on';
-    process.env.NATIVELY_PROFILE_TREE_V2 = 'on';
+    process.env.IAGO_INTELLIGENCE_TRACE = 'on';
+    process.env.IAGO_PROFILE_TREE_V2 = 'on';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('trace'), true);
     assert.equal(isIntelligenceFlagEnabled('profileTreeV2'), true);
@@ -104,7 +104,7 @@ describe('Rollout — instant rollback', () => {
   afterEach(clearAll);
 
   test('an explicit OFF overrides everything (instant kill)', () => {
-    process.env.NATIVELY_DIAGRAM_INTELLIGENCE = 'off';
+    process.env.IAGO_DIAGRAM_INTELLIGENCE = 'off';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('diagramIntelligence'), false);
   });

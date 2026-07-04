@@ -25,6 +25,7 @@ import { buildGracefulRetry } from './llm/manualProfileIntelligence';
 import { CodingStreamGate } from './llm/codingStreamGate';
 import { isCodeVerificationEnabled } from './llm/codeVerification/verificationEnabled';
 import { DynamicActionEngine } from './services/dynamic-actions/DynamicActionEngine';
+import { DynamicActionDetector } from './services/dynamic-actions/DynamicActionDetector';
 import { DynamicAction } from './services/dynamic-actions/DynamicAction';
 import { ScreenContext } from './services/screen/ScreenContextService';
 import { buildPreparedTranscriptContext as assemblePreparedTranscriptContext } from './utils/preparedTranscriptContext';
@@ -124,7 +125,7 @@ export interface IntelligenceModeEvents {
     // Splitting the channel removes that hack and gives coaching its own
     // typed payload.
     'negotiation_coaching': (payload: unknown) => void;
-    // Phase 3: Cluely-style auto-detected action card. Engine emits one per
+    // Phase 3: dynamic auto-detected action card. Engine emits one per
     // newly created candidate action (post-dedupe). Renderer subscribes via
     // window.electronAPI.onIntelligenceDynamicAction and renders cards.
     'dynamic_action_emitted': (action: DynamicAction) => void;
@@ -292,15 +293,29 @@ export class IntelligenceEngine extends EventEmitter {
 
     loadTriggerConfig(): void {
         try {
-            const { SettingsManager } = require('./services/SettingsManager');
-            const sm = SettingsManager.getInstance();
-            const configs = sm.get('triggerConfigs') || {};
             const { ModesManager } = require('./services/ModesManager');
-            const activeMode = ModesManager.getInstance().getActiveMode();
-            const modeId = activeMode?.id || '_global';
-            this.triggerConfig = configs[modeId] || DEFAULT_TRIGGER_CONFIG;
+            const snapshot = ModesManager.getInstance().getActiveRuntimeSnapshot?.();
+            this.triggerConfig = snapshot?.triggerConfig || DEFAULT_TRIGGER_CONFIG;
         } catch {
             this.triggerConfig = DEFAULT_TRIGGER_CONFIG;
+        }
+    }
+
+    private getActiveTranscriptPolicy(): { fastGateWindowSeconds: number; answerContextWindowSeconds: number; retrievalQueryWindowSeconds: number } {
+        try {
+            const { ModesManager } = require('./services/ModesManager');
+            const snapshot = ModesManager.getInstance().getActiveRuntimeSnapshot?.();
+            return snapshot?.transcriptPolicy ?? {
+                fastGateWindowSeconds: this.triggerConfig.fastModelGate.transcriptWindow,
+                answerContextWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+                retrievalQueryWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+            };
+        } catch {
+            return {
+                fastGateWindowSeconds: this.triggerConfig.fastModelGate.transcriptWindow,
+                answerContextWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+                retrievalQueryWindowSeconds: this.triggerConfig.bigModel.transcriptWindow,
+            };
         }
     }
 
@@ -525,12 +540,31 @@ export class IntelligenceEngine extends EventEmitter {
         modeTemplateType: string;
     }): void {
         const { sessionId, modeId, modeTemplateType } = params;
+        let savedDetector: DynamicActionDetector | null = null;
+        try {
+            const { ModesManager } = require('./services/ModesManager');
+            const snapshot = ModesManager.getInstance().getRuntimeSnapshot?.(modeId);
+            const compiled = ModesManager.getInstance().getActiveDynamicActionTriggers?.();
+            if (compiled?.triggers?.length) {
+                const key = snapshot?.modeKind ?? modeTemplateType;
+                savedDetector = new DynamicActionDetector({
+                    [modeTemplateType]: compiled.triggers,
+                    [key]: compiled.triggers,
+                });
+            }
+        } catch { /* fall back to legacy detector */ }
         if (!this.dynamicActionEngine) {
-            this.dynamicActionEngine = new DynamicActionEngine();
+            this.dynamicActionEngine = savedDetector
+                ? new DynamicActionEngine(undefined, savedDetector)
+                : new DynamicActionEngine();
         }
         // If session changed, drop store so we don't bleed actions across meetings.
         if (this.currentSessionId && this.currentSessionId !== sessionId) {
-            this.dynamicActionEngine = new DynamicActionEngine();
+            this.dynamicActionEngine = savedDetector
+                ? new DynamicActionEngine(undefined, savedDetector)
+                : new DynamicActionEngine();
+        } else if (savedDetector) {
+            this.dynamicActionEngine = new DynamicActionEngine(undefined, savedDetector);
         }
         this.currentSessionId = sessionId;
         this.currentDynamicActionModeId = modeId;
@@ -633,7 +667,8 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     private async planSuggestionTrigger(trigger: SuggestionTrigger): Promise<PlannerDecision> {
-        const contextItems = this.session.getContext(180);
+        const policy = this.getActiveTranscriptPolicy();
+        const contextItems = this.session.getContext(policy.fastGateWindowSeconds);
         const transcriptContext = contextItems.map(item => item.text).join('\n');
         const preparedTranscript = prepareTranscriptForWhatToAnswer(contextItems.map(item => ({
             role: item.role,
@@ -902,8 +937,14 @@ export class IntelligenceEngine extends EventEmitter {
                 return null;
             }
 
-            const contextItems = this.session.getContext(180);
-            trace.mark('transcript_window_loaded', { turns: contextItems.length });
+            const transcriptPolicy = this.getActiveTranscriptPolicy();
+            const contextItems = transcriptPolicy.answerContextWindowSeconds > 120
+                ? this.session.getDurableContext(transcriptPolicy.answerContextWindowSeconds)
+                : this.session.getContext(transcriptPolicy.answerContextWindowSeconds);
+            const retrievalContextItems = transcriptPolicy.retrievalQueryWindowSeconds > 120
+                ? this.session.getDurableContext(transcriptPolicy.retrievalQueryWindowSeconds)
+                : this.session.getContext(transcriptPolicy.retrievalQueryWindowSeconds);
+            trace.mark('transcript_window_loaded', { turns: contextItems.length, seconds: transcriptPolicy.answerContextWindowSeconds });
 
             // Inject latest interim transcript if available
             const lastInterim = this.session.getLastInterimInterviewer();
@@ -930,11 +971,17 @@ export class IntelligenceEngine extends EventEmitter {
             }));
 
             const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns, 12);
+            const retrievalTranscriptTurns = retrievalContextItems.map(item => ({
+                role: item.role,
+                text: item.text,
+                timestamp: item.timestamp,
+            }));
+            const preparedRetrievalTranscript = prepareTranscriptForWhatToAnswer(retrievalTranscriptTurns, 12);
 
             const temporalContext = buildTemporalContext(
                 contextItems,
                 this.session.getAssistantResponseHistory(),
-                180
+                transcriptPolicy.answerContextWindowSeconds
             );
 
             const lastInterviewerTurn = this.session.getLastInterviewerTurn();
@@ -972,7 +1019,7 @@ export class IntelligenceEngine extends EventEmitter {
                             // pinnedModeId (#6): parallel-prefetch reads the SAME mode captured
                             // at t0, so a mid-request mode switch can't mismatch retrieval.
                             return await mm.buildRetrievedActiveModeContextBlockHybrid(
-                                preparedTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo?.id,
+                                preparedRetrievalTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo?.id,
                             );
                         }
                         return '';
@@ -1227,7 +1274,7 @@ export class IntelligenceEngine extends EventEmitter {
             // a plain identity/profile fact ("who are you?", "what's your name?",
             // "where did you study?"), derive the grounding straight from the
             // structured résumé via the manual fast-path builder. Without this, an
-            // empty candidateProfile lets the model answer "I'm Natively, an AI
+            // empty candidateProfile lets the model answer "I'm Iago, an AI
             // assistant" or "I can't share that" — the exact benchmark failures.
             // This supplies FACTS only; the first-person VOICE is owned by the
             // WhatToAnswer prompt. Best-effort and fully guarded.
@@ -1525,7 +1572,7 @@ export class IntelligenceEngine extends EventEmitter {
 
             // Phase 4/7: profile-OUTPUT safety net for the what-to-answer path. The
             // interview-copilot surface must NEVER answer a candidate question as
-            // "Natively / an AI assistant", and must NEVER falsely refuse ("I can't
+            // "Iago / an AI assistant", and must NEVER falsely refuse ("I can't
             // share that", "I don't have your resume loaded") when the profile IS
             // loaded. These are CRITICAL correctness failures, so — unlike the
             // log-only manual evidence check — we REPAIR them here with ONE bounded
@@ -1635,7 +1682,7 @@ export class IntelligenceEngine extends EventEmitter {
             }
 
             // Release 2026-06-07c: FINAL candidate-answer sanitizer on the WTA path —
-            // strip an assistant-meta tail ("as an AI assistant", "I'm Natively", "I
+            // strip an assistant-meta tail ("as an AI assistant", "I'm Iago", "I
             // can't share") from a candidate-voice answer. If stripping empties it, the
             // non-answer-sentinel / live-fallback paths below handle the replacement.
             if (CANDIDATE_VOICE_ANSWER_TYPES.has(answerPlan.answerType)) {
@@ -1655,7 +1702,7 @@ export class IntelligenceEngine extends EventEmitter {
             // instead, never the bare refusal (PRODUCT_ABOUT_TEMPLATE already instructs this;
             // M3 over-applies the system-prompt refusal). Mirror of the manual-path backstop.
             if (answerPlan.answerType === 'project_about_answer' || answerPlan.answerType === 'project_answer') {
-                if (/^\s*(?:I(?:'m| am) Natively[.,]?\s*(?:an? AI assistant[.,]?\s*)?)?I\s+(?:cannot|can\s?not|can'?t)\s+share\s+that(?:\s+information)?\s*\.?\s*$/i.test(fullAnswer.trim())) {
+                if (/^\s*(?:I(?:'m| am) (?:Iago)[.,]?\s*(?:an? AI assistant[.,]?\s*)?)?I\s+(?:cannot|can\s?not|can'?t)\s+share\s+that(?:\s+information)?\s*\.?\s*$/i.test(fullAnswer.trim())) {
                     fullAnswer = "I don't have that product detail in my loaded context. I can only speak to what's in the loaded project description.";
                     trace.mark('repair_used', { reason: 'product_about_refusal_repaired' });
                 }
@@ -1666,7 +1713,7 @@ export class IntelligenceEngine extends EventEmitter {
             // answers speak in the ASSISTANT's voice and so bypass the candidate
             // sanitizer above. Smaller models over-apply the prompt's identity reply to
             // short, context-free questions ("who owns the next step", "now optimize
-            // it") and emit "I'm Natively, an AI assistant" / "I can't share that"
+            // it") and emit "I'm Iago, an AI assistant" / "I can't share that"
             // instead of a real answer. Replace that misfire with an honest line — the
             // manual path (ipcHandlers) applies the identical guard.
             if (ASSISTANT_VOICE_ANSWER_TYPES.has(answerPlan.answerType)) {

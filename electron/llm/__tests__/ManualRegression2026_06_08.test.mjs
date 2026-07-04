@@ -1,7 +1,7 @@
 // electron/llm/__tests__/ManualRegression2026_06_08.test.mjs
 //
 // Release 2026-06-08 — the REAL manual-send regression the user hit:
-//   "who are you?" / "what is your name?" → "I'm Natively, an AI assistant." (WRONG)
+//   "who are you?" / "what is your name?" → "I'm Iago, an AI assistant." (WRONG)
 //   skill questions → "Yes, X is one of the skills I work with." (too weak)
 //   non-fast-path candidate questions → the generic self-intro (collapse)
 // These tests pin the fixed deterministic manual fast-path behavior (profile-loaded).
@@ -16,7 +16,7 @@ const { tryBuildManualProfileFastPathAnswer, isAssistantIdentityQuestion } = awa
   pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/manualProfileIntelligence.js')).href
 );
 
-// A loaded candidate profile (synthetic — never Evin-specific hardcoding).
+// A loaded candidate profile (synthetic — never person-specific hardcoding).
 const PROFILE = {
   identity: { name: 'Asha Rao' },
   name: 'Asha Rao',
@@ -26,20 +26,20 @@ const PROFILE = {
 };
 const fast = (q, profile = PROFILE) => tryBuildManualProfileFastPathAnswer({ question: q, profile, jobDescription: null, source: 'manual_input' });
 
-describe('Manual identity — candidate first-person, never "I\'m Natively"', () => {
+describe('Manual identity — candidate first-person, never "I\'m Iago"', () => {
   for (const q of ['who are you?', 'what is your name?', 'what should I call you?']) {
     test(`"${q}" → first-person candidate name, no assistant identity`, () => {
       const r = fast(q);
       assert.ok(r, 'must fast-path');
       assert.match(r.answer, /My name is Asha Rao/i);
-      assert.doesNotMatch(r.answer, /I'?m Natively|AI assistant|Your name is/i);
+      assert.doesNotMatch(r.answer, /I'?m Iago|AI assistant|Your name is/i);
     });
   }
   test('"introduce yourself" → first-person intro', () => {
     const r = fast('introduce yourself');
     assert.ok(r);
     assert.match(r.answer, /^I'?m Asha Rao|^My name is Asha Rao/i);
-    assert.doesNotMatch(r.answer, /I'?m Natively|AI assistant/i);
+    assert.doesNotMatch(r.answer, /I'?m Iago|AI assistant/i);
   });
   test('a "my name" SELF-query stays second-person ("Your name is…")', () => {
     const r = fast('what is my name?');
@@ -49,7 +49,7 @@ describe('Manual identity — candidate first-person, never "I\'m Natively"', ()
 });
 
 describe('Manual assistant-meta — answers about the app, NOT the candidate', () => {
-  for (const q of ['are you an AI?', 'what is Natively?', 'who made Natively?', 'what model are you?']) {
+  for (const q of ['are you an AI?', 'what is Iago?', 'who made Iago?', 'what model are you?']) {
     test(`"${q}" → bails to assistant path (fast-path returns null)`, () => {
       assert.equal(isAssistantIdentityQuestion(q), true);
       assert.equal(fast(q), null, 'assistant-meta must NOT be answered as the candidate');

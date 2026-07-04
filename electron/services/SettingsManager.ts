@@ -80,7 +80,7 @@ export interface AppSettings {
     };
     // Kill-switch for verified code execution (running model code against test
     // cases in a sandbox after the answer). Default ON; set false to disable at
-    // runtime without a redeploy. Also overridable by env NATIVELY_CODE_VERIFY=off.
+    // runtime without a redeploy. Also overridable by env IAGO_CODE_VERIFY=off.
     codeVerificationEnabled?: boolean;
     // Screen-understanding routing — VISION-ONLY architecture (legacy OCR removed from runtime).
     //   vision_first   — Default. Send screenshot to the first available vision-capable provider; cascade through fallback chain on failure.
@@ -102,7 +102,7 @@ export interface AppSettings {
     liveSessionMemoryRolloutPercent?: number;
 
     // ── Regional STT relay (Phase 7/8) ─────────────────────────────────────
-    // Master switch. When false (DEFAULT), NativelyProSTT behaves byte-for-byte
+    // Master switch. When false (DEFAULT), IagoProSTT behaves byte-for-byte
     // identical to today: it never calls /v1/stt/session and connects directly
     // to the hardcoded Railway WS with the legacy auth frame.
     regionalSttRelayEnabled?: boolean;
@@ -283,7 +283,7 @@ export class SettingsManager {
     // ── Regional STT relay (Phase 7/8) typed accessors ─────────────────────
     // These apply the documented defaults consistently so callers never have to
     // remember them. The class is the single source of truth for the relay flag
-    // defaults; NativelyProSTT reads through these.
+    // defaults; IagoProSTT reads through these.
 
     public getRegionalSttRelayEnabled(): boolean {
         return this.settings.regionalSttRelayEnabled === true; // default false

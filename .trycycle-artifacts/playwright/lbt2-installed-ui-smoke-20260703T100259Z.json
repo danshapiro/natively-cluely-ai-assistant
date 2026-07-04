@@ -1,0 +1,16 @@
+{
+  "target": "LBT2",
+  "assumptions": [
+    "LB2",
+    "LB6"
+  ],
+  "pid": "58540",
+  "port": "9345",
+  "profileWin": "C:\\Users\\dan\\AppData\\Local\\Temp\\natively-validator-profile-lbt2-ui-20260703-030208",
+  "stamp": "20260703T100259Z",
+  "screenshots": {},
+  "snapshots": [],
+  "assertions": {},
+  "result": "FAIL",
+  "error": "browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9345\nCall log:\n\u001b[2m  - <ws preparing> retrieving websocket url from http://127.0.0.1:9345\u001b[22m\n\n    at [stdin]:65:30\n    at [stdin]:148:3\n    at [stdin]-wrapper:6:24"
+}

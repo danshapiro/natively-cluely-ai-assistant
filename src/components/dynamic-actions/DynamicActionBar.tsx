@@ -7,14 +7,14 @@ interface Props {
   // Called when the user accepts (or hits Tab on the primary). Parent should
   // kick off the live answer stream using action.promptInstruction.
   onAcceptAction: (action: DynamicActionPayload) => void;
-  // Optional: max actions to keep visible. Cluely-style cap at 3.
+  // Optional: max actions to keep visible. live-action cap at 3.
   maxVisible?: number;
   // Optional: how long actions stay visible without user interaction (ms).
   // Server side already expires; this is the renderer-side cap.
   staleAfterMs?: number;
 }
 
-// DynamicActionBar — Cluely-style live action card row.
+// DynamicActionBar — live-action live action card row.
 // Subscribes to intelligence-dynamic-action events from the main process,
 // dedupes by id, expires stale cards, and renders up to maxVisible cards.
 // Tab keypress accepts the primary (highest-priority) card.

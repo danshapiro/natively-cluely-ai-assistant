@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import { DynamicAction, EvidenceRef } from './DynamicAction';
 import { DynamicActionStore } from './DynamicActionStore';
-import { DynamicActionDetector, MODE_TRIGGERS } from './DynamicActionDetector';
+import { DynamicActionDetector } from './DynamicActionDetector';
 
 export class DynamicActionEngine {
     private store: DynamicActionStore;
@@ -9,7 +9,7 @@ export class DynamicActionEngine {
 
     constructor(
         store: DynamicActionStore = new DynamicActionStore(),
-        detector: DynamicActionDetector = new DynamicActionDetector(MODE_TRIGGERS)
+        detector: DynamicActionDetector = new DynamicActionDetector()
     ) {
         this.store = store;
         this.detector = detector;

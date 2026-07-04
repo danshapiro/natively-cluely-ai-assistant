@@ -157,7 +157,7 @@ test('speaker labels: sanitize + merge', () => {
   const clean = svc.sanitizeLabelMap({ speaker_1: '  John  ', bad: '' });
   assert.equal(clean.speaker_1, 'John');
   assert.equal('bad' in clean, false);
-  const merged = svc.mergeLabels({ me: 'Evin' }, { speaker_1: 'John', me: '' });
+  const merged = svc.mergeLabels({ me: 'Alex' }, { speaker_1: 'John', me: '' });
   assert.equal(merged.speaker_1, 'John');
   assert.equal('me' in merged, false);
 });
