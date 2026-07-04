@@ -344,8 +344,7 @@ export const AIProvidersSettings: React.FC = () => {
     const ensureOllamaStartup = async () => {
         setOllamaStatus('checking');
         try {
-            // @ts-ignore
-            const result = await window.electronAPI?.invoke?.('ensure-ollama-running');
+            const result = await window.electronAPI?.ensureOllamaRunning?.();
             if (result && result.success) {
                 // It's running (or just started), now fetch models
                 checkOllama(true);
@@ -386,9 +385,8 @@ export const AIProvidersSettings: React.FC = () => {
     const handleFixOllama = async () => {
         setOllamaStatus('fixing');
         try {
-            // @ts-ignore
-            const result = await window.electronAPI?.invoke?.('force-restart-ollama');
-            if (result && result.success) {
+            const success = await window.electronAPI?.forceRestartOllama?.();
+            if (success) {
                 setOllamaRestarted(true);
                 // Wait for server to be ready
                 setTimeout(() => checkOllama(false), 2000);
