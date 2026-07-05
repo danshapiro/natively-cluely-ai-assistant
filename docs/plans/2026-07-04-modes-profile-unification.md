@@ -452,6 +452,10 @@ test('legacy builtin negotiation rows become editable ordinary modes', () => {
   assert.equal(row.is_builtin, 0);
   assert.equal(row.user_prompt, 'salary prep');
   assert.equal(JSON.parse(row.settings_json).userPrompt, 'salary prep');
+
+  const classification = classifyLegacyModeRow(row);
+  assert.equal(classification.ownership, 'user');
+  assert.notEqual(classification.reason, 'stable_builtin_id');
 });
 ```
 
@@ -605,7 +609,7 @@ Update `ModesManager.getModeSettings`, active mode prompt accessors, `ModePreset
 
 Remove the remaining `MODE_TEMPLATES` and `TEMPLATE_NOTE_SECTIONS` exports from `ModesManager.ts`. `ModePresetService`/`factoryModePresets.ts` should be the source of truth for production mode metadata and note-section defaults; `ModesManager` should query saved/factory presets instead of keeping duplicate in-memory tables. Keep note section text unchanged by moving the current richer `ModesManager.TEMPLATE_NOTE_SECTIONS` contents into `factoryModePresets.ts` exactly, including title, description, and order, before deleting the duplicate catalog.
 
-Remove `negotiation` from `ModeKind`, `ModeKind` aliases, and runtime template-type handling. Preserve old negotiation rows by mapping `mode_kind`, `template_type`, `settings_json.modeKind`, and `settings_json.templateType` to `custom` or `general` during the user-prompt migration; clear `is_builtin`, `preset_id`, and `preset_version` for legacy negotiation-owned rows so `classifyLegacyModeRow` cannot keep treating them as factory built-ins. Do not keep a negotiation-specific runtime primitive.
+Remove `negotiation` from `ModeKind`, `ModeKind` aliases, and runtime template-type handling. Preserve old negotiation rows by mapping `mode_kind`, `template_type`, `settings_json.modeKind`, and `settings_json.templateType` to `custom` or `general` during the user-prompt migration. Update `classifyLegacyModeRow` at the same time: arbitrary `mode_builtin_*` ids are not enough to classify a row as builtin after this cutover. Builtin ownership should require a known remaining factory preset id/kind (for example an explicit allowlist of current factory ids) plus current builtin metadata; `mode_builtin_negotiation` with `is_builtin = 0`, `preset_id = null`, and neutral kind/template must classify as `user` even if its old id remains. Do not keep a negotiation-specific runtime primitive.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -991,6 +995,9 @@ git commit -m "feat: add deduped mode document storage"
 - Modify: `electron/services/modes/ModeHybridRetriever.ts`
 - Modify: `electron/services/ModeContextRetriever.ts`
 - Modify: `electron/services/ModesManager.ts`
+- Modify: `electron/IntelligenceEngine.ts`
+- Modify: `electron/llm/WhatToAnswerLLM.ts`
+- Modify: `electron/LLMHelper.ts`
 - Modify: `electron/db/DatabaseManager.ts`
 - Test: `electron/services/__tests__/ModeUploadIndexing.test.mjs`
 - Test: `electron/services/__tests__/ModeRagFallbackTelemetry.test.mjs`
@@ -1137,6 +1144,8 @@ public async buildRetrievedActiveModeContextBlock(params: {
 
 Remove obsolete `answerType` and `excludeCustomContext` parameters once custom-context retrieval is gone.
 
+Update every compiled caller in this task before running `npm run build:electron`. At plan time the callers are in `electron/IntelligenceEngine.ts`, `electron/llm/WhatToAnswerLLM.ts`, and `electron/LLMHelper.ts`; do not defer them to Task 4 because Task 3 must compile after the API shape changes. Each caller must pass a named object with `modeId`, `query`, `transcript`, and `tokenBudget`, and must stop passing old positional `answerType`/`excludeCustomContext` booleans.
+
 Do not drop `mode_reference_files`, `mode_reference_chunks`, or `mode_reference_index_state` in Task 3. This task removes them from retrieval/indexing runtime paths only. The final drop belongs in Task 6 after the public document APIs and renderer callers have been converted away from reference-file names.
 
 If a target SQLite version cannot drop a legacy column from `modes`, leave `custom_context` only as an inert migrated column with no runtime code path reading it; the final grep must still show no runtime references.
@@ -1158,10 +1167,10 @@ Search retrieval/indexing internals for old table names and old runtime APIs:
 
 ```bash
 rg -n "mode_reference_chunks|mode_reference_index_state|ModeReferenceFile|reference-file|retrieve\\([^)]*(files|documents)|retrieveHybrid" electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts
-rg -n "buildRetrievedActiveModeContextBlock|prewarmModeReferenceIndex|getReferenceFiles\\(" electron/services/ModesManager.ts
+rg -n "buildRetrievedActiveModeContextBlock|prewarmModeReferenceIndex|getReferenceFiles\\(" electron/services/ModesManager.ts electron/IntelligenceEngine.ts electron/llm/WhatToAnswerLLM.ts electron/LLMHelper.ts
 ```
 
-Expected: no retrieval/indexing runtime references in the retriever files; in `ModesManager.ts`, `buildRetrievedActiveModeContextBlock` must call the mode-scoped document retriever and `prewarmModeReferenceIndex` must be renamed or removed from retrieval/indexing runtime paths. `ModesManager.getReferenceFiles` and IPC/preload compatibility wrappers may still exist until Tasks 5 and 6 convert public callers; database migration code and tests may still mention old table names until Task 6 performs the public API/UI cutover and final table drop.
+Expected: no retrieval/indexing runtime references in the retriever files; in `ModesManager.ts`, `buildRetrievedActiveModeContextBlock` must call the mode-scoped document retriever and `prewarmModeReferenceIndex` must be renamed or removed from retrieval/indexing runtime paths. In `IntelligenceEngine.ts`, `WhatToAnswerLLM.ts`, and `LLMHelper.ts`, any remaining `buildRetrievedActiveModeContextBlock` calls must use the named options object, not the old positional API. `ModesManager.getReferenceFiles` and IPC/preload compatibility wrappers may still exist until Tasks 5 and 6 convert public callers; database migration code and tests may still mention old table names until Task 6 performs the public API/UI cutover and final table drop.
 
 Run:
 
@@ -1174,7 +1183,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/db/DatabaseManager.ts electron/services/modes/ModeHybridRetriever.ts electron/services/ModeContextRetriever.ts electron/services/ModesManager.ts electron/services/__tests__/ModeUploadIndexing.test.mjs electron/services/__tests__/ModeRagFallbackTelemetry.test.mjs electron/services/__tests__/ModeDocumentRetrievalIsolation.test.mjs electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
+git add electron/db/DatabaseManager.ts electron/services/modes/ModeHybridRetriever.ts electron/services/ModeContextRetriever.ts electron/services/ModesManager.ts electron/IntelligenceEngine.ts electron/llm/WhatToAnswerLLM.ts electron/LLMHelper.ts electron/services/__tests__/ModeUploadIndexing.test.mjs electron/services/__tests__/ModeRagFallbackTelemetry.test.mjs electron/services/__tests__/ModeDocumentRetrievalIsolation.test.mjs electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 git commit -m "refactor: retrieve mode context from shared documents"
 ```
 
@@ -1570,7 +1579,7 @@ Verify prompt order and no duplicate user prompt:
 rg -n "getActiveModePinnedInstructions|pinnedModeInstructions|active_mode_custom_instructions|getActiveModeSystemPromptSuffix|candidateProfile|reference_files|profile_history|buildPinnedActiveModeDocumentsBlock\\?\\.|getActiveModeUserPrompt\\?\\.|getActiveModeSystemPrompt\\?\\." electron/llm electron/services/context electron/services/ModesManager.ts electron/MeetingPersistence.ts electron/services/SettingsManager.ts electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts
 ```
 
-Expected: old pinned-instruction names removed from runtime code; no optional chaining on required mode prompt/document accessors; no user-authored mode prompt appended to provider system text; candidate profile removed or queued for Task 7 if still in answer pipeline.
+Expected: old pinned-instruction names removed from runtime code; no optional chaining on required mode prompt/document accessors; no user-authored mode prompt appended to provider system text; candidate profile removed or queued for Task 8 if still in answer pipeline.
 
 - [ ] **Step 6: Commit**
 
@@ -1652,7 +1661,7 @@ Add IPC tests for:
 - `modes:delete-document`
 - renamed async status event `mode-document-index-status` for unpinned indexing
 
-Update preload wiring test so every new invoke has a handler and no old `profile:*` invoke remains.
+Update preload wiring test so every new modes document/duplicate invoke has a handler and no old `modes:*reference-file*` invoke remains. Do not remove or fail on `profile:*` preload/type methods in Task 5; `ProfileIntelligenceSettings.tsx` still compiles until Task 7 deletes it after the one-time local port audit.
 
 Add a transactional rollback regression:
 
@@ -1783,11 +1792,13 @@ Update renderer/source tests:
 
 - Modes UI contains "User Prompt" and "Documents".
 - Modes UI does not contain "Real-time Prompt" or "Reference Documents".
+- User Prompt can save and reload content longer than 1200 characters; the old Real-time Prompt `maxLength={1200}` cap and `/1200 chars` counter are gone because runtime storage allows up to 60,000 characters.
 - Modes UI exposes a duplicate action.
 - Documents render a pin toggle and call `modesSetDocumentPinned`.
 - D&D/custom modes expose editable jump-in trigger rows with phrase/regex patterns, enabled state, and prompt instruction.
 - Editing dynamic action trigger patterns persists through the merged settings-save queue, returns row-level validation warnings for invalid regexes, and the compiled trigger detector uses the edited valid pattern in the currently active `IntelligenceEngine` session without switching modes or starting a new meeting.
-- Two near-simultaneous setting edits, such as User Prompt plus Recent transcript, are merged/retried on stale `settings_revision` conflict and both persist.
+- Two near-simultaneous setting edits, such as User Prompt plus Recent transcript, are merged/retried on stale `settings_revision` conflict and both persist. Include a conflict-forcing renderer contract test where `modesUpdateSettings` first returns `conflict: true`, `modesGetSettings` returns a newer revision, and the retry sends that newer revision instead of `undefined`.
+- `ModesSettings.tsx` no longer calls `triggerGetConfig` or `triggerSetConfig` for mode settings. Trigger policy and dynamic actions must flow through the same revision-checked `modesGetSettings`/`modesUpdateSettings` path as User Prompt and transcript windows.
 - E2E smoke does not find `open-profile-intelligence`.
 - App shell no longer imports `ProfileIntelligenceSettings`, keeps `isProfileOpen`, or passes `onOpenProfile`.
 - Provider data-scope UI contains "Documents" and "Prior assistant responses" and does not contain "Reference files" or "Profile history".
@@ -1837,6 +1848,8 @@ Load settings:
 
 ```ts
 setEditUserPrompt(String(result.settings.userPrompt ?? ''));
+setSettingsRevision(result.revision);
+latestRevisionRef.current = result.revision;
 ```
 
 Save settings:
@@ -1845,12 +1858,20 @@ Save settings:
 queueModeSettingsPatch({ userPrompt: value });
 ```
 
+Remove the old Real-time Prompt textarea limit and counter:
+
+```tsx
+<textarea value={editUserPrompt} onChange={event => queueModeSettingsPatch({ userPrompt: event.target.value })} />
+```
+
+Do not keep `maxLength={1200}` or a `1200 chars` counter. If a visual counter remains, base it on the runtime `userPrompt` normalization limit of 60,000 characters and test a prompt above 1200 characters.
+
 Implement one merged settings-save path in `ModesSettings.tsx` instead of independent debounced calls that reuse stale revisions:
 
 ```ts
 const pendingPatchRef = useRef<Partial<ModeSettings>>({});
 const saveInFlightRef = useRef(false);
-const latestRevisionRef = useRef(settingsRevision);
+const latestRevisionRef = useRef<number | undefined>(undefined);
 
 async function queueModeSettingsPatch(patch: Partial<ModeSettings>) {
   pendingPatchRef.current = mergeModeSettingsPatch(pendingPatchRef.current, patch);
@@ -1866,9 +1887,11 @@ async function flushModeSettingsPatch(): Promise<void> {
   if (result.conflict) {
     const fresh = await window.electronAPI.modesGetSettings(selectedMode.id);
     latestRevisionRef.current = fresh.revision ?? latestRevisionRef.current;
+    setSettingsRevision(fresh.revision);
     pendingPatchRef.current = mergeModeSettingsPatch(pendingPatchRef.current, patch);
   } else if (result.success) {
     latestRevisionRef.current = result.revision ?? latestRevisionRef.current;
+    setSettingsRevision(result.revision);
     setDynamicActionWarnings(result.dynamicActionWarnings ?? []);
   } else {
     surfaceSaveError(result.error ?? 'settings_save_failed');
@@ -1878,7 +1901,7 @@ async function flushModeSettingsPatch(): Promise<void> {
 }
 ```
 
-`mergeModeSettingsPatch` must deep-merge `transcriptPolicy`, replace the full `dynamicActions` array only when that patch is present, and preserve local user input while a retry is pending.
+`mergeModeSettingsPatch` must deep-merge `transcriptPolicy`, replace the full `dynamicActions` array only when that patch is present, and preserve local user input while a retry is pending. Sync `latestRevisionRef.current` every time `modesGetSettings` loads or refetches settings; initializing it from stale React state before the async load is not enough. Delete the `triggerGetConfig`/`triggerSetConfig` renderer path and route trigger policy through the merged settings-save queue so there is no unrevisioned settings writer left in the UI.
 
 Document UI:
 
@@ -1960,12 +1983,15 @@ Search UI text:
 
 ```bash
 rg -n "Real-time Prompt|Reference Documents" src/components/settings/ModesSettings.tsx
+rg -n "triggerGetConfig|triggerSetConfig|maxLength=\\{1200\\}|1200 chars" src/components/settings/ModesSettings.tsx
 rg -n "Reference files|Profile history" src/components/settings/AIProvidersSettings.tsx
 rg -n "Profile Intelligence|ProfileIntelligenceSettings|isProfileOpen|onOpenProfile" src/App.tsx src/components/Launcher.tsx
-rg -n "mode_reference_files|mode_reference_chunks|mode_reference_index_state|getReferenceFiles|ReferenceFile|reference-file" electron src
+rg -n "mode_reference_files|mode_reference_chunks|mode_reference_index_state|getReferenceFiles|ReferenceFile|reference-file" electron src \
+  --glob '!electron/db/DatabaseManager.ts' \
+  --glob '!electron/services/__tests__/ModeDataSafetyMigration.test.mjs'
 ```
 
-Expected: Modes UI no longer uses old labels, provider scope UI no longer uses old labels, App/Launcher no longer expose the Profile Intelligence entry point, and no runtime reference-file callers remain. Do not grep all of `src/components` for profile/resume/JD/negotiation yet: `ProfileIntelligenceSettings.tsx`, Help copy, and negotiation-specific renderer paths are intentionally deleted in Task 7 after the local port. Migration tests may still mention old table names to prove the data move.
+Expected: Modes UI no longer uses old labels, the old 1200-character User Prompt cap is gone, trigger settings no longer use unrevisioned trigger IPC, provider scope UI no longer uses old labels, App/Launcher no longer expose the Profile Intelligence entry point, and no runtime reference-file callers remain. `DatabaseManager.ts` may contain only the named migration/drop block for `mode_reference_*`; migration tests may still mention old table names to prove the data move. Do not grep all of `src/components` for profile/resume/JD/negotiation yet: `ProfileIntelligenceSettings.tsx`, Help copy, and negotiation-specific renderer paths are intentionally deleted in Task 7 after the local port.
 
 - [ ] **Step 6: Commit**
 
@@ -1976,7 +2002,7 @@ git commit -m "feat: update modes UI for prompts and documents"
 
 ### Task 7: Remove Profile Intelligence Surface And Product Code
 
-Do not start this task until Task 9 has run and committed its sanitized local-port audit. This task deletes the profile UI/runtime code that the one-time port needs in order to read Dan's existing local materials.
+Do not start this task until Task 9 has run and committed its sanitized local-port audit. This task deletes the profile product surface, local profile storage/accessors, Tavily/company-research surface, and profile-specific settings/IPC code that should not survive after the one-time port. Answer-pipeline runtime deletions that still have live importers are handled in Task 8 so every task can compile after its own commit.
 
 **Files:**
 - Delete: `src/components/ProfileIntelligenceSettings.tsx`
@@ -1988,16 +2014,12 @@ Do not start this task until Task 9 has run and committed its sanitized local-po
 - Modify: `src/components/settings/IntelligenceSettings.tsx`
 - Modify: `src/components/settings/AIProvidersSettings.tsx`
 - Modify: `src/components/IagoInterface.tsx`
+- Modify: `src/components/IagoInterfaceCard.tsx`
 - Modify: `src/premium/index.tsx`
 - Modify: `electron/main.ts`
 - Modify: `electron/db/DatabaseManager.ts`
-- Modify: `electron/tsconfig.json`
 - Modify: `electron/premium/featureGate.ts`
-- Modify: `electron/intelligence/ContextRouter.ts`
-- Modify: `electron/intelligence/PromptAssemblerV2.ts`
-- Delete or rewrite: `electron/intelligence/ProfileTreeService.ts`
-- Modify: `electron/llm/index.ts`
-- Modify: `electron/llm/ProviderRouter.ts`
+- Modify: `electron/LLMHelper.ts`
 - Modify: `electron/services/dynamic-actions/DynamicActionDetector.ts`
 - Modify: `electron/ipcHandlers.ts`
 - Modify: `electron/preload.ts`
@@ -2007,11 +2029,6 @@ Do not start this task until Task 9 has run and committed its sanitized local-po
 - Modify: `src/types/electron.d.ts`
 - Modify: `package.json`
 - Modify: `package-lock.json`
-- Modify: `.gitmodules`
-- Delete: `premium` gitlink if the premium submodule contains only removed profile/knowledge/search code
-- Create: `electron/llm/gracefulRetry.ts`
-- Delete or stop importing: profile-specific LLM modules listed in File Structure
-- Delete or stop importing: initialized `premium/electron/knowledge/*` profile/search/company-research modules if the submodule is present
 - Test: `electron/services/__tests__/ModesNoProfileSurface.test.mjs`
 - Test: `electron/services/__tests__/SkillsIpcWiring.test.mjs`
 - Test: `electron/services/__tests__/ModeDataSafetyMigration.test.mjs`
@@ -2069,6 +2086,12 @@ const forbidden = [
   'NEGOTIATION_TRIGGERS',
   'MODE_TRIGGERS.negotiation',
   'Reference files',
+  'Custom Context',
+  'Company Intelligence',
+  'Negotiation Script',
+  'salary script',
+  'JD PDF',
+  'Iago knows your resume and this company',
   'benchmarks/profile-intelligence',
   'profile-intelligence',
 ];
@@ -2115,45 +2138,29 @@ Remove:
 - `profileTreeV2` from intelligence flag types, registry, env key, setting key, tests, `ipcHandlers.ts` perspective guard, and renderer Intelligence settings,
 - fresh-install creation and runtime accessors for `user_profile`, `resume_nodes`, `profile_custom_notes`, `profile_persona`, `knowledge_documents`, and `company_dossiers` after Task 9's committed audit exists,
 - a schema cleanup migration that drops those legacy tables without reading or porting content. This is cleanup, not compatibility: the one-time local port already copied useful material and the migration must not recreate or transform Profile Intelligence data.
-- Profile Tree / Profile Intelligence runtime modules and contracts: `ProfileTreeService`, `profile_tree` trace/source names, `ContextRouter.decideProfileIntelligence`, `PromptAssemblerV2` profile-tree blocks, `profileContextPolicy`, and `candidateProfile`,
-- profile LLM barrel exports in `electron/llm/index.ts`, including `ProfileOutputValidator`, `profileEvidenceValidator`, and `ProfileIntelligenceRouter`,
-- `manualProfileIntelligence.ts` after moving `buildGracefulRetry` to `electron/llm/gracefulRetry.ts`,
+- `DatabaseManager.getCustomNotes`, `saveCustomNotes`, `getPersona`, and `savePersona`, plus their `electron/main.ts` startup restore calls, after Task 9 has ported non-empty notes/persona material into ordinary mode documents. Do not leave `LLMHelper.customNotes` or `LLMHelper.personaPrompt` as hidden global answer context; remove `setCustomNotes`, `setPersonaPrompt`, and the suggestion/manual-chat injection blocks that emit `<user_context>` or `USER-PROVIDED PERSONA CONTEXT`.
 - built-in negotiation trigger packs from `DynamicActionDetector.ts`: delete `NEGOTIATION_TRIGGERS`, remove `MODE_TRIGGERS.negotiation`, and update any factory preset code that consumed negotiation triggers. D&D/custom jump-ins must be saved `dynamicActions`, not a hidden negotiation flow.
 - Profile Engine API declaration and exposed preload methods,
 - `__evalProfileDebug`,
 - `trial:wipe-profile-data` and `wipeTrialProfileData`; this is profile-specific cleanup and must not survive under a non-`profile:*` channel,
 - Profile settings screen imports/usages,
 - `ProfileVisualizer` from the premium renderer glob/export unless a neutral non-profile visualization replaces it,
-- Help copy instructing users to open Profile Intelligence,
-- About/Help copy that says the app indexes "custom profiles" or preserves "profile context"; replace it with Modes/Documents wording,
+- Help copy instructing users to open Profile Intelligence, upload resumes/JDs, run Company Intelligence, generate Negotiation Scripts/salary scripts, or use Custom Context Notes,
+- About/Help/seed/demo copy that says the app indexes "custom profiles", preserves "profile context", relies on resumes/JDs/company research, or says "Iago knows your resume and this company"; replace it with Modes/Documents wording in `AboutSection.tsx`, `HelpSettings.tsx`, `IagoInterfaceCard.tsx`, and seeded `DatabaseManager.ts` text.
 - the negotiation coaching IPC event `intelligence-negotiation-coaching`, preload/type bridge `onIntelligenceNegotiationCoaching`, renderer listener/message shape/card rendering, and premium `NegotiationCoachingCard` export,
 - provider data-scope key `profile_history`; migrate any stored prior-response policy to neutral `prior_assistant_responses`, and rename stored/user-facing `reference_files` to `documents`,
 - Tavily/company-research remnants unless a concrete non-profile Tavily feature is identified and kept with tests: `setTavilyApiKey`, `set-tavily-api-key`, `hasTavilyKey`, `tavilyApiKey`, `getTavilyApiKey`, `TavilySearchProvider`, and `@tavily/core`,
-- premium knowledge/profile wiring: `KnowledgeOrchestrator`, `KnowledgeDatabaseManager`, `NegotiationConversationTracker`, `electron/premium/featureGate.ts`, premium Electron compile inclusion in `electron/tsconfig.json`, and the premium submodule declaration if the submodule contains only removed profile/knowledge/search code. If removing the submodule, run `git rm premium` in addition to editing `.gitmodules`; removing `.gitmodules` alone leaves the `premium` gitlink tracked. If an initialized premium checkout contains unrelated non-profile code, read it first and remove only profile/knowledge/search portions while keeping the submodule.
+- visible premium profile/knowledge/search entry points such as `ProfileVisualizer` and `NegotiationCoachingCard`. Do not delete the `premium` gitlink, remove `electron/tsconfig.json` premium compile inclusion, or remove runtime `KnowledgeOrchestrator`/`KnowledgeDatabaseManager` importers in Task 7; Task 8 removes those after answer-pipeline callers are gone and after the submodule contents have been inspected.
 - every `package.json` script whose command references `benchmarks/profile-intelligence`, `profile-intelligence`, or removed profile answer modules, including but not limited to `benchmark:profile*`, `benchmark:wta*`, `benchmark:manual-*`, `benchmark:residual-failures`, `benchmark:multimode:*`, `benchmark:followup:*`, `benchmark:longsession:*`, `benchmark:answer-quality`, `benchmark:live-replay:*`, `benchmark:livememory`, `verify:memory-context`, and `ci:tier*`,
 - `ProfileIntelligenceGate` from `test:modes` and `test:modes:no-build`; replace it with `ModesNoProfileSurface.test.mjs`.
 
-Before deleting a profile-era module, inspect its import graph and classify it:
+Before deleting a profile-era product-surface module, inspect its import graph and classify it:
 
 ```bash
 rg -n "from ['\\\"].*(Profile|profile|manualProfile|KnowledgeOrchestrator|KnowledgeDatabaseManager|TavilySearchProvider)|require\\(['\\\"].*(Profile|profile|manualProfile|KnowledgeOrchestrator|KnowledgeDatabaseManager|TavilySearchProvider)" electron src tests scripts premium 2>/dev/null || true
 ```
 
-Move reusable generic helpers to neutral modules before deletion. Delete or rewrite tests that assert removed product behavior; do not skip them.
-
-Move `buildGracefulRetry` out before deleting `manualProfileIntelligence.ts`:
-
-```ts
-// electron/llm/gracefulRetry.ts
-export function buildGracefulRetry(question = ''): string {
-  const topic = String(question || '').trim().split(/\s+/).slice(0, 8).join(' ');
-  return topic
-    ? `I need a little more context on "${topic}" before I can answer that well.`
-    : "I need a little more context before I can answer that well.";
-}
-```
-
-Update imports from `manualProfileIntelligence` to `gracefulRetry`.
+Move reusable generic helpers to neutral modules before deletion. Delete or rewrite tests that assert removed product behavior; do not skip them. Do not delete `manualProfileIntelligence.ts`, `ProfileTreeService.ts`, profile validators, or profile-router modules in Task 7 while `IntelligenceEngine.ts`, `WhatToAnswerLLM.ts`, `LLMHelper.ts`, `ContextRouter.ts`, or `ipcHandlers.ts` still import them; those answer-pipeline deletions are Task 8.
 
 Remove Tavily with the package manager so the lockfile is updated, not by editing `package.json` alone:
 
@@ -2180,24 +2187,25 @@ Expected: PASS.
 Run focused greps:
 
 ```bash
-rg -n "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|ProfileIntelligenceSettings|seenProfileOnboarding|profile_history|resume upload|job-description upload" electron/preload.ts src/types/electron.d.ts src package.json package-lock.json
-rg -n "company research|generateNegotiation|negotiation script|intelligence-negotiation-coaching|onIntelligenceNegotiationCoaching|NegotiationCoaching|isNegotiationCoaching|NEGOTIATION_TRIGGERS|MODE_TRIGGERS\\.negotiation|TavilySearchProvider|setTavilyApiKey|tavilyApiKey|@tavily/core" electron src package.json package-lock.json
-rg -n "profileTreeV2|IAGO_PROFILE_TREE_V2|profileTreeV2Enabled|trial:wipe-profile-data|wipeTrialProfileData|custom profiles|profile context|Profile Mode|ProfileVisualizer" electron/preload.ts electron/ipcHandlers.ts electron/main.ts electron/services/SettingsManager.ts electron/intelligence/intelligenceFlags.ts src package.json package-lock.json
-rg -n "CREATE TABLE IF NOT EXISTS (user_profile|resume_nodes|profile_custom_notes|profile_persona|knowledge_documents|company_dossiers)|getProfileCustomNotes|setProfileCustomNotes|getProfilePersona|setProfilePersona" electron/db electron/services electron/ipcHandlers.ts
+rg -ni "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|ProfileIntelligenceSettings|seenProfileOnboarding|profile_history|resume upload|job-description upload|JD PDF|Custom Context|Company Intelligence|Negotiation Script|salary script|Iago knows your resume and this company" electron/preload.ts src/types/electron.d.ts src package.json package-lock.json
+rg -ni "company research|generateNegotiation|negotiation script|intelligence-negotiation-coaching|onIntelligenceNegotiationCoaching|NegotiationCoaching|isNegotiationCoaching|NEGOTIATION_TRIGGERS|MODE_TRIGGERS\\.negotiation|TavilySearchProvider|setTavilyApiKey|tavilyApiKey|@tavily/core" electron src package.json package-lock.json
+rg -ni "profileTreeV2|IAGO_PROFILE_TREE_V2|profileTreeV2Enabled|trial:wipe-profile-data|wipeTrialProfileData|custom profiles|profile context|Profile Mode|ProfileVisualizer|resume and this company" electron/preload.ts electron/ipcHandlers.ts electron/main.ts electron/services/SettingsManager.ts electron/intelligence/intelligenceFlags.ts electron/db/DatabaseManager.ts src package.json package-lock.json
+rg -n "CREATE TABLE IF NOT EXISTS (user_profile|resume_nodes|profile_custom_notes|profile_persona|knowledge_documents|company_dossiers)|getCustomNotes|saveCustomNotes|getPersona|savePersona|setCustomNotes|setPersonaPrompt|customNotes|personaPrompt|USER-PROVIDED PERSONA CONTEXT" electron/db electron/main.ts electron/LLMHelper.ts electron/services electron/ipcHandlers.ts
 if [ -d premium ] && find premium -type f | grep -q .; then
-  rg -n "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|company research|TavilySearchProvider|@tavily/core|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager" premium
+  rg -n "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|company research|TavilySearchProvider|@tavily/core|ProfileVisualizer|NegotiationCoachingCard" premium
 fi
-rg -n "benchmarks/profile-intelligence|profile-intelligence|Reference files" package.json package-lock.json scripts benchmarks src/components/settings
+rg -n "benchmarks/profile-intelligence|profile-intelligence|Reference files" package.json package-lock.json scripts src/components/settings
+if [ -d benchmarks ]; then rg -n "benchmarks/profile-intelligence|profile-intelligence" benchmarks; fi
 npm ls @tavily/core
 ```
 
-Expected: no public product-surface, package, lockfile, premium entry point, legacy-table creation, or legacy-accessor references. Task 8 owns answer-pipeline runtime symbols and has its own greps before final Task 11 global verification. `DROP TABLE IF EXISTS ...` cleanup references may remain only in the final DatabaseManager cleanup migration and its migration tests. `npm ls @tavily/core` should show it is absent. If `Tavily` remains only in unrelated credential settings, remove it unless another non-profile feature genuinely uses it.
+Expected: no public product-surface, package, lockfile, visible premium entry point, legacy-table creation, or legacy-accessor references. Task 8 owns answer-pipeline runtime symbols and the premium gitlink/content decision, and has its own greps before final Task 11 global verification. `DROP TABLE IF EXISTS ...` cleanup references may remain only in the final DatabaseManager cleanup migration and its migration tests. `npm ls @tavily/core` should show it is absent. If `Tavily` remains only in unrelated credential settings, remove it unless another non-profile feature genuinely uses it.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git status --short
-git add src/components/ProfileIntelligenceSettings.tsx src/App.tsx src/components/SettingsPopup.tsx src/components/SettingsOverlay.tsx src/components/AboutSection.tsx src/components/settings/HelpSettings.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/IagoInterface.tsx src/premium/index.tsx electron/main.ts electron/db/DatabaseManager.ts electron/tsconfig.json electron/premium/featureGate.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/llm/index.ts electron/llm/ProviderRouter.ts electron/services/dynamic-actions/DynamicActionDetector.ts electron/ipcHandlers.ts electron/preload.ts electron/services/SettingsManager.ts electron/services/CredentialsManager.ts electron/intelligence/intelligenceFlags.ts src/types/electron.d.ts package.json package-lock.json .gitmodules premium electron/llm/gracefulRetry.ts electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
+git add src/components/ProfileIntelligenceSettings.tsx src/App.tsx src/components/SettingsPopup.tsx src/components/SettingsOverlay.tsx src/components/AboutSection.tsx src/components/settings/HelpSettings.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/IagoInterface.tsx src/components/IagoInterfaceCard.tsx src/premium/index.tsx electron/main.ts electron/db/DatabaseManager.ts electron/premium/featureGate.ts electron/LLMHelper.ts electron/services/dynamic-actions/DynamicActionDetector.ts electron/ipcHandlers.ts electron/preload.ts electron/services/SettingsManager.ts electron/services/CredentialsManager.ts electron/intelligence/intelligenceFlags.ts src/types/electron.d.ts package.json package-lock.json electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 git commit -m "refactor: remove profile intelligence surface"
 ```
 
@@ -2207,17 +2215,26 @@ git commit -m "refactor: remove profile intelligence surface"
 - Modify: `electron/ipcHandlers.ts`
 - Modify: `electron/IntelligenceEngine.ts`
 - Modify: `electron/LLMHelper.ts`
+- Modify: `electron/main.ts`
 - Modify: `electron/llm/WhatToAnswerLLM.ts`
 - Modify: `electron/llm/AnswerPlanner.ts`
 - Modify: `electron/llm/prompts.ts`
+- Modify: `electron/llm/tinyPrompts.ts`
 - Modify: `electron/llm/contextRoute.ts`
 - Modify: `electron/llm/streamContextPolicy.ts`
 - Modify: `electron/llm/modeProfiles.ts`
+- Modify: `electron/llm/index.ts`
 - Modify: `electron/intelligence/ContextFusionEngine.ts`
 - Modify: `electron/intelligence/LiveMomentRouter.ts`
 - Modify: `electron/intelligence/ContextRouter.ts`
 - Modify: `electron/intelligence/PromptAssemblerV2.ts`
 - Delete or rewrite: `electron/intelligence/ProfileTreeService.ts`
+- Create: `electron/llm/gracefulRetry.ts`
+- Delete or stop importing: profile-specific LLM modules listed in File Structure
+- Modify: `electron/tsconfig.json`
+- Modify: `electron/premium/featureGate.ts`
+- Modify: `.gitmodules`
+- Delete: `premium` gitlink if direct inspection proves the premium submodule contains only removed profile/knowledge/search code
 - Test: `electron/llm/__tests__/WhatToAnswerContract.test.mjs`
 - Test: `electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs`
 - Test: `electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs`
@@ -2252,10 +2269,12 @@ assert.deepEqual(plan.forbiddenContextLayers.filter(x => /resume|jd|profile|nego
 Add prompt-text regression:
 
 ```js
-const promptsSource = fs.readFileSync('electron/llm/prompts.ts', 'utf8');
-assert.doesNotMatch(promptsSource, /Profile Intelligence|candidate_profile|candidate_experience|salary_intelligence|negotiation|profile_history/);
-assert.doesNotMatch(promptsSource, /resume|job description|\\bJD\\b/i);
-assert.match(promptsSource, /mode documents|Documents|user prompt/i);
+for (const promptFile of ['electron/llm/prompts.ts', 'electron/llm/tinyPrompts.ts']) {
+  const promptSource = fs.readFileSync(promptFile, 'utf8');
+  assert.doesNotMatch(promptSource, /Profile Intelligence|candidate_profile|candidate_experience|salary_intelligence|negotiation|profile_history/);
+  assert.doesNotMatch(promptSource, /resume|job description|\\bJD\\b|candidate profile/i);
+  assert.match(promptSource, /mode documents|Documents|user prompt/i);
+}
 ```
 
 Add manual IPC pipeline regression for `gemini-chat-stream`:
@@ -2308,15 +2327,35 @@ In `WhatToAnswerLLM.ts`:
 In `LLMHelper.ts`:
 
 - Remove `KnowledgeOrchestrator` intercepts from `_streamChatInner` and non-streaming chat paths.
+- Remove `setKnowledgeOrchestrator`, `getKnowledgeOrchestrator`, any profile/knowledge intercept state, and every remaining custom-notes/persona answer-injection path not already removed in Task 7.
 - Remove `setNegotiationCoachingHandler` usage unless another non-profile feature still needs it.
 - Keep provider data scope handling for transcript, documents, screenshots, post-call summaries, and prior assistant responses.
 - For manual `CHAT_MODE_PROMPT`/`gemini-chat-stream`, include active mode user prompt, pinned docs, and retrieved unpinned docs for all non-safety/non-coding answers when a mode is active. Remove the current sales/product/D&D/lecture-only whitelist. Safety/coding callers may still opt out through the explicit existing route flags.
+
+In `electron/main.ts`:
+
+- Remove premium KnowledgeOrchestrator/KnowledgeDatabaseManager/NegotiationConversationTracker initialization, app-state getters, final transcript feeds, and LLMHelper attachment points once LLMHelper no longer has an orchestrator intercept.
+- Keep unrelated app startup, recorder/session wiring, and non-profile license handling if it remains used and does not depend on removed premium knowledge modules.
 
 In `ipcHandlers.ts`:
 
 - Remove manual answer fast paths that call profile/JD/negotiation backends, candidate profile validators, ProfileTree perspective guard, company research, or negotiation-specific repair/fallback code.
 - Keep generic manual chat streaming, cancellation, attribution that does not reveal profile primitives, and mode-document grounding.
 - Route manual `gemini-chat-stream` through the same active-mode document/user-prompt assembly as `LLMHelper`, not through `KnowledgeOrchestrator`.
+
+Move `buildGracefulRetry` out before deleting `manualProfileIntelligence.ts`:
+
+```ts
+// electron/llm/gracefulRetry.ts
+export function buildGracefulRetry(question = ''): string {
+  const topic = String(question || '').trim().split(/\s+/).slice(0, 8).join(' ');
+  return topic
+    ? `I need a little more context on "${topic}" before I can answer that well.`
+    : "I need a little more context before I can answer that well.";
+}
+```
+
+Update imports from `manualProfileIntelligence` to `gracefulRetry`, then delete or stop importing `manualProfileIntelligence.ts`, `ProfileOutputValidator.ts`, `profileEvidenceValidator.ts`, `ProfileIntelligenceRouter.ts`, `profileAnswerBackend.ts`, and `profileGroundingV2.ts`. Remove profile LLM barrel exports in `electron/llm/index.ts` in the same commit, after their importers are gone.
 
 In `electron/intelligence/ContextRouter.ts` and `PromptAssemblerV2.ts`:
 
@@ -2330,11 +2369,22 @@ In `ContextFusionEngine.ts` and `LiveMomentRouter.ts`:
 - Remove profile/negotiation-specific live answer categories and route old lexical detections to neutral mode/document answer handling.
 - Update or delete tests that assert trusted profile ordering. Pinned documents are required evidence, but they are still user-provided untrusted evidence and must not inherit `TRUSTED_PROFILE` semantics.
 
-In `prompts.ts`:
+In `prompts.ts` and `tinyPrompts.ts`:
 
 - Rewrite live/manual prompt text away from Profile Intelligence, candidate profiles, parsed resume/JD blocks, salary intelligence, and negotiation-specific guidance.
 - Use generic terms: mode, user prompt, pinned documents, retrieved documents, transcript, screen context.
 - Keep general source-faithfulness rules for uploaded documents, but do not preserve profile-specific product primitives or "speak from the resume as memory" instructions.
+
+Before removing the premium gitlink or `.gitmodules`, inspect the exact submodule contents. The current worktree may have an uninitialized `premium` gitlink, so an empty `premium/` directory is not evidence that the submodule contains only removable code:
+
+```bash
+git submodule status -- premium
+git submodule update --init premium
+test -n "$(find premium -type f -print -quit)"
+rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|LicenseManager" premium
+```
+
+If direct inspection proves `premium` contains only removed profile/knowledge/search modules, run `git rm premium` and update `.gitmodules`; removing `.gitmodules` alone leaves a tracked gitlink. If inspection finds unrelated non-profile code such as licensing that must stay, keep the submodule, remove only profile/knowledge/search imports and modules, and update `electron/tsconfig.json`/`featureGate.ts` to compile only the kept neutral portions. If the submodule cannot be initialized or inspected, stop and report that the premium decision is blocked; do not silently skip premium verification or remove the gitlink based on an empty checkout.
 
 In `AnswerPlanner.ts`:
 
@@ -2384,18 +2434,23 @@ Expected: PASS.
 Run:
 
 ```bash
-rg -n "candidateProfile|candidate_profile|profileContextPolicy|profileInjectionAllowed|KnowledgeOrchestrator|processQuestion\\(|negotiation_coaching|liveNegotiationResponse|resume|jobDescription|activeJD|active_jd|ProfileTreeService|profile_tree|decideProfileIntelligence|TRUSTED_PROFILE" electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/llm electron/services/context electron/intelligence
+rg -n "candidateProfile|candidate_profile|profileContextPolicy|profileInjectionAllowed|KnowledgeOrchestrator|processQuestion\\(|negotiation_coaching|liveNegotiationResponse|resume|jobDescription|activeJD|active_jd|ProfileTreeService|profile_tree|decideProfileIntelligence|TRUSTED_PROFILE" electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm electron/services/context electron/intelligence
 rg -n "candidateProfile|candidate_profile|profileContextPolicy|profileInjectionAllowed|KnowledgeOrchestrator|processQuestion\\(|buildManualProfile|ProfileTreeService|profileTreeV2|profile_tree|resume|jobDescription|activeJD|negotiation" electron/ipcHandlers.ts
-rg -n "Profile Intelligence|candidate_experience|candidate_profile|salary_intelligence|profile_history|reference_files|job description|\\bJD\\b|negotiation|profile_tree|active_jd|ProfileTreeService|decideProfileIntelligence" electron/llm/prompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/intelligence
+rg -n "Profile Intelligence|candidate_experience|candidate_profile|candidate profile|salary_intelligence|profile_history|reference_files|job description|\\bJD\\b|negotiation|profile_tree|active_jd|ProfileTreeService|decideProfileIntelligence" electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/intelligence
+if git ls-files -s premium | rg -q '^160000'; then
+  git submodule status -- premium | rg -v '^-'
+  test -n "$(find premium -type f -print -quit)"
+  rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|candidateProfile|profileContextPolicy" premium
+fi
 npm run typecheck:electron
 ```
 
-Expected: no live/manual answer pipeline references to profile/JD/negotiation. `resume` may remain only in local one-time port script before Task 9 cleanup.
+Expected: no live/manual answer pipeline references to profile/JD/negotiation, no tiny-prompt profile-era copy remains, and premium is either removed or inspected and free of profile/knowledge/search runtime code. `resume` may remain only in local one-time port script before Task 9 cleanup.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
+git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/index.ts electron/llm/gracefulRetry.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/tsconfig.json electron/premium/featureGate.ts .gitmodules premium electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
 git commit -m "refactor: remove profile grounding from answer pipeline"
 ```
 
@@ -2656,6 +2711,17 @@ for (const file of ['electron/IntelligenceEngine.ts', 'electron/utils/preparedTr
 }
 ```
 
+Add a Codex CLI default-model regression that goes through the same `LLMHelper` -> `CodexCliService` observer path used by the live script:
+
+```js
+const captured = await captureCodexCliArgsFromLLMHelper({
+  codexConfig: { enabled: true, path: 'codex', model: '', useCliDefaultModel: true },
+  prompt: 'Return {"ok":true}',
+});
+assert.ok(!captured.args.includes('--model'), 'intentional CLI-default model path must omit --model');
+assert.equal(captured.usedCliDefaultModel, true);
+```
+
 - [ ] **Step 2: Run test to verify it fails**
 
 Run:
@@ -2673,7 +2739,7 @@ Expected: FAIL because the script/fixture does not exist.
 
 1. Generate a large synthetic D&D transcript, at least 800 turns and at least 100k characters.
 2. Include stale early transcript facts that should fall outside the recent transcript window.
-3. Include recent transcript facts that should be considered, with `RECENT_TRANSCRIPT_CLUE` inside `answerContextWindowSeconds` but more than 12 transcript turns before the final question. Include separate fast-gate facts with `FAST_GATE_TRANSCRIPT_CLUE` inside `fastGateWindowSeconds` but more than 12 transcript turns before the gate decision, plus stale false leads outside each saved window. This is mandatory because the current code collapses configured seconds windows with `prepareTranscriptForWhatToAnswer(..., 12)` in `IntelligenceEngine` and `electron/utils/preparedTranscriptContext.ts`.
+3. Include recent transcript facts that should be considered, with lowercase `recent_transcript_clue` inside `answerContextWindowSeconds` but more than 12 transcript turns before the final question. Include separate fast-gate facts with lowercase `fast_gate_transcript_clue` inside `fastGateWindowSeconds` but more than 12 transcript turns before the gate decision, plus lowercase stale false leads outside each saved window. Transcript sentinels must be lowercase, or asserted case-insensitively, because the production transcript cleaner lowercases transcript turns before prompt assembly. This is mandatory because the current code collapses configured seconds windows with `prepareTranscriptForWhatToAnswer(..., 12)` in `IntelligenceEngine` and `electron/utils/preparedTranscriptContext.ts`.
 4. Generate pinned documents:
    - campaign secrets with sentinel `PINNED_SECRET_RAVENLOFT_BLUE`
    - a far-tail pinned sentinel `PINNED_SECRET_RAVENLOFT_BLUE_TAIL` so verification proves pinned documents are included in full, not head-truncated
@@ -2684,7 +2750,7 @@ Expected: FAIL because the script/fixture does not exist.
    - NPC/faction document with non-query distractors
 6. Drive the production live answer path: `SessionTracker` receives the generated final transcript turns, `IntelligenceEngine` uses the saved mode transcript policy, `WhatToAnswerLLM` assembles the live answer request, and `LLMHelper.streamChat` calls Codex. The manual `gemini-chat-stream` path may be tested as an extra check, but it must not be the acceptance path for this user request.
    - Replace fixed transcript sparsification such as `prepareTranscriptForWhatToAnswer(turns, 12)` with policy/model-budget-derived preparation for live answer, retrieval context, and the fast-gate/quick-check path. Cover both `IntelligenceEngine.ts` and `electron/utils/preparedTranscriptContext.ts` so "recent transcript" and "Quick check window" mean the saved per-mode settings, not the last dozen turns.
-   - Add a deterministic fast-gate assertion that feeds `FAST_GATE_TRANSCRIPT_CLUE` more than 12 turns back but inside `fastGateWindowSeconds`, then verifies the gate prompt/request includes it and excludes `FAST_GATE_STALE_FALSE_LEAD`.
+   - Add a deterministic fast-gate assertion that feeds `fast_gate_transcript_clue` more than 12 turns back but inside `fastGateWindowSeconds`, then verifies the gate prompt/request includes it and excludes `fast_gate_stale_false_lead`.
 7. Use a temporary SQLite DB and the real `ModeDocumentRepository`/`ModeDocumentStore`/retriever path through dependency-injected constructors. Add or use a `ModesManager`/mode-runtime construction path that accepts the temp repository/document store and pass that runtime into `IntelligenceEngine`; do not call `DatabaseManager.getInstance()` from the live verification script. A direct probe showed `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron -e "const e=require('electron'); console.log(typeof e.app)"` prints `undefined`, so any verifier that depends on `electron.app.getPath('userData')` is invalid.
 8. Capture the actual provider request packet immediately before the Codex CLI call, then delegate to the real Codex call. Do this with a source-level observer hook in `CodexCliService` that the bundled `LLMHelper` copy calls before spawning Codex, for example a guarded `globalThis.__iagoCodexCliRequestObserver` or equivalent injectable observer. Do not rely on monkey-patching `dist-electron/electron/services/CodexCliService.js` after build; `scripts/build-electron.js` bundles imports into each entrypoint, so `LLMHelper` can have a private bundled copy.
 9. Before invoking Codex, make deterministic assertions on that captured provider request:
@@ -2694,11 +2760,11 @@ assert.match(providerRequest.prompt, /PINNED_SECRET_RAVENLOFT_BLUE/);
 assert.match(providerRequest.prompt, /PINNED_SECRET_RAVENLOFT_BLUE_TAIL/);
 assert.match(providerRequest.prompt, /OBSIDIAN_PORTCULLIS/);
 assert.doesNotMatch(providerRequest.prompt, /UNPINNED_FULL_ONLY_FALSE_LEAD/);
-assert.match(providerRequest.prompt, /RECENT_TRANSCRIPT_CLUE/);
-assert.doesNotMatch(providerRequest.prompt, /STALE_TRANSCRIPT_FALSE_LEAD/);
+assert.match(providerRequest.prompt, /recent_transcript_clue/i);
+assert.doesNotMatch(providerRequest.prompt, /stale_transcript_false_lead/i);
 assert.ok(providerRequest.fixture.recentTranscriptClue.turnsFromEnd > 12);
-assert.match(providerRequest.fastGatePrompt, /FAST_GATE_TRANSCRIPT_CLUE/);
-assert.doesNotMatch(providerRequest.fastGatePrompt, /FAST_GATE_STALE_FALSE_LEAD/);
+assert.match(providerRequest.fastGatePrompt, /fast_gate_transcript_clue/i);
+assert.doesNotMatch(providerRequest.fastGatePrompt, /fast_gate_stale_false_lead/i);
 assert.ok(providerRequest.fixture.fastGateClue.turnsFromEnd > 12);
 assert.match(providerRequest.prompt, /<active_mode_pinned_documents>[\\s\\S]*PINNED_SECRET_RAVENLOFT_BLUE[\\s\\S]*PINNED_SECRET_RAVENLOFT_BLUE_TAIL[\\s\\S]*<\/active_mode_pinned_documents>/);
 assert.match(providerRequest.prompt, /<active_mode_retrieved_context[\\s\\S]*OBSIDIAN_PORTCULLIS[\\s\\S]*<\/active_mode_retrieved_context>/);
@@ -2711,7 +2777,7 @@ This negative assertion is mandatory: a verifier that only checks `OBSIDIAN_PORT
    - Plan-time help check confirmed `codex exec` accepts an optional `--model`; the live script should use `CODEX_LIVE_MODEL` when set and otherwise allow the installed Codex CLI default model, recording which path was used.
    - Use the same base argument shape as `CodexCliService.buildArgs`: `codex exec --json --color never --sandbox read-only --skip-git-repo-check`, adding `--model "$CODEX_LIVE_MODEL"` only when the environment variable is non-empty.
 
-Update `CodexCliService.buildArgs` and related run/stream option typing so an empty model string means "omit `--model` and use the Codex CLI default." Keep existing app behavior for non-empty configured model names.
+Update `CodexCliService.buildArgs`, `CodexCliService.normalizeConfig`, `LLMHelper.setCodexCliConfig`, and related run/stream option typing so the live verifier can intentionally use the Codex CLI default model and reach `spawn()` without `--model`. Do not make this a buildArgs-only change: the current normalizer rewrites an empty model to `DEFAULT_CODEX_CLI_CONFIG.model` before args are built. Use an explicit option such as `useCliDefaultModel: true` or a typed `model: null`/`undefined` path so ordinary app settings that accidentally submit an empty model can still fall back to the app default, while `CODEX_LIVE_MODEL=""` in the live verifier records and exercises the CLI-default path.
 11. Request a concise JSON answer so assertions are stable:
 
 ```text
@@ -2756,9 +2822,10 @@ The live script should use Codex CLI by default:
 ```js
 const codexPath = process.env.CODEX_CLI_PATH || 'codex';
 const model = process.env.CODEX_LIVE_MODEL || '';
+const useCliDefaultModel = model.trim() === '';
 ```
 
-Do not skip the live call when Codex is installed. If Codex fails, print the exact command failure and exit non-zero. If `CODEX_LIVE_MODEL` is empty, the command should omit `--model` rather than silently substituting an unverified model name.
+Do not skip the live call when Codex is installed. If Codex fails, print the exact command failure and exit non-zero. If `CODEX_LIVE_MODEL` is empty, the command should omit `--model` rather than silently substituting an unverified model name; assert this through the captured observer args before the live call.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -2806,15 +2873,18 @@ Update `README.md` before final greps so end-user docs match the new product sur
 Run the profile-removal grep as a hard acceptance check for runtime/product surfaces:
 
 ```bash
+rg -ni "Custom Context|Company Intelligence|Negotiation Script|salary script|JD PDF|resume and this company|Iago knows your resume|custom profiles|profile context|Profile Intelligence|Profile Intel|company research" electron/db/DatabaseManager.ts src README.md
 rg -n "Profile Intelligence|Profile Intel|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|profile_history|seenProfileOnboarding|profileTreeV2|IAGO_PROFILE_TREE_V2|trial:wipe-profile-data|wipeTrialProfileData|ProfileVisualizer|custom profiles|profile context|manualProfileIntelligence|ProfileOutputValidator|profileEvidenceValidator|ProfileIntelligenceRouter|resume upload|job-description upload|company research|Tavily|tavily|negotiation script|generateNegotiation|NEGOTIATION_TRIGGERS|MODE_TRIGGERS\\.negotiation|intelligence-negotiation-coaching|NegotiationCoaching|ProfileTreeService|profile_tree|active_jd|KnowledgeOrchestrator|KnowledgeDatabaseManager|candidateProfile|profileContextPolicy" electron src package.json package-lock.json tests scripts README.md \
   --glob '!electron/db/DatabaseManager.ts' \
   --glob '!electron/services/__tests__/ModeDataSafetyMigration.test.mjs'
-if [ -d premium ] && find premium -type f | grep -q .; then
+if git ls-files -s premium | rg -q '^160000'; then
+  git submodule status -- premium | rg -v '^-'
+  test -n "$(find premium -type f -print -quit)"
   rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|candidateProfile|profileContextPolicy" premium
 fi
 ```
 
-Expected: no runtime/product-surface matches. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
+Expected: no runtime/product-surface matches, including seeded/demo copy in `DatabaseManager.ts`. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If a `premium` gitlink remains, it must be initialized/inspectable and the premium grep must pass; an uninitialized gitlink is not acceptable final evidence. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
 
 Run old-name grep for mode primitives:
 
