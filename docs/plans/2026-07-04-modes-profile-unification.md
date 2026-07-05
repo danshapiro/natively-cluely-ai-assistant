@@ -385,6 +385,52 @@ test('saved dnd routing profile is honored instead of replaced by hard-coded def
 });
 ```
 
+Add a regression for legacy per-mode trigger settings before the migration writes a complete v2 settings blob:
+
+```js
+test('mode migration preserves legacy trigger configs while completing settings_json', () => {
+  const db = migrateLegacyModeDb({
+    schemaVersion: 18,
+    mode: {
+      id: 'mode_campaign',
+      name: 'Campaign',
+      mode_kind: 'dnd-dm-helper',
+      template_type: 'dnd-dm-helper',
+      settings_json: null,
+    },
+    settingsJson: {
+      triggerConfigs: {
+        mode_campaign: LEGACY_TRIGGER_CONFIG,
+      },
+    },
+  });
+
+  const saved = JSON.parse(db.prepare('SELECT settings_json FROM modes WHERE id = ?').get('mode_campaign').settings_json);
+  assert.equal(saved.triggerConfig.fastModelGate.gatePrompt, LEGACY_TRIGGER_CONFIG.fastModelGate.gatePrompt);
+  assert.equal(saved.triggerConfig.bigModel.transcriptWindow, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
+  assert.equal(saved.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
+  assert.equal(saved.transcriptPolicy.fastGateWindowSeconds, LEGACY_TRIGGER_CONFIG.fastModelGate.transcriptWindow);
+});
+```
+
+Add neutral routing-profile assertions for migrated and factory settings:
+
+```js
+test('routing profiles contain only neutral mode and document layers', () => {
+  const forbiddenLegacyLayer = /custom_context|reference_files|resume|jd|negotiation/;
+  const migrated = JSON.parse(readMigratedModeSettings('mode_campaign'));
+  const factory = getFactoryPreset('dnd-dm-helper').settings;
+  for (const settings of [migrated, factory]) {
+    const layers = [
+      ...settings.routingProfile.requiredContextLayers,
+      ...settings.routingProfile.forbiddenContextLayers,
+    ];
+    assert.equal(layers.some(layer => forbiddenLegacyLayer.test(layer)), false);
+    assert.ok(settings.routingProfile.requiredContextLayers.includes('documents'));
+  }
+});
+```
+
 Update `ModesManager.test.mjs` so `getModeSettings()` returns `settings.userPrompt`, active prompt accessors read `snapshot.prompt.userPrompt`, and neither path returns `customContext`.
 
 Add migration/API assertions so the storage contract changes in the same task as the runtime contract:
@@ -480,7 +526,7 @@ test('legacy builtin negotiation rows become editable ordinary modes', () => {
     },
   });
 
-  const row = db.prepare('SELECT mode_kind, template_type, preset_id, preset_version, is_builtin, user_prompt, settings_json FROM modes WHERE id = ?').get('mode_builtin_negotiation');
+  const row = db.prepare('SELECT id, mode_kind, template_type, preset_id, preset_version, is_builtin, user_prompt, settings_json FROM modes WHERE id = ?').get('mode_builtin_negotiation');
   assert.equal(row.mode_kind, 'custom');
   assert.equal(row.template_type, 'general');
   assert.equal(row.preset_id, null);
@@ -576,17 +622,21 @@ Add the `modes.user_prompt` storage path first so Task 1 can compile and run ind
 ALTER TABLE modes ADD COLUMN user_prompt TEXT;
 ```
 
-Add it as nullable during migration so existing rows do not get an empty-string default that masks the old `custom_context`. In the same migration, rewrite legacy rows once using property-existence checks so an explicitly saved empty `settings_json.userPrompt` stays empty, while a missing field falls back to the old row value. The migration must persist a complete normalized `ModeSettings` object for every row by merging existing saved fields, row fields, and the best factory/default fallback before writing `settings_json`; do not write a partial JSON object that relies on runtime fallback to supply D&D triggers, routing, transcript policy, or summary sections:
+Add it as nullable during migration so existing rows do not get an empty-string default that masks the old `custom_context`. In the same migration, rewrite legacy rows once using property-existence checks so an explicitly saved empty `settings_json.userPrompt` stays empty, while a missing field falls back to the old row value. Before writing a complete v2 `settings_json`, read legacy per-mode trigger configs from the app `settings.json` next to the selected DB/user-data path and merge the matching row's trigger config ahead of factory defaults. This preserves existing "how long it listens" and jump-in settings that previously lived in `SettingsManager.triggerConfigs`; writing a default `triggerConfig` first would prevent `ModePresetService` from ever applying those legacy values. The migration must persist a complete normalized `ModeSettings` object for every row by merging existing saved fields, legacy trigger config, row fields, and the best factory/default fallback before writing `settings_json`; do not write a partial JSON object that relies on runtime fallback to supply D&D triggers, routing, transcript policy, or summary sections:
 
 ```ts
 function hasOwn(obj: any, key: string): boolean {
   return obj && Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-const rows = this.db.prepare('SELECT id, settings_json, custom_context, user_prompt, mode_kind, template_type, preset_id, preset_version, is_builtin FROM modes').all() as any[];
+const legacyTriggerConfigs = readLegacyTriggerConfigsFromSettingsJson(this.dbPath);
+const rows = this.db.prepare('SELECT id, name, settings_json, custom_context, user_prompt, mode_kind, template_type, preset_id, preset_version, is_builtin FROM modes').all() as any[];
 for (const row of rows) {
   const settings = safeParse(row.settings_json);
   const fallback = findModeSettingsFallbackForLegacyRow(row, settings);
+  const legacyTriggerConfig = settings.triggerConfig
+    ? undefined
+    : findLegacyTriggerConfigForModeRow(legacyTriggerConfigs, row);
   const legacyPrompt = hasOwn(settings, 'userPrompt')
     ? settings.userPrompt
     : hasOwn(settings, 'customContext')
@@ -603,6 +653,8 @@ for (const row of rows) {
   const normalizedSettings = normalizeModeSettings({
     ...fallback,
     ...settings,
+    ...(legacyTriggerConfig ? { triggerConfig: legacyTriggerConfig } : {}),
+    ...(legacyTriggerConfig ? { transcriptPolicy: transcriptPolicyFromTriggerConfig(legacyTriggerConfig, fallback.transcriptPolicy) } : {}),
     schemaVersion: 2,
     userPrompt: String(legacyPrompt),
     modeKind: normalizedKind,
@@ -622,7 +674,7 @@ for (const row of rows) {
 this.db.prepare("UPDATE modes SET user_prompt = '' WHERE user_prompt IS NULL").run();
 ```
 
-`findModeSettingsFallbackForLegacyRow` can use the remaining factory presets plus neutral defaults, but it must return a full `ModeSettings` shape. After migration, runtime normalization should validate saved settings rather than silently reconstruct missing required fields on every read; D&D/custom jump-in behavior must be saved mode data.
+`findModeSettingsFallbackForLegacyRow` can use the remaining factory presets plus neutral defaults, but it must return a full `ModeSettings` shape. `findLegacyTriggerConfigForModeRow` should match durable legacy keys such as row id, stable preset id, mode kind/template aliases, and case-insensitive mode name; if both a real saved v2 `triggerConfig` and a legacy file value exist, keep the saved v2 value. After migration, runtime normalization should validate saved settings rather than silently reconstruct missing required fields on every read; D&D/custom jump-in behavior must be saved mode data.
 
 If this migration rebuilds the `modes` table for other schema cleanup, the rebuilt `user_prompt` column should be `TEXT NOT NULL DEFAULT ''`. If it does not rebuild the table, runtime create/update methods must still always write a non-null string and tests must assert no migrated row has `user_prompt IS NULL`.
 
@@ -648,7 +700,7 @@ prompt: {
 },
 ```
 
-Update `ModesManager.getModeSettings`, active mode prompt accessors, `ModePresetService`, and factory presets to store/read `userPrompt`. Replace the D&D hard-coded routing override in `normalizeRoutingProfile` with D&D defaults supplied by the factory preset; saved routing profile values must be merged and validated like other modes.
+Update `ModesManager.getModeSettings`, active mode prompt accessors, `ModePresetService`, and factory presets to store/read `userPrompt`. Replace the D&D hard-coded routing override in `normalizeRoutingProfile` with D&D defaults supplied by the factory preset; saved routing profile values must be merged and validated like other modes. Rewrite the D&D defaults from profile-era layers to neutral layers, for example `requiredContextLayers: ['live_transcript', 'documents', 'active_mode']` and no `resume`, `jd`, `negotiation`, `custom_context`, or `reference_files` entries. If a forbidden layer list remains useful, it must name only neutral layers supported by the new `ContextLayer` type.
 
 Remove the remaining `MODE_TEMPLATES` and `TEMPLATE_NOTE_SECTIONS` exports from `ModesManager.ts`. `ModePresetService`/`factoryModePresets.ts` should be the source of truth for production mode metadata and note-section defaults; `ModesManager` should query saved/factory presets instead of keeping duplicate in-memory tables. Keep note section text unchanged by moving the current richer `ModesManager.TEMPLATE_NOTE_SECTIONS` contents into `factoryModePresets.ts` exactly, including title, description, and order, before deleting the duplicate catalog.
 
@@ -673,7 +725,7 @@ Search for remaining internal settings references:
 ```bash
 rg -n "customContext|custom_context" electron/services/modes electron/services/ModesManager.ts
 rg -n "customContext|custom_context" electron/db/DatabaseManager.ts
-rg -n "\\bnegotiation\\b" electron/services/modes/ModeKind.ts electron/services/modes/ModeSettings.ts electron/services/modes/factoryModePresets.ts
+rg -n "\\bnegotiation\\b|\\bresume\\b|\\bjd\\b|reference_files" electron/services/modes/ModeKind.ts electron/services/modes/ModeSettings.ts electron/services/modes/factoryModePresets.ts
 ```
 
 Expected at this point: no matches in mode runtime code. `DatabaseManager.ts` matches are allowed only inside the named legacy migration/drop block and migration tests; `createMode`, `updateMode`, `applyModeSettingsMutation`, `getModes`, and `getActiveMode` must not match. Renderer label cleanup is owned by Task 6, so Task 1 must not fail on `Real-time Prompt` or `Reference Documents` strings that still exist in UI files.
@@ -1261,6 +1313,7 @@ git commit -m "refactor: retrieve mode context from shared documents"
 - Modify: `src/types/electron.d.ts`
 - Test: `electron/services/__tests__/ModeDocumentPrompt.test.mjs`
 - Test: `electron/services/__tests__/PromptAssembler.test.mjs`
+- Test: `electron/services/__tests__/ScopeLocalFallback.test.mjs`
 - Test: `electron/llm/__tests__/suggestionPromptAssembly.test.mjs`
 - Test: `electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs`
 
@@ -1452,6 +1505,33 @@ assert.doesNotThrow(() => assertValidProviderDataScope('prior_assistant_response
 assert.throws(() => assertValidProviderDataScope('profile_history'), /invalid|unsupported/);
 ```
 
+Add meeting-summary scope regressions because summaries send both transcript and mode document context through `LLMHelper.generateMeetingSummary`, not only `streamChat`:
+
+```js
+await assert.rejects(
+  () => makeLLMHelperWithProviderScopes({ transcript: false }).generateMeetingSummary(
+    'Summarize',
+    '<live_transcript>RECENT MEETING</live_transcript>',
+  ),
+  /transcript/
+);
+await assert.rejects(
+  () => makeLLMHelperWithProviderScopes({ documents: false }).generateMeetingSummary(
+    'Summarize',
+    '<active_mode_retrieved_context>DOC SECRET</active_mode_retrieved_context>',
+  ),
+  /documents/
+);
+await assert.doesNotReject(() => makeLLMHelperWithProviderScopes({
+  transcript: true,
+  documents: true,
+  post_call_summary: true,
+}).generateMeetingSummary(
+  'Summarize',
+  '<live_transcript>RECENT</live_transcript>\n<active_mode_pinned_documents>PINNED</active_mode_pinned_documents>',
+));
+```
+
 Add a provider-scope rename regression that covers every Electron compile-time user of the scope contract in the same task:
 
 ```js
@@ -1506,6 +1586,7 @@ Run:
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeDocumentPrompt.test.mjs electron/services/__tests__/PromptAssembler.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs
+ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ScopeLocalFallback.test.mjs
 ```
 
 Expected: FAIL because pinned document prompt blocks do not exist.
@@ -1665,6 +1746,8 @@ private scopesForPayload(text: string, imagePaths?: string[], extraScopes: Provi
 }
 ```
 
+Update `LLMHelper.generateMeetingSummary` to use the same final-payload scope inference before any cloud provider attempt. Build the summary user payload first (`Context:\n${context}`), compute `const summaryScopes = this.scopesForPayload(summaryPayload, undefined, ['post_call_summary'])`, and call `getDeniedDataScopes(summaryScopes, this.getProviderScopePolicy())`. If denied scopes include `transcript` or `documents`, route the full summary payload to Ollama when available; if no local provider is available, omit the denied context or throw a structured scope error before any cloud call. Do not check only `post_call_summary`: a summary payload containing transcript plus mode document snippets requires all three scopes (`post_call_summary`, `transcript`, and `documents`). `MeetingPersistence` should pass summary-safe mode context in neutral document tags and rely on `generateMeetingSummary` to enforce the final outbound scope contract.
+
 - [ ] **Step 4: Run test to verify it passes**
 
 Run:
@@ -1672,6 +1755,7 @@ Run:
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeDocumentPrompt.test.mjs electron/services/__tests__/PromptAssembler.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs
+ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ScopeLocalFallback.test.mjs
 ```
 
 Expected: PASS.
@@ -1692,7 +1776,7 @@ Expected: old pinned-instruction names removed from the Task 4-owned answer/sugg
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/services/context/PromptEvidenceSanitizer.ts electron/services/modes/ModeDocumentPrompt.ts electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts electron/services/ModesManager.ts electron/services/context/TrustLevels.ts electron/services/context/PromptAssembler.ts electron/llm/WhatToAnswerLLM.ts electron/LLMHelper.ts electron/llm/ProviderRouter.ts electron/MeetingPersistence.ts electron/services/SettingsManager.ts electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts electron/services/__tests__/ModeDocumentPrompt.test.mjs electron/services/__tests__/PromptAssembler.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs
+git add electron/services/context/PromptEvidenceSanitizer.ts electron/services/modes/ModeDocumentPrompt.ts electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts electron/services/ModesManager.ts electron/services/context/TrustLevels.ts electron/services/context/PromptAssembler.ts electron/llm/WhatToAnswerLLM.ts electron/LLMHelper.ts electron/llm/ProviderRouter.ts electron/MeetingPersistence.ts electron/services/SettingsManager.ts electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts electron/services/__tests__/ModeDocumentPrompt.test.mjs electron/services/__tests__/PromptAssembler.test.mjs electron/services/__tests__/ScopeLocalFallback.test.mjs electron/llm/__tests__/suggestionPromptAssembly.test.mjs electron/llm/__tests__/LiveAnswerPromptShape2026_06_15.test.mjs
 git commit -m "feat: pin full mode documents into prompts"
 ```
 
@@ -1787,7 +1871,7 @@ assert.equal(importResult.success, false);
 assert.equal(importResult.error, 'legacy_reference_files_export_unsupported');
 ```
 
-Update preload wiring test so every new modes document/duplicate invoke has a handler and no old `modes:*reference-file*` invoke remains. Do not remove or fail on `profile:*` preload/type methods in Task 5; `ProfileIntelligenceSettings.tsx` still compiles until Task 7 deletes it after the one-time local port audit.
+Update preload wiring test so every new modes document/duplicate invoke has a handler. Do not remove or fail on `profile:*` preload/type methods in Task 5; `ProfileIntelligenceSettings.tsx` still compiles until Task 7 deletes it after the one-time local port audit. Because `ModesSettings.tsx` still calls the old reference-file methods until Task 6, Task 5 must either leave typed bridge methods in place or add temporary aliases that delegate to the new document APIs. Mark those aliases with a comment such as `TEMPORARY: removed by Task 6 UI cutover`; they are not a final compatibility layer and Task 6 must remove them in the same commit that converts the renderer.
 
 Add a transactional rollback regression:
 
@@ -1872,6 +1956,8 @@ The export/import payload must not expose `referenceFiles`, `referenceFilesInclu
 
 When a document is uploaded through the dialog API or inserted through `modes:add-text-document`, default `pinned` to `false`. For unpinned documents, fire-and-forget `ModeHybridRetriever.indexDocument` through the mode/document service path after the link is committed, persist index state in `mode_document_index_state`, and broadcast `mode-document-index-status` with `{ modeId, modeDocumentId, documentId, status }`. The upload/add-text IPC result should return the linked document immediately plus the current index status, so the UI can show pending/ready without polling old reference-file APIs.
 
+Keep the build green between Task 5 and Task 6. If Task 5 has not yet converted `ModesSettings.tsx`, keep temporary `modesGetReferenceFiles`, `modesUploadReferenceFile`, and `modesDeleteReferenceFile` preload/type aliases that call the new document APIs and return the old renderer shape closely enough for the existing UI to compile. Do not add new product behavior to those aliases. Task 6 removes these aliases after the renderer uses `modesGetDocuments`, `modesUploadDocument`, `modesAddTextDocument`, `modesSetDocumentPinned`, and `modesDeleteDocument`.
+
 When pinning fails because of the full-inclusion budget, propagate a structured result:
 
 ```ts
@@ -1901,7 +1987,7 @@ rg -n "modes:.*reference|ReferenceFile|referenceFile|modesGetReference|modesUplo
 rg -n "referenceFiles|referenceFilesIncluded|referenceFileCount" electron/services/modes/ModePresetService.ts electron/services/__tests__/ModesPresetIpc.test.mjs electron/ipcHandlers.ts electron/ipc/modesIpc.ts electron/preload.ts src/types/electron.d.ts
 ```
 
-Expected: no main/preload/type/service public API references and no mode export/import payload references to `referenceFiles`, `referenceFilesIncluded`, or `referenceFileCount`. Renderer callers in `src/components/settings/ModesSettings.tsx` may still mention old reference-file UI names until Task 6 converts the visible settings workflow. Migration tests may still mention old `mode_reference_files`.
+Expected: only the explicitly marked temporary bridge aliases may match in `electron/ipcHandlers.ts`, `electron/ipc/modesIpc.ts`, `electron/preload.ts`, or `src/types/electron.d.ts`, and no mode export/import payload references to `referenceFiles`, `referenceFilesIncluded`, or `referenceFileCount` remain. Renderer callers in `src/components/settings/ModesSettings.tsx` may still mention old reference-file UI names until Task 6 converts the visible settings workflow. Migration tests may still mention old `mode_reference_files`. Run `npm run build` before committing if any temporary alias type shape changes the renderer compile surface.
 
 - [ ] **Step 6: Commit**
 
@@ -1947,6 +2033,7 @@ Update renderer/source tests:
 - `ModesSettings.tsx` no longer calls `triggerGetConfig` or `triggerSetConfig` for mode settings. Trigger policy and dynamic actions must flow through the same revision-checked `modesGetSettings`/`modesUpdateSettings` path as User Prompt and transcript windows.
 - The unrevisioned trigger config public surface is gone or converted into revision-aware settings wrappers everywhere: `electron/ipcHandlers.ts`, `electron/ipc/modesIpc.ts`, `electron/preload.ts`, `src/types/electron.d.ts`, and `ModesPresetIpc.test.mjs` must no longer preserve `trigger:get-config` / `trigger:set-config` as a bypass around `modes:update-settings`.
 - Provider data-scope UI contains "Documents" and "Prior assistant responses" and does not contain "Reference files" or "Profile history".
+- The temporary reference-file bridge aliases from Task 5 are gone from main, preload, IPC, and renderer types in the same commit that converts `ModesSettings.tsx`; final code must not keep `modesGetReferenceFiles`, `modesUploadReferenceFile`, `modesDeleteReferenceFile`, `modes:*reference-file*`, or `ReferenceFile` as public mode-document compatibility names.
 - `tests/e2e/basic-smoke.spec.ts` launches the real Electron app with Playwright's `_electron` fixture and proves the Modes entry point opens through preload/IPC. Profile-absent assertions are Task 7, after the local port.
 - `tests/e2e/modes-settings-workflow.spec.ts` launches the real Electron app against a temp user-data directory, opens Modes settings, creates a D&D/custom mode, saves User Prompt, changes transcript windows, edits a valid phrase trigger and an invalid regex trigger, inserts two temp text documents through `window.electronAPI.modesAddTextDocument`, pins/unpins one document, duplicates the mode after a pending edit, switches modes after a pending edit, and verifies persisted settings/documents through `window.electronAPI`.
 - The E2E temp user-data path is real, not just a launch argument. Add an `IAGO_E2E_USER_DATA` or similarly named environment override in `electron/appIdentity.ts` that runs before `app.setPath('userData', ...)` and before `DatabaseManager` initializes. The Playwright spec must set that env var, assert `iago.db` is created under the temp directory, and fail if the app opens Dan's normal `/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db`.
@@ -1980,7 +2067,7 @@ npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 ```
 
-Expected: FAIL because UI still uses old labels/APIs and Profile button exists.
+Expected: FAIL because UI still uses old labels/APIs and the new Modes workflow is not wired yet. Profile-absent assertions remain Task 7, after the local port audit.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -2002,13 +2089,13 @@ latestRevisionRef.current = result.revision;
 Save settings:
 
 ```ts
-queueModeSettingsPatch({ userPrompt: value });
+queueModeSettingsPatch(selectedMode.id, { userPrompt: value });
 ```
 
 Remove the old Real-time Prompt textarea limit and counter:
 
 ```tsx
-<textarea value={editUserPrompt} onChange={event => queueModeSettingsPatch({ userPrompt: event.target.value })} />
+<textarea value={editUserPrompt} onChange={event => selectedMode && queueModeSettingsPatch(selectedMode.id, { userPrompt: event.target.value })} />
 ```
 
 Do not keep `maxLength={1200}` or a `1200 chars` counter. If a visual counter remains, base it on the runtime `userPrompt` normalization limit of 60,000 characters and test a prompt above 1200 characters.
@@ -2017,47 +2104,77 @@ Implement one merged settings-save path in `ModesSettings.tsx` instead of indepe
 
 ```ts
 const pendingPatchesRef = useRef(new Map<string, Partial<ModeSettings>>());
-const inFlightModeIdsRef = useRef(new Set<string>());
-const saveInFlightRef = useRef(false);
+const inFlightSavesRef = useRef(new Map<string, Promise<void>>());
 const latestRevisionByModeRef = useRef(new Map<string, number | undefined>());
 
 async function queueModeSettingsPatch(modeId: string, patch: Partial<ModeSettings>) {
   const existing = pendingPatchesRef.current.get(modeId) ?? {};
   pendingPatchesRef.current.set(modeId, mergeModeSettingsPatch(existing, patch));
-  await flushModeSettingsPatchSoon(modeId);
+  scheduleFlushModeSettingsPatch(modeId);
 }
 
 async function flushModeSettingsPatch(modeId: string): Promise<void> {
-  if (inFlightModeIdsRef.current.has(modeId)) return;
-  const patch = pendingPatchesRef.current.get(modeId);
-  if (!patch || Object.keys(patch).length === 0) return;
-  pendingPatchesRef.current.delete(modeId);
-  inFlightModeIdsRef.current.add(modeId);
-  saveInFlightRef.current = true;
-  const revision = latestRevisionByModeRef.current.get(modeId);
-  const result = await window.electronAPI.modesUpdateSettings(modeId, patch, revision);
-  if (result.conflict) {
-    const fresh = await window.electronAPI.modesGetSettings(modeId);
-    latestRevisionByModeRef.current.set(modeId, fresh.revision);
-    if (selectedMode?.id === modeId) setSettingsRevision(fresh.revision);
-    const newerPending = pendingPatchesRef.current.get(modeId) ?? {};
-    pendingPatchesRef.current.set(modeId, mergeModeSettingsPatch(newerPending, patch));
-  } else if (result.success) {
-    latestRevisionByModeRef.current.set(modeId, result.revision);
-    if (selectedMode?.id === modeId) {
-      setSettingsRevision(result.revision);
-      setDynamicActionWarnings(result.dynamicActionWarnings ?? []);
+  for (;;) {
+    const existingSave = inFlightSavesRef.current.get(modeId);
+    if (existingSave) {
+      await existingSave;
+      continue;
     }
-  } else {
-    surfaceSaveError(result.error ?? 'settings_save_failed');
+
+    const patch = pendingPatchesRef.current.get(modeId);
+    if (!patch || Object.keys(patch).length === 0) return;
+    pendingPatchesRef.current.delete(modeId);
+
+    const savePromise = (async () => {
+      const revision = latestRevisionByModeRef.current.get(modeId);
+      const result = await window.electronAPI.modesUpdateSettings(modeId, patch, revision);
+      if (result.conflict) {
+        const fresh = await window.electronAPI.modesGetSettings(modeId);
+        latestRevisionByModeRef.current.set(modeId, fresh.revision);
+        if (selectedModeRef.current?.id === modeId) setSettingsRevision(fresh.revision);
+        const newerPending = pendingPatchesRef.current.get(modeId) ?? {};
+        pendingPatchesRef.current.set(modeId, mergeModeSettingsPatch(patch, newerPending));
+        return;
+      }
+      if (result.success) {
+        latestRevisionByModeRef.current.set(modeId, result.revision);
+        if (selectedModeRef.current?.id === modeId) {
+          setSettingsRevision(result.revision);
+          setDynamicActionWarnings(result.dynamicActionWarnings ?? []);
+        }
+        return;
+      }
+      surfaceSaveError(result.error ?? 'settings_save_failed');
+    })().finally(() => {
+      if (inFlightSavesRef.current.get(modeId) === savePromise) {
+        inFlightSavesRef.current.delete(modeId);
+      }
+    });
+
+    inFlightSavesRef.current.set(modeId, savePromise);
+    await savePromise;
+
+    if (!pendingPatchesRef.current.has(modeId)) return;
   }
-  inFlightModeIdsRef.current.delete(modeId);
-  saveInFlightRef.current = false;
-  if (pendingPatchesRef.current.has(modeId)) await flushModeSettingsPatch(modeId);
+}
+
+function hasPendingOrInFlightModeSettings(modeId: string): boolean {
+  return Boolean(
+    inFlightSavesRef.current.has(modeId) ||
+    Object.keys(pendingPatchesRef.current.get(modeId) ?? {}).length,
+  );
+}
+
+async function flushAllModeSettingsPatches(modeId: string): Promise<void> {
+  while (hasPendingOrInFlightModeSettings(modeId)) {
+    await flushModeSettingsPatch(modeId);
+  }
 }
 ```
 
-`mergeModeSettingsPatch` must deep-merge `transcriptPolicy`, replace the full `dynamicActions` array only when that patch is present, and preserve local user input while a retry is pending. Sync `latestRevisionByModeRef.current.set(modeId, revision)` every time `modesGetSettings` loads or refetches settings; initializing it from stale React state before the async load is not enough. Before selecting a different mode, call `await flushModeSettingsPatch(previousModeId)` and only then load the next mode. Before duplicating a mode, call `await flushModeSettingsPatch(sourceModeId)`, refetch the source settings/documents, and only then call `modesDuplicate(sourceModeId, ...)`. Delete the `triggerGetConfig`/`triggerSetConfig` renderer path and route trigger policy through the merged settings-save queue so there is no unrevisioned settings writer left in the UI.
+`flushModeSettingsPatch(modeId)` and `flushAllModeSettingsPatches(modeId)` must await an already in-flight save and then drain any queued retry or newer local edits before resolving. They must not return early merely because a save is in flight. On conflict, requeue the failed patch underneath newer local pending fields (`mergeModeSettingsPatch(failedPatch, newerPending)`), so a user's later same-field edit wins over the stale failed write. Use a ref such as `selectedModeRef` inside async callbacks to avoid stale React closures, but never choose the mode id from current selection; use the mode id captured at edit time.
+
+`mergeModeSettingsPatch` must deep-merge `transcriptPolicy`, replace the full `dynamicActions` array only when that patch is present, and preserve local user input while a retry is pending. Sync `latestRevisionByModeRef.current.set(modeId, revision)` every time `modesGetSettings` loads or refetches settings; initializing it from stale React state before the async load is not enough. Before selecting a different mode, call `await flushAllModeSettingsPatches(previousModeId)` and only then load the next mode. Before duplicating a mode, call `await flushAllModeSettingsPatches(sourceModeId)`, refetch the source settings/documents, and only then call `modesDuplicate(sourceModeId, ...)`. Delete the `triggerGetConfig`/`triggerSetConfig` renderer path and route trigger policy through the merged settings-save queue so there is no unrevisioned settings writer left in the UI.
 
 Document UI:
 
@@ -2066,6 +2183,7 @@ Document UI:
 - e2e/test seeding uses `modesAddTextDocument` instead of the native file-picker upload path; the user-facing upload button may still use the dialog API
 - each row shows display name, pinned/unpinned toggle, index status, delete action
 - pinned toggle calls `modesSetDocumentPinned(file.id, !file.pinned)`
+- remove the temporary Task 5 reference-file bridge aliases from `ipcHandlers.ts`, `electron/ipc/modesIpc.ts`, `preload.ts`, and `src/types/electron.d.ts` after the renderer no longer imports or calls them
 
 Mode header actions:
 
@@ -2085,7 +2203,7 @@ Jump-in settings:
 - Add a compact `Jump-in triggers` editor backed by `settings.dynamicActions`.
 - Each dynamic action row exposes enabled on/off, label, prompt instruction, priority, and phrase/regex pattern rows.
 - Use phrase/regex segmented controls, not free-form JSON.
-- Persist through `queueModeSettingsPatch({ dynamicActions: nextActions })`.
+- Persist through `queueModeSettingsPatch(selectedMode.id, { dynamicActions: nextActions })`.
 - Extend the preload/type contract in both `electron/preload.ts` and `src/types/electron.d.ts` so `modesUpdateSettings` can return `{ dynamicActionWarnings?: Array<{ actionId: string; patternId?: string; message: string }> }`.
 - Validate with `compileSavedDynamicActionTriggers` before and during persistence. Show returned warnings near the edited row and keep invalid regexes disabled rather than crashing or blocking valid sibling phrase/regex triggers.
 - Confirm duplicate mode copies edited dynamic actions in the service test from Task 5 and renderer test here.
@@ -2448,8 +2566,14 @@ git commit -m "refactor: remove profile intelligence surface"
 - Modify: `electron/llm/contextRoute.ts`
 - Modify: `electron/llm/streamContextPolicy.ts`
 - Modify: `electron/llm/modeProfiles.ts`
+- Modify: `electron/llm/transcriptQuestionExtractor.ts`
+- Modify: `electron/llm/SessionMemory.ts`
+- Modify: `electron/llm/liveSessionMemory.ts`
+- Modify: `electron/llm/sessionFollowupResolver.ts`
+- Modify: `electron/llm/FollowUpResolver.ts`
 - Modify: `electron/llm/index.ts`
 - Delete or rewrite: `electron/llm/piTelemetry.ts`
+- Delete or rewrite: `electron/services/telemetry/PiLatencyTracer.ts`
 - Modify: `electron/intelligence/ContextFusionEngine.ts`
 - Modify: `electron/intelligence/LiveMomentRouter.ts`
 - Modify: `electron/intelligence/ContextRouter.ts`
@@ -2469,6 +2593,10 @@ git commit -m "refactor: remove profile intelligence surface"
 - Test: `electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs`
 - Test: `electron/services/__tests__/ModeBleedingMatrix.test.mjs`
 - Test: `electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs`
+- Test: `electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs`
+- Test: `electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs`
+- Test: `electron/llm/__tests__/FollowUpResolver.test.mjs`
+- Test: `electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs`
 - Test: `electron/intelligence/__tests__/ContextRouter.test.mjs`
 - Test: `electron/intelligence/__tests__/PromptAssemblerV2.test.mjs`
 - Test: `electron/intelligence/__tests__/ContextFusionEngine.test.mjs`
@@ -2524,6 +2652,7 @@ Add observability regressions so profile terminology cannot survive in runtime t
 for (const file of [
   'electron/llm/index.ts',
   'electron/llm/piTelemetry.ts',
+  'electron/services/telemetry/PiLatencyTracer.ts',
   'electron/intelligence/IntelligenceTrace.ts',
   'electron/intelligence/IntelligenceAttribution.ts',
   'electron/intelligence/IntelligenceMetrics.ts',
@@ -2542,6 +2671,21 @@ for (const promptFile of ['electron/llm/prompts.ts', 'electron/llm/tinyPrompts.t
   assert.doesNotMatch(promptSource, /Profile Intelligence|candidate_profile|candidate_experience|salary_intelligence|negotiation|profile_history/);
   assert.doesNotMatch(promptSource, /resume|job description|\\bJD\\b|candidate profile/i);
   assert.match(promptSource, /mode documents|Documents|user prompt/i);
+}
+```
+
+Add live follow-up and memory regressions so profile/JD/negotiation primitives cannot survive outside the main answer planner:
+
+```js
+for (const file of [
+  'electron/llm/transcriptQuestionExtractor.ts',
+  'electron/llm/SessionMemory.ts',
+  'electron/llm/liveSessionMemory.ts',
+  'electron/llm/sessionFollowupResolver.ts',
+  'electron/llm/FollowUpResolver.ts',
+]) {
+  const source = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(source, /profile_detail|jd_alignment|jd_topic|\\bcomp\\b|salary|ctc|toCandidateFraming|negotiation|candidate profile/i);
 }
 ```
 
@@ -2572,7 +2716,7 @@ Run:
 
 ```bash
 npm run build:electron
-ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
+ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs electron/llm/__tests__/FollowUpResolver.test.mjs electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
 npm run test:intelligence
 ```
 
@@ -2615,7 +2759,8 @@ In `ipcHandlers.ts`:
 Replace profile-named runtime observability:
 
 - Delete `electron/llm/piTelemetry.ts` or replace it with a neutral module such as `answerTelemetry.ts`. Rename event names from `pi_*` to neutral answer/runtime names and remove `profilePolicy` from allowed marker fields.
-- Update `electron/llm/index.ts`, `IntelligenceEngine.ts`, and `ipcHandlers.ts` imports/call sites so no product runtime imports or emits `piTelemetry`.
+- Delete or rename `electron/services/telemetry/PiLatencyTracer.ts` to neutral answer/runtime latency terminology. Rename `PiLatencyTrace`, `PiMilestone`, generated `pi_` request IDs, `PI_LATENCY_TRACE`, and "PI LATENCY TRACE" diagnostics to neutral names such as `AnswerLatencyTrace`, `AnswerMilestone`, `ans_...`, and `ANSWER_LATENCY_TRACE`.
+- Update `electron/llm/index.ts`, `IntelligenceEngine.ts`, and `ipcHandlers.ts` imports/call sites so no product runtime imports or emits `piTelemetry` or `PiLatencyTrace`.
 - In `IntelligenceTrace.ts`, remove `profileFactsReady`, `promptContainsProfileContext`, `profile_tree`, and other profile-routing markers; replace still-useful booleans with neutral `documentsIncluded`, `pinnedDocumentsIncluded`, `retrievedDocumentsIncluded`, or `modeContextIncluded` markers.
 - In `IntelligenceAttribution.ts`, remove `profile_tree_used`, `structured_resume_used`, `structured_jd_used`, `custom_context_used`, `ai_persona_used`, and `knowledge_orchestrator_used`; retain or add neutral fields for documents, pinned documents, retrieved snippets, transcript, screen context, and prior responses.
 - In `IntelligenceMetrics.ts`, rename profile-tree/resume/JD leakage metrics to neutral document/context metrics or delete them if no longer emitted. Metrics and trace logs are product runtime surface; profile terminology cannot remain just because it is diagnostic.
@@ -2685,6 +2830,12 @@ In `AnswerPlanner.ts`:
 - If product/project/link/source-code behavior remains useful, keep it only as neutral mode/document/screen-context handling. It must not require resume/project metadata from Profile Intelligence, `custom_context`, `reference_files`, JD, `profileContextPolicy`, or profile-specific grounding.
 - Keep coding, sales, lecture, D&D, follow-up, ethical usage, and general answer types only if they are not profile primitives.
 
+In `transcriptQuestionExtractor.ts`, `SessionMemory.ts`, `liveSessionMemory.ts`, `sessionFollowupResolver.ts`, and `FollowUpResolver.ts`:
+
+- Remove `profile_detail`, `jd_alignment`, `negotiation`, `jd_topic`, `comp`, salary/CTC compensation gates, candidate-framing rewrites, and hard-coded looking-for-work/recruiting/negotiation memory modes as product primitives.
+- Keep only neutral follow-up resolution and memory kinds such as project, topic, company/customer, person, decision, objection, document topic, and active mode. Salary or job-description text may appear as ordinary transcript/document text, but it must not select a special negotiation/JD/profile answer path or memory lane.
+- If a legacy test still asserts compensation isolation, replace it with a neutral sensitive-topic or mode/document isolation assertion; do not preserve a hidden negotiation channel after the user requested removal of negotiation-specific flows.
+
 Update context layers:
 
 ```ts
@@ -2706,7 +2857,7 @@ Run:
 
 ```bash
 npm run build:electron
-ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
+ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs electron/llm/__tests__/FollowUpResolver.test.mjs electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs
 npm run test:intelligence
 ```
 
@@ -2719,7 +2870,8 @@ Run:
 ```bash
 rg -n "candidateProfile|candidate_profile|profileContextPolicy|profileInjectionAllowed|KnowledgeOrchestrator|processQuestion\\(|negotiation_coaching|liveNegotiationResponse|resume|jobDescription|activeJD|active_jd|ProfileTreeService|profile_tree|decideProfileIntelligence|TRUSTED_PROFILE" electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm electron/services/context electron/intelligence
 rg -n "candidateProfile|candidate_profile|profileContextPolicy|profileInjectionAllowed|KnowledgeOrchestrator|processQuestion\\(|buildManualProfile|ProfileTreeService|profileTreeV2|profile_tree|resume|jobDescription|activeJD|negotiation" electron/ipcHandlers.ts
-rg -n "piTelemetry|\\bpi_[a-zA-Z0-9_]+|profilePolicy|structured_resume|structured_jd|custom_context_used|ai_persona_used|profile_tree_used" electron/llm electron/intelligence electron/IntelligenceEngine.ts electron/ipcHandlers.ts
+rg -n "piTelemetry|PiLatencyTrace|PI_LATENCY_TRACE|\\bpi_[a-zA-Z0-9_]+|profilePolicy|structured_resume|structured_jd|custom_context_used|ai_persona_used|profile_tree_used" electron/llm electron/services/telemetry electron/intelligence electron/IntelligenceEngine.ts electron/ipcHandlers.ts
+rg -n "profile_detail|jd_alignment|jd_topic|\\bcomp\\b|salary|ctc|toCandidateFraming|negotiation" electron/llm/transcriptQuestionExtractor.ts electron/llm/SessionMemory.ts electron/llm/liveSessionMemory.ts electron/llm/sessionFollowupResolver.ts electron/llm/FollowUpResolver.ts
 rg -n "product_candidate_mix_answer|project_about_answer|project_link_answer|source_code_evidence_answer" electron/llm/AnswerPlanner.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/ipcHandlers.ts electron/IntelligenceEngine.ts
 rg -n "Profile Intelligence|candidate_experience|candidate_profile|candidate profile|salary_intelligence|profile_history|reference_files|job description|\\bJD\\b|negotiation|profile_tree|active_jd|ProfileTreeService|decideProfileIntelligence" electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/intelligence
 if git ls-files -s premium | rg -q '^160000'; then
@@ -2736,7 +2888,7 @@ Expected: no live/manual answer pipeline references to profile/JD/negotiation, n
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/index.ts electron/llm/piTelemetry.ts electron/llm/gracefulRetry.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/intelligence/IntelligenceTrace.ts electron/intelligence/IntelligenceAttribution.ts electron/intelligence/IntelligenceMetrics.ts electron/tsconfig.json electron/premium/featureGate.ts .gitmodules premium electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs electron/intelligence/__tests__/ContextRouter.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs electron/intelligence/__tests__/ContextFusionEngine.test.mjs electron/intelligence/__tests__/IntelligenceTrace.test.mjs electron/intelligence/__tests__/IntelligenceAttribution2026_06_15.test.mjs electron/intelligence/__tests__/IntelligenceMetrics.test.mjs
+git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/transcriptQuestionExtractor.ts electron/llm/SessionMemory.ts electron/llm/liveSessionMemory.ts electron/llm/sessionFollowupResolver.ts electron/llm/FollowUpResolver.ts electron/llm/index.ts electron/llm/piTelemetry.ts electron/llm/gracefulRetry.ts electron/services/telemetry/PiLatencyTracer.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/intelligence/IntelligenceTrace.ts electron/intelligence/IntelligenceAttribution.ts electron/intelligence/IntelligenceMetrics.ts electron/tsconfig.json electron/premium/featureGate.ts .gitmodules premium electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs electron/llm/__tests__/FollowUpResolver.test.mjs electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs electron/intelligence/__tests__/ContextRouter.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs electron/intelligence/__tests__/ContextFusionEngine.test.mjs electron/intelligence/__tests__/IntelligenceTrace.test.mjs electron/intelligence/__tests__/IntelligenceAttribution2026_06_15.test.mjs electron/intelligence/__tests__/IntelligenceMetrics.test.mjs
 git commit -m "refactor: remove profile grounding from answer pipeline"
 ```
 
@@ -2774,6 +2926,7 @@ Expected result from the temporary port helper:
 - The helper is rerun-safe after interruption. Add a fixture that simulates an earlier partial attempt with `legacy-profile-port` documents/links already present, plus legacy tables still present. Expected: rerunning the helper does not create duplicate visible `Resume.md`, `Target role.md`, `Profile material.md`, `Personal notes.md`, or `Answer voice.md` links for the same source/content, and it still drops legacy tables only after preservation is verified.
 - A fixture where `profile_persona.content` or intro text also appears in `user_profile.structured_json` still produces a deterministic `Answer voice.md` link that is pinned when it fits the budget. Byte rows may dedupe, but the source link and pin state must preserve the accepted requirement that persona/custom notes are full prompt context.
 - The helper mutates the selected DB atomically after the backup. Add a fixture that throws between link creation and legacy table drop; expected: the transaction rolls back link/table changes, the backup remains, and a rerun produces exactly one link per non-empty source.
+- The fixture executes the script entrypoint with the exact Electron Node command after `npm run build:electron`; it must not pass only by importing TypeScript internals from the test runner. Expected: the entrypoint can load the shared schema helper from compiled `dist-electron` output and does not throw `ERR_UNKNOWN_FILE_EXTENSION`.
 - The temporary helper records which legacy tables were dropped from the selected local DB. Product `DatabaseManager` schema/accessor removal is owned by Task 7 so this pre-deletion port task does not break the still-present profile UI/runtime code.
 
 The test may live only while writing and running the port script. It is removed after the local port succeeds because the shipped product must not retain profile compatibility code.
@@ -2825,7 +2978,7 @@ const backup = `${dbPath}.before-modes-profile-unification.${new Date().toISOStr
 await db.backup(backup);
 ```
 
-5. Ensure document tables exist by calling the shared `ensureModeDocumentSchema(db)` helper from `electron/services/modes/ModeDocumentSchema.ts`; do not duplicate document DDL inside the temporary script.
+5. Ensure document tables exist by calling the shared `ensureModeDocumentSchema(db)` helper from the compiled Electron build output, for example `dist-electron/electron/services/modes/ModeDocumentSchema.js`, after `npm run build:electron`. The temporary `.mjs` script runs under Electron Node and must not import `electron/services/modes/ModeDocumentSchema.ts` directly; Electron Node cannot load `.ts` files without a loader, and the port script must exercise the same compiled helper the app build produced. Do not duplicate document DDL inside the temporary script.
    - All selected-DB mutations after the backup must run inside one SQLite transaction: document upserts, deterministic legacy-port link reconciliation, pin-state updates, audit inventory flags stored in memory, and legacy table drops.
    - The script must not commit links first and drop tables later outside the same transaction. If any preservation check fails, rollback the transaction and leave legacy tables intact for rerun.
 6. Resolve or create the target mode only when there is source material to link. Prefer an existing row by `mode_kind = 'looking-for-work'`, then `preset_id = 'looking-for-work'`, then case-insensitive `name = 'looking for work'`; normalize its display name to `Looking for Work` only after resolving the row. Verification should use the resolved `modeId`, not an exact case-sensitive name lookup.
@@ -3027,6 +3180,23 @@ assert.ok(!captured.args.includes('--model'), 'intentional CLI-default model pat
 assert.equal(captured.usedCliDefaultModel, true);
 ```
 
+Add a temp runtime schema regression that catches SQLite foreign-key failures before the live script runs:
+
+```js
+const db = createModesLivePipelineTempDb();
+const store = createModeDocumentStoreForTempDb(db);
+const mode = seedLivePipelineMode(db, buildModesLivePipelineFixture({ turns: 20 }).modeSettings);
+const doc = store.addDocument({
+  modeId: mode.id,
+  displayName: 'rules.md',
+  content: 'OBSIDIAN_PORTCULLIS',
+  pinned: false,
+});
+assert.equal(doc.modeId, mode.id);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM modes WHERE id = ?').get(mode.id).n, 1);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents WHERE mode_id = ?').get(mode.id).n, 1);
+```
+
 - [ ] **Step 2: Run test to verify it fails**
 
 Run:
@@ -3058,7 +3228,7 @@ Expected: FAIL because the script/fixture does not exist.
    - Replace fixed transcript sparsification such as `prepareTranscriptForWhatToAnswer(turns, 12)` with policy/model-budget-derived preparation for live answer, retrieval context, and the fast-gate/quick-check path. Cover both `IntelligenceEngine.ts` and `electron/utils/preparedTranscriptContext.ts` so "recent transcript" and "Quick check window" mean the saved per-mode settings, not the last dozen turns.
    - Add a deterministic fast-gate assertion that feeds `fast_gate_transcript_clue` more than 12 turns back, older than 120 seconds, but inside `fastGateWindowSeconds`, then verifies the gate prompt/request includes it and excludes `fast_gate_stale_false_lead`.
    - Add a deterministic retrieval-window assertion that feeds `retrieval_query_clue` more than 12 turns back, older than 120 seconds, but inside `retrievalQueryWindowSeconds`, keeps the final question ambiguous, then verifies the retrieval query/prompt includes it, retrieves `OBSIDIAN_PORTCULLIS`, and excludes `retrieval_stale_false_lead`.
-8. Use a temporary SQLite DB and the real `ModeDocumentRepository`/`ModeDocumentStore`/retriever path through dependency-injected constructors. Initialize its document tables with `ensureModeDocumentSchema(tempDb)`. Add or use a `ModesManager`/mode-runtime construction path that accepts the temp repository/document store and pass that runtime into `IntelligenceEngine`; do not call `DatabaseManager.getInstance()` from the live verification script. A direct probe showed `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron -e "const e=require('electron'); console.log(typeof e.app)"` prints `undefined`, so any verifier that depends on `electron.app.getPath('userData')` is invalid.
+8. Use a temporary SQLite DB and the real `ModeDocumentRepository`/`ModeDocumentStore`/retriever path through dependency-injected constructors. Initialize a minimal mode runtime schema before document tables: `modes` with the columns the runtime/repository needs (`id`, `name`, `template_type`, `mode_kind`, `is_active`, `settings_json`, `settings_revision`, `preset_id`, `preset_version`, timestamps), plus `mode_note_sections` if the runtime reads sections. Then call `ensureModeDocumentSchema(tempDb)`, insert the active D&D/helper mode row with complete saved settings, and link generated documents through the real repository/store. Do not initialize only document tables: `mode_documents.mode_id` has a foreign key to `modes(id)`, so a temp DB without a parent mode table or active mode row is invalid when `foreign_keys = ON`. Add or use a `ModesManager`/mode-runtime construction path that accepts the temp repository/document store and pass that runtime into `IntelligenceEngine`; do not call `DatabaseManager.getInstance()` from the live verification script. A direct probe showed `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron -e "const e=require('electron'); console.log(typeof e.app)"` prints `undefined`, so any verifier that depends on `electron.app.getPath('userData')` is invalid.
 9. Capture the actual provider request packet immediately before the Codex CLI call, then delegate to the real Codex call. Do this with a source-level observer hook in `CodexCliService` that the bundled `LLMHelper` copy calls before spawning Codex, for example a guarded `globalThis.__iagoCodexCliRequestObserver` or equivalent injectable observer. Do not rely on monkey-patching `dist-electron/electron/services/CodexCliService.js` after build; `scripts/build-electron.js` bundles imports into each entrypoint, so `LLMHelper` can have a private bundled copy.
 10. Before invoking Codex, make deterministic assertions on that captured provider request:
 
