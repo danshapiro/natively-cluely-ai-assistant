@@ -17,6 +17,7 @@ const KEEPALIVE_INTERVAL_MS = 8000;
 
 export class DeepgramStreamingSTT extends EventEmitter {
     private apiKey: string;
+    private channel: string; // 'system' | 'mic' | 'unknown' -- disambiguates concurrent streams in logs
     private live: any = null;
     private isActive = false;
     private shouldReconnect = false;
@@ -45,9 +46,43 @@ export class DeepgramStreamingSTT extends EventEmitter {
     // realtime path for users who don't enable it.
     private diarize = false;
 
-    constructor(apiKey: string) {
+    // ─── Fail-loud diagnostics (30s summaries) ────────────────────────────
+    // Lets one real meeting distinguish: audio sent but no finals (server VAD
+    // dropping it) vs nothing sent (client gate/capture) vs frequent
+    // reconnects (network/server instability). Mirrors the diagnostics that
+    // used to live in the (now-removed) managed relay provider so this, the
+    // new default, has the same operator visibility.
+    private chunksSent = 0;
+    private finalsCount = 0;
+    private partialsCount = 0;
+    private lastFinalAt = 0;
+    private closeEventCount = 0;
+    private summaryTimer: NodeJS.Timeout | null = null;
+    private readonly SUMMARY_INTERVAL_MS = 30_000;
+
+    constructor(apiKey: string, channel: string = 'unknown') {
         super();
         this.apiKey = apiKey;
+        this.channel = channel;
+    }
+
+    private summaryLine(): string {
+        const lastFinalAge = this.lastFinalAt ? `${Math.round((Date.now() - this.lastFinalAt) / 1000)}s ago` : 'never';
+        return `sent=${this.chunksSent} finals=${this.finalsCount} partials=${this.partialsCount} lastFinalAge=${lastFinalAge} closes=${this.closeEventCount}`;
+    }
+
+    private startSummaryTimer(): void {
+        if (this.summaryTimer) return;
+        this.summaryTimer = setInterval(() => {
+            console.log(`[DeepgramSTT:${this.channel}] 30s summary: ${this.summaryLine()}`);
+        }, this.SUMMARY_INTERVAL_MS);
+    }
+
+    private stopSummaryTimer(): void {
+        if (this.summaryTimer) {
+            clearInterval(this.summaryTimer);
+            this.summaryTimer = null;
+        }
     }
 
     /** Enable/disable provider diarization. Restarts the stream if active (it's a connect param). */
@@ -101,12 +136,19 @@ export class DeepgramStreamingSTT extends EventEmitter {
         this.isActive = true;
         this.shouldReconnect = true;
         this.reconnectAttempts = 0;
+        this.chunksSent = 0;
+        this.finalsCount = 0;
+        this.partialsCount = 0;
+        this.lastFinalAt = 0;
+        this.closeEventCount = 0;
+        this.startSummaryTimer();
         this.connect();
     }
 
     public stop(): void {
         this.shouldReconnect = false;
         this.clearTimers();
+        this.stopSummaryTimer();
 
         if (this.live) {
             try {
@@ -121,7 +163,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
         this.isConnecting = false;
         this.isOpen = false;
         this.buffer = [];
-        console.log('[DeepgramStreaming] Stopped');
+        console.log(`[DeepgramStreaming:${this.channel}] Stopped. Session summary: ${this.summaryLine()}`);
     }
 
     public finalize(): void {
@@ -149,6 +191,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
 
         try {
             this.live.send(chunk);
+            this.chunksSent++;
         } catch (err: any) {
             console.error('[DeepgramStreaming] Send error:', err?.message);
         }
@@ -192,6 +235,12 @@ export class DeepgramStreamingSTT extends EventEmitter {
                         const transcript = alt?.transcript;
                         const isFinal = data.is_final ?? false;
                         console.log(`[DeepgramStreaming] Transcript event`, { final: isFinal, length: transcript?.length ?? 0 });
+                        if (isFinal) {
+                            this.finalsCount++;
+                            this.lastFinalAt = Date.now();
+                        } else {
+                            this.partialsCount++;
+                        }
                         if (!transcript) return;
                         // Opt-in diarization: derive the dominant speaker index across the words
                         // in this result and surface it as a canonical id (speaker_<n+1>). Only
@@ -248,7 +297,8 @@ export class DeepgramStreamingSTT extends EventEmitter {
             this.live.on(LiveTranscriptionEvents.Close, (event: any) => {
                 const code = event?.code ?? 'unknown';
                 const reason = event?.reason || '(empty)';
-                console.log(`[DeepgramStreaming] Closed (code=${code}, reason=${reason})`);
+                this.closeEventCount++;
+                console.log(`[DeepgramStreaming:${this.channel}] Closed (code=${code}, reason=${reason}). Session summary: ${this.summaryLine()}`);
 
                 this.isOpen = false;
                 this.isConnecting = false;

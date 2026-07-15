@@ -3,34 +3,10 @@ import "./appIdentity"
 import * as crypto from "crypto"
 import path from "path"
 import fs from "fs"
+import util from "util"
 import dns from "dns"
 import { SystemAudioHealthClassifier } from "./audio/systemAudioHealthClassifier.mjs"
 import { autoUpdater } from "electron-updater"
-
-// Override global dns.lookup to resolve macOS system resolver issues with api.iago.software
-const originalLookup = dns.lookup;
-dns.lookup = function(hostname: any, options: any, callback: any) {
-  if (typeof options === 'function') {
-    callback = options;
-    options = {};
-  }
-  if (hostname === 'api.iago.software') {
-    dns.resolve4(hostname, (err, addresses) => {
-      if (err || !addresses.length) {
-        originalLookup(hostname, options, callback);
-      } else {
-        const addr = addresses[0];
-        if (options && (options as any).all) {
-          callback(null, [{ address: addr, family: 4 }] as any);
-        } else {
-          callback(null, addr, 4);
-        }
-      }
-    });
-  } else {
-    originalLookup(hostname, options, callback);
-  }
-} as any;
 
 if (!app.isPackaged) {
   require('dotenv').config();
@@ -422,14 +398,13 @@ import { isIntelligenceFlagEnabled } from "./intelligence/intelligenceFlags"
 import { SonioxStreamingSTT } from "./audio/SonioxStreamingSTT"
 import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
 import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
-import { IagoProSTT } from "./audio/IagoProSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | IagoProSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT) & {
   finalize?: () => void;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
@@ -632,7 +607,7 @@ export class AppState {
           const { isModelCached } = require('./audio/whisper/modelManager');
           const { modelPreloader } = require('./audio/whisper/modelPreloader');
           const { resolveInferenceConfig } = require('./audio/whisper/inferenceConfig');
-          const modelId = settingsManager.get('localWhisperModel') ?? 'Xenova/whisper-tiny.en';
+          const modelId = settingsManager.get('localWhisperModel') ?? 'Xenova/whisper-small.en';
           const { dtype } = resolveInferenceConfig();
           if (isModelCached(modelId, dtype)) {
             console.log(`[AppState] Preloading local Whisper model: ${modelId}`);
@@ -1606,38 +1581,11 @@ export class AppState {
 
     let stt: STTProvider;
 
-    if (sttProvider === 'iago') {
-      const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
-      if (!iagoKey) {
-        // Iago API is optional — no key means degrade gracefully like every other provider.
-        console.warn(`[Main] No Iago API key configured for ${speaker}, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      } else {
-        // 'system' for interviewer (system audio), 'mic' for user (microphone).
-        // The server uses ${key}:${channel} as the session key so both streams
-        // can coexist without triggering concurrent_session_blocked.
-        //
-        // Phase 7/8: pass appVersion + platform for the regional-relay
-        // session-create body. The class reads the relay feature flags from
-        // SettingsManager itself and derives the control-plane base URL from
-        // its own host, so the construction site stays tiny. The relay path is
-        // flag-gated OFF by default — this is inert until regionalSttRelayEnabled.
-        stt = new IagoProSTT(
-          iagoKey,
-          speaker === 'interviewer' ? 'system' : 'mic',
-          {
-            appVersion: app.getVersion(),
-            platform: process.platform === 'darwin' ? 'mac'
-              : process.platform === 'win32' ? 'windows'
-              : 'linux',
-          },
-        );
-      }
-    } else if (sttProvider === 'deepgram') {
+    if (sttProvider === 'deepgram') {
       const apiKey = CredentialsManager.getInstance().getDeepgramApiKey();
       if (apiKey) {
         console.log(`[Main] Using DeepgramStreamingSTT for ${speaker}`);
-        const dg = new DeepgramStreamingSTT(apiKey);
+        const dg = new DeepgramStreamingSTT(apiKey, speaker === 'interviewer' ? 'system' : 'mic');
         // Opt-in diarization (#3): only on the remote/system channel ('interviewer'), where
         // multiple people may speak. The mic channel is always the local user ('me'), so
         // diarizing it adds cost with no benefit. Default OFF via flag.
@@ -1708,7 +1656,7 @@ export class AppState {
     } else if (sttProvider === 'local-whisper') {
       const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
       const sm = SettingsManager.getInstance();
-      const globalModel = sm.get('localWhisperModel') ?? 'Xenova/whisper-tiny.en';
+      const globalModel = sm.get('localWhisperModel') ?? 'Xenova/whisper-small.en';
       // Per-channel override: when enabled the two STT instances may load
       // different models (e.g. Moonshine Tiny for mic, Moonshine Base for
       // system audio). Falls back to globalModel if the per-channel slot is
@@ -1904,45 +1852,22 @@ export class AppState {
         { provider: sttProvider, message: w?.message, droppedBytes: w?.droppedBytes });
     });
 
-    // Auto language detection: IagoProSTT emits 'languageDetected' when the
-    // backend resolves the language from the first audio batch. Notify the renderer
-    // so the settings UI can show what was detected.
-    if (stt instanceof IagoProSTT) {
-      stt.on('connected', () => {
-        _consecutiveErrors = 0;
-        if (_lastState !== 'connected') {
-          _lastState = 'awaiting-audio';
-          this.sendSttStatus({
-            state: 'awaiting-audio',
-            provider: sttProvider,
-            channel: speaker,
-          } as SttStatusPayload);
-        }
-      });
-
-      stt.on('languageDetected', (bcp47: string) => {
-        console.log(`[Main] STT language auto-detected (${speaker}): ${bcp47}`);
-        const helper = this.getWindowHelper();
-        helper.getMainWindow()?.webContents.send('stt-language-auto-detected', bcp47);
-        helper.getLauncherWindow()?.webContents.send('stt-language-auto-detected', bcp47);
-      });
-
-      // Persistent-reconnect signal: IagoProSTT now retries indefinitely
-      // with a 30s backoff cap, but we want the user to know after ~5 attempts
-      // (~30–90s of dead transcript) that the issue is sustained, not a blip.
-      // Reuse the stt-status channel with state='reconnecting' and a higher
-      // attempts count so the renderer's existing banner picks it up.
-      stt.on('persistent-reconnect', (info: { attempts: number }) => {
-        console.warn(`[Main] STT persistent reconnect (${speaker}): ${info.attempts} consecutive attempts.`);
-        this.sendSttStatus( {
-          state: 'reconnecting',
-          provider: sttProvider,
-          error: `Reconnecting to transcription service — ${info.attempts} consecutive attempts. Check your network connection.`,
-          channel: speaker,
-          reconnectAttempts: info.attempts,
-        } as SttStatusPayload);
-      });
-    }
+    // Persistent-reconnect signal: some providers (e.g. Deepgram) retry
+    // indefinitely with a capped backoff, but we want the user to know after
+    // ~5 attempts (~30–90s of dead transcript) that the issue is sustained,
+    // not a blip. Reuse the stt-status channel with state='reconnecting' and
+    // a higher attempts count so the renderer's existing banner picks it up.
+    // Harmless no-op for providers that never emit this event.
+    stt.on('persistent-reconnect', (info: { attempts: number }) => {
+      console.warn(`[Main] STT persistent reconnect (${speaker}): ${info.attempts} consecutive attempts.`);
+      this.sendSttStatus( {
+        state: 'reconnecting',
+        provider: sttProvider,
+        error: `Reconnecting to transcription service — ${info.attempts} consecutive attempts. Check your network connection.`,
+        channel: speaker,
+        reconnectAttempts: info.attempts,
+      } as SttStatusPayload);
+    });
 
     // B2: Emit 'awaiting-audio' once the STT provider is wired up but before
     // any audio has flowed. Renderers that joined mid-session sync to this
@@ -4658,9 +4583,8 @@ export class AppState {
     const { CredentialsManager } = require('./services/CredentialsManager');
     CredentialsManager.getInstance().setSttLanguage(key);
 
-    // 'auto' is only meaningful for IagoProSTT — other providers fall back to en-US.
-    const sttProvider = CredentialsManager.getInstance().getSttProvider();
-    const effectiveKey = (key === 'auto' && sttProvider !== 'iago') ? 'english-us' : key;
+    // 'auto' is not meaningful for any current provider — fall back to en-US.
+    const effectiveKey = key === 'auto' ? 'english-us' : key;
 
     this.googleSTT?.setRecognitionLanguage(effectiveKey);
     this.googleSTT_User?.setRecognitionLanguage(effectiveKey);
@@ -5626,6 +5550,65 @@ export class AppState {
   }
 }
 
+// ─── Fail-loud diagnostics: persistent main-process log sink ───────────────
+// Wraps console.log/warn/error so every call is ALSO appended to a rotating
+// per-day file under userData/logs. This is the only way to inspect what
+// happened in a real (already-closed) meeting — the in-memory console is
+// gone the moment the app quits. Must never throw: a logging failure must
+// never break the app it's trying to help debug.
+let _persistentLogFilePath: string | null = null;
+
+function installPersistentLogSink(): void {
+  const logsDir = path.join(app.getPath('userData'), 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+
+  // Simple retention: drop main-*.log files older than 14 days so the
+  // directory doesn't grow unbounded across long-lived installs.
+  try {
+    const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - maxAgeMs;
+    for (const name of fs.readdirSync(logsDir)) {
+      if (!/^main-\d{4}-\d{2}-\d{2}\.log$/.test(name)) continue;
+      const full = path.join(logsDir, name);
+      try {
+        if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
+      } catch { /* ignore per-file retention errors */ }
+    }
+  } catch (err) {
+    console.warn('[Main] Log retention cleanup failed (non-fatal):', err);
+  }
+
+  const dayStamp = () => new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  let currentDay = dayStamp();
+  let logFilePath = path.join(logsDir, `main-${currentDay}.log`);
+  _persistentLogFilePath = logFilePath;
+
+  const appendLine = (level: string, args: unknown[]) => {
+    try {
+      const today = dayStamp();
+      if (today !== currentDay) {
+        currentDay = today;
+        logFilePath = path.join(logsDir, `main-${currentDay}.log`);
+        _persistentLogFilePath = logFilePath;
+      }
+      const line = `${new Date().toISOString()} [${level}] ${util.format(...(args as [unknown, ...unknown[]]))}\n`;
+      fs.appendFileSync(logFilePath, line);
+    } catch {
+      // Never throw from the log sink — logging must not break the app.
+    }
+  };
+
+  const originalLog = console.log.bind(console);
+  const originalWarn = console.warn.bind(console);
+  const originalError = console.error.bind(console);
+
+  console.log = (...args: unknown[]) => { originalLog(...args); appendLine('INFO', args); };
+  console.warn = (...args: unknown[]) => { originalWarn(...args); appendLine('WARN', args); };
+  console.error = (...args: unknown[]) => { originalError(...args); appendLine('ERROR', args); };
+
+  console.log(`[Main] Persistent log sink installed: ${logFilePath}`);
+}
+
 // Application initialization
 
 async function initializeApp() {
@@ -5658,6 +5641,17 @@ async function initializeApp() {
 
   // 2. Wait for app to be ready
   await app.whenReady()
+
+  // 2z. Fail-loud diagnostics: persistent main-process log sink. Mirrors every
+  // console.log/warn/error call to a rotating per-day file under userData/logs
+  // so a real meeting's STT/trigger behavior can be inspected after the fact
+  // (the in-memory console is lost once the app is closed or crashes). Must
+  // never throw — a logging failure must never take down the app.
+  try {
+    installPersistentLogSink();
+  } catch (err) {
+    console.warn('[Main] installPersistentLogSink failed (non-fatal):', err);
+  }
 
   // 2a. PRE-EMPTIVE dock hide / activation-policy clamp: must happen before ANY
   // operation that causes macOS to register a dock entry (app.setName, the

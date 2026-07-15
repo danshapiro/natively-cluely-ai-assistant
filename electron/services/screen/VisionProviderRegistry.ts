@@ -28,7 +28,7 @@ export interface VisionProviderBuildInputs {
 
 /**
  * Produce the ordered list of vision providers for the given mode. Order is:
- *   vision_first / vision_only: Iago -> OpenAI -> Gemini Flash-Lite →
+ *   vision_first / vision_only: OpenAI -> Gemini Flash-Lite →
  *                                Gemini Flash → Claude → Gemini Pro → Groq Scout
  *                                → Ollama → Codex → Custom
  *   private_vision: Ollama → Codex → local Custom only
@@ -40,7 +40,6 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
   const cloudAllowed = inputs.mode !== 'private_vision';
 
   if (cloudAllowed) {
-    providers.push(iago(credentials, inputs));
     providers.push(openai(credentials, inputs));
     // Gemini cascade leads with flash-lite (cheapest/fastest), then flash.
     providers.push(geminiFlashLite(credentials, inputs));
@@ -59,21 +58,6 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
 }
 
 // ─── Provider builders ────────────────────────────────────────────────────
-
-function iago(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): VisionProviderConfig {
-  const apiKey = creds.getIagoApiKey();
-  return {
-    id: 'iago',
-    displayName: 'Iago API',
-    modelId: 'iago',
-    isLocal: false,
-    isConfigured: !!apiKey,
-    supportsVision: !!apiKey,
-    scopeAllowsScreenshots: true,
-    hint: 'iago',
-    invoke: async (p) => callLLMHelperVision('iago', p),
-  };
-}
 
 function openai(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): VisionProviderConfig {
   const apiKey = creds.getOpenaiApiKey();

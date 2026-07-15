@@ -76,10 +76,6 @@ const ModelSelectorWindow = () => {
                 // Build the list
                 const models: ModelOption[] = [];
 
-                if (creds?.hasIagoKey) {
-                    models.push({ id: 'iago', name: 'Iago API', type: 'cloud', provider: 'iago' });
-                }
-
                 // Cloud Models — standard models + unique preferred models
                 for (const [prov, cfg] of Object.entries(STANDARD_CLOUD_MODELS)) {
                     if (!cfg.hasKeyCheck(creds)) continue;

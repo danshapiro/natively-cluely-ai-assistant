@@ -34,8 +34,7 @@ const SettingsPopup = () => {
                     groq: !!creds.hasGroqKey,
                     openai: !!creds.hasOpenaiKey,
                     claude: !!creds.hasClaudeKey,
-                    deepseek: !!creds.hasDeepseekKey,
-                    iago: !!creds.hasIagoKey
+                    deepseek: !!creds.hasDeepseekKey
                 });
             }
         } catch (e) {
@@ -247,8 +246,8 @@ const SettingsPopup = () => {
                 </div>
 
 
-                {/* Groq (Fast Text) Toggle — enabled with Groq key OR Iago API key */}
-                <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${!(hasStoredKey.groq || hasStoredKey.iago) ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} ${glassRowClass} cursor-default`}`} title={!(hasStoredKey.groq || hasStoredKey.iago) ? "Requires Groq or Iago API key" : ""}>
+                {/* Groq (Fast Text) Toggle — enabled with Groq key */}
+                <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${!hasStoredKey.groq ? 'opacity-50 grayscale cursor-not-allowed' : `${itemHoverClass} ${glassRowClass} cursor-default`}`} title={!hasStoredKey.groq ? "Requires Groq API key" : ""}>
                     <div className="flex items-center gap-2.5">
                         <Zap
                             className={`w-4 h-4 transition-colors ${useGroqFastText ? 'text-orange-500' : inactiveIconColorClass}`}

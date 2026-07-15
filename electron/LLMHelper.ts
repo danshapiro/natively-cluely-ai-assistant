@@ -52,14 +52,12 @@ import type { TranscriptTurn } from "./llm/transcriptCleaner"
 import { deepVariableReplacer, getByPath, injectImageIntoMessages } from './utils/curlUtils';
 import curl2Json from "@bany/curl-to-json";
 import { CustomProvider, CurlProvider } from './services/CredentialsManager';
-import { TRIAL_SENTINEL_KEY } from './config/constants';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import axios from 'axios';
 import { createProviderRateLimiters, RateLimiter } from './services/RateLimiter';
 import { CodexCliConfig, CodexCliService, DEFAULT_CODEX_CLI_CONFIG } from './services/CodexCliService';
 const execAsync = promisify(exec);
-const IAGO_API_URL = (process.env.IAGO_API_URL || 'https://api.iago.software').replace(/\/+$/, '');
 
 function nowMs(): number {
   try {
@@ -126,23 +124,6 @@ const LITELLM_MAX_TOKENS_MAX = 1048576 // 1M — Gemini-class ceilings exist beh
 const LITELLM_MODEL_INFO_TTL_MS = 5 * 60_000
 const MAX_OUTPUT_TOKENS = 65536
 const CLAUDE_MAX_OUTPUT_TOKENS = 64000
-
-// ── Interactive-path connect timeout (REPORT_TO_CHATGPT §21 L1) ──────────────
-// The Iago SSE connect phase previously used a 10s ceiling. For the live
-// answer path that is far too long: a healthy connect is sub-second, and a
-// stalled connect should fail over fast. 4s leaves headroom for a transient
-// Railway DNS hiccup (the in-fetch DNS retry adds ~1s) while removing the 10s
-// tail. The TTFT race (textStreamFallback) handles the separate case of a fast
-// connect that then prefills slowly. Override per-call for non-interactive use.
-const INTERACTIVE_CONNECT_TIMEOUT_MS = 4_000;
-
-// First-useful-token budget for the Iago gateway on the TEXT path. Larger than
-// the shared 2.5s text default because the gateway's server-side fallback chain can
-// land on MiniMax (first token 3.3-7.7s); a 2.5s cap aborts it before it speaks.
-// 8s == LIVE_TOTAL_HARD_TIMEOUT_MS (the outer live-deadline ceiling), so this inner
-// per-provider gate never fires before the single source-of-truth deadline. See the
-// iago text-provider registration for the full rationale.
-const IAGO_TEXT_TTFT_MS = 8_000;
 
 // ── Deterministic sampling for interview/coding answers (REPORT §22 D1) ──────
 // The text streaming methods previously used scattered temperatures (0.3/0.4/
@@ -272,7 +253,6 @@ export class LLMHelper {
   private personaPrompt: string = '';
   private aiResponseLanguage: string = 'auto';
   private sttLanguage: string = 'english-us';
-  private iagoKey: string | null = null;
 
   // Rate limiters per provider to prevent 429 errors on free tiers
   private rateLimiters: ReturnType<typeof createProviderRateLimiters>;
@@ -567,11 +547,6 @@ export class LLMHelper {
     return Math.min(LITELLM_MAX_TOKENS_MAX, Math.max(LITELLM_MAX_TOKENS_MIN, budget));
   }
 
-  public setIagoKey(key: string | null): void {
-    this.iagoKey = key || null;
-    console.log(`[LLMHelper] Iago key ${key ? 'set' : 'cleared'}`);
-  }
-
   /**
    * Enable or disable local-only mode.
    * When enabled, cloud providers (Gemini, OpenAI, Claude, Groq) will be blocked.
@@ -584,10 +559,6 @@ export class LLMHelper {
 
   public isLocalOnly(): boolean {
     return this.isLocalOnlyMode;
-  }
-
-  private hasIago(): boolean {
-    return !!this.iagoKey;
   }
 
   /**
@@ -622,14 +593,12 @@ export class LLMHelper {
   // these named entry points so the surface stays auditable.
 
   public async runVisionRequest(
-    providerId: 'iago' | 'openai' | 'claude' | 'gemini_flash_lite' | 'gemini_flash' | 'gemini_pro' | 'groq_scout' | 'custom',
+    providerId: 'openai' | 'claude' | 'gemini_flash_lite' | 'gemini_flash' | 'gemini_pro' | 'groq_scout' | 'custom',
     userPrompt: string,
     systemPrompt: string,
     imagePath: string,
   ): Promise<string> {
     switch (providerId) {
-      case 'iago':
-        return this.generateWithIago(userPrompt, systemPrompt, [imagePath]);
       case 'openai':
         return this.generateWithOpenai(userPrompt, systemPrompt, [imagePath]);
       case 'claude':
@@ -689,7 +658,6 @@ export class LLMHelper {
     this.claudeApiKey = null;
     this.deepseekApiKey = null;
     this.litellmApiKey = null;
-    this.iagoKey = null;
     this.client = null;
     this.groqClient = null;
     this.openaiClient = null;
@@ -1754,7 +1722,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    *   - Claude/OpenAI/Groq/DeepSeek: automatic prefix caching warms on any call
    *     carrying the same static prefix; a minimal request primes it.
    *   - Ollama: a minimal call loads the model + KV prefix into memory.
-   *   - Iago/custom/curl: server-controlled; we skip (no client-side cache).
+   *   - custom/curl: server-controlled; we skip (no client-side cache).
    *
    * Safety: best-effort and fully swallowed. Never throws, never blocks the
    * caller. Deduped per (provider|model|prompt) so repeated activations are free.
@@ -1809,7 +1777,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         await warm(this.streamWithOllama('Hi', undefined, staticPrompt) as any).catch((_e: any): void => {});
         console.log(`[LLMHelper] Prewarm: Ollama model ${this.ollamaModel} pinned in memory (keep_alive=-1)`);
       } else {
-        // Iago / custom / curl — server-side caching, nothing to prime client-side.
+        // custom / curl — server-side caching, nothing to prime client-side.
         return;
       }
       console.log(`[LLMHelper] Prewarm: ${model} prefix primed`);
@@ -1963,8 +1931,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // selections aren't silently routed to Groq. See streamChat() for matching gate.
       const fastModeAppliesNS = this.groqFastTextMode && !isMultimodal && (
         this.codexCliConfig.enabled ||
-        this.isGroqModel(this.currentModelId) ||
-        this.currentModelId === 'iago'
+        this.isGroqModel(this.currentModelId)
       );
       if (fastModeAppliesNS && this.codexCliConfig.enabled) {
         console.log(`[LLMHelper] ⚡️ Fast Text Mode Active. Routing to Codex CLI...`);
@@ -2019,19 +1986,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       // --- Direct Routing based on Selected Model ---
-      if (this.currentModelId === 'iago') {
-        const { CredentialsManager } = require('./services/CredentialsManager');
-        const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
-        if (iagoKey) {
-          try {
-            return await this.generateWithIago(cloudUserContent, openaiSystemPrompt, cloudImagePaths);
-          } catch (err: any) {
-            console.warn('[LLMHelper] Iago API failed in chatWithGemini, falling back to Gemini:', err.message);
-            // Fall through to smart dynamic fallback below
-          }
-        }
-        // No key or call failed — fall through to default routing
-      }
       if (this.isOpenAiModel(this.currentModelId) && this.openaiClient) {
         return await this.generateWithOpenai(cloudUserContent, openaiSystemPrompt, cloudImagePaths);
       }
@@ -2080,7 +2034,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         capability: 'chat',
         multimodal: cloudIsMultimodal,
         availability: {
-          hasIago: this.hasIago(),
           hasGroq: Boolean(this.groqClient),
           groqDisabled: this._groqLocalDisabled,
           hasCodex: this.codexCliConfig.enabled,
@@ -2107,9 +2060,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       for (const routedProvider of routedProviders) {
         if (routedProvider.status !== 'available') continue;
         switch (routedProvider.provider) {
-          case 'iago':
-            providers.push({ name: routedProvider.name, execute: () => this.generateWithIago(cloudUserContent, openaiSystemPrompt, cloudIsMultimodal ? cloudImagePaths : undefined) });
-            break;
           case 'groq':
             if (cloudIsMultimodal) {
               providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.generateWithGroqMultimodal(cloudUserContent, cloudImagePaths!, openaiSystemPrompt) });
@@ -2148,7 +2098,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
       if (providers.length === 0) {
         if (cloudIsMultimodal && this.deepseekClient) {
-          return "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Iago to analyze images.";
+          return "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, or Groq to analyze images.";
         }
         return "No AI providers configured. Please add at least one API key in Settings.";
       }
@@ -2310,19 +2260,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       });
     }
 
-    // Priority 8: Iago API — used when no other provider is available, or as final fallback
-    const iagoKeyForStructured = this.iagoKey || (() => {
-      try { return require('./services/CredentialsManager').CredentialsManager.getInstance().getIagoApiKey() || null; } catch { return null; }
-    })();
-    if (iagoKeyForStructured) {
-      providers.push({
-        name: 'Iago API',
-        execute: () => this.generateWithIago(message)
-      });
-    }
-
     if (providers.length === 0) {
-      throw new Error('No reasoning model available. Please configure an API key (OpenAI, Claude, Gemini, Groq, Iago) or a custom provider.');
+      throw new Error('No reasoning model available. Please configure an API key (OpenAI, Claude, Gemini, Groq) or a custom provider.');
     }
 
     const MAX_ROTATIONS = 3;
@@ -2407,160 +2346,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Non-streaming OpenAI generation with proper system/user separation
    */
-  /**
-   * Routes AI generation through the Iago API backend (Gemini-powered).
-   */
-  private async generateWithIago(userMessage: string, systemPrompt?: string, imagePaths?: string[]): Promise<string> {
-    this.assertOutboundScopes('iago', userMessage, imagePaths);
-    // Prefer the in-memory field; fall back to CredentialsManager for the direct-routing path
-    // where currentModelId === 'iago' but setIagoKey() wasn't called yet.
-    let iagoKey = this.iagoKey;
-    if (!iagoKey) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      iagoKey = CredentialsManager.getInstance().getIagoApiKey() || null;
-    }
-    if (!iagoKey) throw new Error('Iago API key not set');
-
-    const endpointUrl = `${IAGO_API_URL}/v1/chat`;
-    const requestId = makeRequestId('nat_json');
-    const requestStartedAt = nowMs();
-    // When the key is the trial sentinel, authenticate with the real trial token
-    // instead — the server validates x-trial-token, not __trial__ as an API key.
-    const headers: any = { 'Content-Type': 'application/json', 'X-Request-Id': requestId };
-    if (iagoKey === TRIAL_SENTINEL_KEY) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const trialToken = CredentialsManager.getInstance().getTrialToken();
-      if (!trialToken) throw new Error('Trial token not found');
-      headers['x-trial-token'] = trialToken;
-    } else {
-      headers['x-iago-key'] = iagoKey;
-    }
-
-    const body: any = { messages: [{ role: 'user', content: userMessage }] };
-
-    // Signal fast mode so the server routes to Groq Llama 3.3 (text-only, key-rotated).
-    // Only sent for text-only requests — server ignores it when images are present.
-    if (this.groqFastTextMode) body.fast_mode = true;
-
-    // Send images as a structured array so the server can build proper Gemini inlineData parts.
-    // Embedding base64 in the text content would be truncated at 4000 chars and treated as text.
-    //
-    // Compress before sending: retina screenshots are 2-5 MB PNG; the Iago API body limit
-    // is 4 MB. Resize to max 1920px (above the 1470px logical resolution of a MacBook Air, so
-    // no detail is lost) and encode as JPEG 85% — typically 200-250 KB per image.
-    // 4 screenshots × ~278KB base64 = ~1.1 MB, well within the 4 MB server limit.
-    if (imagePaths?.length) {
-      const images: { mime_type: string; data: string }[] = [];
-      for (const p of imagePaths) {
-        if (fs.existsSync(p)) {
-          try {
-            const compressed = await sharp(p)
-              .resize(1920, 1920, { fit: 'inside', withoutEnlargement: true })
-              .jpeg({ quality: 85 })
-              .toBuffer();
-            images.push({ mime_type: 'image/jpeg', data: compressed.toString('base64') });
-          } catch (compressErr: any) {
-            // Fallback: send raw if sharp fails (e.g. unsupported format)
-            console.warn('[LLMHelper] Image compression failed, sending raw:', compressErr.message);
-            const imageData = await fs.promises.readFile(p);
-            if (imageData.length > 500 * 1024) {
-              console.warn('[LLMHelper] Raw fallback image too large to send, skipping:', p);
-              continue;
-            }
-            images.push({ mime_type: 'image/png', data: imageData.toString('base64') });
-          }
-        }
-      }
-      if (images.length) body.images = images;
-    }
-    if (systemPrompt) body.system = systemPrompt;
-    if (this.aiResponseLanguage && this.aiResponseLanguage !== 'English') {
-      body.language = this.aiResponseLanguage; // 'auto' is forwarded — server handles it
-    }
-
-    // 8s hard cap: a `fetch failed` network error without this can stall the provider
-    // waterfall for 25-30s before the OS-level TCP reset fires.
-    const timeoutMs = 8000;
-    let response: Response;
-    try {
-      response = await fetch(endpointUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (fetchErr: any) {
-      const durationMs = Math.round(nowMs() - requestStartedAt);
-      console.error('[IagoAPI] JSON pre-response failure', {
-        requestId,
-        endpoint: endpointUrl,
-        method: 'POST',
-        stage: 'pre_response',
-        model: this.currentModelId,
-        provider: 'iago',
-        timeoutMs,
-        durationMs,
-        error: summarizeFetchError(fetchErr),
-      });
-      throw new Error(`Iago API request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${timeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
-    }
-
-    const serverRequestId = response.headers.get('x-request-id');
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      let errData: any = {};
-      try { errData = errText ? JSON.parse(errText) : {}; } catch { errData = {}; }
-      console.error('[IagoAPI] JSON HTTP failure', {
-        requestId,
-        serverRequestId,
-        endpoint: endpointUrl,
-        method: 'POST',
-        stage: 'http_status',
-        status: response.status,
-        statusText: response.statusText,
-        model: this.currentModelId,
-        provider: 'iago',
-        timeoutMs,
-        durationMs: Math.round(nowMs() - requestStartedAt),
-        responseBody: errText.slice(0, 1000),
-      });
-      throw new Error(`Iago API HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
-    }
-
-    let data: any;
-    try {
-      data = await response.json();
-    } catch (parseErr: any) {
-      console.error('[IagoAPI] JSON parse failure', {
-        requestId,
-        serverRequestId,
-        endpoint: endpointUrl,
-        method: 'POST',
-        stage: 'after_response',
-        status: response.status,
-        model: this.currentModelId,
-        provider: 'iago',
-        durationMs: Math.round(nowMs() - requestStartedAt),
-        error: summarizeFetchError(parseErr),
-      });
-      throw new Error(`Iago API invalid JSON response requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} ${formatFetchError(parseErr)}`);
-    }
-    console.log('[IagoAPI] JSON completed', {
-      requestId,
-      serverRequestId,
-      endpoint: endpointUrl,
-      method: 'POST',
-      status: response.status,
-      model: this.currentModelId,
-      provider: 'iago',
-      serverModel: data?.model,
-      timeoutMs,
-      durationMs: Math.round(nowMs() - requestStartedAt),
-      chars: typeof data?.content === 'string' ? data.content.length : 0,
-    });
-    return data.content || '';
-  }
-
   /**
    * Non-streaming OpenAI generation with proper system/user separation.
    * PREFIX CACHING: see streamWithOpenai for the caching contract.
@@ -3462,10 +3247,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const textGroq = this.modelVersionManager.getTextTieredModels(TextModelFamily.GROQ).tier1;
 
     if (isMultimodal) {
-      // MULTIMODAL PROVIDER ORDER: [Iago] -> Codex CLI -> OpenAI -> Gemini Flash-Lite -> Gemini Flash -> Claude -> Gemini Pro -> Groq Scout 4
-      if (this.hasIago()) {
-        providers.push({ name: 'Iago API', execute: () => this.streamWithIago(userContent, openaiSystemPrompt, imagePaths, abortSignal) });
-      }
+      // MULTIMODAL PROVIDER ORDER: Codex CLI -> OpenAI -> Gemini Flash-Lite -> Gemini Flash -> Claude -> Gemini Pro -> Groq Scout 4
       if (this.codexCliConfig.enabled) {
         providers.push({ name: `Codex CLI (${this.codexCliConfig.model})`, execute: () => this.streamWithCodexCli(userContent, openaiSystemPrompt, false, imagePaths, abortSignal) });
       }
@@ -3489,10 +3271,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.streamWithGroqMultimodal(userContent, imagePaths!, openaiSystemPrompt, abortSignal) });
       }
     } else {
-      // TEXT-ONLY PROVIDER ORDER: [Iago] -> Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash-Lite -> Gemini Flash -> Gemini Pro
-      if (this.hasIago()) {
-        providers.push({ name: 'Iago API', execute: () => this.streamWithIago(userContent, openaiSystemPrompt, undefined, abortSignal) });
-      }
+      // TEXT-ONLY PROVIDER ORDER: Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash-Lite -> Gemini Flash -> Gemini Pro
       if (this.groqClient) {
         // CACHE: pass system separately so Groq prefix-cache hits across turns.
         providers.push({ name: `Groq (${textGroq})`, execute: () => this.streamWithGroq(userContent, textGroq, groqSystemForCache, abortSignal) });
@@ -3522,7 +3301,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     if (providers.length === 0) {
       if (isMultimodal && imagePaths && this.deepseekClient) {
-        yield "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, Groq, or Iago to analyze images.";
+        yield "DeepSeek is configured for text-only requests. Add a vision-capable provider like Gemini, OpenAI, Claude, or Groq to analyze images.";
         return;
       }
       yield "No AI providers configured. Please add at least one API key in Settings.";
@@ -3534,13 +3313,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Ensure the model the user selected handles the request first
     // before falling back to others.
     // ============================================================
-    const currentFamilyLabel = this.currentModelId === 'iago' ? 'Iago'
-      : this.isClaudeModel(this.currentModelId) ? 'Claude'
-        : this.isOpenAiModel(this.currentModelId) ? 'OpenAI'
-          : this.isGroqModel(this.currentModelId) ? 'Groq'
-            : this.isDeepseekModel(this.currentModelId) ? 'DeepSeek'
-              : this.isGeminiModel(this.currentModelId) ? 'Gemini'
-                : '';
+    const currentFamilyLabel = this.isClaudeModel(this.currentModelId) ? 'Claude'
+      : this.isOpenAiModel(this.currentModelId) ? 'OpenAI'
+        : this.isGroqModel(this.currentModelId) ? 'Groq'
+          : this.isDeepseekModel(this.currentModelId) ? 'DeepSeek'
+            : this.isGeminiModel(this.currentModelId) ? 'Gemini'
+              : '';
 
     if (currentFamilyLabel) {
       providers.sort((a, b) => {
@@ -3548,16 +3326,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         if (!a.name.startsWith(currentFamilyLabel) && b.name.startsWith(currentFamilyLabel)) return 1;
         return 0;
       });
-    }
-
-    // Iago is always first when configured, regardless of which model is selected.
-    // The sort above may have displaced it — restore it to position 0.
-    if (this.hasIago() && providers[0]?.name !== 'Iago API') {
-      const idx = providers.findIndex(p => p.name === 'Iago API');
-      if (idx > 0) {
-        const [entry] = providers.splice(idx, 1);
-        providers.unshift(entry);
-      }
     }
 
     // ============================================================
@@ -3615,7 +3383,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   // The single multimodal (screenshot + text) entry point for streaming. Every
   // image-bearing streamChat request routes here so we get ONE robust, telemetry-
   // rich fallback chain instead of the old ad-hoc per-model routing that died
-  // when the selected model (e.g. `iago`) timed out and only Gemini remained.
+  // when the selected model timed out and only Gemini remained.
   //
   // Design — the "commit point" / first-token-buffering pattern used by LiteLLM,
   // OpenRouter, and the Vercel AI SDK for streaming fallback:
@@ -3628,7 +3396,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   //      would duplicate output) — we end the stream gracefully.
   //
   // Priority order (user-specified): OpenAI → Claude → Gemini Flash → Gemini Pro
-  //   → Groq Scout → Iago → (local) Custom → Ollama. Healthy providers are
+  //   → Groq Scout → (local) Custom → Ollama. Healthy providers are
   //   then re-ordered fastest-first by measured TTFT EWMA ("rearrange the queue
   //   in the speed"). Explicitly-selected local providers (Ollama / Custom) are
   //   honored first; local-only mode uses local providers exclusively.
@@ -3695,10 +3463,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       if (this.groqClient) {
         cloud.push({ id: 'groq', name: 'Groq Llama-4 Scout', isLocal: false, priority: prio++, ttftTimeoutMs: FLASH_TTFT_MS,
           open: (sig) => this.streamWithGroqMultimodal(userContent, imagePaths, systemPrompt, sig) });
-      }
-      if (this.hasIago()) {
-        cloud.push({ id: 'iago', name: 'Iago API', isLocal: false, priority: prio++, ttftTimeoutMs: FLASH_TTFT_MS,
-          open: (sig) => this.streamWithIago(userContent, systemPrompt, imagePaths, sig) });
       }
     }
 
@@ -4037,10 +3801,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // ── UNIFIED MULTIMODAL PATH ────────────────────────────────────────────
     // Every image-bearing request goes through the single streaming vision
-    // fallback chain (OpenAI → Claude → Gemini → Groq → Iago → local) with
+    // fallback chain (OpenAI → Claude → Gemini → Groq → local) with
     // first-token commit, per-provider retries, circuit breaking, and speed
     // reordering. This replaces the old per-model multimodal branches below,
-    // which would dead-end when the selected model (e.g. `iago`) failed and
+    // which would dead-end when the selected model failed and
     // only Gemini remained. The text-only routing below is unchanged.
     if (isMultimodal && imagePaths && imagePaths.length > 0) {
       let visionYielded = false;
@@ -4064,16 +3828,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // GROQ FAST TEXT OVERRIDE (Text-Only)
-    // Two paths: local Groq key → call Groq directly; Iago API only → send fast_mode:true
-    // to the server so it routes to its internal Groq pool (llama-3.3-70b-versatile).
+    // Local Groq key → call Groq directly for the fast path.
     //
     // Gate: only short-circuit to fast paths when the user's picked model is one of
     // the providers fast-mode actually routes to. Otherwise picking Gemini/Claude/OpenAI
     // in the UI is silently ignored because fast-mode returns before model routing runs.
     const fastModeApplies = this.groqFastTextMode && !isMultimodal && (
       this.codexCliConfig.enabled ||
-      this.isGroqModel(this.currentModelId) ||
-      this.currentModelId === 'iago'
+      this.isGroqModel(this.currentModelId)
     );
     if (fastModeApplies) {
       if (this.codexCliConfig.enabled) {
@@ -4091,7 +3853,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           const groqSystem = systemPromptOverride || GROQ_SYSTEM_PROMPT;
           const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
           // Only thread currentModelId when it's actually a Groq model; otherwise
-          // we'd send 'iago' or a Gemini ID as the Groq model name → 400.
+          // we'd send a Gemini ID as the Groq model name → 400.
           const groqModelId = this.isGroqModel(this.currentModelId) ? this.currentModelId : GROQ_MODEL;
           // CACHE: pass system separately so Groq prefix-cache hits across turns.
           yield* this.streamWithGroq(userContent, groqModelId, finalGroqSystem, abortSignal);
@@ -4102,17 +3864,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             this._groqLocalDisabled = true;
             console.warn("[LLMHelper] Local Groq key rejected (401) — disabling local Groq for the rest of this session. Re-enable by saving a new key in Settings.");
           }
-        }
-        // Local Groq failed — fall through to Iago if available
-      }
-      if (this.hasIago()) {
-        // streamWithIago → generateWithIago → sends fast_mode:true → server Groq pool
-        console.log(`[LLMHelper] ⚡️ Groq Fast Text Mode Active (Streaming). Routing to Iago server Groq pool...`);
-        try {
-          yield* this.streamWithIago(userContent, finalSystemPrompt, undefined, abortSignal);
-          return;
-        } catch (e: any) {
-          console.warn("[LLMHelper] Iago fast-mode failed, falling back:", e.message);
         }
       }
     }
@@ -4175,7 +3926,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // DeepSeek (text-only). When images are present, fall through so the
-    // vision-first chain (Gemini/Claude/OpenAI/Iago) handles them instead.
+    // vision-first chain (Gemini/Claude/OpenAI) handles them instead.
     if (this.isDeepseekModel(this.currentModelId) && this.deepseekClient && !(isMultimodal && imagePaths)) {
       const deepseekSystem = systemPromptOverride || OPENAI_SYSTEM_PROMPT;
       const finalDeepseekSystem = this.injectLanguageInstruction(deepseekSystem);
@@ -4209,110 +3960,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       return;
     }
 
-    // 3b. Iago API — TTFT RACE (REPORT_TO_CHATGPT §21 L1 / §18)
-    // Was: serial Iago→Groq→Gemini waterfall that only fell over on a
-    // THROW. A provider that connected then stalled before the first token
-    // blocked the user for up to the 10s connect budget with no fallback.
-    // Now: a commit-point TTFT race. Each provider is opened but not forwarded
-    // until its first token races a 2.5s budget; the first to produce a token
-    // wins and we commit. A stalled/erroring primary fails over fast. Identical
-    // answer contract to every provider (same finalSystemPrompt), so the race
-    // winner does not change answer STYLE — only who serves it. Multimodal with
-    // images keeps the dedicated Groq-multimodal path (vision is handled by the
-    // separate vision fallback when a vision model is selected).
-    if (this.currentModelId === 'iago') {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const iagoKey = CredentialsManager.getInstance().getIagoApiKey();
-      if (iagoKey) {
-        const textProviders: TextStreamProvider[] = [];
-        let prio = 0;
-        // Primary: Iago (fast connect budget — TTFT race handles slow prefill).
-        // Per-provider TTFT override: the gateway's server-side chain falls back to
-        // MiniMax (a STRONG frontier fallback) when the Gemini chain is down, and
-        // MiniMax's first token lands at 3.3-7.7s. The shared text default of 2.5s
-        // (DEFAULT_TEXT_FALLBACK_CONFIG) would abort that gateway stream before
-        // MiniMax ever emits a token, defeating the fallback and failing over to the
-        // client-side Groq/Gemini providers that are typically ALSO down in that
-        // scenario. 8s (= LIVE_TOTAL_HARD_TIMEOUT_MS, the outer live ceiling) lets a
-        // slow-MiniMax gateway commit while still failing over fast on a genuinely
-        // dead gateway. Mirrors the vision path, which already sets FLASH_TTFT_MS here.
-        textProviders.push({
-          id: 'iago', name: 'Iago API', isLocal: false, priority: prio++,
-          ttftTimeoutMs: IAGO_TEXT_TTFT_MS,
-          open: (sig) => this.streamWithIago(userContent, finalSystemPrompt, imagePaths, sig, INTERACTIVE_CONNECT_TIMEOUT_MS),
-        });
-        // Fallback: Groq (key more commonly available than Gemini).
-        if (this.groqClient) {
-          if (isMultimodal && imagePaths) {
-            const finalGroqSystem = this.injectLanguageInstruction(systemPromptOverride || OPENAI_SYSTEM_PROMPT);
-            textProviders.push({
-              id: 'groq', name: 'Groq (multimodal)', isLocal: false, priority: prio++,
-              open: (sig) => this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem, sig),
-            });
-          } else {
-            const finalGroqSystem = this.injectLanguageInstruction(systemPromptOverride ? baseSystemPrompt : GROQ_SYSTEM_PROMPT);
-            textProviders.push({
-              id: 'groq', name: 'Groq', isLocal: false, priority: prio++,
-              // intentional: emergency fallback uses stable GROQ_MODEL baseline, not currentModelId.
-              open: (sig) => this.streamWithGroq(userContent, GROQ_MODEL, finalGroqSystem, sig),
-            });
-          }
-        }
-        // Fallback: Gemini Flash (cheap, fast) then Pro.
-        if (this.client) {
-          textProviders.push({
-            id: 'gemini_flash', name: `Gemini Flash`, isLocal: false, priority: prio++,
-            open: (sig) => this.streamWithGeminiModel(userContent, GEMINI_FLASH_MODEL, imagePaths, finalSystemPrompt, sig, thinkingBudget),
-          });
-        }
-
-        if (textProviders.length > 0) {
-          const ordered = orderTextByHealth(textProviders, this.textHealth, Date.now());
-          const raceStart = Date.now();
-          let committedProvider: string | null = null;
-          telemetryService.track({ name: 'provider_race_started', properties: { candidates: ordered.map(p => p.id), path: 'text' } });
-          // Wrap each provider's open() so we can record which one wins (first
-          // token committed). The engine itself records TTFT EWMA into textHealth.
-          const instrumented = ordered.map((p) => ({
-            ...p,
-            open: (sig: AbortSignal, attempt: number) => {
-              const inner = p.open(sig, attempt);
-              return (async function* () {
-                for await (const tok of inner) {
-                  // Attribute the win to the first NON-EMPTY token, mirroring the
-                  // engine's own commit predicate (it rejects whitespace-only /
-                  // non-string first tokens as 'empty-stream' and falls past). A
-                  // looser "first token" check would mis-fire provider_race_won
-                  // for a provider the engine then discards, and latch
-                  // committedProvider to that loser so the real winner never
-                  // emits. (debugger Finding 2.)
-                  if (!committedProvider && typeof tok === 'string' && tok.trim().length > 0) {
-                    committedProvider = p.id;
-                    telemetryService.track({
-                      name: 'provider_race_won',
-                      provider: p.id,
-                      durationMs: Date.now() - raceStart,
-                      properties: { path: 'text', ttftMs: Date.now() - raceStart },
-                    });
-                  }
-                  yield tok;
-                }
-              })();
-            },
-          }));
-          try {
-            yield* runStreamingTextFallback(instrumented, this.textHealth, DEFAULT_TEXT_FALLBACK_CONFIG, {}, abortSignal);
-            return;
-          } catch (raceErr: any) {
-            console.warn('[LLMHelper] Text TTFT race exhausted, falling through to Gemini:', raceErr?.message);
-            telemetryService.track({ name: 'provider_error', durationMs: Date.now() - raceStart, properties: { path: 'text', stage: 'race_exhausted' } });
-            // Fall through to the Gemini block below as the final safety net.
-          }
-        }
-      }
-      // No key or all fallbacks failed — fall through to Gemini
-    }
-
     // 4. Gemini Routing & Fallback
     if (this.client) {
       // CACHE: pass system prompt via `systemInstruction` so it is structurally
@@ -4330,9 +3977,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       //
       // If the cascade throws, NOTHING was yielded (it only throws pre-commit, or
       // aborts the whole chain on a permanent shared-key failure — expired key /
-      // no credits / 401/403). In that case fall through to a DIFFERENT provider
-      // (Iago below) instead of failing the whole answer: a dead Gemini key
-      // should not take the live answer down when another provider is configured.
+      // no credits / 401/403). In that case fall through and fail the answer:
+      // a dead Gemini key with no other provider configured has nothing left to try.
       let geminiYielded = false;
       try {
         for await (const chunk of this.streamGeminiTextCascade(userContent, imagePaths, finalSystemPrompt, abortSignal, thinkingBudget)) {
@@ -4342,325 +3988,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         return;
       } catch (e: any) {
         if (geminiYielded || abortSignal?.aborted) throw e; // mid-stream: cannot switch (would duplicate)
-        console.warn('[LLMHelper] Gemini cascade failed pre-commit — falling through to next provider:', e?.message || e);
-        // fall through to the Iago last-resort below
-      }
-    }
-
-    // 5. Last-resort: Iago API. Reached when no Gemini client is configured,
-    // OR the Gemini cascade above failed pre-commit (e.g. an expired/no-credit
-    // key took out all three rungs). A dead primary provider should fall through
-    // to a different one rather than failing the answer.
-    if (this.hasIago()) {
-      try {
-        yield* this.streamWithIago(userContent, finalSystemPrompt, imagePaths, abortSignal);
-        return;
-      } catch (e: any) {
-        console.warn('[LLMHelper] Iago last-resort fallback failed:', e.message);
+        console.warn('[LLMHelper] Gemini cascade failed pre-commit:', e?.message || e);
       }
     }
 
     throw new Error("No AI provider configured. Please add at least one API key in Settings.");
   }
 
-  /**
-   * Fake-stream for Iago API (non-streaming endpoint).
-   * Yields the full response in small word-batches so the UI typing effect still plays.
-   * Throws on empty response so the fallback chain tries the next provider.
-   */
-  private async * streamWithIago(userContent: string, systemPrompt?: string, imagePaths?: string[], abortSignal?: AbortSignal, connectTimeoutMs: number = INTERACTIVE_CONNECT_TIMEOUT_MS): AsyncGenerator<string, void, unknown> {
-    // ── REAL SSE STREAM (replaces the fake word-by-word simulation) ──────────
-    // Previous implementation called generateWithIago() (blocking, waited for
-    // the full response), then drip-fed words with setTimeout delays — pure theater.
-    // This version opens a streaming fetch and yields tokens as the server generates
-    // them, cutting time-to-first-token from ~3s to ~80ms.
-    let iagoKey = this.iagoKey;
-    if (!iagoKey) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      iagoKey = CredentialsManager.getInstance().getIagoApiKey() || null;
-    }
-    if (!iagoKey) throw new Error('Iago API key not set');
-
-    const body: Record<string, unknown> = {
-      messages: [{ role: 'user', content: userContent }],
-      stream: true,
-    };
-    if (this.groqFastTextMode) body.fast_mode = true;
-    if (systemPrompt) body.system = systemPrompt;
-    if (this.aiResponseLanguage && this.aiResponseLanguage !== 'English') {
-      body.language = this.aiResponseLanguage; // 'auto' is forwarded — server handles it
-    }
-
-    // Attach images — compress before sending (same as non-streaming generateWithIago).
-    // Retina screenshots are 2-5 MB PNG; the Iago API body limit is 4 MB.
-    // Resize to max 1920px and encode as JPEG 85% — typically 200-250 KB per image.
-    // 4 screenshots × ~278KB base64 = ~1.1 MB, well within the 4 MB server limit.
-    if (imagePaths?.length) {
-      const images: { mime_type: string; data: string }[] = [];
-      for (const p of imagePaths) {
-        if (fs.existsSync(p)) {
-          try {
-            const compressed = await sharp(p)
-              .resize(1920, 1920, { fit: 'inside', withoutEnlargement: true })
-              .jpeg({ quality: 85 })
-              .toBuffer();
-            images.push({ mime_type: 'image/jpeg', data: compressed.toString('base64') });
-          } catch (compressErr: any) {
-            // Fallback: send raw if sharp fails (e.g. unsupported format)
-            console.warn('[LLMHelper] streamWithIago: image compression failed, sending raw:', compressErr.message);
-            const imageData = await fs.promises.readFile(p);
-            if (imageData.length > 500 * 1024) {
-              console.warn('[LLMHelper] streamWithIago: raw fallback image too large, skipping:', p);
-              continue;
-            }
-            images.push({ mime_type: 'image/png', data: imageData.toString('base64') });
-          }
-        }
-      }
-      if (images.length) body.images = images;
-    }
-
-    const endpointUrl = `${IAGO_API_URL}/v1/chat`;
-    const requestId = makeRequestId('nat_stream');
-    const streamStartedAt = nowMs();
-    let responseStartedAt = 0;
-    let firstTokenAt = 0;
-    let tokenCount = 0;
-    let charCount = 0;
-    let serverRequestId: string | null = null;
-    let responseStatus: number | null = null;
-    let providerModel: string | null = null;
-
-    // When the key is the trial sentinel, authenticate with the real trial token.
-    const streamHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept': 'text/event-stream',
-      'X-Request-Id': requestId,
-    };
-    if (iagoKey === TRIAL_SENTINEL_KEY) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const trialToken = CredentialsManager.getInstance().getTrialToken();
-      if (!trialToken) throw new Error('Trial token not found');
-      streamHeaders['x-trial-token'] = trialToken;
-    } else {
-      streamHeaders['x-iago-key'] = iagoKey;
-    }
-
-    // Early-bail if the caller has already aborted (e.g., user superseded
-    // the request before we even built the body). Saves an HTTP roundtrip.
-    if (abortSignal?.aborted) return;
-
-    // Single controller for the entire stream lifetime. Both phases (connect
-    // and read) honor it. We multiplex two abort sources into it:
-    //   1. The 10s connect-phase timeout — cleared once headers arrive so the
-    //      SSE read can run as long as needed (matches the prior behavior).
-    //   2. The caller's user-cancel signal — when the renderer hits Escape or
-    //      a newer chat supersedes this one, the fetch socket closes
-    //      immediately, freeing the rate-limiter permit and provider quota.
-    //      Without this, the prior implementation kept streaming tokens to
-    //      nobody for ~10-60s, costing ~$0.045 per cancelled Pro request.
-    // IMPORTANT: AbortSignal.timeout() applies to the ENTIRE request lifetime,
-    // not just the connection phase — using it here would kill Flash mid-stream
-    // at 10s. The AbortController + manual timer pattern correctly scopes the
-    // connect timeout to the connect phase only.
-    const streamController = new AbortController();
-    let connectTimer: NodeJS.Timeout | null = setTimeout(
-      () => streamController.abort(new Error(`Iago API connect timeout (${Math.round(connectTimeoutMs / 1000)}s)`)),
-      connectTimeoutMs,
-    );
-    const onCallerAbort = () => {
-      try { streamController.abort(abortSignal?.reason); } catch { /* already aborted */ }
-    };
-    abortSignal?.addEventListener('abort', onCallerAbort, { once: true });
-
-    let response: Response;
-    try {
-      // Retry on transient DNS failures (ENOTFOUND / EAI_AGAIN).
-      // Railway's 1s TTL means the OS resolver can return ENOTFOUND for 2-3s
-      // during a resolver hiccup even when the server is alive. undici (Node's
-      // built-in fetch) wraps the original error in err.cause, so check both.
-      const isDnsError = (e: any) =>
-        e?.code === 'ENOTFOUND' || e?.code === 'EAI_AGAIN' ||
-        e?.cause?.code === 'ENOTFOUND' || e?.cause?.code === 'EAI_AGAIN';
-
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (streamController.signal.aborted) break;
-        try {
-          response = await fetch(endpointUrl, {
-            method: 'POST',
-            headers: streamHeaders,
-            body: JSON.stringify(body),
-            signal: streamController.signal,
-          });
-          responseStartedAt = nowMs();
-          responseStatus = response.status;
-          serverRequestId = response.headers.get('x-request-id');
-          lastErr = undefined;
-          break;
-        } catch (fetchErr: any) {
-          lastErr = fetchErr;
-          if (!isDnsError(fetchErr) || attempt >= 2 || streamController.signal.aborted) {
-            const durationMs = Math.round(nowMs() - streamStartedAt);
-            console.error('[IagoAPI] stream pre-response failure', {
-              requestId,
-              endpoint: endpointUrl,
-              method: 'POST',
-              stage: streamController.signal.aborted ? 'connect_timeout_or_abort' : 'pre_response',
-              model: this.currentModelId,
-              provider: 'iago',
-              connectTimeoutMs,
-              durationMs,
-              error: summarizeFetchError(fetchErr),
-              aborted: streamController.signal.aborted,
-              abortReason: (streamController.signal as any).reason?.message ?? (streamController.signal as any).reason,
-            });
-            throw new Error(`Iago API stream request failed before response requestId=${requestId} endpoint=${endpointUrl} method=POST timeoutMs=${connectTimeoutMs} durationMs=${durationMs} ${formatFetchError(fetchErr)}`);
-          }
-          console.warn(`[streamWithIago] DNS failure req=${requestId} (${fetchErr.cause?.code ?? fetchErr.code}), retry ${attempt + 1}/2 in 500ms`);
-          await new Promise<void>(r => setTimeout(r, 500));
-        }
-      }
-      if (lastErr) throw lastErr;
-    } finally {
-      // Connection established (or failed) — stop the connect-phase timer.
-      // The stream body will now be read without any timeout (until/unless
-      // the caller's abortSignal fires, in which case fetch's reader throws).
-      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-    }
-
-    if (!response.ok) {
-      abortSignal?.removeEventListener('abort', onCallerAbort);
-      const errText = await response.text().catch(() => '');
-      let errData: any = {};
-      try { errData = errText ? JSON.parse(errText) : {}; } catch { errData = {}; }
-      console.error('[IagoAPI] stream HTTP failure', {
-        requestId,
-        serverRequestId,
-        endpoint: endpointUrl,
-        method: 'POST',
-        stage: 'http_status',
-        status: response.status,
-        statusText: response.statusText,
-        model: this.currentModelId,
-        provider: 'iago',
-        connectTimeoutMs,
-        durationMs: Math.round(nowMs() - streamStartedAt),
-        responseBody: errText.slice(0, 1000),
-      });
-      throw new Error(`Iago API stream HTTP ${response.status} requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}: ${errData.error || errText.slice(0, 300) || 'unknown'}`);
-    }
-
-    if (!response.body) {
-      abortSignal?.removeEventListener('abort', onCallerAbort);
-      throw new Error(`Iago API stream missing response body requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} endpoint=${endpointUrl}`);
-    }
-
-    // Parse the SSE response body incrementally.
-    // Protocol: each line starting with "data: " carries a JSON payload.
-    //   data: {"delta":"token","model":"llama-3.3-70b"}
-    //   data: [DONE]
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-
-    try {
-      outer: while (true) {
-        // Cheap pre-read abort check — saves one round trip to the reader if
-        // the caller cancelled while we were processing the previous chunk.
-        if (abortSignal?.aborted) break outer;
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop()!;  // last line may be incomplete — carry it to next chunk
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const payload = line.slice(6).trim();
-          if (payload === '[DONE]') break outer;
-
-          let chunk: any;
-          try { chunk = JSON.parse(payload); } catch { continue; }
-
-          if (chunk.model && !providerModel) providerModel = String(chunk.model);
-          if (chunk.error) {
-            console.error('[IagoAPI] stream server error event', {
-              requestId,
-              serverRequestId,
-              endpoint: endpointUrl,
-              method: 'POST',
-              stage: firstTokenAt ? 'during_stream' : 'before_first_token',
-              status: responseStatus,
-              model: this.currentModelId,
-              provider: 'iago',
-              serverModel: providerModel,
-              connectTimeoutMs,
-              tfftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : null,
-              durationMs: Math.round(nowMs() - streamStartedAt),
-              error: chunk.error,
-              message: chunk.message,
-            });
-            throw new Error(`Iago API stream server error requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} model=${providerModel || 'unknown'} error=${chunk.error}`);
-          }
-          if (typeof chunk.delta === 'string' && chunk.delta) {
-            if (!firstTokenAt) firstTokenAt = nowMs();
-            tokenCount++;
-            charCount += chunk.delta.length;
-            yield chunk.delta;
-          }
-        }
-      }
-    } catch (streamErr: any) {
-      console.error('[IagoAPI] stream read failure', {
-        requestId,
-        serverRequestId,
-        endpoint: endpointUrl,
-        method: 'POST',
-        stage: firstTokenAt ? 'during_stream' : 'before_first_token',
-        status: responseStatus,
-        model: this.currentModelId,
-        provider: 'iago',
-        serverModel: providerModel,
-        connectTimeoutMs,
-        tfftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : null,
-        durationMs: Math.round(nowMs() - streamStartedAt),
-        tokens: tokenCount,
-        chars: charCount,
-        error: summarizeFetchError(streamErr),
-      });
-      throw new Error(`Iago API stream failed during read requestId=${requestId} serverRequestId=${serverRequestId || 'n/a'} stage=${firstTokenAt ? 'during_stream' : 'before_first_token'} model=${providerModel || 'unknown'} ${formatFetchError(streamErr)}`);
-    } finally {
-      const totalMs = Math.max(1, nowMs() - streamStartedAt);
-      if (tokenCount > 0) {
-        console.log('[IagoAPI] stream completed', {
-          requestId,
-          serverRequestId,
-          endpoint: endpointUrl,
-          method: 'POST',
-          status: responseStatus,
-          model: this.currentModelId,
-          provider: 'iago',
-          serverModel: providerModel,
-          fallbackUsed: false,
-          connectTimeoutMs,
-          responseHeaderMs: responseStartedAt ? Math.round(responseStartedAt - streamStartedAt) : null,
-          tfftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : null,
-          totalStreamMs: Math.round(totalMs),
-          tokens: tokenCount,
-          chars: charCount,
-          tokensPerSec: Number((tokenCount / (totalMs / 1000)).toFixed(2)),
-        });
-      }
-      // Always release the connection AND drop the caller-abort listener so
-      // we don't leak DOM event subscriptions on long-lived AbortSignals
-      // (e.g., the IPC handler's per-stream controller is short-lived, but a
-      // future caller might reuse a single signal across many calls).
-      try { reader.cancel(); } catch { }
-      abortSignal?.removeEventListener('abort', onCallerAbort);
-    }
-  }
 
   /**
    * Stream response from Groq
@@ -5993,15 +5327,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Robust Meeting Summary Generation
    * Strategy:
    * 0. Custom / cURL Provider (if user selected one — always takes priority)
-   * 1. Iago API (if configured)
-   * 2. Groq (if context text < 100k tokens approx)
-   * 3. Gemini Flash (Retry 2x)
-   * 4. Gemini Pro (Retry 5x)
+   * 1. Groq (if context text < 100k tokens approx)
+   * 2. Gemini Flash (Retry 2x)
+   * 3. Gemini Pro (Retry 5x)
    */
   public async generateMeetingSummary(systemPrompt: string, context: string, groqSystemPrompt?: string): Promise<string> {
     console.log(`[LLMHelper] generateMeetingSummary called. Context length: ${context.length}`);
     // Short-circuit on empty/whitespace context. With no transcript content to
-    // summarise, the provider fallback chain (Iago → Codex → Groq → Gemini
+    // summarise, the provider fallback chain (Codex → Groq → Gemini
     // Flash-Lite → Flash → Pro) burns up to ~10 minutes of wall-clock time on retries
     // for a result that will be discarded by the caller anyway. The caller
     // (MeetingPersistence) already checks `transcript.length > 2` before using
@@ -6047,26 +5380,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         }
       } catch (e: any) {
         console.warn(`[LLMHelper] ⚠️ Custom provider summary failed: ${e.message}. Falling back...`);
-      }
-    }
-
-    // ATTEMPT 1: Iago API (if configured — first in chain)
-    // Inner fetch timeout: 8s (AbortSignal.timeout in generateWithIago).
-    // Outer safety net: 10s — covers JSON parsing + any overhead after the fetch resolves.
-    if (this.hasIago()) {
-      try {
-        console.log(`[LLMHelper] Attempting Iago API for summary...`);
-        const text = await this.withTimeout(
-          this.generateWithIago(`Context:\n${context}`, systemPrompt),
-          10000,
-          'Iago Summary'
-        );
-        if (text.trim().length > 0) {
-          console.log(`[LLMHelper] ✅ Iago API summary generated successfully.`);
-          return this.processResponse(text);
-        }
-      } catch (e: any) {
-        console.warn(`[LLMHelper] ⚠️ Iago API summary failed: ${e.message}. Falling back...`);
       }
     }
 

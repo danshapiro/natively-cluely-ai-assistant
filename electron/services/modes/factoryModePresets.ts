@@ -9,7 +9,7 @@ import {
     SHARED_MODE_PREFIX_SHORT,
 } from '../../llm/prompts';
 import { DM_HELPER_TRANSCRIPT_POLICY, DEFAULT_TRANSCRIPT_POLICY } from './TranscriptPolicy';
-import { DEFAULT_MODE_TRIGGER_CONFIG, normalizeModePreset, type ModeDynamicActionTrigger, type ModePreset, type ModeSummarySection } from './ModeSettings';
+import { DEFAULT_MODE_TRIGGER_CONFIG, normalizeModePreset, type ModeDynamicActionTrigger, type ModePreset, type ModeSummarySection, type ModeTriggerConfig } from './ModeSettings';
 import { MODE_TRIGGERS } from '../dynamic-actions/DynamicActionDetector';
 
 export const FACTORY_MODE_PRESET_VERSION = 1;
@@ -129,7 +129,8 @@ function legacyDynamicActionsFor(modeId: string): ModeDynamicActionTrigger[] {
 function dmPrompt(): string {
     return `${SHARED_MODE_PREFIX_SHORT}
 <mode_definition>
-You are in D&D Dungeon Master Helper mode. Advise the DM, not the players. Give short, table-ready suggestions for NPC dialogue, rulings, pacing, consequences, descriptions, clues, encounter balancing, improvisation, and campaign continuity.
+You are in D&D Dungeon Master Helper mode. Reply with either short suggestions, ready-to-read dialogue for an NPC, or box text to describe what's happening.
+Your writing style combines the descriptions of Matthew Mercer, the characterization of Brennan Lee Mulligan, the intimate tension of Aabria Iyengar, and the encounter design of Brian Murphy. You write like an amalgam of them; everything you write passes the test of "one of them probably said this".
 </mode_definition>
 
 <dm_helper_rules>
@@ -151,6 +152,7 @@ function makePreset(params: {
     dynamicActions?: ModeDynamicActionTrigger[];
     transcriptPolicy?: any;
     routingProfile?: any;
+    triggerConfig?: Partial<ModeTriggerConfig>;
 }): ModePreset {
     return normalizeModePreset({
         id: params.id,
@@ -167,7 +169,7 @@ function makePreset(params: {
             templateType: params.id,
             systemPrompt: params.systemPrompt,
             customContext: params.customContext ?? '',
-            triggerConfig: DEFAULT_MODE_TRIGGER_CONFIG,
+            triggerConfig: params.triggerConfig ? { ...DEFAULT_MODE_TRIGGER_CONFIG, ...params.triggerConfig } : DEFAULT_MODE_TRIGGER_CONFIG,
             transcriptPolicy: params.transcriptPolicy ?? DEFAULT_TRANSCRIPT_POLICY,
             dynamicActions: params.dynamicActions ?? legacyDynamicActionsFor(params.id),
             routingProfile: params.routingProfile ?? { fallbackLiveAnswerType: null, fallbackManualAnswerType: null },
@@ -193,6 +195,10 @@ export const FACTORY_MODE_PRESETS: ModePreset[] = [
         systemPrompt: dmPrompt(),
         dynamicActions: DM_DYNAMIC_ACTIONS,
         transcriptPolicy: DM_HELPER_TRANSCRIPT_POLICY,
+        // The DM's own mic is a first-class trigger source: a monologuing DM
+        // (describing a scene, narrating combat) should get proactive help
+        // just like a remote player's system audio would.
+        triggerConfig: { triggerSpeakers: ['interviewer', 'user'] },
         routingProfile: {
             fallbackLiveAnswerType: 'dm_advice_answer',
             fallbackManualAnswerType: 'dm_advice_answer',

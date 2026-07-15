@@ -24,7 +24,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, onClo
                         onClick={() => setActiveTab('iago-api')}
                         className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-3 ${activeTab === 'iago-api' ? 'bg-bg-item-active text-text-primary' : 'text-text-secondary hover:text-text-primary hover:bg-bg-item-active/50'}`}
                     >
-                        <IagoLogoMark size={16} className="text-blue-500" /> Iago API
+                        <IagoLogoMark size={16} className="text-blue-500" /> Iago
                     </button>
                     <button
                         onClick={() => setActiveTab('ai-providers')}

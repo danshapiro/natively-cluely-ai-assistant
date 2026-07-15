@@ -79,46 +79,12 @@ interface ElectronAPI {
   setDeepseekApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
   setLitellmConfig: (config: { apiKey: string; baseURL: string; maxTokens?: number }) => Promise<{ success: boolean; error?: string }>;
   getAvailableLiteLLMModels: () => Promise<string[]>;
-  setIagoApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  getIagoPricing: () => Promise<{
-    ok: boolean;
-    currency?: string;
-    fetchedAt?: string;
-    stale?: boolean;
-    products?: Record<string, {
-      id: string;
-      dodoProductId: string;
-      name: string;
-      amount: number | null;
-      currency: string;
-      formattedPrice: string | null;
-      interval: 'month' | 'year' | 'lifetime';
-      checkoutUrl: string;
-      coupon: { code: string; eligible: boolean; discountPercent: number; reason?: string };
-    }>;
-    error?: string;
-    status?: number;
-  }>;
-  getIagoUsage: () => Promise<{
-    ok: boolean;
-    plan?: string;
-    quota?: {
-      transcription: { used: number; limit: number; remaining: number };
-      ai: { used: number; limit: number; remaining: number };
-      search: { used: number; limit: number; remaining: number };
-      resets_at: string;
-    };
-    member_since?: string;
-    error?: string;
-    status?: number;
-  }>;
   getStoredCredentials: () => Promise<{
     hasGeminiKey: boolean;
     hasGroqKey: boolean;
     hasOpenaiKey: boolean;
     hasClaudeKey: boolean;
     hasDeepseekKey: boolean;
-    hasIagoKey: boolean;
     googleServiceAccountPath: string | null;
     sttProvider: string;
     hasSttGroqKey: boolean;
@@ -131,46 +97,6 @@ interface ElectronAPI {
     ibmWatsonRegion: string;
     hasSonioxKey: boolean;
   }>;
-  // Free Trial
-  startTrial: () => Promise<{
-    ok: boolean;
-    hasToken?: boolean;
-    started_at?: string;
-    expires_at?: string;
-    expired?: boolean;
-    already_used?: boolean;
-    converted_to?: string | null;
-    usage?: { ai: number; stt_seconds: number; search: number };
-    limits?: {
-      duration_ms: number;
-      ai_requests: number;
-      stt_minutes: number;
-      search_requests: number;
-    };
-    error?: string;
-    status?: number;
-  }>;
-  getTrialStatus: () => Promise<{
-    ok: boolean;
-    expired?: boolean;
-    remaining_ms?: number;
-    started_at?: string;
-    expires_at?: string;
-    converted_to?: string | null;
-    usage?: { ai: number; stt_seconds: number; search: number };
-    limits?: object;
-    error?: string;
-  }>;
-  getLocalTrial: () => Promise<{
-    hasToken: boolean;
-    trialClaimed?: boolean;
-    expiresAt?: string;
-    startedAt?: string;
-    expired?: boolean;
-  }>;
-  convertTrial: (choice: string) => Promise<{ ok: boolean }>;
-  endTrialByok: () => Promise<{ success: boolean; error?: string }>;
-  onTrialEnded: (cb: (data: { choice: string }) => void) => () => void;
   onModesActiveCleared: (cb: () => void) => () => void;
 
   // STT Provider Management
@@ -185,7 +111,6 @@ interface ElectronAPI {
       | 'azure'
       | 'ibmwatson'
       | 'soniox'
-      | 'iago'
       | 'local-whisper',
   ) => Promise<{ success: boolean; error?: string }>;
   localWhisperGetModels: () => Promise<{ models: any[]; activeModelId: string }>;
@@ -1168,7 +1093,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setDeepseekApiKey: (apiKey: string) => ipcRenderer.invoke('set-deepseek-api-key', apiKey),
   setLitellmConfig: (config: { apiKey: string; baseURL: string; maxTokens?: number }) => ipcRenderer.invoke('set-litellm-config', config),
   getAvailableLiteLLMModels: () => ipcRenderer.invoke('get-available-litellm-models'),
-  setIagoApiKey: (apiKey: string) => ipcRenderer.invoke('set-iago-api-key', apiKey),
   getIagoPricing: () => ipcRenderer.invoke('get-iago-pricing'),
   getIagoUsage: () => ipcRenderer.invoke('get-iago-usage'),
   getStoredCredentials: () => ipcRenderer.invoke('get-stored-credentials'),

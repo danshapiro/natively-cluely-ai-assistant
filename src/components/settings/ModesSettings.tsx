@@ -101,6 +101,7 @@ interface TriggerConfig {
         cooldown: number;
     };
     debounceMs: number;
+    triggerSpeakers: Array<'interviewer' | 'user'>;
 }
 
 const CRITERION_LABELS: Record<string, string> = {
@@ -840,6 +841,28 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                 className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary mt-1.5"
                                             >
                                                 <Plus size={11} /> Add criterion
+                                            </button>
+                                        </div>
+
+                                        {/* React to my voice */}
+                                        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-bg-card border border-border-subtle">
+                                            <div>
+                                                <p className="text-[11px] font-medium text-text-secondary">React to my voice</p>
+                                                <p className="text-[10px] text-text-tertiary">Let your own microphone speech trigger proactive suggestions (not just the other side's audio).</p>
+                                            </div>
+                                            <button
+                                                onClick={() => updateTriggerConfig({
+                                                    triggerSpeakers: triggerConfig.triggerSpeakers?.includes('user')
+                                                        ? ['interviewer']
+                                                        : ['interviewer', 'user'],
+                                                })}
+                                                className="shrink-0"
+                                            >
+                                                {triggerConfig.triggerSpeakers?.includes('user') ? (
+                                                    <ToggleRight size={20} className="text-emerald-400" />
+                                                ) : (
+                                                    <ToggleLeft size={20} className="text-text-tertiary" />
+                                                )}
                                             </button>
                                         </div>
 

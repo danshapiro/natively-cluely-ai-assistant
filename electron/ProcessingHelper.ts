@@ -92,12 +92,6 @@ export class ProcessingHelper {
       this.llmHelper.setLitellmConfig(credManager.getLitellmApiKey() || '', litellmBaseURL, credManager.getLitellmMaxTokens());
     }
 
-    const iagoKey = credManager.getIagoApiKey();
-    if (iagoKey) {
-      console.log("[ProcessingHelper] Loading stored Iago API key from CredentialsManager");
-      this.llmHelper.setIagoKey(iagoKey);
-    }
-
     // CRITICAL: Re-initialize IntelligenceManager now that keys are loaded
     // This fixes the issue where buttons don't work in production because of late key loading
     this.appState.getIntelligenceManager().initializeLLMs();

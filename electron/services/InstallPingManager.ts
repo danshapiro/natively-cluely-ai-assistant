@@ -1,11 +1,16 @@
 /**
  * ================================================================================
- * InstallPingManager - Anonymous Install Counter
+ * InstallPingManager - Anonymous Install Counter (DISABLED in this fork)
  * ================================================================================
  *
  * PURPOSE:
- * This module sends a ONE-TIME anonymous ping when the app is first installed.
- * It exists solely to estimate total install counts for the open-source project.
+ * This module previously sent a ONE-TIME anonymous ping to a Cloudflare Worker
+ * (divine-sun-927d.iago.workers.dev) owned by the upstream "Natively" project this
+ * repo was forked from -- estimating install counts for THAT project, not this
+ * fork. This personal fork does not control that endpoint and has no use for
+ * reporting installs to it, so the remote send is disabled. The local install-id
+ * marker file logic is kept (harmless, no network I/O) in case future local
+ * tooling wants a stable per-install identifier.
  *
  * WHAT IS SENT (exactly):
  * - "app": "iago" (hardcoded app identifier)
@@ -41,11 +46,6 @@ import { v4 as uuidv4 } from 'uuid';
 // Configuration
 // ============================================================================
 
-/**
- * Anonymous install ping endpoint.
- * Replace this URL with your actual Cloudflare Worker endpoint.
- */
-const INSTALL_PING_URL = 'https://divine-sun-927d.iago.workers.dev';
 
 // Local storage paths (inside user data directory)
 const INSTALL_ID_PATH = path.join(app.getPath('userData'), 'install_id.txt');
@@ -124,53 +124,9 @@ function markInstallPingSent(): void {
  * - Fails silently on any error
  */
 export async function sendAnonymousInstallPing(): Promise<void> {
-    try {
-        // Early exit if ping already sent
-        if (hasInstallPingBeenSent()) {
-            console.log('[InstallPingManager] Install ping already sent, skipping');
-            return;
-        }
-
-        const installId = getOrCreateInstallId();
-        const version = app.getVersion();
-        const platform = process.platform; // 'darwin' | 'win32' | 'linux'
-
-        const payload = {
-            app: 'iago',
-            install_id: installId,
-            version: version,
-            platform: platform
-        };
-
-        console.log('[InstallPingManager] Sending anonymous install ping...');
-
-        // Non-blocking fetch with timeout
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 second timeout
-
-        const response = await fetch(INSTALL_PING_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(payload),
-            signal: controller.signal
-        });
-
-        clearTimeout(timeoutId);
-
-        if (response.ok) {
-            markInstallPingSent();
-            console.log('[InstallPingManager] Install ping sent successfully');
-        } else {
-            // Don't mark as sent on failure - will retry on next launch
-            console.log(`[InstallPingManager] Install ping failed with status: ${response.status}`);
-        }
-    } catch (error) {
-        // Silently fail - this is non-critical functionality
-        // Common reasons: no network, endpoint doesn't exist yet, timeout
-        console.log('[InstallPingManager] Install ping failed (silent):', error instanceof Error ? error.message : 'Unknown error');
-    }
+    // Disabled in this fork -- see module header. No network call is made; this
+    // is a local no-op so callers don't need to change.
+    console.log('[InstallPingManager] Install ping disabled (this fork does not control the upstream endpoint)');
 }
 
 /**

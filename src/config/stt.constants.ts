@@ -3,7 +3,7 @@
  * Configuration for STT providers (Google gRPC, REST, WebSocket)
  */
 
-export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'iago';
+export type SttProviderId = 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson';
 
 export interface SttProviderConfig {
     id: SttProviderId;
@@ -113,18 +113,8 @@ export const STT_PROVIDERS: Record<SttProviderId, SttProviderConfig> = {
         }),
         responseContentPath: 'results[0].alternatives[0].transcript',
     },
-    iago: {
-        id: 'iago',
-        name: 'Iago API (Managed)',
-        description: 'All-in-one managed STT via Iago API',
-        endpoint: '', 
-        model: '',
-        uploadType: 'websocket',
-        authHeader: () => ({}),
-        responseContentPath: '',
-    },
 };
 
 export const STT_PROVIDER_OPTIONS = Object.values(STT_PROVIDERS);
 
-export const DEFAULT_STT_PROVIDER: SttProviderId = 'google';
+export const DEFAULT_STT_PROVIDER: SttProviderId = 'deepgram';

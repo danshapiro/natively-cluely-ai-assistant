@@ -111,9 +111,6 @@ const App: React.FC = () => {
   // Automatic background re-index progress (fired after an embedding-model upgrade).
   const [reindexProgress, setReindexProgress] = useState<{done: number; total: number} | null>(null);
   
-  // API check
-  const [hasIagoApi, setHasIagoApi] = useState<boolean>(false);
-
   // ── Onboarding / promo toasters ───────────────────────────
   const [showPermissionsToaster, setShowPermissionsToaster] = useState(false);
 
@@ -178,11 +175,6 @@ const App: React.FC = () => {
     } else {
       fallbackLocal();
     }
-
-    // Also check for Iago API key
-    window.electronAPI?.getStoredCredentials?.()
-      .then((creds) => setHasIagoApi(!!creds?.hasIagoKey))
-      .catch(() => {});
 
     // ── Onboarding toasters ──────────────────────────────────
     if (isLauncherWindow || isDefault) {
@@ -535,7 +527,6 @@ const App: React.FC = () => {
                     setIsSettingsOpen(false);
                   }}
                   initialTab={settingsInitialTab}
-                  initialHasIagoKey={hasIagoApi}
                 />
                 <AnimatePresence>
                   {isModesOpen && (

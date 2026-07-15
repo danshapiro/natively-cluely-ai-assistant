@@ -6,16 +6,17 @@ import path from 'path';
 import { EventEmitter } from 'events';
 
 // Configuration
-// GOOGLE_CLIENT_SECRET is intentionally NOT referenced here — the desktop app
-// only needs the (non-secret) client ID to construct the auth URL. Token
-// exchange and refresh are proxied through iago-api, which holds the secret.
+//
+// Calendar sync requires a server holding GOOGLE_CLIENT_SECRET to exchange/refresh
+// OAuth tokens (the desktop app only ever holds the non-secret client ID). That
+// server (formerly proxied through a managed "iago-api" service) does not exist in
+// this fork, so the OAuth flow below is intentionally neutered: startAuthFlow()
+// fails loudly instead of opening a browser window that would dial a dead host.
+// Manual meetings (source: 'manual') do not depend on this and keep working.
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "YOUR_CLIENT_ID_HERE";
 const REDIRECT_URI = "http://localhost:11111/auth/callback";
 const SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"];
 const TOKEN_PATH = path.join(app.getPath('userData'), 'calendar_tokens.enc');
-// Base URL for the iago-api proxy. Override with IAGO_API_URL for local dev
-// (e.g. http://localhost:3000). Trailing slash is stripped to keep route concat clean.
-const IAGO_API_URL = (process.env.IAGO_API_URL || 'https://api.iago.software').replace(/\/+$/, '');
 
 if (GOOGLE_CLIENT_ID === "YOUR_CLIENT_ID_HERE") {
     console.warn('[CalendarManager] GOOGLE_CLIENT_ID is using the default placeholder. Calendar features will not work until a valid client ID is provided via env var or build config.');
@@ -67,12 +68,10 @@ export class CalendarManager extends EventEmitter {
     // =========================================================================
 
     public async startAuthFlow(): Promise<void> {
-        // Refuse to start if the client ID isn't configured — otherwise we'd
-        // open a Google page that says "OAuth client not found", the user
-        // never hits the callback, and the loopback server below leaks.
-        if (GOOGLE_CLIENT_ID === "YOUR_CLIENT_ID_HERE") {
-            throw new Error('GOOGLE_CLIENT_ID is not configured. Set it in .env and restart the app.');
-        }
+        // Calendar sync's token exchange/refresh has no server to talk to in this
+        // fork (see the module-header comment). Fail loudly and immediately rather
+        // than opening a browser window that dead-ends after Google's consent screen.
+        throw new Error('Calendar sync is not available in this build (no token-exchange server configured). Meetings created manually are unaffected.');
 
         return new Promise((resolve, reject) => {
             let settled = false;
@@ -163,30 +162,10 @@ export class CalendarManager extends EventEmitter {
         return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
     }
 
-    private async exchangeCodeForToken(code: string) {
-        try {
-            // Proxied through iago-api so GOOGLE_CLIENT_SECRET never ships in the desktop app.
-            // Fetch (vs. axios) so this call shares the global keep-alive pool with every other
-            // request to api.iago.software and exposes the same error shape (res.ok / res.status)
-            // as the rest of the codebase.
-            const response = await fetch(`${IAGO_API_URL}/api/calendar/exchange`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ code, redirect_uri: REDIRECT_URI }),
-                signal: AbortSignal.timeout(15_000),
-            });
-
-            if (!response.ok) {
-                const errBody = await response.json().catch(() => ({} as any));
-                throw new Error(`exchange_failed status=${response.status} ${(errBody as any).error || ''}`.trim());
-            }
-
-            const data = await response.json();
-            this.handleTokenResponse(data);
-        } catch (error) {
-            console.error('[CalendarManager] Token exchange failed:', error);
-            throw error;
-        }
+    private async exchangeCodeForToken(_code: string): Promise<void> {
+        // No token-exchange server available in this fork — see module header.
+        console.warn('[CalendarManager] exchangeCodeForToken called but no exchange server is configured; calendar sync is unavailable.');
+        throw new Error('Calendar sync is not available in this build (no token-exchange server configured).');
     }
 
     // =========================================================================
@@ -229,32 +208,11 @@ export class CalendarManager extends EventEmitter {
         this.fetchUpcomingEvents();
     }
 
-    private async refreshAccessToken() {
-        if (!this.refreshToken) {
-            throw new Error('No refresh token available');
-        }
-
-        try {
-            // Proxied through iago-api so GOOGLE_CLIENT_SECRET never ships in the desktop app.
-            const response = await fetch(`${IAGO_API_URL}/api/calendar/refresh`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ refresh_token: this.refreshToken }),
-                signal: AbortSignal.timeout(15_000),
-            });
-
-            if (!response.ok) {
-                const errBody = await response.json().catch(() => ({} as any));
-                throw new Error(`refresh_failed status=${response.status} ${(errBody as any).error || ''}`.trim());
-            }
-
-            const data = await response.json();
-            this.handleTokenResponse(data);
-        } catch (error) {
-            console.error('[CalendarManager] Token refresh failed:', error);
-            // If refresh fails (e.g. revoked), disconnect
-            this.disconnect();
-        }
+    private async refreshAccessToken(): Promise<void> {
+        // No token-refresh server available in this fork — see module header.
+        // Disconnect rather than leave a stale/expired token around silently.
+        console.warn('[CalendarManager] refreshAccessToken called but no refresh server is configured; disconnecting.');
+        await this.disconnect();
     }
 
     // =========================================================================

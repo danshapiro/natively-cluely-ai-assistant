@@ -62,15 +62,6 @@ export function categorizeSttError(rawError: string): SttErrorCategory {
         };
     }
 
-    // 3. Trial expired — managed STT fatal code
-    if (lower.includes('trial_expired')) {
-        return {
-            title: 'Trial Expired',
-            body: 'This managed STT token has expired. Configure a valid Iago API key or switch STT providers.',
-            category: 'auth',
-        };
-    }
-
     // 4. Quota exceeded
     if (
         lower.includes('transcription_quota_exceeded')

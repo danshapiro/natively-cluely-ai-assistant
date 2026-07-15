@@ -492,7 +492,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     const cachedPremium = readPremiumCache();
     const [isPremium, setIsPremium] = useState(cachedPremium.isPremium);
     const [premiumPlan, setPremiumPlan] = useState<string>(cachedPremium.plan);
-    const [isTrialActive, setIsTrialActive] = useState(false);
+
     const hasProfileAccess = true;
     const isLight = useResolvedTheme() === 'light';
 
@@ -621,9 +621,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                             {isPremium && premiumPlan && (
                                 <span className="pi-meta-badge pi-meta-badge--plan">{premiumPlan} Plan</span>
                             )}
-                            {isTrialActive && !isPremium && (
-                                <span className="pi-meta-badge pi-meta-badge--trial">Free Trial</span>
-                            )}
+
                         </div>
                         <p className="text-[13px] text-text-secondary" style={{ letterSpacing: '-0.005em' }}>
                             Manage your persona, career history, and active job description

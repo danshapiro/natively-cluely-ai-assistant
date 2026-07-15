@@ -26,6 +26,13 @@ export interface ModeTriggerConfig {
         cooldown: number;
     };
     debounceMs: number;
+    /**
+     * Which transcript channel(s) can fire proactive suggestions. Defaults to
+     * ['interviewer'] (system/other-side audio only) to preserve legacy
+     * behavior. Modes like the D&D DM Helper add 'user' so the DM's own mic
+     * (monologuing) can also trigger.
+     */
+    triggerSpeakers: Array<'interviewer' | 'user'>;
 }
 
 export interface ModeRoutingProfile {
@@ -99,7 +106,16 @@ export const DEFAULT_MODE_TRIGGER_CONFIG: ModeTriggerConfig = {
         cooldown: 5000,
     },
     debounceMs: 500,
+    triggerSpeakers: ['interviewer'],
 };
+
+const VALID_TRIGGER_SPEAKERS: Array<'interviewer' | 'user'> = ['interviewer', 'user'];
+
+function normalizeTriggerSpeakers(input: unknown, fallback: Array<'interviewer' | 'user'>): Array<'interviewer' | 'user'> {
+    if (!Array.isArray(input)) return cloneJson(fallback);
+    const deduped = Array.from(new Set(input.filter((v): v is 'interviewer' | 'user' => VALID_TRIGGER_SPEAKERS.includes(v))));
+    return deduped.length > 0 ? deduped : cloneJson(fallback);
+}
 
 const NEUTRAL_ROUTING_PROFILE: ModeRoutingProfile = {
     fallbackLiveAnswerType: null,
@@ -148,6 +164,7 @@ export function normalizeTriggerConfig(input?: Partial<ModeTriggerConfig> | null
             cooldown: clampNumber(input?.bigModel?.cooldown, fallback.bigModel.cooldown, 0, 300000),
         },
         debounceMs: clampNumber(input?.debounceMs, fallback.debounceMs, 0, 60000),
+        triggerSpeakers: normalizeTriggerSpeakers(input?.triggerSpeakers, fallback.triggerSpeakers),
     };
 }
 

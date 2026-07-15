@@ -600,8 +600,7 @@ const MockProviderSelectionAnim = () => {
     }, []);
 
     const options = [
-        { id: 'iago', label: 'Iago API', badge: '', recommended: true, desc: 'Ultra-fast low latency transcription', color: 'indigo', icon: <img src={iagoIcon} className={`w-[14px] h-[14px] object-contain opacity-80 ${isLight ? '' : 'filter brightness-0 invert'}`} alt="Iago" /> },
-        { id: 'deepgram', label: 'Deepgram Nova-3', badge: 'Saved', recommended: false, desc: 'High-accuracy REST transcription', color: 'purple', icon: <Mic size={14} /> },
+        { id: 'deepgram', label: 'Deepgram Nova-3', badge: 'Saved', recommended: true, desc: 'High-accuracy REST transcription', color: 'purple', icon: <Mic size={14} /> },
         { id: 'google', label: 'Google Cloud', badge: 'Saved', recommended: false, desc: 'gRPC streaming via Service Account', color: 'blue', icon: <Mic size={14} /> },
         { id: 'groq', label: 'Groq Whisper', badge: '', recommended: false, desc: 'Fast LPU whisper transcription', color: 'orange', icon: <Mic size={14} /> },
         { id: 'azure', label: 'Azure Speech', badge: '', recommended: false, desc: 'Enterprise tier transcription', color: 'teal', icon: <Mic size={14} /> },
@@ -817,7 +816,7 @@ const SetupGuide = () => {
         },
         {
             title: 'Set Up Audio',
-            desc: 'Open Settings → Audio and select Iago API, or paste a Deepgram or Google key.',
+            desc: 'Open Settings → Audio and paste a Deepgram or Google key.',
         },
         {
             title: 'Connect an AI Model',
@@ -921,7 +920,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                             <div className="flex-1">
                                 <h4 className="text-[14px] font-bold text-text-primary mb-0.5">Configure model providers</h4>
                                 <p className="text-[13px] text-text-secondary">
-                                    Add Iago API, OpenAI, Claude, Gemini, Groq, or a local provider for generation and transcription.
+                                    Add OpenAI, Claude, Gemini, Groq, or a local provider for generation and transcription.
                                 </p>
                             </div>
                         </div>

@@ -53,9 +53,8 @@ export interface StoredCredentials {
     customProviders?: CustomProvider[];
     curlProviders?: CurlProvider[];
     defaultModel?: string;
-    iagoApiKey?: string;
     // STT Provider settings
-    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper';
+    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'local-whisper';
     groqSttApiKey?: string;
     groqSttModel?: string;
     openAiSttApiKey?: string;
@@ -73,6 +72,10 @@ export interface StoredCredentials {
     aiResponseLanguage?: string;
     // Tavily Search
     tavilyApiKey?: string;
+    // Ollama base URL (used by anyLocalVisionProviderConfigured / getFallbackKey material)
+    ollamaBaseUrl?: string;
+    // Codex CLI path (used by anyLocalVisionProviderConfigured)
+    codexCliPath?: string;
     // Dynamic Model Discovery – preferred models per provider
     geminiPreferredModel?: string;
     groqPreferredModel?: string;
@@ -231,18 +234,21 @@ export class CredentialsManager {
         return this.credentials.customProviders || [];
     }
 
-    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper' {
-        const provider = this.credentials.sttProvider || 'none';
-        // Self-heal: if provider is 'none' but a Iago key exists, the user is in a
-        // broken state (key cleared then re-entered via a path that skipped auto-promote,
-        // or credentials restored from backup). Silently restore to 'iago' so STT works.
-        if (provider === 'none' && this.credentials.iagoApiKey) {
-            this.credentials.sttProvider = 'iago';
+    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'local-whisper' {
+        const provider = this.credentials.sttProvider as string || 'none';
+        // Self-heal: 'none' or the removed 'iago' managed-relay provider means the
+        // user is in a stale/broken state (upgrading from a build that had the
+        // managed relay, or credentials restored from backup). Silently restore to
+        // the best available provider so STT keeps working: Deepgram when a key is
+        // stored, else local Whisper (always available, no key required).
+        if (provider === 'none' || provider === 'iago') {
+            const healed = this.credentials.deepgramApiKey ? 'deepgram' : 'local-whisper';
+            this.credentials.sttProvider = healed;
             this.saveCredentials();
-            console.log('[CredentialsManager] Self-healed sttProvider: none→iago (Iago key present)');
-            return 'iago';
+            console.log(`[CredentialsManager] Self-healed sttProvider: ${provider}→${healed}`);
+            return healed;
         }
-        return provider;
+        return provider as 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'local-whisper';
     }
 
     public getDeepgramApiKey(): string | undefined {
@@ -308,10 +314,6 @@ export class CredentialsManager {
         return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
     }
 
-    public getIagoApiKey(): string | undefined {
-        return this.credentials.iagoApiKey;
-    }
-
     public getAllCredentials(): StoredCredentials {
         return { ...this.credentials };
     }
@@ -325,7 +327,6 @@ export class CredentialsManager {
      * Used by ScreenUnderstandingService to gate vision_only / decide fallback.
      */
     public anyVisionProviderConfigured(): boolean {
-        if (this.credentials.iagoApiKey) return true;       // Iago API supports vision
         if (this.credentials.openaiApiKey) return true;          // gpt-4o / gpt-5 vision
         if (this.credentials.claudeApiKey) return true;          // Claude vision
         if (this.credentials.geminiApiKey) return true;          // Gemini vision
@@ -433,7 +434,7 @@ export class CredentialsManager {
         console.log('[CredentialsManager] Google Service Account path updated');
     }
 
-    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'iago' | 'local-whisper'): void {
+    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'local-whisper'): void {
         this.credentials.sttProvider = provider;
         this.saveCredentials();
         console.log(`[CredentialsManager] STT Provider set to: ${provider}`);
@@ -540,46 +541,6 @@ export class CredentialsManager {
         this.credentials.defaultModel = model;
         this.saveCredentials();
         console.log(`[CredentialsManager] Default Model set to: ${model}`);
-    }
-
-    public setIagoApiKey(key: string): void {
-        const trimmed = key.trim();
-        this.credentials.iagoApiKey = trimmed || undefined;
-
-        if (trimmed) {
-            // Auto-promote iago to default model unless user already chose a non-Gemini/Groq model
-            const current = this.credentials.defaultModel || '';
-            const isAutoDefault = !current
-                || current.startsWith('gemini-')
-                || current.startsWith('llama-')
-                || current.startsWith('mixtral-')
-                || current.startsWith('gemma-')
-                || current === 'gemini'
-                || current === 'llama';
-            if (isAutoDefault) {
-                this.credentials.defaultModel = 'iago';
-                console.log('[CredentialsManager] Auto-set default model to iago');
-            }
-
-            // Auto-promote iago STT if still on 'none' or the default Google STT
-            if (!this.credentials.sttProvider || this.credentials.sttProvider === 'none' || this.credentials.sttProvider === 'google') {
-                this.credentials.sttProvider = 'iago';
-                console.log('[CredentialsManager] Auto-set STT provider to iago');
-            }
-        } else {
-            // Key cleared — revert iago-auto-set defaults back to safe fallbacks
-            if (this.credentials.defaultModel === 'iago') {
-                this.credentials.defaultModel = 'gemini-3.1-flash-lite';
-                console.log('[CredentialsManager] Iago key cleared — reset default model to Gemini Flash-Lite');
-            }
-            if (this.credentials.sttProvider === 'iago') {
-                this.credentials.sttProvider = 'none';
-                console.log('[CredentialsManager] Iago key cleared — reset STT provider to none');
-            }
-        }
-
-        this.saveCredentials();
-        console.log('[CredentialsManager] Iago API Key updated');
     }
 
     public getPreferredModel(provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek'): string | undefined {

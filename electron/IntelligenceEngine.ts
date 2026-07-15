@@ -419,7 +419,7 @@ export class IntelligenceEngine extends EventEmitter {
         const confidence = segment.confidence ?? 0;
         const words = text.trim().split(/\s+/).filter(Boolean);
 
-        const shouldTrigger = this.triggerConfig.criteria.some(criterion => {
+        const matchedCriterion = this.triggerConfig.criteria.find(criterion => {
             if (!criterion.enabled) return false;
             switch (criterion.type) {
                 case 'silence':
@@ -439,8 +439,10 @@ export class IntelligenceEngine extends EventEmitter {
             }
         });
 
-        if (!shouldTrigger) return;
+        if (!matchedCriterion) return;
         if (now - this.lastTriggerTime < this.triggerCooldown) return;
+
+        console.log(`[IntelligenceEngine] Trigger scheduled (speaker=${segment.speaker}, criterion=${matchedCriterion.type}, debounceMs=${this.triggerConfig.debounceMs})`);
 
         if (this.speculativeTimer !== null) clearTimeout(this.speculativeTimer);
 
@@ -452,12 +454,14 @@ export class IntelligenceEngine extends EventEmitter {
             if (Date.now() - this.lastTriggerTime < this.triggerCooldown) return;
 
             if (this.triggerConfig.fastModelGate.enabled) {
+                console.log(`[IntelligenceEngine] Fast-model gate starting (speaker=${segment.speaker}, model=${this.triggerConfig.fastModelGate.model})`);
                 this.runFastModelGate().then(shouldRespond => {
+                    console.log(`[IntelligenceEngine] Fast-model gate outcome: ${shouldRespond}`);
                     if (shouldRespond) {
                         this.runWhatShouldISay(text, confidence || 0.8, undefined, { speculative: true })
                             .catch(err => console.error('[IntelligenceEngine] Gate-confirmed run error:', err));
                     }
-                }).catch(err => console.error('[IntelligenceEngine] Gate error:', err));
+                }).catch(err => console.error(`[IntelligenceEngine] Gate error (speaker=${segment.speaker}):`, err));
             } else {
                 this.runWhatShouldISay(text, confidence || 0.8, undefined, { speculative: true })
                     .catch(err => console.error('[IntelligenceEngine] Speculative run error:', err));
@@ -481,7 +485,7 @@ export class IntelligenceEngine extends EventEmitter {
             }
             return false;
         } catch (err) {
-            console.error('[IntelligenceEngine] Fast-model gate error:', err);
+            console.error(`[IntelligenceEngine] Fast-model gate error (model=${this.triggerConfig.fastModelGate.model}, window=${this.triggerConfig.fastModelGate.transcriptWindow}s):`, err);
             return false;
         } finally {
             this.gateInProgress = false;
@@ -495,7 +499,8 @@ export class IntelligenceEngine extends EventEmitter {
         const result = this.session.handleTranscript(segment);
         this.lastTranscriptTime = Date.now();
 
-        if (segment.speaker === 'interviewer') {
+        const triggerSpeakers = this.triggerConfig.triggerSpeakers ?? ['interviewer'];
+        if (triggerSpeakers.includes(segment.speaker)) {
             this.evaluateTrigger(segment);
             if (segment.final && this.speculativeTimer !== null) {
                 clearTimeout(this.speculativeTimer);
