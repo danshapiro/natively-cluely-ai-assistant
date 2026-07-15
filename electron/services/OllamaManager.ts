@@ -92,6 +92,14 @@ export class OllamaManager {
    * Polls every 5 seconds for up to 2 minutes.
    */
   private pollUntilReady(): void {
+    // Guard against overlapping polls: a second call would overwrite
+    // this.pollInterval and orphan the first interval, which then logs
+    // "Successfully connected" every 5s forever (clearInterval inside its
+    // closure clears the NEW handle, not its own).
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval);
+      this.pollInterval = null;
+    }
     this.attempts = 0;
 
     this.pollInterval = setInterval(async () => {
