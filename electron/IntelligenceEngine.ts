@@ -499,7 +499,7 @@ export class IntelligenceEngine extends EventEmitter {
         const result = this.session.handleTranscript(segment);
         this.lastTranscriptTime = Date.now();
 
-        const triggerSpeakers = this.triggerConfig.triggerSpeakers ?? ['interviewer'];
+        const triggerSpeakers: readonly string[] = this.triggerConfig.triggerSpeakers ?? ['interviewer'];
         if (triggerSpeakers.includes(segment.speaker)) {
             this.evaluateTrigger(segment);
             if (segment.final && this.speculativeTimer !== null) {
