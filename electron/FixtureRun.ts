@@ -273,6 +273,73 @@ function computeHardTimeoutMs(micPath: string, speakerPath: string): number {
 }
 
 /**
+ * Fixture self-sufficiency: when the resolved STT provider is local-whisper
+ * and the required model isn't cached (fresh fixture userData never has one),
+ * download it BEFORE the meeting starts. Reuses the exact mechanism of the
+ * 'local-whisper-start-download' IPC handler: a throwaway whisperWorker whose
+ * init (env.allowRemoteModels=true) fetches the model into the cache, then
+ * posts 'ready'. Pre-downloading also removes the concurrent-download race
+ * two live STT workers hit when both cold-fetch the same model at meeting
+ * start (the observed "model not found" first error). Bounded by the
+ * caller's overall hard timeout. Failure is logged and non-fatal — the live
+ * workers would retry the fetch themselves.
+ */
+async function ensureFixtureWhisperModels(): Promise<void> {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { CredentialsManager } = require('./services/CredentialsManager');
+    if (CredentialsManager.getInstance().getSttProvider() !== 'local-whisper') return;
+
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { SettingsManager } = require('./services/SettingsManager');
+    const sm = SettingsManager.getInstance();
+    // Mirror createSTTProvider's model resolution (global + per-channel overrides).
+    const modelIds = new Set<string>([sm.get('localWhisperModel') ?? 'Xenova/whisper-small.en']);
+    if (sm.get('localWhisperPerChannelEnabled')) {
+        const mic = sm.get('localWhisperModelMic');
+        const sys = sm.get('localWhisperModelSystem');
+        if (mic) modelIds.add(mic);
+        if (sys) modelIds.add(sys);
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { isModelCached } = require('./audio/whisper/modelManager');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { resolveInferenceConfig, buildWorkerInitMessage } = require('./audio/whisper/inferenceConfig');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { resolveWhisperWorkerPath } = require('./audio/whisper/workerPathResolver');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { Worker } = require('worker_threads');
+    const { dtype } = resolveInferenceConfig();
+
+    for (const modelId of modelIds) {
+        if (isModelCached(modelId, dtype)) continue;
+        fixtureLog('whisper_model_download_start', { modelId });
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const w = new Worker(resolveWhisperWorkerPath());
+                const done = (err?: Error) => {
+                    w.terminate();
+                    err ? reject(err) : resolve();
+                };
+                w.on('message', (msg: { type: string; message?: string; progress?: number }) => {
+                    if (msg.type === 'ready') done();
+                    else if (msg.type === 'error') done(new Error(msg.message || 'model download failed'));
+                });
+                w.on('error', (err: Error) => done(err));
+                w.postMessage(buildWorkerInitMessage(modelId));
+            });
+            fixtureLog('whisper_model_download_complete', { modelId });
+        } catch (e) {
+            fixtureLog('error', {
+                stage: 'whisper_model_download',
+                modelId,
+                message: (e as Error)?.message || String(e),
+            });
+        }
+    }
+}
+
+/**
  * Entry point, called once from app.whenReady() in main.ts. No-op unless
  * fixture autorun mode is fully enabled (see isFixtureAutorun()).
  */
@@ -390,6 +457,11 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
             fixtureLog('run_end', { status: 'timeout', totals: transcriptTotals });
             void finish(1);
         }, hardTimeoutMs);
+
+        // local-whisper self-sufficiency: download missing model(s) BEFORE the
+        // meeting so the STT workers load from cache instead of cold-fetching
+        // (bounded by the hard timeout armed above).
+        await ensureFixtureWhisperModels();
 
         await appState.startMeeting();
         fixtureLog('meeting_started', {});

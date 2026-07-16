@@ -100,10 +100,11 @@ async function updatePromptCache(promptText: string): Promise<void> {
   }
 }
 
-// Distil-Whisper checkpoints have NO multilingual decoder. If the user picks
-// 'auto' or any non-English language, the worker will silently transcribe
-// non-English audio as phonetic English. Force language='english' so the
-// behaviour is at least documented and consistent.
+// English-only checkpoints have NO multilingual decoder. transformers.js
+// rejects `language`/`task` generation options for them outright ("Cannot
+// specify `task` or `language` for an English-only model"), so the transcribe
+// handler below omits BOTH options for these ids (plus any id ending in `.en`
+// and Moonshine variants). They can only ever transcribe English.
 const ENGLISH_ONLY_MODELS = new Set([
   // Moonshine — English-only by design
   'onnx-community/moonshine-tiny-ONNX',
@@ -264,12 +265,18 @@ parentPort.on('message', async (msg: any) => {
       let language: string | null = LANG_MAP[msg.language] ?? null;
       const streaming: boolean = !!msg.streaming;
 
-      // English-only checkpoints (Distil-Whisper + .en variants) have no
-      // multilingual decoder. Force language='english' regardless of the
-      // user's auto/non-English setting so the model isn't asked to
-      // transcribe phonetically into the wrong language.
-      if (ENGLISH_ONLY_MODELS.has(loadedModelId)) {
-        language = 'english';
+      // English-only checkpoints (Moonshine, Distil-Whisper, Whisper .en
+      // variants) have no multilingual decoder — transformers.js REJECTS any
+      // `language`/`task` generation option for them outright ("Cannot
+      // specify `task` or `language` for an English-only model"), failing
+      // every transcription. Omit both for these models (they can only
+      // transcribe English anyway). The `.en` suffix check catches future
+      // catalog additions the explicit set misses.
+      const englishOnly = ENGLISH_ONLY_MODELS.has(loadedModelId)
+        || /\.en$/i.test(loadedModelId)
+        || isMoonshineModel(loadedModelId);
+      if (englishOnly) {
+        language = null;
       }
 
       // Streaming partial passes use deterministic settings so consecutive
@@ -300,7 +307,13 @@ parentPort.on('message', async (msg: any) => {
             logprob_threshold: -1.0,
             no_speech_threshold: 0.6,
           };
-      if (language) opts.language = language;
+      if (englishOnly) {
+        // `task` must be omitted too — transformers.js rejects it for
+        // English-only models just like `language`.
+        delete opts.task;
+      } else if (language) {
+        opts.language = language;
+      }
 
       // Use the pre-tokenized prompt cache populated by setPrompt messages.
       // Skip for Moonshine (cached IDs are null in that case anyway).
