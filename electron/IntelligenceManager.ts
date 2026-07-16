@@ -102,6 +102,11 @@ export class IntelligenceManager extends EventEmitter {
         this.session.setMeetingMetadata(metadata);
     }
 
+    /** Mark the session start timestamp. Call at meeting START (see SessionTracker.markSessionStart). */
+    markSessionStart(): void {
+        this.session.markSessionStart();
+    }
+
     addTranscript(segment: import('./SessionTracker').TranscriptSegment, skipRefinementCheck: boolean = false): void {
         if (skipRefinementCheck) {
             // Direct add without refinement detection

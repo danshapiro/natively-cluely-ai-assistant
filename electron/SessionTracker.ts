@@ -541,6 +541,16 @@ export class SessionTracker {
         return this.sessionStartTime;
     }
 
+    /**
+     * Mark the beginning of a meeting session. Must be called at meeting START.
+     * Without this, sessionStartTime is whatever construction (app boot) or the
+     * previous meeting's reset() left behind, so saved meetings get a start_time
+     * hours in the past and absurd durations (e.g. a 20s recording saved as 211min).
+     */
+    markSessionStart(): void {
+        this.sessionStartTime = Date.now();
+    }
+
     // ============================================
     // Usage Tracking
     // ============================================

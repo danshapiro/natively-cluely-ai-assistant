@@ -3797,6 +3797,12 @@ export class AppState {
       this._pendingTeardown = null;
     }
 
+    // Mark the session start timestamp NOW. SessionTracker's sessionStartTime is
+    // otherwise only set at construction (app boot) or by reset() at meeting END,
+    // so a meeting started hours after boot would be saved with a start_time in
+    // the past and an absurd duration (e.g. a 20s recording saved as 211min).
+    this.intelligenceManager.markSessionStart();
+
     // PR #173: Reset audio recovery state for fresh session
     this._systemAudioRecoveryInProgress = false;
     this._systemAudioRecoveryAttempts = 0;
