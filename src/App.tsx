@@ -99,6 +99,16 @@ const App: React.FC = () => {
     return isUserSet ? clampOverlayOpacity(parsed) : getDefaultOverlayOpacity();
   });
 
+  // Write the live opacity onto <html> (the :root element). All --overlay-*
+  // surface formulas are declared on :root and resolve var(--overlay-opacity)
+  // THERE, not at the point of use - setting the variable on a descendant
+  // wrapper has no effect on them (CSS custom properties resolve where they
+  // are declared, and descendants inherit the already-computed value).
+  useEffect(() => {
+    if (!isOverlayWindow) return;
+    document.documentElement.style.setProperty('--overlay-opacity', String(clampOverlayOpacity(overlayOpacity)));
+  }, [isOverlayWindow, overlayOpacity]);
+
   const [meetingInterfaceTheme, setMeetingInterfaceThemeState] = useState<MeetingInterfaceTheme>(getMeetingInterfaceTheme);
 
   // Ollama Auto-Pull State
@@ -463,7 +473,9 @@ const App: React.FC = () => {
             <ToastProvider>
               <div
                 style={{
-                  ['--overlay-opacity' as '--overlay-opacity']: String(overlayOpacity),
+                  // NOTE: --overlay-opacity is intentionally NOT set here; it must
+                  // live on document.documentElement (see effect above) for the
+                  // :root-declared --overlay-* formulas to react to it.
                   transition: 'background-color 75ms ease, border-color 75ms ease, box-shadow 75ms ease'
                 } as React.CSSProperties}
               >

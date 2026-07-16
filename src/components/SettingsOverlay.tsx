@@ -535,6 +535,10 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         // DOM-direct updates for 0-lag 60fps drag (bypasses React reconciliation)
         const percentText = `${Math.round(val * 100)}%`;
         document.querySelectorAll('.opacity-percent-label').forEach(el => el.textContent = percentText);
+        // The --overlay-* surface formulas are declared on :root and resolve
+        // var(--overlay-opacity) THERE, so the live-preview mockup only reacts
+        // if the variable is written onto <html> itself.
+        document.documentElement.style.setProperty('--overlay-opacity', String(val));
         setPreviewOverlayOpacity(val);
         latestOpacityRef.current = val;
 
@@ -548,6 +552,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     useEffect(() => {
         latestOpacityRef.current = overlayOpacity;
         setPreviewOverlayOpacity(overlayOpacity);
+        // Keep :root in sync outside of drags too (mount, external updates),
+        // so the mockup preview reflects the committed value.
+        document.documentElement.style.setProperty('--overlay-opacity', String(overlayOpacity));
     }, [overlayOpacity]);
 
     // Bug fix #3 (close-during-drag): if the overlay closes while the user is still dragging,
