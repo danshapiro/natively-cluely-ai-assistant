@@ -73,7 +73,7 @@ const SettingsPopup = () => {
         window.addEventListener('storage', handleStorage);
         // @ts-ignore
         const unsubscribe = window.electronAPI?.onMeetingInterfaceThemeChanged?.((theme: string) => {
-            const valid: MeetingInterfaceTheme[] = ['default', 'liquid-glass', 'modern'];
+            const valid: MeetingInterfaceTheme[] = ['default', 'modern'];
             if (valid.includes(theme as MeetingInterfaceTheme)) {
                 setInterfaceTheme(theme as MeetingInterfaceTheme);
             }
@@ -211,7 +211,7 @@ const SettingsPopup = () => {
     }, []);
 
     // Determine if the background is dark (glass themes are always dark glass)
-    const isDarkBg = interfaceTheme === 'liquid-glass' || interfaceTheme === 'modern' || !isLightTheme;
+    const isDarkBg = interfaceTheme === 'modern' || !isLightTheme;
 
     const popupPanelClass = isDarkBg
         ? 'bg-[#1E1E1E]/80 border-white/10 shadow-black/40'

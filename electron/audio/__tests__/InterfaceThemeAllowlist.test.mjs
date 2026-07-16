@@ -7,8 +7,8 @@
 // at best a CSS selector mismatch and at worst an attribute-injection
 // vector if any consumer ever switches to template literals.
 //
-// Fix: a `VALID_INTERFACE_THEMES` Set with exactly the three known keys
-// ('default', 'liquid-glass', 'modern'), guarded BEFORE the
+// Fix: a `VALID_INTERFACE_THEMES` Set with exactly the known keys
+// ('default', 'modern'), guarded BEFORE the
 // BrowserWindow.getAllWindows().forEach broadcast.
 //
 // Strategy: source-level static check on electron/ipcHandlers.ts. Importing
@@ -53,7 +53,7 @@ function extractInterfaceThemeSetHandlerBody(src) {
 
 const handlerBody = extractInterfaceThemeSetHandlerBody(ipcSource);
 
-const EXPECTED_THEMES = ['default', 'liquid-glass', 'modern'];
+const EXPECTED_THEMES = ['default', 'modern'];
 
 test('ipcHandlers.ts declares VALID_INTERFACE_THEMES Set with exactly the three valid keys', () => {
     // Locate the Set declaration. Accept either `new Set([...])` or

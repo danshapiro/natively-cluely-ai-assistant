@@ -1,10 +1,9 @@
-export type MeetingInterfaceTheme = 'default' | 'liquid-glass' | 'modern';
+export type MeetingInterfaceTheme = 'default' | 'modern';
 
 const STORAGE_KEY = 'iago_meeting_interface_theme';
 
 const VALID_THEMES: ReadonlySet<MeetingInterfaceTheme> = new Set([
     'default',
-    'liquid-glass',
     'modern',
 ]);
 

@@ -78,13 +78,11 @@ const CardCopyButton = ({
   onCopy,
   isLightTheme,
   isModernTheme: _isModernTheme,
-  isGlassTheme: _isGlassTheme,
 }: {
   text: string;
   onCopy: (text: string) => void;
   isLightTheme?: boolean;
   isModernTheme?: boolean;
-  isGlassTheme?: boolean;
 }) => {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
@@ -203,7 +201,6 @@ SyntaxHighlighter.registerLanguage('markdown', markdown);
 SyntaxHighlighter.registerLanguage('md', markdown);
 SyntaxHighlighter.registerLanguage('markup', markup);
 SyntaxHighlighter.registerLanguage('html', markup);
-// import { ModelSelector } from './ui/ModelSelector'; // REMOVED
 import 'katex/dist/katex.min.css';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
@@ -217,7 +214,6 @@ import { useShortcuts } from '../hooks/useShortcuts';
 import { analytics, detectProviderType } from '../lib/analytics/analytics.service';
 import type { MeetingInterfaceTheme } from '../lib/meetingInterfaceTheme';
 import {
-  getGlassOverlayAppearance,
   getOverlayAppearance,
   OVERLAY_OPACITY_DEFAULT,
 } from '../lib/overlayAppearance';
@@ -226,7 +222,6 @@ import type { DynamicActionPayload } from '../types/electron';
 import { getCodexCliModelDisplayName } from '../utils/modelUtils';
 import { getModifierSymbol, isMac } from '../utils/platformUtils';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
-import GlassEffectLayer from './ui/GlassEffectLayer';
 import ResizeToggle from './ui/ResizeToggle';
 import RollingTranscript from './ui/RollingTranscript';
 import TopPill from './ui/TopPill';
@@ -315,7 +310,6 @@ interface HighlightedCodeProps {
   codeLineNumberColor: string;
   appearance: any;
   isModernTheme?: boolean;
-  isGlassTheme?: boolean;
 }
 
 const mapLanguageForPrism = (lang: string, code: string): string => {
@@ -378,9 +372,8 @@ const HighlightedCode = React.memo(
     codeLineNumberColor,
     appearance,
     isModernTheme,
-    isGlassTheme,
   }: HighlightedCodeProps) {
-    const isSpecialTheme = isModernTheme || isGlassTheme;
+    const isSpecialTheme = isModernTheme;
     return (
       <div
         className={`my-3 rounded-xl overflow-hidden border shadow-lg ${codeBlockClass}`}
@@ -427,8 +420,7 @@ const HighlightedCode = React.memo(
     prev.code === next.code &&
     prev.lang === next.lang &&
     prev.appearance === next.appearance &&
-    prev.isModernTheme === next.isModernTheme &&
-    prev.isGlassTheme === next.isGlassTheme,
+    prev.isModernTheme === next.isModernTheme,
 );
 
 // PERF: MessageRow renders one chat-message bubble. Module-scope + React.memo
@@ -662,7 +654,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   interfaceTheme = 'default',
 }) => {
   const isLightTheme = useResolvedTheme() === 'light';
-  const isGlassTheme = interfaceTheme === 'liquid-glass';
   const isModernTheme = interfaceTheme === 'modern';
   const shellRef = React.useRef<HTMLDivElement>(null);
   const [isExpanded, setIsExpanded] = useState(true);
@@ -1202,15 +1193,12 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     };
   }, []);
 
-  const useDarkCodeTheme = !isLightTheme || isGlassTheme || isModernTheme;
+  const useDarkCodeTheme = !isLightTheme || isModernTheme;
   const codeTheme = useDarkCodeTheme ? vscDarkPlus : oneLight;
   const codeLineNumberColor = useDarkCodeTheme ? 'rgba(255,255,255,0.2)' : 'rgba(15,23,42,0.35)';
   const appearance = useMemo(
-    () =>
-      isGlassTheme
-        ? getGlassOverlayAppearance()
-        : getOverlayAppearance(overlayOpacity, isLightTheme ? 'light' : 'dark'),
-    [overlayOpacity, isLightTheme, isGlassTheme],
+    () => getOverlayAppearance(overlayOpacity, isLightTheme ? 'light' : 'dark'),
+    [overlayOpacity, isLightTheme],
   );
   const overlayPanelClass = 'overlay-text-primary';
   const codeBlockClass = 'overlay-code-block-surface';
@@ -1277,7 +1265,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
                 codeLineNumberColor={codeLineNumberColor}
                 appearance={appearance}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             );
           }
@@ -4465,7 +4452,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="space-y-2 text-[14.5px] leading-relaxed">
@@ -4490,7 +4476,6 @@ Provide only the answer, nothing else.`;
                         codeLineNumberColor={codeLineNumberColor}
                         appearance={appearance}
                         isModernTheme={isModernTheme}
-                        isGlassTheme={isGlassTheme}
                       />
                     );
                   }
@@ -4523,7 +4508,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="text-[14.5px] leading-relaxed markdown-content">
@@ -4548,7 +4532,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="text-[14.5px] leading-relaxed markdown-content">
@@ -4573,7 +4556,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="text-[14.5px] leading-relaxed markdown-content">
@@ -4601,7 +4583,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="text-[14.5px] leading-relaxed">
@@ -4638,7 +4619,6 @@ Provide only the answer, nothing else.`;
                         codeLineNumberColor={codeLineNumberColor}
                         appearance={appearance}
                         isModernTheme={isModernTheme}
-                        isGlassTheme={isGlassTheme}
                       />
                     );
                   }
@@ -4671,7 +4651,6 @@ Provide only the answer, nothing else.`;
                 onCopy={handleCopy}
                 isLightTheme={isLightTheme}
                 isModernTheme={isModernTheme}
-                isGlassTheme={isGlassTheme}
               />
             </div>
             <div className="text-[14.5px] leading-relaxed markdown-content">
@@ -5544,7 +5523,7 @@ Provide only the answer, nothing else.`;
   // Suppressed: LLM privacy label pill is not required in the UI.
   // Suppressed: vision pill ("Vision: provider") is not required in the UI.
   const hasStatusPill = shouldShowSttSummaryPill || !!pageContext;
-  const statusPillBaseClass = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl ${isLightTheme ? 'bg-white/55 border-black/10' : 'bg-black/20 border-white/10'}`;
+  const statusPillBaseClass = 'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl overlay-status-pill-surface';
 
   // Suppress the shell's scale/translate entry animation until it has rendered
   // expanded at least once (set via onAnimationComplete). On the first content
@@ -5627,14 +5606,14 @@ Provide only the answer, nothing else.`;
         expanded={isShellWide}
         onToggle={handleManualResizeToggle}
         appearance={appearance}
-        interfaceTheme={isGlassTheme ? 'liquid-glass' : isModernTheme ? 'modern' : undefined}
+        interfaceTheme={isModernTheme ? 'modern' : undefined}
         rightOffset={buttonRight}
         topOffset={buttonTop}
       />
     )}
     <div
       ref={contentRef}
-      data-interface-theme={isGlassTheme ? 'liquid-glass' : isModernTheme ? 'modern' : 'default'}
+      data-interface-theme={isModernTheme ? 'modern' : 'default'}
       className="flex flex-col items-center w-fit mx-auto h-fit min-h-0 bg-transparent p-0 rounded-[24px] font-sans gap-2 overlay-text-primary"
     >
       <AnimatePresence initial={false}>
@@ -5696,8 +5675,6 @@ Provide only the answer, nothing else.`;
                 contain: 'layout style',
               }}
             >
-              {isGlassTheme && <GlassEffectLayer parentRef={shellRef} cornerRadius={24} />}
-
               {hasStatusPill && (
               <div className="relative no-drag flex flex-wrap items-center justify-center gap-1.5 px-4 pt-3 pb-1">
                 {shouldShowSttSummaryPill && (
@@ -5757,7 +5734,7 @@ Provide only the answer, nothing else.`;
 
               {/* Multi-tab picker — choose which open browser tab to capture. */}
               {tabPicker !== null && (
-                <div className="relative no-drag mx-4 mt-1 mb-1 rounded-[12px] border border-white/10 bg-black/30 backdrop-blur-xl p-2 shadow-sm">
+                <div className="relative no-drag mx-4 mt-1 mb-1 rounded-[12px] border overlay-dropdown-surface backdrop-blur-xl p-2 shadow-sm">
                   <div className="flex items-center justify-between px-1 pb-1.5">
                     <span className="text-[11px] font-medium overlay-text-primary">
                       {tabPickerLoading ? 'Finding open tabs…' : 'Pick a tab to capture'}

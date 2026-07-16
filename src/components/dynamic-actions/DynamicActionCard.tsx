@@ -36,8 +36,8 @@ export const DynamicActionCard: React.FC<Props> = ({ action, isPrimary, onAccept
         'group relative flex items-stretch gap-2 px-2.5 py-2 rounded-[12px]',
         'border backdrop-blur-md no-drag select-none',
         isPrimary
-          ? 'border-blue-400/40 bg-blue-500/8 hover:bg-blue-500/12'
-          : 'border-white/10 bg-white/5 hover:bg-white/8',
+          ? 'border-blue-400/40 overlay-action-primary-surface'
+          : 'overlay-control-surface',
         'transition-colors duration-150 cursor-pointer',
       ].join(' ')}
       onClick={async () => {
@@ -52,7 +52,7 @@ export const DynamicActionCard: React.FC<Props> = ({ action, isPrimary, onAccept
       title={action.description ?? action.label}
       data-testid={`dynamic-action-card-${action.id}`}
     >
-      <div className="flex items-center justify-center w-7 h-7 rounded-full bg-white/8 shrink-0">
+      <div className="flex items-center justify-center w-7 h-7 rounded-full overlay-icon-surface shrink-0">
         <Zap className={`w-3.5 h-3.5 ${isPrimary ? 'text-blue-300' : 'text-white/70'}`} />
       </div>
 
@@ -70,7 +70,7 @@ export const DynamicActionCard: React.FC<Props> = ({ action, isPrimary, onAccept
 
       <div className="flex items-center gap-1 shrink-0">
         {isPrimary && (
-          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium text-white/60 bg-white/8 border border-white/10">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium text-white/60 overlay-control-surface border">
             Tab
           </kbd>
         )}

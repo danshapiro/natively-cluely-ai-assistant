@@ -76,7 +76,7 @@ const ResizeToggle = forwardRef<HTMLButtonElement, ResizeToggleProps>(
           ...appearance.iconStyle,
           top: topOffset ?? 12,
           right: rightOffset ?? 12,
-          border: '1px solid rgba(128,128,128,0.22)',
+          border: '1px solid var(--overlay-icon-border)',
           backdropFilter: 'blur(12px) saturate(140%)',
           WebkitBackdropFilter: 'blur(12px) saturate(140%)',
         }}

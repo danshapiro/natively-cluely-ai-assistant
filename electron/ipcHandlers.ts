@@ -2544,7 +2544,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   // mismatch (overlay falls back to default), at worst an attribute-injection
   // vector if any consumer ever switched from `setAttribute` to template
   // literals. Hardening the trust boundary at the broadcast point is cheap.
-  const VALID_INTERFACE_THEMES = new Set(['default', 'liquid-glass', 'modern']);
+  const VALID_INTERFACE_THEMES = new Set(['default', 'modern']);
   safeOn('interface-theme:set', (_event, theme: string) => {
     if (typeof theme !== 'string' || !VALID_INTERFACE_THEMES.has(theme)) {
       // Truncate + strip control chars before logging — a 64-char payload can

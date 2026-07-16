@@ -812,7 +812,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         };
         window.addEventListener('storage', handleStorage);
         const unsubscribeIpc = window.electronAPI?.onMeetingInterfaceThemeChanged?.((theme) => {
-            const valid: MeetingInterfaceTheme[] = ['default', 'liquid-glass', 'modern'];
+            const valid: MeetingInterfaceTheme[] = ['default', 'modern'];
             if (valid.includes(theme as MeetingInterfaceTheme)) {
                 setMeetingInterfaceThemeState(theme as MeetingInterfaceTheme);
             }
@@ -1804,7 +1804,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 <div className="flex items-center justify-between px-4 py-3">
                                                     <div className="flex items-center gap-4">
                                                         <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
-                                                            (meetingInterfaceTheme === 'liquid-glass' || meetingInterfaceTheme === 'modern')
+                                                            meetingInterfaceTheme === 'modern'
                                                                 ? isLight
                                                                     ? 'border-sky-500/30 text-sky-600 bg-sky-50/50'
                                                                     : 'border-sky-500/40 text-sky-400 bg-sky-500/5'
@@ -1815,11 +1815,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <div>
                                                             <h3 className="text-sm font-bold text-text-primary">Meeting Interface Style</h3>
                                                             <p className="text-xs text-text-secondary mt-0.5">
-                                                                {meetingInterfaceTheme === 'liquid-glass'
-                                                                    ? 'Liquid glass — Apple-inspired transparent overlay'
-                                                                    : meetingInterfaceTheme === 'modern'
-                                                                        ? 'Modern — polished dark glass with cobalt accents'
-                                                                        : 'Default overlay appearance'}
+                                                                {meetingInterfaceTheme === 'modern'
+                                                                    ? 'Modern — polished dark glass with cobalt accents'
+                                                                    : 'Default overlay appearance'}
                                                             </p>
                                                         </div>
                                                     </div>
@@ -1830,11 +1828,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             className="bg-bg-component hover:bg-bg-elevated border border-border-subtle text-text-primary px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-2 min-w-[110px] justify-between"
                                                         >
                                                             <span className="text-ellipsis overflow-hidden whitespace-nowrap">
-                                                                {meetingInterfaceTheme === 'liquid-glass'
-                                                                    ? 'Liquid Glass'
-                                                                    : meetingInterfaceTheme === 'modern'
-                                                                        ? 'Modern'
-                                                                        : 'Default'}
+                                                                {meetingInterfaceTheme === 'modern'
+                                                                    ? 'Modern'
+                                                                    : 'Default'}
                                                             </span>
                                                             <ChevronDown size={12} className={`shrink-0 transition-transform ${isInterfaceThemeDropdownOpen ? 'rotate-180' : ''}`} />
                                                         </button>
@@ -1843,7 +1839,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             <div className="absolute right-0 top-full mt-1 w-full bg-bg-elevated border border-border-subtle rounded-lg shadow-xl overflow-hidden z-20 p-1 animated fadeIn select-none">
                                                                 {([
                                                                     { mode: 'default' as MeetingInterfaceTheme, label: 'Default' },
-                                                                    { mode: 'liquid-glass' as MeetingInterfaceTheme, label: 'Liquid Glass' },
                                                                     { mode: 'modern' as MeetingInterfaceTheme, label: 'Modern' },
                                                                 ] as const).map((option) => (
                                                                     <button

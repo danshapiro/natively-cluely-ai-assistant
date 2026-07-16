@@ -140,8 +140,7 @@ type ChatState = 'idle' | 'opening' | 'waiting_for_llm' | 'streaming_response' |
 const TypingIndicator: React.FC = () => {
     const isLightTheme = useResolvedTheme() === 'light';
     const isModernTheme = !!document.querySelector('[data-interface-theme="modern"]');
-    const isGlassTheme = !!document.querySelector('[data-interface-theme="liquid-glass"]');
-    const isWhiteDots = isModernTheme || isGlassTheme;
+    const isWhiteDots = isModernTheme;
     const cardBgBorderClass = isLightTheme
         ? 'bg-emerald-500/10 backdrop-blur-md border border-emerald-500/20 text-emerald-900'
         : 'bg-emerald-600/20 backdrop-blur-md border border-emerald-500/30 text-emerald-100';
