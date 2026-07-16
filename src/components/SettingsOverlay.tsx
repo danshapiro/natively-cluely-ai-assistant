@@ -483,11 +483,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         return stored !== 'false';
     });
 
-    const [showUserTranscript, setShowUserTranscript] = useState(() => {
-        const stored = localStorage.getItem('iago_user_transcript');
-        return stored !== 'false';
-    });
-
     const [autoScroll, setAutoScroll] = useState(() => {
         const stored = localStorage.getItem('iago_auto_scroll');
         return stored === 'true';
@@ -778,16 +773,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         const handleStorage = () => {
             const stored = localStorage.getItem('iago_interviewer_transcript');
             setShowTranscript(stored !== 'false');
-        };
-        window.addEventListener('storage', handleStorage);
-        return () => window.removeEventListener('storage', handleStorage);
-    }, []);
-
-    // Sync "my transcript" setting
-    useEffect(() => {
-        const handleStorage = () => {
-            const stored = localStorage.getItem('iago_user_transcript');
-            setShowUserTranscript(stored !== 'false');
         };
         window.addEventListener('storage', handleStorage);
         return () => window.removeEventListener('storage', handleStorage);
@@ -1677,36 +1662,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         className={`w-11 h-6 rounded-full relative transition-colors ${showTranscript ? 'bg-accent-primary' : 'bg-bg-toggle-switch border border-border-muted'}`}
                                                     >
                                                         <div className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${showTranscript ? 'translate-x-5' : 'translate-x-0'}`} />
-                                                    </div>
-                                                </div>
-
-                                                {/* My Transcript */}
-                                                <div className="flex items-center justify-between px-4 py-3">
-                                                    <div className="flex items-center gap-4">
-                                                        <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
-                                                            showUserTranscript
-                                                                ? isLight
-                                                                    ? 'border-blue-500/30 text-blue-600 bg-blue-50/50'
-                                                                    : 'border-blue-500/40 text-blue-400 bg-blue-500/5'
-                                                                : 'border-border-subtle text-text-tertiary'
-                                                        }`}>
-                                                            <MessageSquare size={20} />
-                                                        </div>
-                                                        <div>
-                                                            <h3 className="text-sm font-bold text-text-primary">My Transcript</h3>
-                                                            <p className="text-xs text-text-secondary mt-0.5">Show your own speech in the live transcript</p>
-                                                        </div>
-                                                    </div>
-                                                    <div
-                                                        onClick={() => {
-                                                            const newState = !showUserTranscript;
-                                                            setShowUserTranscript(newState);
-                                                            localStorage.setItem('iago_user_transcript', String(newState));
-                                                            window.dispatchEvent(new Event('storage'));
-                                                        }}
-                                                        className={`w-11 h-6 rounded-full relative transition-colors ${showUserTranscript ? 'bg-accent-primary' : 'bg-bg-toggle-switch border border-border-muted'}`}
-                                                    >
-                                                        <div className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${showUserTranscript ? 'translate-x-5' : 'translate-x-0'}`} />
                                                     </div>
                                                 </div>
 

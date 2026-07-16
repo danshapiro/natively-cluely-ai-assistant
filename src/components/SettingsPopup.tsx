@@ -154,21 +154,6 @@ const SettingsPopup = () => {
         return () => window.removeEventListener('storage', handleStorage);
     }, []);
 
-    const [showUserTranscript, setShowUserTranscript] = useState(() => {
-        const stored = localStorage.getItem('iago_user_transcript');
-        return stored !== 'false'; // Default to true if not set
-    });
-
-    useEffect(() => {
-        const handleStorage = () => {
-            const stored = localStorage.getItem('iago_user_transcript');
-            setShowUserTranscript(stored !== 'false');
-        };
-
-        window.addEventListener('storage', handleStorage);
-        return () => window.removeEventListener('storage', handleStorage);
-    }, []);
-
     // Load action button mode and subscribe to changes from other windows
     useEffect(() => {
         // @ts-ignore
@@ -302,29 +287,6 @@ const SettingsPopup = () => {
                         className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${showTranscript ? 'bg-emerald-500 shadow-[0_2px_10px_rgba(16,185,129,0.3)]' : defaultToggleTrackClass}`}
                     >
                         <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${showTranscript ? 'translate-x-[12px]' : 'translate-x-0'}`} />
-                    </button>
-                </div>
-
-                {/* My Transcript Toggle */}
-                <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group cursor-default ${itemHoverClass} ${glassRowClass}`}>
-                    <div className="flex items-center gap-2.5">
-                        <MessageSquare
-                            className={`w-3.5 h-3.5 transition-colors ${showUserTranscript ? 'text-emerald-400' : inactiveIconColorClass}`}
-                            fill={showUserTranscript ? "currentColor" : "none"}
-                        />
-                        <span className={`text-[12px] font-medium transition-colors ${labelColorClass}`}>My Transcript</span>
-                    </div>
-                    <button
-                        onClick={() => {
-                            const newState = !showUserTranscript;
-                            setShowUserTranscript(newState);
-                            localStorage.setItem('iago_user_transcript', String(newState));
-                            // Dispatch event for same-window listeners
-                            window.dispatchEvent(new Event('storage'));
-                        }}
-                        className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${showUserTranscript ? 'bg-emerald-500 shadow-[0_2px_10px_rgba(16,185,129,0.3)]' : defaultToggleTrackClass}`}
-                    >
-                        <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${showUserTranscript ? 'translate-x-[12px]' : 'translate-x-0'}`} />
                     </button>
                 </div>
 

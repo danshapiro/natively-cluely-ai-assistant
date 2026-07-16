@@ -700,13 +700,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     const stored = localStorage.getItem('iago_interviewer_transcript');
     return stored !== 'false';
   });
-  const [showUserTranscript, setShowUserTranscript] = useState(() => {
-    const stored = localStorage.getItem('iago_user_transcript');
-    return stored !== 'false';
-  });
-  // Mirrors showUserTranscript so the native-audio transcript handler (registered
-  // once in a useEffect) reads the current value instead of a stale closure.
-  const showUserTranscriptRef = useRef(showUserTranscript);
   const [autoScroll, setAutoScroll] = useState(() => {
     const stored = localStorage.getItem('iago_auto_scroll');
     return stored === 'true';
@@ -923,23 +916,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
-
-  // Sync "my transcript" setting (mirrors showTranscript's pattern above).
-  useEffect(() => {
-    const handleStorage = () => {
-      const stored = localStorage.getItem('iago_user_transcript');
-      setShowUserTranscript(stored !== 'false');
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, []);
-
-  // Keep showUserTranscriptRef current so the native-audio transcript handler
-  // (registered once, see the native audio connection effect) always reads the
-  // live setting instead of the value captured at registration time.
-  useEffect(() => {
-    showUserTranscriptRef.current = showUserTranscript;
-  }, [showUserTranscript]);
 
   // Sync auto-scroll setting
   useEffect(() => {
@@ -3051,16 +3027,14 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
           return; // Don't add to messages while recording
         }
 
-        // User mic transcripts (outside the manual-recording flow above): feed the
-        // same rolling-transcript path as interviewer speech when the user has
-        // opted in via the "My Transcript" setting; otherwise drop, as before.
-        if (transcript.speaker === 'user' && !showUserTranscriptRef.current) {
+        // Ignore user mic transcripts when not recording
+        // Only interviewer (system audio) transcripts should appear in chat
+        if (transcript.speaker === 'user') {
           return; // Skip user mic input - only relevant when Answer button is active
         }
 
-        // Only interviewer (system audio) and, when opted in, user transcripts
-        // reach the rolling bar.
-        if (transcript.speaker !== 'interviewer' && transcript.speaker !== 'user') {
+        // Only show interviewer (system audio) transcripts in rolling bar
+        if (transcript.speaker !== 'interviewer') {
           return; // Safety check for any other speaker types
         }
 
