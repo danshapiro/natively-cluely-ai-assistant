@@ -1,0 +1,161 @@
+{
+  "name": "dnd-session",
+  "description": "A ~3 minute D&D session fixture. 'me' is the Dungeon Master, 'them' is a player. Contains the exact trigger phrases for the app's D&D DM-helper dynamic actions (see electron/services/modes/factoryModePresets.ts / DynamicActionDetector): 'what do I see', 'Can I do that', 'ability check', 'DC 15 saving throw', and 'roll initiative'.",
+  "model": "gpt-4o-mini-tts",
+  "voices": {
+    "me": "onyx",
+    "them": "nova"
+  },
+  "instructions": {
+    "me": "Speak as an engaging dungeon master narrating a fantasy scene \u2014 dramatic but natural, warm and a little theatrical.",
+    "them": "Speak as an excited tabletop player \u2014 casual, quick, enthusiastic."
+  },
+  "defaultGapSeconds": 1.2,
+  "turns": [
+    {
+      "speaker": "me",
+      "text": "Welcome back, adventurers. Last time, your party crossed into the ruins of Blackthorn Keep.",
+      "pauseAfter": 0.9
+    },
+    {
+      "speaker": "them",
+      "text": "Finally! Okay \u2014 what do I see?",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "The great hall stretches before you \u2014 cracked pillars, a broken ceiling, moonlight spilling through the gap above. At the altar in the center crouches a small goblin named Grix, muttering to himself.",
+      "pauseAfter": 1.1
+    },
+    {
+      "speaker": "them",
+      "text": "A goblin? Does he notice us?",
+      "pauseAfter": 0.8
+    },
+    {
+      "speaker": "me",
+      "text": "Not yet \u2014 roll me a stealth check.",
+      "pauseAfter": 1.6
+    },
+    {
+      "speaker": "them",
+      "text": "Okay, rolling... I rolled a 17.",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "Nice roll \u2014 Grix hasn't noticed you. He's too busy arguing with himself about that shiny rock.",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "them",
+      "text": "Can I do that? Is sneaking closer an ability check, or a DC 15 saving throw?",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "me",
+      "text": "Good question \u2014 sneaking is a Dexterity ability check, not a saving throw. Since Grix is distracted, you'll have advantage.",
+      "pauseAfter": 1.1
+    },
+    {
+      "speaker": "them",
+      "text": "Advantage, nice! I rolled a 20 and a 12 \u2014 taking the 20.",
+      "pauseAfter": 0.8
+    },
+    {
+      "speaker": "me",
+      "text": "Critical success! You close the distance and you're right behind Grix.",
+      "pauseAfter": 0.9
+    },
+    {
+      "speaker": "them",
+      "text": "Do I attack him, or talk to him first?",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "Your call \u2014 Grix hasn't noticed you, so you've still got surprise.",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "them",
+      "text": "Let's talk first. I say, 'Hey, is that rock cursed?'",
+      "pauseAfter": 0.9
+    },
+    {
+      "speaker": "me",
+      "text": "Grix yelps and spins around, dagger drawn. 'Who said that? Stay back \u2014 this rock is mine!'",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "them",
+      "text": "I'll try to calm him down. Does that need a check?",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "Yes \u2014 a persuasion check, DC 12. Grix is jumpy, but not stupid.",
+      "pauseAfter": 1.3
+    },
+    {
+      "speaker": "them",
+      "text": "Rolling... darn, a 9. That's a fail with my modifier.",
+      "pauseAfter": 0.8
+    },
+    {
+      "speaker": "me",
+      "text": "Grix shrieks in panic, and heavy footsteps echo from the corridor. More goblins are coming.",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "them",
+      "text": "Uh oh. How many are we talking about?",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "Three more goblins burst in, flanking Grix, weapons raised. This fight is happening either way.",
+      "pauseAfter": 0.9
+    },
+    {
+      "speaker": "them",
+      "text": "Alright, let's do this. I'm drawing my sword.",
+      "pauseAfter": 0.8
+    },
+    {
+      "speaker": "me",
+      "text": "Roll initiative!",
+      "pauseAfter": 1.6
+    },
+    {
+      "speaker": "them",
+      "text": "I rolled a 14 for initiative.",
+      "pauseAfter": 0.7
+    },
+    {
+      "speaker": "me",
+      "text": "You go second \u2014 Grix's crew is quick, but not that quick. The lead goblin charges the rogue, but with disadvantage from the low light, he misses badly with an 8.",
+      "pauseAfter": 1.0
+    },
+    {
+      "speaker": "them",
+      "text": "My turn \u2014 I attack Grix directly. I rolled an 18 to hit.",
+      "pauseAfter": 0.9
+    },
+    {
+      "speaker": "me",
+      "text": "That hits. Roll your damage.",
+      "pauseAfter": 1.3
+    },
+    {
+      "speaker": "them",
+      "text": "Eight points of slashing damage.",
+      "pauseAfter": 0.8
+    },
+    {
+      "speaker": "me",
+      "text": "Grix drops with a squeak, the shiny rock rolling free \u2014 and yes, it's cursed. The other goblins hesitate. We'll pick up the fight next session.",
+      "pauseAfter": 0.6
+    }
+  ]
+}

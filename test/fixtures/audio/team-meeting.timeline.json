@@ -1,0 +1,161 @@
+{
+  "name": "team-meeting",
+  "generatedAt": "2026-07-16T03:49:14.032Z",
+  "model": "gpt-4o-mini-tts",
+  "voices": {
+    "me": "onyx",
+    "them": "nova"
+  },
+  "sampleRate": 16000,
+  "totalDurationMs": 133850,
+  "files": {
+    "mic": "team-meeting.mic.wav",
+    "speaker": "team-meeting.speaker.wav"
+  },
+  "turns": [
+    {
+      "index": 0,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Morning! Thanks for hopping on — figured we'd do a quick sync on the migration project before the end of the week.",
+      "startMs": 500,
+      "endMs": 7800
+    },
+    {
+      "index": 1,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Morning! Yeah, good timing, I've got some updates on my end too.",
+      "startMs": 8800,
+      "endMs": 13450
+    },
+    {
+      "index": 2,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Let's start with you then — how's the database migration script coming along?",
+      "startMs": 14650,
+      "endMs": 19300
+    },
+    {
+      "index": 3,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Good progress — I finished the schema conversion and ran it against staging last night. About ninety percent of the tables migrated cleanly.",
+      "startMs": 20300,
+      "endMs": 28950
+    },
+    {
+      "index": 4,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Nice, that's ahead of where I expected. What happened with the other ten percent?",
+      "startMs": 30050,
+      "endMs": 35100
+    },
+    {
+      "index": 5,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Those are the tables with the legacy foreign key constraints from the old billing system — the constraint names don't match the new schema, so migration fails on those.",
+      "startMs": 36100,
+      "endMs": 46000
+    },
+    {
+      "index": 6,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Got it. Is that a blocker for the whole migration, or can we work around it?",
+      "startMs": 47200,
+      "endMs": 51600
+    },
+    {
+      "index": 7,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "It's not blocking the rest — I can skip those tables for now and handle them once we sort the constraint mapping. It just pushes back the billing cutover.",
+      "startMs": 52600,
+      "endMs": 61750
+    },
+    {
+      "index": 8,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Okay, good to know early. On my side, I finished the API compatibility layer, and QA signed off this morning — no regressions.",
+      "startMs": 63050,
+      "endMs": 72650
+    },
+    {
+      "index": 9,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "That's great news. So where does that leave the overall timeline?",
+      "startMs": 73650,
+      "endMs": 77750
+    },
+    {
+      "index": 10,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Let's push the billing cutover, but keep everything else on track. Target June 12, 2026 for the full migration, and July 3, 2026 for billing specifically.",
+      "startMs": 78750,
+      "endMs": 93450
+    },
+    {
+      "index": 11,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Works for me. I'll need about three days to sort out the constraint mapping before I can start on the billing piece.",
+      "startMs": 94550,
+      "endMs": 100050
+    },
+    {
+      "index": 12,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Sounds good — can you own the constraint mapping, and I'll handle the stakeholder communication?",
+      "startMs": 101050,
+      "endMs": 106750
+    },
+    {
+      "index": 13,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Yep, I've got the constraint mapping. I'll have a plan documented by Thursday.",
+      "startMs": 107650,
+      "endMs": 112300
+    },
+    {
+      "index": 14,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Perfect. I'll send the updated timeline doc out today so everyone's aligned before June 12.",
+      "startMs": 113300,
+      "endMs": 119100
+    },
+    {
+      "index": 15,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Sounds good. I think that covers everything from my side.",
+      "startMs": 120000,
+      "endMs": 123550
+    },
+    {
+      "index": 16,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Same here. Thanks for the update — talk next sync.",
+      "startMs": 124450,
+      "endMs": 128200
+    },
+    {
+      "index": 17,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Sounds good, talk soon!",
+      "startMs": 128900,
+      "endMs": 131150
+    }
+  ]
+}

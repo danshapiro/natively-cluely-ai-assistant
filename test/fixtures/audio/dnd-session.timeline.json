@@ -1,0 +1,249 @@
+{
+  "name": "dnd-session",
+  "generatedAt": "2026-07-16T03:46:35.456Z",
+  "model": "gpt-4o-mini-tts",
+  "voices": {
+    "me": "onyx",
+    "them": "nova"
+  },
+  "sampleRate": 16000,
+  "totalDurationMs": 190200,
+  "files": {
+    "mic": "dnd-session.mic.wav",
+    "speaker": "dnd-session.speaker.wav"
+  },
+  "turns": [
+    {
+      "index": 0,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Welcome back, adventurers. Last time, your party crossed into the ruins of Blackthorn Keep.",
+      "startMs": 500,
+      "endMs": 6900
+    },
+    {
+      "index": 1,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Finally! Okay — what do I see?",
+      "startMs": 7800,
+      "endMs": 10950
+    },
+    {
+      "index": 2,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "The great hall stretches before you — cracked pillars, a broken ceiling, moonlight spilling through the gap above. At the altar in the center crouches a small goblin named Grix, muttering to himself.",
+      "startMs": 11650,
+      "endMs": 24900
+    },
+    {
+      "index": 3,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "A goblin? Does he notice us?",
+      "startMs": 26000,
+      "endMs": 28900
+    },
+    {
+      "index": 4,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Not yet — roll me a stealth check.",
+      "startMs": 29700,
+      "endMs": 32700
+    },
+    {
+      "index": 5,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Okay, rolling... I rolled a 17.",
+      "startMs": 34300,
+      "endMs": 39100
+    },
+    {
+      "index": 6,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Nice roll — Grix hasn't noticed you. He's too busy arguing with himself about that shiny rock.",
+      "startMs": 39800,
+      "endMs": 45950
+    },
+    {
+      "index": 7,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Can I do that? Is sneaking closer an ability check, or a DC 15 saving throw?",
+      "startMs": 46950,
+      "endMs": 52450
+    },
+    {
+      "index": 8,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Good question — sneaking is a Dexterity ability check, not a saving throw. Since Grix is distracted, you'll have advantage.",
+      "startMs": 53450,
+      "endMs": 61900
+    },
+    {
+      "index": 9,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Advantage, nice! I rolled a 20 and a 12 — taking the 20.",
+      "startMs": 63000,
+      "endMs": 67600
+    },
+    {
+      "index": 10,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Critical success! You close the distance and you're right behind Grix.",
+      "startMs": 68400,
+      "endMs": 73550
+    },
+    {
+      "index": 11,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Do I attack him, or talk to him first?",
+      "startMs": 74450,
+      "endMs": 77550
+    },
+    {
+      "index": 12,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Your call — Grix hasn't noticed you, so you've still got surprise.",
+      "startMs": 78250,
+      "endMs": 83950
+    },
+    {
+      "index": 13,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Let's talk first. I say, 'Hey, is that rock cursed?'",
+      "startMs": 84950,
+      "endMs": 90150
+    },
+    {
+      "index": 14,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Grix yelps and spins around, dagger drawn. 'Who said that? Stay back — this rock is mine!'",
+      "startMs": 91050,
+      "endMs": 98500
+    },
+    {
+      "index": 15,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "I'll try to calm him down. Does that need a check?",
+      "startMs": 99500,
+      "endMs": 102900
+    },
+    {
+      "index": 16,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Yes — a persuasion check, DC 12. Grix is jumpy, but not stupid.",
+      "startMs": 103600,
+      "endMs": 110900
+    },
+    {
+      "index": 17,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Rolling... darn, a 9. That's a fail with my modifier.",
+      "startMs": 112200,
+      "endMs": 117550
+    },
+    {
+      "index": 18,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Grix shrieks in panic, and heavy footsteps echo from the corridor. More goblins are coming.",
+      "startMs": 118350,
+      "endMs": 124750
+    },
+    {
+      "index": 19,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Uh oh. How many are we talking about?",
+      "startMs": 125750,
+      "endMs": 128750
+    },
+    {
+      "index": 20,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Three more goblins burst in, flanking Grix, weapons raised. This fight is happening either way.",
+      "startMs": 129450,
+      "endMs": 137400
+    },
+    {
+      "index": 21,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Alright, let's do this. I'm drawing my sword.",
+      "startMs": 138300,
+      "endMs": 141600
+    },
+    {
+      "index": 22,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Roll initiative!",
+      "startMs": 142400,
+      "endMs": 144400
+    },
+    {
+      "index": 23,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "I rolled a 14 for initiative.",
+      "startMs": 146000,
+      "endMs": 148350
+    },
+    {
+      "index": 24,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "You go second — Grix's crew is quick, but not that quick. The lead goblin charges the rogue, but with disadvantage from the low light, he misses badly with an 8.",
+      "startMs": 149050,
+      "endMs": 160500
+    },
+    {
+      "index": 25,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "My turn — I attack Grix directly. I rolled an 18 to hit.",
+      "startMs": 161500,
+      "endMs": 166900
+    },
+    {
+      "index": 26,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "That hits. Roll your damage.",
+      "startMs": 167800,
+      "endMs": 170700
+    },
+    {
+      "index": 27,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Eight points of slashing damage.",
+      "startMs": 172000,
+      "endMs": 174850
+    },
+    {
+      "index": 28,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Grix drops with a squeak, the shiny rock rolling free — and yes, it's cursed. The other goblins hesitate. We'll pick up the fight next session.",
+      "startMs": 175650,
+      "endMs": 187600
+    }
+  ]
+}
