@@ -86,7 +86,18 @@ export class LocalWhisperSTT extends EventEmitter {
     private taskCounter = 0;
     private workerReady = false;
     private isDrainingFinals = false;
-    private drainingFinalsInFlight = 0;
+    // Count of final-transcribe tasks dispatched to the worker (immediately
+    // sent OR queued in pendingAudio) that have not yet resolved (no 'result'
+    // / 'error' message received). Incremented on EVERY dispatchFinal() call —
+    // not just ones that happen to occur after isDrainingFinals flips true —
+    // because a slow/CPU-contended worker routinely still has finals in its
+    // FIFO queue from earlier in the live session by the time stop() runs.
+    // stop() reads this to decide whether the worker must be kept alive to
+    // finish draining (see the "trailing transcript loss" bug this fixes:
+    // previously only finals dispatched *during* the drain window were
+    // counted, so backlog built up while active was silently dropped when
+    // beginWorkerTermination's 5s grace timer expired mid-inference).
+    private outstandingFinalCount = 0;
     // Pending audio waiting for the worker to become ready. Always finals —
     // streaming partials are never queued (they're best-effort and only fire
     // while a segment is open AND the worker is ready).
@@ -203,7 +214,7 @@ export class LocalWhisperSTT extends EventEmitter {
     start(): void {
         if (this.isActive) return;
         this.isDrainingFinals = false;
-        this.drainingFinalsInFlight = 0;
+        this.outstandingFinalCount = 0;
         this.isActive = true;
         this.vad = new VadProcessor();
         this.spawnWorker();
@@ -243,7 +254,7 @@ export class LocalWhisperSTT extends EventEmitter {
 
         const w = this.worker;
         if (w) {
-            const shouldKeepWorkerForFinals = this.isDrainingFinals && (this.pendingAudio.length > 0 || this.drainingFinalsInFlight > 0);
+            const shouldKeepWorkerForFinals = this.isDrainingFinals && (this.pendingAudio.length > 0 || this.outstandingFinalCount > 0);
             if (shouldKeepWorkerForFinals) return;
             this.beginWorkerTermination(w);
         }
@@ -518,6 +529,15 @@ export class LocalWhisperSTT extends EventEmitter {
         this.resetAgreementState();
         this.streamingTaskInFlight = false;
 
+        // Every final dispatch — whether sent to the worker immediately or
+        // queued in pendingAudio until it's ready — represents a transcript
+        // that stop()'s drain logic must wait for. Counted unconditionally
+        // (not just while isDrainingFinals) because the worker is routinely
+        // still working through a FIFO backlog from earlier in the live
+        // session by the time stop() is called (whisper-class models can run
+        // well behind real-time under CPU contention).
+        this.outstandingFinalCount++;
+
         if (!this.workerReady) {
             const MAX_PENDING = 500;
             if (this.pendingAudio.length < MAX_PENDING) {
@@ -526,13 +546,13 @@ export class LocalWhisperSTT extends EventEmitter {
                 console.warn('[LocalWhisperSTT] Pending queue full — dropping oldest segment');
                 this.pendingAudio.shift();
                 this.pendingAudio.push(audio.slice());
+                // The dropped segment's task will never be sent, so it will
+                // never produce a result/error to decrement the counter.
+                this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
             }
             return;
         }
 
-        if (this.isDrainingFinals) {
-            this.drainingFinalsInFlight++;
-        }
         this.sendTranscribe(audio, false);
     }
 
@@ -605,17 +625,20 @@ export class LocalWhisperSTT extends EventEmitter {
                 // the segment). Next write() that opens a fresh VAD segment will
                 // re-stamp via the segment-id check.
                 this.segmentOpenedAt = 0;
-                if (this.isDrainingFinals) {
-                    this.drainingFinalsInFlight = Math.max(0, this.drainingFinalsInFlight - 1);
-                    if (this.drainingFinalsInFlight === 0 && this.worker) {
-                        this.beginWorkerTermination(this.worker);
-                    }
+                // 'result' messages only ever come from final (non-streaming)
+                // transcribes, so this always corresponds to a dispatchFinal
+                // increment — decrement unconditionally (not just while
+                // isDrainingFinals) so the count stays accurate for whenever
+                // stop() eventually runs.
+                this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
+                if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
+                    this.beginWorkerTermination(this.worker);
                 }
             } else if (msg.type === 'error') {
                 console.error('[LocalWhisperSTT] Worker error:', msg.message);
-                if (this.isDrainingFinals && msg.taskId?.startsWith('t')) {
-                    this.drainingFinalsInFlight = Math.max(0, this.drainingFinalsInFlight - 1);
-                    if (this.drainingFinalsInFlight === 0 && this.worker) {
+                if (msg.taskId?.startsWith('t')) {
+                    this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
+                    if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
                         this.beginWorkerTermination(this.worker);
                     }
                 }
@@ -662,7 +685,7 @@ export class LocalWhisperSTT extends EventEmitter {
         this.maybePushPromptToWorker();
         const queued = this.pendingAudio.splice(0);
         queued.forEach(audio => this.sendTranscribe(audio, false));
-        if (this.isDrainingFinals && queued.length === 0 && this.drainingFinalsInFlight === 0 && this.worker) {
+        if (this.isDrainingFinals && queued.length === 0 && this.outstandingFinalCount === 0 && this.worker) {
             this.beginWorkerTermination(this.worker);
         }
     }
@@ -671,7 +694,7 @@ export class LocalWhisperSTT extends EventEmitter {
         this.worker = null;
         this.workerReady = false;
         this.isDrainingFinals = false;
-        this.drainingFinalsInFlight = 0;
+        this.outstandingFinalCount = 0;
         // Reset the sent-prompt tracker: a future spawnWorker call will get a
         // fresh worker with empty cache, so we must re-push on next ready.
         this.contextPromptSentToWorker = '';
