@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { CODEX } from '../llm/modelRegistry';
 
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type CodexServiceTier = 'default' | 'fast' | 'flex';
@@ -38,8 +39,8 @@ export interface CodexCliRunOptions {
 export const DEFAULT_CODEX_CLI_CONFIG: CodexCliConfig = {
   enabled: false,
   path: 'codex',
-  model: 'gpt-5.4',
-  fastModel: 'gpt-5.3-codex',
+  model: CODEX.default,
+  fastModel: CODEX.fast,
   timeoutMs: 60_000,
   sandboxMode: 'read-only',
   serviceTier: 'default',
