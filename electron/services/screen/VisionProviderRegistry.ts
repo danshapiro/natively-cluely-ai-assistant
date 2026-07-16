@@ -19,6 +19,7 @@ import type {
   VisionMode,
 } from './VisionProviderFallbackChain';
 import { CredentialsManager } from '../CredentialsManager';
+import { GEMINI_ROLES, GROQ_VISION_MODEL, MODELS } from '../../llm/modelRegistry';
 
 export interface VisionProviderBuildInputs {
   mode: VisionMode;
@@ -79,7 +80,7 @@ function geminiFlashLite(creds: CredentialsManager, _inputs: VisionProviderBuild
   return {
     id: 'gemini_flash_lite',
     displayName: 'Gemini Flash-Lite',
-    modelId: 'gemini-3.1-flash-lite',
+    modelId: GEMINI_ROLES.flashLite,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
@@ -94,7 +95,7 @@ function geminiFlash(creds: CredentialsManager, _inputs: VisionProviderBuildInpu
   return {
     id: 'gemini_flash',
     displayName: 'Gemini Flash',
-    modelId: 'gemini-3.5-flash',
+    modelId: GEMINI_ROLES.flash,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
@@ -109,7 +110,7 @@ function claude(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): 
   return {
     id: 'claude',
     displayName: 'Claude',
-    modelId: 'claude-sonnet-4-6',
+    modelId: MODELS.claude.default,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
@@ -124,7 +125,7 @@ function geminiPro(creds: CredentialsManager, _inputs: VisionProviderBuildInputs
   return {
     id: 'gemini_pro',
     displayName: 'Gemini Pro',
-    modelId: 'gemini-3.1-pro-preview',
+    modelId: GEMINI_ROLES.pro,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
@@ -139,7 +140,7 @@ function groqScout(creds: CredentialsManager, _inputs: VisionProviderBuildInputs
   return {
     id: 'groq_scout',
     displayName: 'Groq Llama-4 Scout',
-    modelId: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    modelId: GROQ_VISION_MODEL,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,

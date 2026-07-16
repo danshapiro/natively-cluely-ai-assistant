@@ -56,6 +56,8 @@ describe('buildVisionProviders Gemini cascade order', () => {
 
   test('the flash-lite builder declares the flash-lite model id', () => {
     assert.match(registrySrc, /id:\s*'gemini_flash_lite'/);
-    assert.match(registrySrc, /modelId:\s*'gemini-3\.1-flash-lite'/);
+    // C4 repointed this literal to the modelRegistry export; see
+    // VisionProviderRegistryModelRegistryRepoint.test.mjs for the repoint guard.
+    assert.match(registrySrc, /modelId:\s*GEMINI_ROLES\.flashLite\b/);
   });
 });
