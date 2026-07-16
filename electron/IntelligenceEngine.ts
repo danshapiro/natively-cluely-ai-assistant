@@ -25,7 +25,7 @@ import { buildGracefulRetry } from './llm/manualProfileIntelligence';
 import { CodingStreamGate } from './llm/codingStreamGate';
 import { isCodeVerificationEnabled } from './llm/codeVerification/verificationEnabled';
 import { DynamicActionEngine } from './services/dynamic-actions/DynamicActionEngine';
-import { DynamicActionDetector } from './services/dynamic-actions/DynamicActionDetector';
+import { DynamicActionDetector, MODE_TRIGGERS } from './services/dynamic-actions/DynamicActionDetector';
 import { DynamicAction } from './services/dynamic-actions/DynamicAction';
 import { ScreenContext } from './services/screen/ScreenContextService';
 import { buildPreparedTranscriptContext as assemblePreparedTranscriptContext } from './utils/preparedTranscriptContext';
@@ -557,17 +557,33 @@ export class IntelligenceEngine extends EventEmitter {
                     [key]: compiled.triggers,
                 });
             }
-        } catch { /* fall back to legacy detector */ }
+        } catch { /* fall back to legacy detector below */ }
+        // BUGFIX: this fallback previously constructed `new DynamicActionDetector()`
+        // with NO argument, which defaults to an EMPTY trigger map ({}) -- not the
+        // built-in MODE_TRIGGERS library the comment/intent implied ("fall back to
+        // legacy detector"). That silently disabled dynamic-action detection for
+        // EVERY built-in mode (sales/general/recruiting/...) whenever the
+        // ModesManager-backed saved-triggers lookup returned nothing -- e.g. when
+        // ModesManager/DatabaseManager aren't available (require() throws, as in
+        // unit tests run outside Electron) or when the DB failed to initialize
+        // (DatabaseManager degrades every read to a silent no-op rather than
+        // throwing -- see DatabaseManager.ts `if (!this.db) return ...` guards).
+        // Falling back to MODE_TRIGGERS restores detection for the built-in modes
+        // in that degraded scenario. Custom per-mode trigger packs (e.g. the D&D
+        // DM Helper's dm-rules-question/dm-scene-break, which only exist in
+        // ModesManager-persisted mode settings, not in the static MODE_TRIGGERS
+        // map) still require the ModesManager-backed path above to work.
+        const legacyDetector = () => new DynamicActionDetector(MODE_TRIGGERS);
         if (!this.dynamicActionEngine) {
             this.dynamicActionEngine = savedDetector
                 ? new DynamicActionEngine(undefined, savedDetector)
-                : new DynamicActionEngine();
+                : new DynamicActionEngine(undefined, legacyDetector());
         }
         // If session changed, drop store so we don't bleed actions across meetings.
         if (this.currentSessionId && this.currentSessionId !== sessionId) {
             this.dynamicActionEngine = savedDetector
                 ? new DynamicActionEngine(undefined, savedDetector)
-                : new DynamicActionEngine();
+                : new DynamicActionEngine(undefined, legacyDetector());
         } else if (savedDetector) {
             this.dynamicActionEngine = new DynamicActionEngine(undefined, savedDetector);
         }

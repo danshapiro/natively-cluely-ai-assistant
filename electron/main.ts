@@ -3932,10 +3932,23 @@ export class AppState {
           modeId: activeMode.id,
           modeTemplateType: activeMode.templateType,
         });
+      } else {
+        // No active mode resolved at meeting start (e.g. DatabaseManager failed
+        // to initialize — every ModesManager/DatabaseManager read/write no-ops
+        // to null/void rather than throwing, see DatabaseManager.ts `if (!this.db)
+        // return ...` guards — so this branch is reached silently with no
+        // exception to catch below). Without a bound context,
+        // IntelligenceEngine.detectAndEmitDynamicActions() early-returns for
+        // every transcript segment for the rest of the meeting (dynamic
+        // actions silently disabled). Surface it loudly instead of letting the
+        // meeting proceed with an undiagnosable silent feature loss.
+        console.warn('[Main] no active mode at meeting start — dynamic action detection will be disabled for this meeting.');
+        fixtureLog('dynamic_action_context_unbound', { reason: 'no_active_mode' });
       }
     } catch (err) {
       // Auxiliary feature — never block meeting start.
       console.warn('[Main] failed to bind dynamic action context at meeting start:', (err as Error)?.message);
+      fixtureLog('dynamic_action_context_unbound', { reason: 'exception', message: (err as Error)?.message });
     }
 
     // Phase 6 — meeting_start telemetry (no transcript / no PII).
