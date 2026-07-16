@@ -1,46 +1,45 @@
+import { MODELS, CODEX, type ProviderId } from '../../electron/llm/modelRegistry';
+
+// Renderer-only: how to detect whether creds carry a key for each provider.
+const KEY_CHECK: Record<ProviderId, (creds: any) => boolean> = {
+    gemini: (creds) => !!creds?.hasGeminiKey,
+    openai: (creds) => !!creds?.hasOpenaiKey,
+    claude: (creds) => !!creds?.hasClaudeKey,
+    groq: (creds) => !!creds?.hasGroqKey,
+    deepseek: (creds) => !!creds?.hasDeepseekKey,
+};
+
+// Renderer-only: which settings key stores the preferred model for each provider.
+const PM_KEY: Record<ProviderId, 'geminiPreferredModel' | 'openaiPreferredModel' | 'claudePreferredModel' | 'groqPreferredModel' | 'deepseekPreferredModel'> = {
+    gemini: 'geminiPreferredModel',
+    openai: 'openaiPreferredModel',
+    claude: 'claudePreferredModel',
+    groq: 'groqPreferredModel',
+    deepseek: 'deepseekPreferredModel',
+};
+
 export const STANDARD_CLOUD_MODELS: Record<string, {
     hasKeyCheck: (creds: any) => boolean;
     ids: string[];
     names: string[];
     descs: string[];
     pmKey: 'geminiPreferredModel' | 'openaiPreferredModel' | 'claudePreferredModel' | 'groqPreferredModel' | 'deepseekPreferredModel';
-}> = {
-    gemini: {
-        hasKeyCheck: (creds) => !!creds?.hasGeminiKey,
-        ids: ['gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-3.1-pro-preview'],
-        names: ['Gemini 3.5 Flash', 'Gemini 3.1 Flash Lite', 'Gemini 3.1 Pro'],
-        descs: ['Fastest • Multimodal', 'Reasoning • High Quality'],
-        pmKey: 'geminiPreferredModel'
-    },
-    openai: {
-        hasKeyCheck: (creds) => !!creds?.hasOpenaiKey,
-        ids: ['gpt-5.4'],
-        names: ['GPT 5.4'],
-        descs: ['OpenAI'],
-        pmKey: 'openaiPreferredModel'
-    },
-    claude: {
-        hasKeyCheck: (creds) => !!creds?.hasClaudeKey,
-        ids: ['claude-sonnet-4-6'],
-        names: ['Sonnet 4.6'],
-        descs: ['Anthropic'],
-        pmKey: 'claudePreferredModel'
-    },
-    groq: {
-        hasKeyCheck: (creds) => !!creds?.hasGroqKey,
-        ids: ['llama-3.3-70b-versatile'],
-        names: ['Groq Llama 3.3'],
-        descs: ['Ultra Fast'],
-        pmKey: 'groqPreferredModel'
-    },
-    deepseek: {
-        hasKeyCheck: (creds) => !!creds?.hasDeepseekKey,
-        ids: ['deepseek-v4-flash', 'deepseek-v4-pro'],
-        names: ['DeepSeek V4 Flash', 'DeepSeek V4 Pro'],
-        descs: ['Fast • Text-only', 'Reasoning • Text-only'],
-        pmKey: 'deepseekPreferredModel'
-    },
-};
+}> = Object.fromEntries(
+    Object.keys(MODELS).map((p) => {
+        const provider = p as ProviderId;
+        const dd = MODELS[provider].dropdown;
+        return [
+            provider,
+            {
+                hasKeyCheck: KEY_CHECK[provider],
+                ids: dd.map((m) => m.id),
+                names: dd.map((m) => m.name),
+                descs: dd.map((m) => m.desc ?? ''),
+                pmKey: PM_KEY[provider],
+            },
+        ];
+    })
+);
 
 export const CODEX_CLI_MODEL = {
     id: 'codex-cli',
@@ -48,12 +47,7 @@ export const CODEX_CLI_MODEL = {
     desc: 'Local CLI transport',
 };
 
-export const CODEX_CLI_MODEL_PRESETS = [
-    { id: 'gpt-5.5', name: 'ChatGPT 5.5' },
-    { id: 'gpt-5.3-codex', name: 'Codex 5.3' },
-    { id: 'gpt-5.3-codex-spark', name: 'Codex Spark 5.3' },
-    { id: 'gpt-5.4', name: 'ChatGPT 5.4' },
-];
+export const CODEX_CLI_MODEL_PRESETS = CODEX.presets.map((m) => ({ id: m.id, name: m.name }));
 
 export const codexCliSelectorId = (modelId: string): string => `codex-cli:${modelId}`;
 
