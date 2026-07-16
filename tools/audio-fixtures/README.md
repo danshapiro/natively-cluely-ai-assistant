@@ -99,3 +99,36 @@ API calls. Delete `tools/audio-fixtures/.cache/` to force full regeneration.
   do that", "ability check", "DC 15 saving throw", "roll initiative".
 - `scripts/team-meeting.json` — ~2 minute two-person project-sync meeting
   with a blocker, a decision, and action items with fixed explicit dates.
+
+## Running fixtures through the app
+
+Dev-only "fixture playback mode" feeds a `.mic.wav` + `.speaker.wav` pair
+through the app's REAL STT/meeting pipeline in place of native audio capture,
+optionally drives a full meeting end-to-end automatically, and writes every
+observable event to a JSONL log. It is entirely opt-in via environment
+variables and is completely inert unless `IAGO_FIXTURE_MIC` AND
+`IAGO_FIXTURE_SPEAKER` are both set — and only takes effect in an unpackaged
+(dev) build, never in a packaged installer/exe.
+
+| Env var | Required | Description |
+| --- | --- | --- |
+| `IAGO_FIXTURE_MIC` | yes (with `IAGO_FIXTURE_SPEAKER`) | Path to the local-user WAV fixture (16kHz mono PCM16). Substitutes for `MicrophoneCapture`. |
+| `IAGO_FIXTURE_SPEAKER` | yes (with `IAGO_FIXTURE_MIC`) | Path to the remote/system-audio WAV fixture (16kHz mono PCM16). Substitutes for `SystemAudioCapture`. |
+| `IAGO_FIXTURE_AUTORUN` | no | Set to `1` to automatically activate the mode (if given), start a meeting, wait for both fixtures to finish playing, drain, end the meeting, flush the log, and quit the process (exit code 0 on success, non-zero on error/timeout). Without this, fixture captures are wired in but you drive Start/Stop from the UI yourself. |
+| `IAGO_FIXTURE_MODE` | no | A `ModeKind` (e.g. `dnd-dm-helper`, `team-meet`) to activate before starting the meeting. |
+| `IAGO_FIXTURE_LOG` | no | Path to the JSONL run log (append mode). Default: `<userData>/fixture-run.jsonl`. |
+| `IAGO_FIXTURE_STT` | no | Forces the STT provider for this run (e.g. `local-whisper`, `openai`) via the same setter the Settings UI uses. |
+| `IAGO_FIXTURE_DRAIN_MS` | no | Milliseconds to wait after both fixtures finish playing before ending the meeting (trailing STT finals / dynamic actions). Default `10000`. |
+| `IAGO_FIXTURE_TIMEOUT_MS` | no | Hard timeout for the whole autorun. Default: longer fixture's duration + `120000`. |
+
+Example (PowerShell, from the Windows build checkout):
+
+```powershell
+$env:IAGO_FIXTURE_MIC="test\fixtures\audio\dnd-session.mic.wav"; $env:IAGO_FIXTURE_SPEAKER="test\fixtures\audio\dnd-session.speaker.wav"; $env:IAGO_FIXTURE_MODE="dnd-dm-helper"; $env:IAGO_FIXTURE_AUTORUN="1"; $env:IAGO_FIXTURE_LOG="$env:TEMP\iago-fixture-run.jsonl"; npm start
+```
+
+The JSONL log records (one JSON object per line, `ts` + `type` + type-specific
+fields): `run_start`, `stt_provider_set`, `mode_set`, `meeting_started`,
+`transcript` (finals always; interims sampled), `dynamic_action`,
+`capture_complete` (per channel), `playback_complete`, `meeting_ended`,
+`run_end` (status + per-speaker transcript totals), and `error`.

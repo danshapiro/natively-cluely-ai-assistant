@@ -378,6 +378,8 @@ console.error = (...args: any[]) => {
 };
 
 import { initializeIpcHandlers } from "./ipcHandlers"
+import { initFixtureRun, recordTranscript, recordDynamicAction } from "./FixtureRun"
+import { isFixtureMode } from "./audio/captureFactory"
 import { WindowHelper } from "./WindowHelper"
 import { SettingsWindowHelper } from "./SettingsWindowHelper"
 import { ModelSelectorWindowHelper } from "./ModelSelectorWindowHelper"
@@ -389,6 +391,7 @@ import { ProcessingHelper } from "./ProcessingHelper"
 import { IntelligenceManager } from "./IntelligenceManager"
 import { SystemAudioCapture } from "./audio/SystemAudioCapture"
 import { MicrophoneCapture } from "./audio/MicrophoneCapture"
+import { createMicrophoneCapture, createSystemAudioCapture } from "./audio/captureFactory"
 import { AudioDevices } from "./audio/AudioDevices"
 import { loadNativeModule } from "./audio/nativeModuleLoader"
 import { GoogleSTT } from "./audio/GoogleSTT"
@@ -1698,6 +1701,12 @@ export class AppState {
         confidence: segment.confidence
       });
 
+      // Dev-only fixture playback mode: record transcript segments to the JSONL
+      // run log. No-op unless IAGO_FIXTURE_MIC + IAGO_FIXTURE_SPEAKER are set.
+      if (isFixtureMode()) {
+        recordTranscript(speaker, { text: segment.text, isFinal: segment.isFinal, confidence: segment.confidence });
+      }
+
       // Feed final transcript to JIT RAG indexer
       if (segment.isFinal && this.ragManager) {
         this.ragManager.feedLiveTranscript([{
@@ -2249,7 +2258,7 @@ export class AppState {
         // STT WS connected, the user saw "Listening for audio…" forever, and
         // no banner ever surfaced.
         try {
-          this.systemAudioCapture = new SystemAudioCapture();
+          this.systemAudioCapture = createSystemAudioCapture();
           this.wireSystemCapture(this.systemAudioCapture);
           // Transparency: tell the renderer which device is actually being captured
           // even on the no-metadata default path. Previously only reconfigureAudio
@@ -2283,7 +2292,7 @@ export class AppState {
         // B3: same defense for mic ctor throws (USB device disappears on open,
         // exclusive-mode steal). Outer try/catch only logged; user got no banner.
         try {
-          this.microphoneCapture = new MicrophoneCapture();
+          this.microphoneCapture = createMicrophoneCapture();
           this.wireMicCapture(this.microphoneCapture);
         } catch (capErr) {
           console.error('[Main] MicrophoneCapture construction failed:', capErr);
@@ -2488,7 +2497,7 @@ export class AppState {
           reason: 'screen-recording-permission-denied',
         });
       } else {
-        this.systemAudioCapture = new SystemAudioCapture(this._lastRequestedOutputDeviceId);
+        this.systemAudioCapture = createSystemAudioCapture(this._lastRequestedOutputDeviceId);
         this._sysSttRateApplied = false;
         this.wireSystemCapture(this.systemAudioCapture, '(Resume)');
         this.systemAudioCapture.start();
@@ -2516,7 +2525,7 @@ export class AppState {
       this.microphoneCapture = null;
     }
     try {
-      this.microphoneCapture = new MicrophoneCapture(this._lastRequestedInputDeviceId);
+      this.microphoneCapture = createMicrophoneCapture(this._lastRequestedInputDeviceId);
       this._micSttRateApplied = false;
       this.wireMicCapture(this.microphoneCapture, '(Resume)');
       this.microphoneCapture.start();
@@ -2903,7 +2912,7 @@ export class AppState {
     } else {
       try {
         console.log('[Main] Initializing SystemAudioCapture...');
-        this.systemAudioCapture = new SystemAudioCapture(wantedOutput);
+        this.systemAudioCapture = createSystemAudioCapture(wantedOutput);
         this._sysSttRateApplied = false;
         this.wireSystemCapture(this.systemAudioCapture, '(Reconfigured)');
         console.log('[Main] SystemAudioCapture initialized.');
@@ -2916,7 +2925,7 @@ export class AppState {
       } catch (err) {
         console.warn('[Main] Failed to initialize SystemAudioCapture with preferred ID. Falling back to default.', err);
         try {
-          this.systemAudioCapture = new SystemAudioCapture(); // Default
+          this.systemAudioCapture = createSystemAudioCapture(); // Default
           this._sysSttRateApplied = false;
           this.wireSystemCapture(this.systemAudioCapture, '(Default)');
           this.broadcastDeviceSelection({
@@ -2949,7 +2958,7 @@ export class AppState {
 
     try {
       console.log('[Main] Initializing MicrophoneCapture...');
-      this.microphoneCapture = new MicrophoneCapture(wantedInput);
+      this.microphoneCapture = createMicrophoneCapture(wantedInput);
       this._micSttRateApplied = false;
       this.wireMicCapture(this.microphoneCapture, '(Reconfigured)');
       console.log('[Main] MicrophoneCapture initialized.');
@@ -2962,7 +2971,7 @@ export class AppState {
     } catch (err) {
       console.warn('[Main] Failed to initialize MicrophoneCapture with preferred ID. Falling back to default.', err);
       try {
-        this.microphoneCapture = new MicrophoneCapture(); // Default
+        this.microphoneCapture = createMicrophoneCapture(); // Default
         this._micSttRateApplied = false;
         this.wireMicCapture(this.microphoneCapture, '(Default)');
         this.broadcastDeviceSelection({
@@ -2992,7 +3001,7 @@ export class AppState {
         for (const candidateId of candidates) {
           try {
             console.log(`[Main] Trying mic fallback candidate: ${candidateId}`);
-            this.microphoneCapture = new MicrophoneCapture(candidateId);
+            this.microphoneCapture = createMicrophoneCapture(candidateId);
             this._micSttRateApplied = false;
             this.wireMicCapture(this.microphoneCapture, `(Fallback:${candidateId})`);
             this.broadcastDeviceSelection({
@@ -3240,7 +3249,7 @@ export class AppState {
           return;
         }
 
-        const fresh = new SystemAudioCapture(this._lastRequestedOutputDeviceId);
+        const fresh = createSystemAudioCapture(this._lastRequestedOutputDeviceId);
         this.systemAudioCapture = fresh;
         this.wireSystemCapture(fresh, '(Recovery)');
         fresh.start();
@@ -3405,7 +3414,7 @@ export class AppState {
       // Pass undefined (not the new device id) so CoreAudio picks up the new
       // default at construction time. This is intentional: binding to a
       // stable id would defeat the whole point of "follow the user's route".
-      const fresh = new SystemAudioCapture(undefined);
+      const fresh = createSystemAudioCapture(undefined);
       this.systemAudioCapture = fresh;
       this.wireSystemCapture(fresh, '(RouteChanged)');
       fresh.start();
@@ -3477,10 +3486,10 @@ export class AppState {
         this._micSttRateApplied = false;
 
         try {
-          this.microphoneCapture = new MicrophoneCapture(this._lastRequestedInputDeviceId);
+          this.microphoneCapture = createMicrophoneCapture(this._lastRequestedInputDeviceId);
         } catch (createErr) {
           console.warn('[MicRecovery] Saved device unavailable on recovery, falling back to default.', createErr);
-          this.microphoneCapture = new MicrophoneCapture();
+          this.microphoneCapture = createMicrophoneCapture();
         }
 
         // Use the canonical wiring path (wireMicCapture) instead of hand-rolling
@@ -3640,7 +3649,7 @@ export class AppState {
     };
 
     try {
-      this.audioTestCapture = new MicrophoneCapture(deviceId || undefined);
+      this.audioTestCapture = createMicrophoneCapture(deviceId || undefined);
       attachAudioTestListeners(this.audioTestCapture);
       this.audioTestCapture.start();
     } catch (err) {
@@ -3650,7 +3659,7 @@ export class AppState {
       try { this.audioTestCapture?.stop(); } catch { /* ignore errors on already-failed capture */ }
       this.audioTestCapture = null;
       try {
-        this.audioTestCapture = new MicrophoneCapture();
+        this.audioTestCapture = createMicrophoneCapture();
         attachAudioTestListeners(this.audioTestCapture);
         this.audioTestCapture.start();
       } catch (fallbackErr) {
@@ -3700,7 +3709,7 @@ export class AppState {
             return;
           }
           try {
-            this.audioTestSystemCapture = new SystemAudioCapture();
+            this.audioTestSystemCapture = createSystemAudioCapture();
             attachSystemTestListeners(this.audioTestSystemCapture);
             // INVARIANT: SystemAudioCapture.start() MUST remain synchronous (its
             // native CoreAudio init runs on a background thread and start()
@@ -4406,6 +4415,11 @@ export class AppState {
       const helper = this.getWindowHelper();
       helper.getLauncherWindow()?.webContents.send('intelligence-dynamic-action', { action });
       helper.getOverlayWindow()?.webContents.send('intelligence-dynamic-action', { action });
+      // Dev-only fixture playback mode: record the firing to the JSONL run log.
+      // No-op unless IAGO_FIXTURE_MIC + IAGO_FIXTURE_SPEAKER are set.
+      if (isFixtureMode()) {
+        recordDynamicAction(action);
+      }
       // Phase 6 — telemetry: log detection (sanitized: NO transcript text, NO
       // evidence body — only ids, type, mode, confidence). The TelemetryService
       // sanitizer also strips transcript-shaped fields defensively.
@@ -5850,6 +5864,14 @@ if (process.env.THINKING_MATRIX === '1') {
   }
 
   appState.createWindow()
+
+  // Dev-only "fixture playback mode" autorun (see FixtureRun.ts). No-op unless
+  // IAGO_FIXTURE_MIC + IAGO_FIXTURE_SPEAKER + IAGO_FIXTURE_AUTORUN=1 are all
+  // set and the app is unpackaged. Fire-and-forget: the driver ends the
+  // process itself (app.exit) once the run completes or times out.
+  void initFixtureRun(appState).catch((err) => {
+    console.error('[Main] Fixture autorun failed:', err);
+  });
 
   // Defer the zero-shot intent classifier warmup until after the launcher has
   // had a chance to paint and settle. The classifier still lazy-loads on first

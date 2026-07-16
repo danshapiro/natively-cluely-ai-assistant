@@ -156,7 +156,7 @@ test('HFP avoidance selects built-in mic before opening MicrophoneCapture', () =
     'BUG: default input plus Bluetooth/unknown output must proactively trigger HFP avoidance.',
   );
   assert.ok(
-    reconfigureBody.indexOf('const willBeHfp') < reconfigureBody.indexOf('new MicrophoneCapture(wantedInput)'),
+    reconfigureBody.indexOf('const willBeHfp') < reconfigureBody.indexOf('createMicrophoneCapture(wantedInput)'),
     'BUG: HFP avoidance must run before MicrophoneCapture opens a Bluetooth mic and forces HFP.',
   );
 });
@@ -173,7 +173,7 @@ test('reconfigureAudio awaits capture destroy before constructing replacements',
     'BUG: reconfigureAudio() must await old microphone native teardown before constructing a replacement MicrophoneCapture.',
   );
   assert.ok(
-    reconfigureBody.indexOf('await oldMicrophoneCapture.destroy()') < reconfigureBody.indexOf('new MicrophoneCapture(wantedInput)'),
+    reconfigureBody.indexOf('await oldMicrophoneCapture.destroy()') < reconfigureBody.indexOf('createMicrophoneCapture(wantedInput)'),
     'BUG: old microphone native teardown must finish before a replacement MicrophoneCapture is constructed.',
   );
 });
@@ -181,7 +181,7 @@ test('reconfigureAudio awaits capture destroy before constructing replacements',
 test('active meeting reconfigure starts replacement captures and STT streams', () => {
   const activeStartIndex = reconfigureBody.indexOf('if (this.isMeetingActive)');
   assert.ok(
-    activeStartIndex > reconfigureBody.indexOf('new MicrophoneCapture(wantedInput)'),
+    activeStartIndex > reconfigureBody.indexOf('createMicrophoneCapture(wantedInput)'),
     'BUG: active-meeting reconfigure must start replacements after new captures are constructed and wired.',
   );
 

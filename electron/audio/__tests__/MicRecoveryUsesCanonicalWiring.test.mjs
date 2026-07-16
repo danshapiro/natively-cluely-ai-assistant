@@ -75,13 +75,18 @@ test('setupMicRecoveryHandler does NOT hand-roll data/sample_rate_changed/speech
 
 test('setupMicRecoveryHandler still constructs a fresh MicrophoneCapture before wiring', () => {
     // Sanity check: the recovery path must actually recreate the capture, otherwise
-    // wireMicCapture would re-wire a torn-down instance.
+    // wireMicCapture would re-wire a torn-down instance. Accepts either the direct
+    // `new MicrophoneCapture(...)` constructor or the createMicrophoneCapture(...)
+    // factory (electron/audio/captureFactory.ts) that main.ts's construction sites
+    // now go through — the factory is a transparent `new MicrophoneCapture(...)`
+    // pass-through unless dev-only fixture playback mode is enabled (env-gated).
+    const constructionRe = /this\.microphoneCapture\s*=\s*(?:new\s+MicrophoneCapture|createMicrophoneCapture)\s*\(/;
     assert.ok(
-        /this\.microphoneCapture\s*=\s*new\s+MicrophoneCapture\s*\(/.test(recoveryBody),
-        'recovery handler must instantiate a new MicrophoneCapture before wiring it',
+        constructionRe.test(recoveryBody),
+        'recovery handler must instantiate a fresh MicrophoneCapture (directly or via createMicrophoneCapture) before wiring it',
     );
-    // And the wireMicCapture call must come AFTER the new MicrophoneCapture(...) line.
-    const newIdx = recoveryBody.search(/this\.microphoneCapture\s*=\s*new\s+MicrophoneCapture\s*\(/);
+    // And the wireMicCapture call must come AFTER the fresh-capture construction line.
+    const newIdx = recoveryBody.search(constructionRe);
     const wireIdx = recoveryBody.indexOf(`this.wireMicCapture(this.microphoneCapture, '(Recovery)')`);
     assert.ok(newIdx >= 0 && wireIdx > newIdx, 'wireMicCapture must be called after the fresh MicrophoneCapture is constructed');
 });
