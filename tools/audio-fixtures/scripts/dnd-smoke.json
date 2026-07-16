@@ -1,0 +1,32 @@
+{
+  "name": "dnd-smoke",
+  "description": "Minimal ~20-25s smoke-test fixture for the fixture playback harness. 4 alternating turns hitting both D&D DM-helper dynamic actions (see electron/services/modes/factoryModePresets.ts): 'what do I see' -> dm_scene_break, 'can I do that' + 'ability check' -> dm_rules_question. 'me' is the DM, 'them' is a player.",
+  "model": "gpt-4o-mini-tts",
+  "voices": {
+    "me": "onyx",
+    "them": "nova"
+  },
+  "instructions": {
+    "me": "Speak as an engaging dungeon master narrating a fantasy scene \u2014 dramatic but natural, warm and a little theatrical.",
+    "them": "Speak as an excited tabletop player \u2014 casual, quick, enthusiastic."
+  },
+  "defaultGapSeconds": 0.7,
+  "turns": [
+    {
+      "speaker": "them",
+      "text": "Finally, we made it to the vault door. What do I see?"
+    },
+    {
+      "speaker": "me",
+      "text": "You see a rusted iron door, and a goblin asleep beside it."
+    },
+    {
+      "speaker": "them",
+      "text": "Can I do that thing where I sneak past? I want to make an ability check."
+    },
+    {
+      "speaker": "me",
+      "text": "Sure. Roll a d20 and add your stealth."
+    }
+  ]
+}

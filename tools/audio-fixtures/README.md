@@ -133,3 +133,37 @@ fields): `run_start`, `stt_provider_set`, `mode_set`, `meeting_started`,
 `transcript` (finals always; interims sampled), `dynamic_action`,
 `capture_complete` (per channel), `playback_complete`, `meeting_ended`,
 `run_end` (status + per-speaker transcript totals), and `error`.
+
+## Smoke test (Windows-only)
+
+```powershell
+npm run test:fixture-smoke
+```
+
+Runs `scripts/fixture-smoke.ps1` from the Windows checkout root: launches the
+app hidden in fixture autorun mode against the ~23s `dnd-smoke` fixture
+(local-whisper STT, `dnd-dm-helper` mode), waits for the run to complete,
+kills the process tree, and verifies the JSONL run log with
+`tools/audio-fixtures/verify-run.mjs`. It PASSes only if the run completed
+(`run_end` status `ok`), BOTH channels produced final transcripts, both D&D
+dynamic actions fired (`dm_scene_break` from "what do I see", `dm_rules_question`
+from "can I do that" / "ability check"), and no STT errors were logged — i.e.
+the full audio → capture → STT → transcript → mode/dynamic-action pipeline
+works end-to-end.
+
+Takes ~2-4 minutes (dominated by app startup + first-run whisper model
+download into the isolated fixture userData; subsequent runs reuse it). Both
+log paths (JSONL + dev console) are printed on completion. Parameters:
+`-Fixture`, `-Mode`, `-Stt`, `-TimeoutMinutes` — e.g. the full ~3min session:
+`powershell -File scripts/fixture-smoke.ps1 -Fixture dnd-session -TimeoutMinutes 15`.
+
+This is **Windows-only** (real Electron run with the native audio module
+substituted by fixture captures). Unit tests (`npm test`) remain the
+WSL-safe flow.
+
+The verifier is standalone (no deps) and can check any fixture run log:
+
+```bash
+node tools/audio-fixtures/verify-run.mjs <run.jsonl> \
+  --expect-actions dm_scene_break,dm_rules_question --min-finals-per-channel 1
+```

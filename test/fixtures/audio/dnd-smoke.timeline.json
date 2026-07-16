@@ -1,0 +1,49 @@
+{
+  "name": "dnd-smoke",
+  "generatedAt": "2026-07-16T07:29:33.827Z",
+  "model": "gpt-4o-mini-tts",
+  "voices": {
+    "me": "onyx",
+    "them": "nova"
+  },
+  "sampleRate": 16000,
+  "totalDurationMs": 22950,
+  "files": {
+    "mic": "dnd-smoke.mic.wav",
+    "speaker": "dnd-smoke.speaker.wav"
+  },
+  "turns": [
+    {
+      "index": 0,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Finally, we made it to the vault door. What do I see?",
+      "startMs": 500,
+      "endMs": 5150
+    },
+    {
+      "index": 1,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "You see a rusted iron door, and a goblin asleep beside it.",
+      "startMs": 5850,
+      "endMs": 11150
+    },
+    {
+      "index": 2,
+      "speaker": "them",
+      "channel": "speaker",
+      "text": "Can I do that thing where I sneak past? I want to make an ability check.",
+      "startMs": 11850,
+      "endMs": 16050
+    },
+    {
+      "index": 3,
+      "speaker": "me",
+      "channel": "mic",
+      "text": "Sure. Roll a d20 and add your stealth.",
+      "startMs": 16750,
+      "endMs": 20250
+    }
+  ]
+}
