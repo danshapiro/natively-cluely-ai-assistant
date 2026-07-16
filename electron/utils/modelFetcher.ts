@@ -4,6 +4,7 @@
  */
 
 import axios from 'axios';
+import { MODELS } from '../llm/modelRegistry';
 
 export interface ProviderModel {
     id: string;
@@ -130,10 +131,7 @@ async function fetchAnthropicModels(apiKey: string): Promise<ProviderModel[]> {
 // Documented current DeepSeek text models; used as fallback if /models call fails
 // or returns an unexpected shape. deepseek-chat / deepseek-reasoner are deprecated
 // (2026-07-24) and intentionally excluded.
-const DEEPSEEK_DEFAULT_MODELS: ProviderModel[] = [
-    { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash' },
-    { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
-];
+const DEEPSEEK_DEFAULT_MODELS: ProviderModel[] = MODELS.deepseek.dropdown.map((m) => ({ id: m.id, label: m.id }));
 
 async function fetchDeepSeekModels(apiKey: string): Promise<ProviderModel[]> {
     try {
