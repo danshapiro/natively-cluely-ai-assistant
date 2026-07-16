@@ -18,11 +18,17 @@ import { parseWavFile } from './audio/FixtureCapture';
 //   3. appState.startMeeting() — real pipeline construction picks up
 //      FixtureCapture instances via captureFactory (see main.ts)
 //   4. wait for both fixture channels to finish playback ('fixture_complete')
-//   5. wait IAGO_FIXTURE_DRAIN_MS for trailing STT/dynamic-action activity
+//   5. drain until transcript quiescence: no transcript event for
+//      IAGO_FIXTURE_QUIESCENCE_MS, with IAGO_FIXTURE_DRAIN_MS as a minimum
+//      floor and IAGO_FIXTURE_DRAIN_MAX_MS as an overall cap (local-whisper
+//      can lag real time on short fixtures — a fixed drain discarded its
+//      backlog; see drainUntilTranscriptQuiescence)
 //   6. appState.endMeeting() — real teardown + persistence
 //   7. brief grace window for background meeting-save, then quit
 
 const DEFAULT_DRAIN_MS = 10000;
+const DEFAULT_QUIESCENCE_MS = 12000;
+const DEFAULT_DRAIN_MAX_MS = 90000;
 const DEFAULT_TIMEOUT_PADDING_MS = 120000;
 const POST_END_MEETING_GRACE_MS = 3000;
 
@@ -36,6 +42,12 @@ let runStarted = false;
 
 // Per-speaker transcript tallies for the run_end summary.
 const transcriptTotals: Record<string, { finals: number; interims: number }> = {};
+
+// Wall-clock of the most recent transcript event (interim OR final, including
+// interims that were sampled OUT of the log). Drives quiescence-based draining:
+// local-whisper lags real time, so "playback finished" does not mean "STT
+// finished" — we drain until this stops advancing.
+let lastTranscriptAtMs = 0;
 
 function getLogPath(): string {
     if (process.env.IAGO_FIXTURE_LOG) return process.env.IAGO_FIXTURE_LOG;
@@ -168,6 +180,7 @@ export function recordTranscript(
     segment: { text: string; isFinal: boolean; confidence?: number },
 ): void {
     if (!isFixtureMode()) return;
+    lastTranscriptAtMs = Date.now();
     const bucket = transcriptTotals[speaker] ?? (transcriptTotals[speaker] = { finals: 0, interims: 0 });
     if (segment.isFinal) {
         bucket.finals++;
@@ -340,6 +353,50 @@ async function ensureFixtureWhisperModels(): Promise<void> {
 }
 
 /**
+ * Post-playback drain: wait for transcript QUIESCENCE instead of a fixed
+ * delay. local-whisper lags real time on short fixtures — the Windows smoke
+ * run showed turn 3 + most of turn 4 still in whisper's backlog when the
+ * fixed 10s drain expired, so endMeeting() discarded them (the 190s fixture
+ * masked this because whisper had the whole meeting to catch up).
+ *
+ * Semantics: total drain = max(DRAIN_MS floor, time until no transcript
+ * event — interim or final — for QUIESCENCE_MS), capped at DRAIN_MAX_MS.
+ * Returns the drain_complete fields for logging.
+ */
+async function drainUntilTranscriptQuiescence(drainFloorMs: number): Promise<{
+    reason: 'quiescence' | 'cap' | 'floor';
+    waitedMs: number;
+    lastTranscriptAgeMs: number;
+}> {
+    const quiescenceMs = Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) > 0
+        ? Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) : DEFAULT_QUIESCENCE_MS;
+    const capMs = Number(process.env.IAGO_FIXTURE_DRAIN_MAX_MS) > 0
+        ? Number(process.env.IAGO_FIXTURE_DRAIN_MAX_MS) : DEFAULT_DRAIN_MAX_MS;
+    const POLL_MS = 500;
+    const startedAt = Date.now();
+
+    for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        const now = Date.now();
+        const waitedMs = now - startedAt;
+        // No transcript ever (e.g. silent fixture) counts as quiescent from
+        // the start of the drain, so the floor is the only wait.
+        const lastTranscriptAgeMs = lastTranscriptAtMs > 0 ? now - lastTranscriptAtMs : waitedMs;
+
+        if (waitedMs >= capMs) {
+            return { reason: 'cap', waitedMs, lastTranscriptAgeMs };
+        }
+        if (waitedMs >= drainFloorMs && lastTranscriptAgeMs >= quiescenceMs) {
+            // 'floor': quiescence was already satisfied when the floor expired
+            // (the floor was the binding constraint). 'quiescence': we waited
+            // beyond the floor for transcripts to go quiet.
+            const reason = waitedMs < drainFloorMs + POLL_MS ? 'floor' : 'quiescence';
+            return { reason, waitedMs, lastTranscriptAgeMs };
+        }
+    }
+}
+
+/**
  * Entry point, called once from app.whenReady() in main.ts. No-op unless
  * fixture autorun mode is fully enabled (see isFixtureAutorun()).
  */
@@ -393,6 +450,10 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
         userDataPath,
         keyPresence,
         drainMs,
+        quiescenceMs: Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) > 0
+            ? Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) : DEFAULT_QUIESCENCE_MS,
+        drainMaxMs: Number(process.env.IAGO_FIXTURE_DRAIN_MAX_MS) > 0
+            ? Number(process.env.IAGO_FIXTURE_DRAIN_MAX_MS) : DEFAULT_DRAIN_MAX_MS,
     });
 
     let hardTimeout: NodeJS.Timeout | null = null;
@@ -469,7 +530,14 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
         await waitForFixtureCompletion();
         fixtureLog('playback_complete', {});
 
-        await new Promise((resolve) => setTimeout(resolve, drainMs));
+        // Drain until transcript quiescence (floor = drainMs, capped) so a
+        // lagging local-whisper backlog isn't discarded by endMeeting().
+        const drain = await drainUntilTranscriptQuiescence(drainMs);
+        fixtureLog('drain_complete', {
+            reason: drain.reason,
+            waitedMs: drain.waitedMs,
+            lastTranscriptAgeMs: drain.lastTranscriptAgeMs,
+        });
 
         await appState.endMeeting();
         fixtureLog('meeting_ended', {});

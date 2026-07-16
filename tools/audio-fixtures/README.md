@@ -119,7 +119,9 @@ variables and is completely inert unless `IAGO_FIXTURE_MIC` AND
 | `IAGO_FIXTURE_LOG` | no | Path to the JSONL run log (append mode). Default: `<userData>/fixture-run.jsonl`. |
 | `IAGO_FIXTURE_USER_DATA` | no | Override for the isolated userData dir. Default: `<tmpdir>/iago-fixture-userdata`. Fixture runs always get their own userData (own single-instance lock, DB, settings, credentials), so they can run alongside the installed app. Set the `IAGO_FIXTURE_*` variables in the shell, not `.env` — the userData redirect runs before `.env` is loaded. |
 | `IAGO_FIXTURE_STT` | no | Forces the STT provider for this run (e.g. `local-whisper`, `openai`) via the same setter the Settings UI uses. |
-| `IAGO_FIXTURE_DRAIN_MS` | no | Milliseconds to wait after both fixtures finish playing before ending the meeting (trailing STT finals / dynamic actions). Default `10000`. |
+| `IAGO_FIXTURE_DRAIN_MS` | no | MINIMUM post-playback drain (floor) before ending the meeting. Default `10000`. Actual drain = max(this floor, time until transcript quiescence), capped by `IAGO_FIXTURE_DRAIN_MAX_MS`. |
+| `IAGO_FIXTURE_QUIESCENCE_MS` | no | Transcript quiescence window: after playback, keep draining until NO transcript event (interim or final) has arrived for this long — local-whisper lags real time, so a fixed drain can discard its backlog. Default `12000`. |
+| `IAGO_FIXTURE_DRAIN_MAX_MS` | no | Overall cap on the post-playback drain, regardless of quiescence. Default `90000`. A `drain_complete` JSONL line records which bound ended the drain (`floor`/`quiescence`/`cap`). |
 | `IAGO_FIXTURE_TIMEOUT_MS` | no | Hard timeout for the whole autorun. Default: longer fixture's duration + `120000`. |
 
 Example (PowerShell, from the Windows build checkout):
