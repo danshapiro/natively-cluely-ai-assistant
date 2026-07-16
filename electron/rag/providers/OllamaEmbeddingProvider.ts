@@ -1,5 +1,6 @@
 import { IEmbeddingProvider } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
+import { EMBEDDINGS } from '../../llm/modelRegistry';
 
 export class OllamaEmbeddingProvider implements IEmbeddingProvider {
   readonly name = 'ollama';
@@ -9,7 +10,7 @@ export class OllamaEmbeddingProvider implements IEmbeddingProvider {
 
   constructor(
     private baseUrl = 'http://localhost:11434',
-    model = 'nomic-embed-text'
+    model = EMBEDDINGS.ollama
   ) {
     this.model = model;
     this.space = embeddingSpaceKey({ name: this.name, model: this.model, dimensions: this.dimensions });

@@ -1,5 +1,6 @@
 import { IEmbeddingProvider, EmbedOptions } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
+import { EMBEDDINGS } from '../../llm/modelRegistry';
 
 // gemini-embedding-2 (multimodal, April 2026). Its vector space is INCOMPATIBLE
 // with gemini-embedding-001 — switching models re-indexes all data automatically
@@ -10,7 +11,7 @@ import { embeddingSpaceKey } from '../embeddingSpace';
 //  - Batch must use `batchEmbedContents` with SEPARATE Content objects. Multiple
 //    parts inside ONE Content aggregate into a single vector (wrong for us).
 //  - v2 auto-normalizes truncated (non-3072) dimensions, so no manual L2 needed.
-const DEFAULT_MODEL = 'gemini-embedding-2';
+const DEFAULT_MODEL = EMBEDDINGS.gemini;
 // 768 keeps us on the existing vec_chunks_768 table (already in KNOWN_DIMS) —
 // lowest-risk dimension choice for the migration.
 const DEFAULT_DIMS = 768;

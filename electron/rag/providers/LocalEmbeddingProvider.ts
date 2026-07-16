@@ -3,11 +3,12 @@ import path from 'path';
 import { app } from 'electron';
 import { IEmbeddingProvider } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
+import { EMBEDDINGS } from '../../llm/modelRegistry';
 
 export class LocalEmbeddingProvider implements IEmbeddingProvider {
   readonly name = 'local';
   readonly dimensions = 384; // all-MiniLM-L6-v2
-  readonly model = 'Xenova/all-MiniLM-L6-v2';
+  readonly model = EMBEDDINGS.local;
   readonly space: string;
 
   private pipe: any = null;

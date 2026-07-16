@@ -1,5 +1,6 @@
 import { IEmbeddingProvider } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
+import { EMBEDDINGS } from '../../llm/modelRegistry';
 
 export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
   readonly name = 'openai';
@@ -7,7 +8,7 @@ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
   readonly model: string;
   readonly space: string;
 
-  constructor(private apiKey: string, model = 'text-embedding-3-small') {
+  constructor(private apiKey: string, model = EMBEDDINGS.openai) {
     this.model = model;
     this.space = embeddingSpaceKey({ name: this.name, model: this.model, dimensions: this.dimensions });
   }
