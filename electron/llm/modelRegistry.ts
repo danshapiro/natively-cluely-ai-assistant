@@ -1,0 +1,139 @@
+/**
+ * Single source of truth for every model ID Iago ships, shows, or defaults to.
+ *
+ * Pure data + pure functions. ZERO Node imports (no fs/path/electron/etc.) so
+ * this module is safely importable from both the Electron main process
+ * (CommonJS) and the Vite renderer (ESM) — following the rollingTranscriptState
+ * shared-import precedent (electron/utils/rollingTranscriptState.ts, imported
+ * from src/components/IagoInterface.tsx).
+ *
+ * This registry is a closed set: it answers "what do we ship / show / default
+ * to?" The regex/pattern resolver in modelCapabilities.ts remains the answer
+ * for the open world of arbitrary IDs (user-typed, Ollama-discovered, custom
+ * cURL endpoints). Exact match here wins; the pattern resolver fills the rest.
+ *
+ * See docs/designs/model-registry.md for the full design rationale.
+ */
+
+// ── Identity types ──────────────────────────────────────────────────────────
+
+export type ProviderId =
+  | 'openai'
+  | 'claude'
+  | 'gemini'
+  | 'groq'
+  | 'deepseek';
+  // Note: LiteLLM proxy / Ollama / custom-cURL are open-world (user-configured
+  // baseURL or dynamic model lists) and are intentionally NOT enumerated here.
+
+/** A selectable model as shown in the Settings dropdown. */
+export interface ModelChoice {
+  id: string;      // wire model ID, e.g. 'gpt-5.4'
+  name: string;    // human label for the UI, e.g. 'GPT 5.4'
+  desc?: string;   // optional short description shown alongside the name
+}
+
+/** Sparse, optional capability overrides for exact known IDs. */
+export interface CapabilityHint {
+  vision?: boolean;
+  reasoning?: boolean;
+  // extend as needed; every field optional — hints are sparse by design
+}
+
+export interface ProviderModels {
+  default: string;                        // must appear in `dropdown`
+  dropdown: ModelChoice[];                // closed set shown in the UI
+  fallback: string[];                     // ordered fallback IDs, non-empty, unique
+  hints?: Record<string, CapabilityHint>; // keyed by exact model ID
+}
+
+// ── The registry ─────────────────────────────────────────────────────────────
+// Hints are intentionally left unset for every provider. Task B1 adds a hint
+// entry only if a shipped ID resolves incorrectly through the existing
+// modelCapabilities.ts pattern resolver; it is fine for every provider's
+// `hints` to remain empty/unset.
+export const MODELS: Record<ProviderId, ProviderModels> = {
+  openai: {
+    default: 'gpt-5.4',
+    dropdown: [{ id: 'gpt-5.4', name: 'GPT 5.4', desc: 'OpenAI' }],
+    fallback: ['gpt-5.4'],
+  },
+  claude: {
+    default: 'claude-sonnet-4-6',
+    dropdown: [{ id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', desc: 'Anthropic' }],
+    fallback: ['claude-sonnet-4-6'],
+  },
+  gemini: {
+    default: 'gemini-3.5-flash',
+    dropdown: [
+      { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', desc: 'Fastest • Multimodal' },
+      { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash Lite' },
+      { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro', desc: 'Reasoning • High Quality' },
+    ],
+    fallback: ['gemini-3.5-flash', 'gemini-3.1-flash-lite'],
+  },
+  groq: {
+    default: 'llama-3.3-70b-versatile',
+    dropdown: [{ id: 'llama-3.3-70b-versatile', name: 'Groq Llama 3.3', desc: 'Ultra Fast' }],
+    fallback: ['llama-3.3-70b-versatile'],
+  },
+  deepseek: {
+    default: 'deepseek-v4-flash',
+    dropdown: [
+      { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', desc: 'Fast • Text-only' },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', desc: 'Reasoning • Text-only' },
+    ],
+    fallback: ['deepseek-v4-flash'],
+  },
+};
+
+// ── Named Gemini roles (flash / flash-lite / pro) ───────────────────────────
+// LLMHelper references specific Gemini tiers by role, not just the provider
+// default. Centralize those role→ID bindings here.
+export const GEMINI_ROLES = {
+  flash: 'gemini-3.5-flash',
+  flashLite: 'gemini-3.1-flash-lite',
+  pro: 'gemini-3.1-pro-preview',
+} as const;
+
+// ── Groq vision model ────────────────────────────────────────────────────────
+export const GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+
+// ── Codex CLI presets ────────────────────────────────────────────────────────
+// presets is ModelChoice[] (not string[]) so the UI display names shown today
+// (e.g. "ChatGPT 5.4" for wire ID 'gpt-5.4') are preserved.
+export const CODEX = {
+  default: 'gpt-5.4',
+  fast: 'gpt-5.3-codex',
+  presets: [
+    { id: 'gpt-5.5', name: 'ChatGPT 5.5' },
+    { id: 'gpt-5.3-codex', name: 'Codex 5.3' },
+    { id: 'gpt-5.3-codex-spark', name: 'Codex Spark 5.3' },
+    { id: 'gpt-5.4', name: 'ChatGPT 5.4' },
+  ] as ModelChoice[],
+};
+
+// ── Embeddings ────────────────────────────────────────────────────────────────
+// Values verified against electron/rag/providers/*EmbeddingProvider.ts.
+export const EMBEDDINGS = {
+  openai: 'text-embedding-3-small',   // 1536 dims (OpenAIEmbeddingProvider.ts)
+  ollama: 'nomic-embed-text',         // 768 dims  (OllamaEmbeddingProvider.ts)
+  local: 'Xenova/all-MiniLM-L6-v2',   // 384 dims  (LocalEmbeddingProvider.ts)
+  gemini: 'gemini-embedding-2',       // 768 dims  (GeminiEmbeddingProvider.ts)
+} as const;
+
+// ── Lookup functions (pure) ──────────────────────────────────────────────────
+
+/** Exact-match capability hint for a known ID, or undefined for open-world IDs. */
+export function capabilityHint(modelId: string): CapabilityHint | undefined {
+  for (const provider of Object.values(MODELS)) {
+    const hit = provider.hints?.[modelId];
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Default model ID for a provider. */
+export function defaultModel(provider: ProviderId): string {
+  return MODELS[provider].default;
+}
