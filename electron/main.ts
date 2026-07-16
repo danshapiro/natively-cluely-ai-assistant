@@ -384,7 +384,7 @@ console.error = (...args: any[]) => {
 };
 
 import { initializeIpcHandlers } from "./ipcHandlers"
-import { initFixtureRun, recordTranscript, recordDynamicAction } from "./FixtureRun"
+import { initFixtureRun, recordTranscript, recordDynamicAction, fixtureLog } from "./FixtureRun"
 import { isFixtureMode } from "./audio/captureFactory"
 import { WindowHelper } from "./WindowHelper"
 import { SettingsWindowHelper } from "./SettingsWindowHelper"
@@ -1792,6 +1792,21 @@ export class AppState {
         errorMessage = `${httpStatus} ${axiosErr.response.statusText}`;
       }
 
+      // Dev-only fixture playback mode: surface STT errors in the JSONL run
+      // log (Bug 2 from the Windows e2e run: Deepgram auth failures were
+      // console-only and the fixture log showed zero errors). Same guard
+      // pattern as recordTranscript. Logged AFTER the idle-timeout early
+      // return above, so benign no-audio reconnects don't pollute the log.
+      if (isFixtureMode()) {
+        fixtureLog('error', {
+          stage: 'stt',
+          channel: speaker,
+          provider: sttProvider,
+          message: errorMessage,
+          ...(httpStatus ? { httpStatus } : {}),
+        });
+      }
+
       // Immediately fatal: auth/account problems — no amount of retrying helps
       const isAuthError = httpStatus === 401
         || err.message.toLowerCase().includes('auth_timeout')
@@ -1893,6 +1908,18 @@ export class AppState {
       provider: sttProvider,
       channel: speaker,
     } as SttStatusPayload);
+
+    // Dev-only fixture playback mode: record which STT instance was actually
+    // constructed. instanceClass can differ from provider on key-missing
+    // fallbacks (e.g. provider 'deepgram' with no key → GoogleSTT), so a
+    // provider/instance mismatch is diagnosable from the JSONL alone (Bug 2).
+    if (isFixtureMode()) {
+      fixtureLog('stt_instance_created', {
+        speaker,
+        provider: sttProvider,
+        instanceClass: (stt as object)?.constructor?.name,
+      });
+    }
 
     return stt;
   }
@@ -5765,11 +5792,15 @@ async function initializeApp() {
 
   // Dev-only fixture playback mode: the fixture userData dir is fresh (see
   // fixtureUserData.ts), so no STT keys are stored. Seed empty STT key slots
-  // from conventional env vars (.env is loaded in dev) BEFORE the STT
-  // pre-warm below constructs providers. No-op unless fixture mode is on.
+  // from conventional env vars (.env is loaded in dev) AND apply the
+  // IAGO_FIXTURE_STT provider override BEFORE the STT pre-warm below
+  // constructs provider instances — a post-prewarm override leaves the
+  // meeting wired to stale instances of the old provider (Bug 1 from the
+  // Windows e2e run). No-op unless fixture mode is on.
   if (isFixtureMode()) {
-    const { seedFixtureSttCredentialsFromEnv } = require('./FixtureRun');
+    const { seedFixtureSttCredentialsFromEnv, applyFixtureSttProviderOverride } = require('./FixtureRun');
     seedFixtureSttCredentialsFromEnv();
+    applyFixtureSttProviderOverride();
   }
 
   // 4. Initialize State

@@ -90,6 +90,33 @@ export function isFixtureAutorun(): boolean {
 }
 
 /**
+ * Fixture-gated STT provider override (IAGO_FIXTURE_STT). MUST run at the
+ * same early point as key seeding — right after CredentialsManager.init(),
+ * BEFORE prewarmSttProviders() — because the prewarm pool (AppState.googleSTT /
+ * googleSTT_User) is not keyed by provider: setupSystemAudioPipeline() only
+ * constructs instances when the fields are null, so a provider change AFTER
+ * prewarm leaves the meeting wired to stale instances of the old provider
+ * (the exact Bug-1 failure: Deepgram instances prewarmed, local-whisper set
+ * later, meeting audio flowed to dead Deepgram sockets). The only other
+ * provider-change path (the set-stt-provider IPC) always follows with
+ * reconfigureSttProvider(), which nulls + recreates — the early override
+ * closes the one remaining mismatch window.
+ */
+export function applyFixtureSttProviderOverride(): void {
+    if (!isFixtureMode()) return;
+    const provider = process.env.IAGO_FIXTURE_STT;
+    if (!provider) return;
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { CredentialsManager } = require('./services/CredentialsManager');
+        CredentialsManager.getInstance().setSttProvider(provider);
+        fixtureLog('stt_provider_set', { provider, appliedAt: 'pre-prewarm' });
+    } catch (e) {
+        fixtureLog('error', { stage: 'stt_provider_set', message: (e as Error)?.message });
+    }
+}
+
+/**
  * Fixture-gated STT credential seeding. The fixture userData dir is fresh
  * (fixtureUserData.ts isolates it), so CredentialsManager has no stored STT
  * keys — and unlike the LLM side (ProcessingHelper reads OPENAI_API_KEY etc.
@@ -314,16 +341,12 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
     };
 
     try {
-        if (sttProviderEnv) {
-            try {
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const { CredentialsManager } = require('./services/CredentialsManager');
-                CredentialsManager.getInstance().setSttProvider(sttProviderEnv);
-                fixtureLog('stt_provider_set', { provider: sttProviderEnv });
-            } catch (e) {
-                fixtureLog('error', { stage: 'stt_provider_set', message: (e as Error)?.message });
-            }
-        }
+        // NOTE: the IAGO_FIXTURE_STT provider override is NOT applied here.
+        // It must happen before prewarmSttProviders() constructs STT instances,
+        // so main.ts calls applyFixtureSttProviderOverride() in the early
+        // startup block (right after CredentialsManager.init()) — see Bug 1:
+        // a post-prewarm override left the meeting wired to stale provider
+        // instances. run_start's resolvedSttProvider (above) reflects it.
 
         if (modeKindEnv) {
             try {
