@@ -3,6 +3,7 @@
 // Cloud + large local models -> 'full' prompts. Small local models -> 'tiny' prompts.
 
 import type { TranscriptTurn } from './transcriptCleaner';
+import { capabilityHint, type CapabilityHint } from './modelRegistry';
 
 export type ModelTier = 'cloud' | 'local-large' | 'local-small';
 export type PromptTier = 'full' | 'tiny';
@@ -79,9 +80,23 @@ function ollamaSupportsImages(id: string): boolean {
   return /llava|bakllava|moondream|llama3\.2-vision|llama-3\.2-vision|gemma3|minicpm-v|qwen2\.5-vl|qwen2-vl|pixtral/.test(s);
 }
 
+// Applies registry capability hints (exact-match overrides) on top of the pattern-based
+// resolution. Hints are sparse: only fields present on the hint are applied, so a hint
+// with just `vision` set never disturbs other pattern-derived caps. When `hint` is
+// undefined (the case for every shipped ID today -- no provider in modelRegistry.ts has
+// populated `hints` yet) this is a pure no-op and `caps` is returned unchanged.
+export function applyCapabilityHint(
+  caps: ModelCapabilities,
+  hint: CapabilityHint | undefined
+): ModelCapabilities {
+  if (hint?.vision !== undefined) caps.supportsImages = hint.vision;
+  return caps;
+}
+
 export function getModelCapabilities(modelId: string, isOllama: boolean): ModelCapabilities {
   const id = modelId || '';
   const lower = id.toLowerCase();
+  let caps: ModelCapabilities;
 
   if (isOllama) {
     const size = parseOllamaSize(id);
@@ -93,7 +108,7 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
     for (const [pat, ctx] of KNOWN_OLLAMA_NATIVE_CTX) {
       if (pat.test(id)) { maxCtx = ctx; break; }
     }
-    return {
+    caps = {
       tier,
       maxContextTokens: maxCtx,
       promptBudgetTokens: b.system,
@@ -102,13 +117,11 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
       supportsImages: ollamaSupportsImages(id),
       name: id || 'ollama',
     };
-  }
-
-  if (isCloudIdentifier(id)) {
+  } else if (isCloudIdentifier(id)) {
     const b = TIER_BUDGETS['cloud'];
     const supportsImages = lower.startsWith('gemini-') || lower.startsWith('claude-')
       || lower.startsWith('gpt-4o') || lower.startsWith('gpt-4.1') || lower.startsWith('gpt-5');
-    return {
+    caps = {
       tier: 'cloud',
       maxContextTokens: b.max,
       promptBudgetTokens: b.system,
@@ -117,12 +130,10 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
       supportsImages,
       name: id || 'cloud',
     };
-  }
-
-  // Groq-hosted: split by size.
-  if (isLargeGroqModel(id)) {
+  } else if (isLargeGroqModel(id)) {
+    // Groq-hosted: split by size.
     const b = TIER_BUDGETS['cloud'];
-    return {
+    caps = {
       tier: 'cloud',
       maxContextTokens: b.max,
       promptBudgetTokens: b.system,
@@ -131,12 +142,10 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
       supportsImages: false,
       name: id,
     };
-  }
-
-  // Small Groq models (llama-3.1-8b-instant, gemma-7b, etc.)
-  if (/\b(0\.5|1|2|3|4|7|8)b\b|\binstant\b/i.test(lower)) {
+  } else if (/\b(0\.5|1|2|3|4|7|8)b\b|\binstant\b/i.test(lower)) {
+    // Small Groq models (llama-3.1-8b-instant, gemma-7b, etc.)
     const b = TIER_BUDGETS['local-small'];
-    return {
+    caps = {
       tier: 'local-small',
       maxContextTokens: b.max,
       promptBudgetTokens: b.system,
@@ -145,19 +154,25 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
       supportsImages: false,
       name: id,
     };
+  } else {
+    // Unknown -> conservative cloud assumption (custom providers are usually large hosted).
+    const b = TIER_BUDGETS['cloud'];
+    caps = {
+      tier: 'cloud',
+      maxContextTokens: b.max,
+      promptBudgetTokens: b.system,
+      outputBudgetTokens: b.output,
+      supportsXmlTags: true,
+      supportsImages: false,
+      name: id || 'unknown',
+    };
   }
 
-  // Unknown -> conservative cloud assumption (custom providers are usually large hosted).
-  const b = TIER_BUDGETS['cloud'];
-  return {
-    tier: 'cloud',
-    maxContextTokens: b.max,
-    promptBudgetTokens: b.system,
-    outputBudgetTokens: b.output,
-    supportsXmlTags: true,
-    supportsImages: false,
-    name: id || 'unknown',
-  };
+  // Registry exact-match hint short-circuit: consult the registry FIRST and let it
+  // override only the fields it pins. See docs/designs/model-registry.md. Currently a
+  // no-op for every shipped ID (no hints populated) -- mechanism exists for future entries.
+  const hint = capabilityHint(id);
+  return applyCapabilityHint(caps, hint);
 }
 
 export function selectPromptTier(modelId: string, isOllama: boolean): PromptTier {
