@@ -21,6 +21,7 @@ import {
   TINY_PROMPTS_SET
 } from "./llm/tinyPrompts"
 import { getModelCapabilities, selectPromptTier, estimateTokens, truncateTranscriptToFit, getOpenAiMaxOutput, getOpenAiReasoningEffort, type OpenAiReasoningEffort, type PromptTier, type ModelCapabilities } from "./llm/modelCapabilities"
+import { MODELS, GEMINI_ROLES, GROQ_VISION_MODEL } from './llm/modelRegistry'
 import { GeminiPromptCache } from "./llm/GeminiPromptCache"
 import {
   runStreamingVisionFallback,
@@ -97,19 +98,19 @@ interface OllamaResponse {
 }
 
 // Model constants for Gemini (priority: flash-lite → flash → pro)
-const GEMINI_FLASH_MODEL = "gemini-3.5-flash"
-const GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite"
-const GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
+const GEMINI_FLASH_MODEL = GEMINI_ROLES.flash
+const GEMINI_FLASH_LITE_MODEL = GEMINI_ROLES.flashLite
+const GEMINI_PRO_MODEL = GEMINI_ROLES.pro
 
 // NOTE: tail-latency hedging (racing flash against flash-lite) has been removed
 // from BOTH the vision and the direct-Gemini text paths. Both now run a strict
 // serial Gemini cascade (flash-lite → flash → pro) — flash-lite leads, flash and
 // pro are pure pre-first-token fallbacks. The former VISION_HEDGE_ENABLED /
 // TEXT_HEDGE_ENABLED / GEMINI_TEXT_HEDGE_CONFIG knobs were removed.
-const GROQ_MODEL = "llama-3.3-70b-versatile"
-const OPENAI_MODEL = "gpt-5.4"
-const CLAUDE_MODEL = "claude-sonnet-4-6"
-const DEEPSEEK_MODEL = "deepseek-v4-flash"
+const GROQ_MODEL = MODELS.groq.default
+const OPENAI_MODEL = MODELS.openai.default
+const CLAUDE_MODEL = MODELS.claude.default
+const DEEPSEEK_MODEL = MODELS.deepseek.default
 const DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 const DEEPSEEK_MAX_OUTPUT_TOKENS = 8192
 // LiteLLM fronts arbitrary upstream models with widely varying output ceilings.
@@ -2062,7 +2063,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         switch (routedProvider.provider) {
           case 'groq':
             if (cloudIsMultimodal) {
-              providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.generateWithGroqMultimodal(cloudUserContent, cloudImagePaths!, openaiSystemPrompt) });
+              providers.push({ name: `Groq (${GROQ_VISION_MODEL})`, execute: () => this.generateWithGroqMultimodal(cloudUserContent, cloudImagePaths!, openaiSystemPrompt) });
             } else {
               // CACHE: pass system separately so Groq prefix-cache hits across turns.
               providers.push({ name: routedProvider.name, execute: () => this.generateWithGroq(cloudUserContent, routedProvider.model || textGroq, skipSystemPrompt ? undefined : finalGroqPrompt) });
@@ -2818,7 +2819,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     messages.push({ role: "user", content: contentParts });
 
     const response = await this.groqClient.chat.completions.create({
-      model: "meta-llama/llama-4-scout-17b-16e-instruct",
+      model: GROQ_VISION_MODEL,
       messages,
       temperature: 1,
       max_completion_tokens: 28672,
@@ -3268,7 +3269,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         providers.push({ name: `Gemini Pro (${textGeminiPro})`, execute: () => this.streamWithGeminiModel(userContent, textGeminiPro, imagePaths, geminiSystemForCache, abortSignal) });
       }
       if (this.groqClient) {
-        providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.streamWithGroqMultimodal(userContent, imagePaths!, openaiSystemPrompt, abortSignal) });
+        providers.push({ name: `Groq (${GROQ_VISION_MODEL})`, execute: () => this.streamWithGroqMultimodal(userContent, imagePaths!, openaiSystemPrompt, abortSignal) });
       }
     } else {
       // TEXT-ONLY PROVIDER ORDER: Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash-Lite -> Gemini Flash -> Gemini Pro
@@ -4070,7 +4071,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     if (abortSignal?.aborted) return;
     const stream = await this.groqClient.chat.completions.create({
-      model: "meta-llama/llama-4-scout-17b-16e-instruct",
+      model: GROQ_VISION_MODEL,
       messages,
       stream: true,
       max_tokens: 8192,
