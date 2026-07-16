@@ -1,5 +1,11 @@
 import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer } from "electron"
 import "./appIdentity"
+// Dev-only fixture playback mode: redirect userData BEFORE anything reads it
+// (per-userData single-instance lock, CredentialsManager's module-scope
+// credential paths, SettingsManager, DB). Must come AFTER "./appIdentity",
+// which unconditionally rebinds userData at module scope. No-op unless
+// IAGO_FIXTURE_MIC + IAGO_FIXTURE_SPEAKER are set and the app is unpackaged.
+import "./fixtureUserData"
 import * as crypto from "crypto"
 import path from "path"
 import fs from "fs"
@@ -5756,6 +5762,15 @@ async function initializeApp() {
   // This fixes the issue where keys (especially in production) aren't loaded in time for RAG/LLM
   const { CredentialsManager } = require('./services/CredentialsManager');
   CredentialsManager.getInstance().init();
+
+  // Dev-only fixture playback mode: the fixture userData dir is fresh (see
+  // fixtureUserData.ts), so no STT keys are stored. Seed empty STT key slots
+  // from conventional env vars (.env is loaded in dev) BEFORE the STT
+  // pre-warm below constructs providers. No-op unless fixture mode is on.
+  if (isFixtureMode()) {
+    const { seedFixtureSttCredentialsFromEnv } = require('./FixtureRun');
+    seedFixtureSttCredentialsFromEnv();
+  }
 
   // 4. Initialize State
   const appState = AppState.getInstance()

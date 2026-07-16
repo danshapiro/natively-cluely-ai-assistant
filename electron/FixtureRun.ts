@@ -90,6 +90,47 @@ export function isFixtureAutorun(): boolean {
 }
 
 /**
+ * Fixture-gated STT credential seeding. The fixture userData dir is fresh
+ * (fixtureUserData.ts isolates it), so CredentialsManager has no stored STT
+ * keys — and unlike the LLM side (ProcessingHelper reads OPENAI_API_KEY etc.
+ * from process.env directly), the STT key getters are pure stored-credential
+ * reads with NO env fallback. Without seeding, createSTTProvider() would fall
+ * back to GoogleSTT for every keyed provider.
+ *
+ * Called from initializeApp() in main.ts right after CredentialsManager.init()
+ * (env-guarded there too), BEFORE prewarmSttProviders() constructs providers.
+ * Only fills EMPTY stored fields — never overwrites an explicitly configured
+ * key in a reused fixture userData dir. Writes persist to the fixture
+ * userData's credentials store only (hermetic).
+ */
+export function seedFixtureSttCredentialsFromEnv(): void {
+    if (!isFixtureMode()) return;
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { CredentialsManager } = require('./services/CredentialsManager');
+        const cm = CredentialsManager.getInstance();
+        const seeds: Array<{ provider: string; envVar: string; get: () => string | undefined; set: (k: string) => void }> = [
+            { provider: 'openai', envVar: 'OPENAI_API_KEY', get: () => cm.getOpenAiSttApiKey(), set: (k) => cm.setOpenAiSttApiKey(k) },
+            { provider: 'deepgram', envVar: 'DEEPGRAM_API_KEY', get: () => cm.getDeepgramApiKey(), set: (k) => cm.setDeepgramApiKey(k) },
+            { provider: 'elevenlabs', envVar: 'ELEVENLABS_API_KEY', get: () => cm.getElevenLabsApiKey(), set: (k) => cm.setElevenLabsApiKey(k) },
+            { provider: 'groq', envVar: 'GROQ_API_KEY', get: () => cm.getGroqSttApiKey(), set: (k) => cm.setGroqSttApiKey(k) },
+            { provider: 'soniox', envVar: 'SONIOX_API_KEY', get: () => cm.getSonioxApiKey(), set: (k) => cm.setSonioxApiKey(k) },
+        ];
+        for (const seed of seeds) {
+            const envValue = process.env[seed.envVar];
+            if (envValue && !seed.get()) {
+                seed.set(envValue);
+                console.log(`[FixtureRun] Seeded ${seed.provider} STT key from ${seed.envVar} (fixture userData only).`);
+            }
+        }
+        // google STT is path-based, not key-based: main.ts startup already falls
+        // back to process.env.GOOGLE_APPLICATION_CREDENTIALS — no seeding needed.
+    } catch (e) {
+        console.error('[FixtureRun] STT credential seeding from env failed (non-fatal):', e);
+    }
+}
+
+/**
  * Called from the (env-guarded) stt.on('transcript', ...) handler in main.ts
  * for BOTH channels. Logs every final segment; interim segments are tallied
  * but only sampled into the log (every 25th) to avoid flooding the JSONL
@@ -219,11 +260,44 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
     const sttProviderEnv = process.env.IAGO_FIXTURE_STT;
     const drainMs = Number(process.env.IAGO_FIXTURE_DRAIN_MS) > 0 ? Number(process.env.IAGO_FIXTURE_DRAIN_MS) : DEFAULT_DRAIN_MS;
 
+    // Diagnostic snapshot so a failed run is explainable from the JSONL alone.
+    // Key PRESENCE booleans only — never key values. resolvedSttProvider is
+    // the provider the pipeline will actually use if IAGO_FIXTURE_STT is
+    // unset (getSttProvider() self-heals 'none' → deepgram-if-keyed, else
+    // local-whisper; the write lands in the fixture userData only).
+    let userDataPath: string | null = null;
+    try { userDataPath = app.getPath('userData'); } catch { /* pre-ready edge — leave null */ }
+    let resolvedSttProvider: string | null = null;
+    const keyPresence: Record<string, boolean> = {};
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { CredentialsManager } = require('./services/CredentialsManager');
+        const cm = CredentialsManager.getInstance();
+        resolvedSttProvider = cm.getSttProvider();
+        keyPresence.openAiSttKey = !!cm.getOpenAiSttApiKey();
+        keyPresence.deepgramKey = !!cm.getDeepgramApiKey();
+        keyPresence.elevenLabsKey = !!cm.getElevenLabsApiKey();
+        keyPresence.groqSttKey = !!cm.getGroqSttApiKey();
+        keyPresence.sonioxKey = !!cm.getSonioxApiKey();
+        keyPresence.googleServiceAccount = !!(cm.getGoogleServiceAccountPath() || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+        // LLM side (summaries / titles): ProcessingHelper falls back to env
+        // directly, so report stored-or-env presence per provider.
+        keyPresence.llmGemini = !!(cm.getGeminiApiKey() || process.env.GEMINI_API_KEY);
+        keyPresence.llmOpenai = !!(cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY);
+        keyPresence.llmClaude = !!(cm.getClaudeApiKey() || process.env.CLAUDE_API_KEY);
+        keyPresence.llmGroq = !!(cm.getGroqApiKey() || process.env.GROQ_API_KEY);
+    } catch (e) {
+        fixtureLog('error', { stage: 'run_start_diagnostics', message: (e as Error)?.message });
+    }
+
     fixtureLog('run_start', {
         micPath,
         speakerPath,
         mode: modeKindEnv || null,
         sttProvider: sttProviderEnv || null,
+        resolvedSttProvider,
+        userDataPath,
+        keyPresence,
         drainMs,
     });
 

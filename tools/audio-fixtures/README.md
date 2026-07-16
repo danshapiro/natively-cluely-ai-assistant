@@ -117,6 +117,7 @@ variables and is completely inert unless `IAGO_FIXTURE_MIC` AND
 | `IAGO_FIXTURE_AUTORUN` | no | Set to `1` to automatically activate the mode (if given), start a meeting, wait for both fixtures to finish playing, drain, end the meeting, flush the log, and quit the process (exit code 0 on success, non-zero on error/timeout). Without this, fixture captures are wired in but you drive Start/Stop from the UI yourself. |
 | `IAGO_FIXTURE_MODE` | no | A `ModeKind` (e.g. `dnd-dm-helper`, `team-meet`) to activate before starting the meeting. |
 | `IAGO_FIXTURE_LOG` | no | Path to the JSONL run log (append mode). Default: `<userData>/fixture-run.jsonl`. |
+| `IAGO_FIXTURE_USER_DATA` | no | Override for the isolated userData dir. Default: `<tmpdir>/iago-fixture-userdata`. Fixture runs always get their own userData (own single-instance lock, DB, settings, credentials), so they can run alongside the installed app. Set the `IAGO_FIXTURE_*` variables in the shell, not `.env` — the userData redirect runs before `.env` is loaded. |
 | `IAGO_FIXTURE_STT` | no | Forces the STT provider for this run (e.g. `local-whisper`, `openai`) via the same setter the Settings UI uses. |
 | `IAGO_FIXTURE_DRAIN_MS` | no | Milliseconds to wait after both fixtures finish playing before ending the meeting (trailing STT finals / dynamic actions). Default `10000`. |
 | `IAGO_FIXTURE_TIMEOUT_MS` | no | Hard timeout for the whole autorun. Default: longer fixture's duration + `120000`. |
