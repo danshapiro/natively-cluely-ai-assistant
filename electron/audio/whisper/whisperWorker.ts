@@ -42,11 +42,9 @@ let loadedModelId = '';
 // every subsequent transcribe. Cleared on model swap.
 //
 // The transcribe message handler must remain serial w.r.t. setPrompt so we
-// don't read a half-updated cache; the host-side caller (LocalWhisperSTT)
-// posts setPrompt via the same MessagePort which Node guarantees orders
-// strictly with transcribe messages. As long as no two transcribe messages
-// are in flight concurrently (the streamingTaskInFlight guard ensures this),
-// the cache is consistent.
+// don't read a half-updated cache. Serial delivery is guaranteed by the
+// `enqueue`/`messageQueue` FIFO below (see its comment for why that's
+// necessary) rather than by caller-side discipline.
 let cachedPromptText = '';
 let cachedPromptIds: number[] | null = null;
 
@@ -130,8 +128,49 @@ async function loadTransformers(): Promise<{ pipeline: any; env: any }> {
   return (new Function('return import("@huggingface/transformers")')()) as any;
 }
 
-parentPort.on('message', async (msg: any) => {
+// Serializes every incoming message that touches the shared `pipe` model
+// instance (init / setPrompt / transcribe) into a strict FIFO queue.
+//
+// BUG THIS FIXES: Node's EventEmitter does NOT wait for an async 'message'
+// listener to resolve before delivering the next event -- it fires the
+// listener and moves on. LocalWhisperSTT.flushPending() drains its entire
+// backlog of queued final segments in one synchronous `forEach` the moment
+// the worker reports 'ready' (see LocalWhisperSTT.ts flushPending()), and
+// VadProcessor can also close more than one segment inside a single
+// write() call (see LocalWhisperSTT.write()). Both paths can therefore
+// fire several 'transcribe' messages back-to-back with zero delay between
+// them. Without serialization here, each one triggered its own concurrent
+// `await pipe(msg.audio, opts)` call against the SAME shared pipeline
+// object. @huggingface/transformers' ASR pipeline is not safe for
+// concurrent/reentrant invocation (it reuses session tensors / KV-cache
+// state across calls) -- concurrent calls don't throw, they silently
+// hang forever. That is exactly what was observed: dozens of VAD segments
+// queued during the ~cold-start of a Whisper worker, all released at once
+// on 'ready', all invoking pipe() concurrently, and only the first one (or
+// two) ever completing -- with no error ever logged, because the hung
+// calls never reject, they just never resolve.
+//
+// Routing every message through this queue guarantees at most one
+// pipe()/tokenizer call is ever in flight, in the order messages arrived,
+// which also restores the ordering the `updatePromptCache` comment above
+// already assumes ("the transcribe message handler must remain serial
+// w.r.t. setPrompt").
+let messageQueue: Promise<void> = Promise.resolve();
+function enqueue(task: () => Promise<void>): void {
+  messageQueue = messageQueue.then(task, task);
+}
+
+parentPort.on('message', (msg: any) => {
   if (msg.type === 'init') {
+    enqueue(() => handleInit(msg));
+  } else if (msg.type === 'setPrompt') {
+    enqueue(() => updatePromptCache(msg.prompt));
+  } else if (msg.type === 'transcribe') {
+    enqueue(() => handleTranscribe(msg));
+  }
+});
+
+async function handleInit(msg: any): Promise<void> {
     // Validate required fields BEFORE entering the try/catch so the error
     // surfaces as a structured `error` postMessage rather than an unhandled
     // worker throw (which would leave the host's workerReady stuck false).
@@ -254,11 +293,11 @@ parentPort.on('message', async (msg: any) => {
         message: `Failed to load model: ${e.message}`,
       });
     }
-  } else if (msg.type === 'setPrompt') {
-    await updatePromptCache(msg.prompt);
-  } else if (msg.type === 'transcribe') {
+}
+
+async function handleTranscribe(msg: any): Promise<void> {
     if (!pipe) {
-      parentPort!.postMessage({ type: 'error', message: 'Model not loaded' });
+      parentPort!.postMessage({ type: 'error', taskId: msg.taskId, message: 'Model not loaded' });
       return;
     }
     try {
@@ -334,5 +373,4 @@ parentPort.on('message', async (msg: any) => {
         message: `Transcription failed: ${e.message}`,
       });
     }
-  }
-});
+}
