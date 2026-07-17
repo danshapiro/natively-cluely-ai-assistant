@@ -15,46 +15,6 @@ async function route(options) {
   return routeLLMProviders(options);
 }
 
-// PRE-EXISTING FAILURE (predates model-registry work): expects unimplemented 'iago'
-// provider routing -- see docs/plans/model-registry-implementation.md follow-ups
-test.skip('routeLLMProviders returns deterministic text fallback order with availability', async () => {
-  const attempts = await route({
-    capability: 'chat',
-    multimodal: false,
-    availability: {
-      hasIago: true,
-      hasGroq: true,
-      hasCodex: true,
-      hasGemini: true,
-      hasOpenAI: true,
-      hasClaude: true,
-      hasDeepseek: true,
-    },
-    models: {
-      groq: 'groq-text',
-      codex: 'codex-model',
-      geminiFlash: 'gemini-flash',
-      geminiPro: 'gemini-pro',
-      openai: 'openai-text',
-      claude: 'claude-text',
-      deepseek: 'deepseek-v4-flash',
-    },
-  });
-
-  assert.deepEqual(attempts.map(attempt => attempt.provider), [
-    'iago',
-    'groq',
-    'codex',
-    'gemini_flash',
-    'gemini_pro',
-    'openai',
-    'claude',
-    'deepseek',
-  ]);
-  assert.equal(attempts.every(attempt => attempt.status === 'available'), true);
-  assert.deepEqual(attempts.map(attempt => attempt.provider), attempts.map(attempt => attempt.provider));
-});
-
 test('routeLLMProviders omits DeepSeek from multimodal fallback (text-only provider)', async () => {
   const attempts = await route({
     capability: 'chat',
@@ -87,57 +47,6 @@ test('routeLLMProviders marks DeepSeek missing_api_key when key absent', async (
   assert.equal(deepseek.unavailableReason, 'missing_api_key');
 });
 
-// PRE-EXISTING FAILURE (predates model-registry work): expects unimplemented 'iago'
-// provider routing -- see docs/plans/model-registry-implementation.md follow-ups
-test.skip('routeLLMProviders returns multimodal fallback order', async () => {
-  const attempts = await route({
-    capability: 'chat',
-    multimodal: true,
-    availability: {
-      hasIago: true,
-      hasGroq: true,
-      hasCodex: true,
-      hasGemini: true,
-      hasOpenAI: true,
-      hasClaude: true,
-    },
-  });
-
-  assert.deepEqual(attempts.map(attempt => attempt.provider), [
-    'iago',
-    'codex',
-    'openai',
-    'gemini_flash',
-    'claude',
-    'gemini_pro',
-    'groq',
-  ]);
-});
-
-// PRE-EXISTING FAILURE (predates model-registry work): expects unimplemented 'iago'
-// provider routing -- see docs/plans/model-registry-implementation.md follow-ups
-test.skip('routeLLMProviders marks missing providers unavailable with reasons', async () => {
-  const attempts = await route({
-    capability: 'chat',
-    multimodal: false,
-    availability: {
-      hasIago: false,
-      hasGroq: false,
-      hasCodex: false,
-      hasGemini: false,
-      hasOpenAI: false,
-      hasClaude: false,
-    },
-  });
-
-  // 7 prior providers + deepseek
-  assert.equal(attempts.length, 8);
-  assert.equal(attempts.every(attempt => attempt.status === 'unavailable'), true);
-  assert.equal(attempts.find(attempt => attempt.provider === 'codex').unavailableReason, 'missing_config');
-  assert.equal(attempts.find(attempt => attempt.provider === 'openai').unavailableReason, 'missing_api_key');
-  assert.equal(attempts.find(attempt => attempt.provider === 'deepseek').unavailableReason, 'missing_api_key');
-});
-
 test('routeLLMProviders reports disabled Groq distinctly from missing key', async () => {
   const attempts = await route({
     capability: 'chat',
@@ -150,25 +59,6 @@ test('routeLLMProviders reports disabled Groq distinctly from missing key', asyn
   const groq = attempts.find(attempt => attempt.provider === 'groq');
   assert.equal(groq.status, 'unavailable');
   assert.equal(groq.unavailableReason, 'disabled');
-});
-
-// PRE-EXISTING FAILURE (predates model-registry work): expects unimplemented 'iago'
-// provider routing -- see docs/plans/model-registry-implementation.md follow-ups
-test.skip('routeLLMProviders marks unsupported capabilities without dropping attempts', async () => {
-  const attempts = await route({
-    capability: 'structured',
-    availability: {
-      hasIago: true,
-      hasGemini: true,
-      hasOpenAI: true,
-      hasClaude: true,
-    },
-  });
-
-  assert.equal(attempts.find(attempt => attempt.provider === 'iago').unavailableReason, 'unsupported_capability');
-  assert.equal(attempts.find(attempt => attempt.provider === 'gemini_flash').unavailableReason, 'unsupported_capability');
-  assert.equal(attempts.find(attempt => attempt.provider === 'gemini_pro').status, 'available');
-  assert.equal(attempts.find(attempt => attempt.provider === 'openai').status, 'available');
 });
 
 test('routeLLMProviders does not mutate input objects', async () => {

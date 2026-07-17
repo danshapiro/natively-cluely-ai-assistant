@@ -230,9 +230,13 @@ test('autoDetectPath: returns null or a real, existing executable file', () => {
 });
 
 test('validateExecutable: returns resolvedPath on success', async () => {
-  const r = await CodexCliService.validateExecutable('/bin/echo', 2000);
+  // process.execPath (node itself) is a cross-platform "known good executable
+  // that supports --version" stand-in for the POSIX-only /bin/echo. It's
+  // always an absolute path (contains path.sep on any OS), so this exercises
+  // the first-try success branch without triggering autoDetectPath fallback.
+  const r = await CodexCliService.validateExecutable(process.execPath, 2000);
   assert.equal(r.success, true);
-  assert.equal(r.resolvedPath, '/bin/echo');
+  assert.equal(r.resolvedPath, process.execPath);
 });
 
 test('validateExecutable: bare unfound name falls back to auto-detection if available', async () => {
@@ -250,14 +254,22 @@ test('validateExecutable: bare unfound name falls back to auto-detection if avai
 });
 
 test('validateExecutable: missing binary returns success=false with error string', async () => {
-  const r = await CodexCliService.validateExecutable('/nonexistent/codex-bin', 2000);
+  // Must be an absolute path built with the platform's own separator so
+  // validateExecutable's "looksBare" check (input.includes(path.sep)) is
+  // false on every OS \u2014 otherwise Windows treats a POSIX-style '/nonexistent/...'
+  // path as bare (no '\\') and falls back to autoDetectPath(), which can find
+  // a real installed codex.cmd and turn this into a false success.
+  const missingPath = path.join(os.tmpdir(), 'iago-test-does-not-exist-xyz', 'codex-bin');
+  const r = await CodexCliService.validateExecutable(missingPath, 2000);
   assert.equal(r.success, false);
   assert.equal(typeof r.error, 'string');
   assert.ok(r.error.length > 0);
 });
 
 test('validateExecutable: real --version-capable binary returns success=true', async () => {
-  const r = await CodexCliService.validateExecutable('/bin/echo', 2000);
+  // process.execPath (node itself) instead of POSIX-only /bin/echo: cross-platform,
+  // and immune to autoDetectPath() masking a bad path on machines with codex installed.
+  const r = await CodexCliService.validateExecutable(process.execPath, 2000);
   assert.equal(r.success, true);
 });
 

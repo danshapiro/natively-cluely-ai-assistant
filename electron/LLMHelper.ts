@@ -3,6 +3,8 @@ import Groq from "groq-sdk"
 import OpenAI from "openai"
 import Anthropic from "@anthropic-ai/sdk"
 import fs from "fs"
+import path from "path"
+import { app } from "electron"
 import { createHash, randomUUID } from "crypto"
 import sharp from "sharp"
 import {
@@ -355,6 +357,21 @@ export class LLMHelper {
       (global as any).__iagoGetLLMHelper = () => this;
     } catch {
       // global isn't writable in some test contexts; ignored.
+    }
+
+    // One-time best-effort cleanup of orphaned state left behind by the
+    // deleted ModelVersionManager (removed in the model-registry refactor).
+    // It persisted auto-discovery/promotion state at this path; nothing
+    // reads it anymore, so remove it if present. Safe to delete this block
+    // after 2026 once the population of machines with the stale file has
+    // aged out.
+    try {
+      if (app?.isReady?.() || app?.getPath) {
+        fs.promises.unlink(path.join(app.getPath('userData'), 'model_versions.json')).catch(() => {});
+      }
+    } catch {
+      // app.getPath can throw before the Electron app is ready, or in test
+      // contexts without a real app instance; either way, best-effort only.
     }
 
     // Initialize Groq client if API key provided
