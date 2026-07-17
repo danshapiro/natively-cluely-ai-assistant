@@ -1,9 +1,13 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CODEX } from '../llm/modelRegistry';
 
+// Only 'read-only' is ever actually used by buildArgs/normalizeConfig \u2014 see
+// the 2026-07-16 incident note below. The wider union stays around only so
+// legacy persisted settings.json values and older renderer builds can be
+// *read* and coerced instead of throwing.
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type CodexServiceTier = 'default' | 'fast' | 'flex';
 export type CodexModelReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
@@ -11,6 +15,40 @@ export type CodexModelReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access'] as const;
 export const CODEX_SERVICE_TIERS: readonly CodexServiceTier[] = ['default', 'fast', 'flex'] as const;
 export const CODEX_MODEL_REASONING_EFFORTS: readonly CodexModelReasoningEffort[] = ['low', 'medium', 'high', 'xhigh'] as const;
+
+// Thrown when the Codex CLI's --json event stream reveals a tool/exec/patch
+// event despite --sandbox read-only, --ask-for-approval never, and both
+// features.shell_tool/unified_exec=false flags being forced on every spawn.
+// This should be unreachable given those flags, but the 2026-07-16 incident
+// (see buildArgs below) showed that trusting a single enforcement layer isn't
+// enough. Callers must treat this like any other provider failure and fall
+// through to the next provider \u2014 the run is aborted and no output is kept.
+export class CodexToolUseViolation extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CodexToolUseViolation';
+  }
+}
+
+// Environment variables passed through to spawned Codex CLI processes.
+// Intentionally NOT the full Electron process env (which may carry API keys
+// for other providers, app secrets, etc.) \u2014 only what Codex plausibly needs
+// to resolve itself, write temp files, and behave sanely on the host OS.
+// CODEX_*-prefixed vars pass through too (explicit opt-in namespace).
+const CODEX_ENV_ALLOWLIST = [
+  'PATH', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec',
+  'TEMP', 'TMP', 'TMPDIR',
+  'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)',
+  'LANG', 'LC_ALL', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS',
+];
+
+// Matches any command/exec/shell/patch/tool-shaped event in the Codex --json
+// stream. Matched generously on purpose \u2014 we don't rely on knowing Codex's
+// exact event taxonomy, only on excluding the known-safe agent_message shape
+// (see isToolUseEvent). Prefer a false positive (an extra fallback to the
+// next provider) over a false negative (silently trusting a tool call).
+const TOOL_USE_TYPE_PATTERN = /(command|exec|shell|patch|tool)/i;
 
 export interface CodexCliConfig {
   enabled: boolean;
@@ -48,10 +86,26 @@ export const DEFAULT_CODEX_CLI_CONFIG: CodexCliConfig = {
 };
 
 export class CodexCliService {
+  // Builds the argv for every `codex exec` invocation Iago spawns.
+  //
+  // SECURITY (incident 2026-07-16): a background text-only task (meeting
+  // summary generation) invoked Codex CLI with sandbox=danger-full-access and
+  // no approval gate. A shelled-out `sed` call stalled; Codex could not
+  // cancel it and "self-helped" by force-killing every bash/wsl process on
+  // the host, which tore down all 17 Freshell-managed terminals. Root cause:
+  // a text-in/JSON-out workload was given unrestricted host authority it
+  // never needed.
+  //
+  // Fix: every spawn Iago makes is hard-coded to the most restrictive posture
+  // Codex supports, regardless of what any caller or persisted config passes
+  // in. These are per-invocation CLI flags \u2014 the highest-precedence config
+  // layer \u2014 so they override the user's own ~/.codex/config.toml for THESE
+  // spawns only. The user's own interactive `codex` sessions (run directly
+  // from their terminal, not through Iago) are completely unaffected.
   public static buildArgs(
     model: string,
     imagePaths: string[] = [],
-    sandboxMode: CodexSandboxMode = 'read-only',
+    _sandboxMode: CodexSandboxMode = 'read-only',
     serviceTier?: CodexServiceTier,
     modelReasoningEffort?: CodexModelReasoningEffort,
   ): string[] {
@@ -60,8 +114,20 @@ export class CodexCliService {
       '--json',
       '--color',
       'never',
+      // Always read-only, regardless of `_sandboxMode` \u2014 that parameter is
+      // retained only for call-site/type compatibility and is intentionally
+      // ignored here. See class-level comment above.
       '--sandbox',
-      sandboxMode,
+      'read-only',
+      // Explicit, no longer relying on codex's implicit default for this flag.
+      '--ask-for-approval',
+      'never',
+      // Belt-and-suspenders: even if sandbox/approval enforcement has a gap,
+      // these disable the tool surfaces that could execute anything at all.
+      '-c',
+      'features.shell_tool=false',
+      '-c',
+      'features.unified_exec=false',
       '--skip-git-repo-check',
       '--model',
       model,
@@ -85,11 +151,21 @@ export class CodexCliService {
       : binPath;
   }
 
+  // sandboxMode is ALWAYS forced to 'read-only' regardless of input \u2014 see the
+  // incident note on buildArgs. We still accept and coerce legacy/unknown
+  // values (persisted settings.json, older renderer builds) instead of
+  // throwing, so a stale on-disk value self-heals rather than crashing.
   public static normalizeConfig(config: Partial<CodexCliConfig> = {}): CodexCliConfig {
     const timeoutMs = Number(config.timeoutMs);
-    const sandboxMode = (config.sandboxMode && (CODEX_SANDBOX_MODES as readonly string[]).includes(config.sandboxMode))
-      ? config.sandboxMode
-      : DEFAULT_CODEX_CLI_CONFIG.sandboxMode;
+    const rawSandboxMode = (config as Record<string, unknown>).sandboxMode;
+    if (rawSandboxMode !== undefined && rawSandboxMode !== 'read-only') {
+      console.warn(
+        `[CodexCliService] sandboxMode "${String(rawSandboxMode)}" is no longer permitted for Iago-spawned Codex CLI processes ` +
+        '(disabled after the 2026-07-16 incident: danger-full-access + a stalled tool call led Codex to force-kill every ' +
+        'bash/wsl process on the host). Clamping to "read-only".'
+      );
+    }
+    const sandboxMode: CodexSandboxMode = 'read-only';
     const serviceTier = (config.serviceTier && (CODEX_SERVICE_TIERS as readonly string[]).includes(config.serviceTier))
       ? config.serviceTier
       : DEFAULT_CODEX_CLI_CONFIG.serviceTier;
@@ -137,7 +213,7 @@ export class CodexCliService {
   }
 
   // Returns the first candidate that exists on disk and is executable.
-  // Does NOT shell out — purely a filesystem check, safe to call frequently.
+  // Does NOT shell out \u2014 purely a filesystem check, safe to call frequently.
   public static autoDetectPath(): string | null {
     for (const candidate of this.getCandidatePaths()) {
       try {
@@ -153,24 +229,131 @@ export class CodexCliService {
     return null;
   }
 
+  // Environment passed to every spawned Codex CLI process \u2014 an allowlist,
+  // not the full Electron process env. See CODEX_ENV_ALLOWLIST above.
+  private static buildFilteredEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      const isAllowlisted = CODEX_ENV_ALLOWLIST.some(name => name.toLowerCase() === key.toLowerCase());
+      const isCodexVar = key.toUpperCase().startsWith('CODEX_');
+      if (isAllowlisted || isCodexVar) env[key] = value;
+    }
+    return env;
+  }
+
+  // A fresh, empty per-invocation working directory. Prevents the child from
+  // inheriting the Electron process's cwd, which is how the incident's
+  // `cwd=C:\Windows` happened (spawn() never passed a cwd, so the child
+  // inherited whatever the Electron main process happened to be running in).
+  public static createSpawnWorkdir(): string {
+    return fs.mkdtempSync(path.join(os.tmpdir(), 'iago-codex-'));
+  }
+
+  private static cleanupSpawnWorkdir(dir: string | null | undefined): void {
+    if (!dir) return;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+  }
+
+  // Kills a spawned Codex child, hardened for the shell:true wrapper used on
+  // Windows. On POSIX: SIGTERM, then SIGKILL after a 5s grace period if still
+  // alive. On Windows: spawn() uses shell:true, so the child is actually
+  // cmd.exe wrapping the real codex.exe \u2014 a bare child.kill() only signals
+  // cmd.exe and can leave codex.exe (and anything it launched) running
+  // unsupervised. `taskkill /T /F` force-kills the whole process tree
+  // immediately; there's no meaningful "graceful" signal to a shell-wrapped
+  // child on Windows, so a delayed follow-up buys nothing there.
+  private static terminateChild(child: ChildProcess): void {
+    if (!child || child.pid == null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try { child.kill('SIGTERM'); } catch { /* already exited between the checks above and here */ }
+    if (process.platform === 'win32') {
+      const pid = child.pid;
+      try {
+        // spawn() reports missing-executable failures via the async 'error'
+        // EVENT, not a sync throw \u2014 swallow it so a taskkill hiccup can't
+        // crash the main process during the panic kill path.
+        spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => { /* best effort */ });
+      } catch { /* best effort */ }
+      return;
+    }
+    const graceTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      }
+    }, 5000);
+    graceTimer.unref?.();
+    (child as unknown as { __iagoGraceTimer?: NodeJS.Timeout }).__iagoGraceTimer = graceTimer;
+  }
+
+  private static clearGraceTimer(child: ChildProcess): void {
+    const timer = (child as unknown as { __iagoGraceTimer?: NodeJS.Timeout }).__iagoGraceTimer;
+    if (timer) clearTimeout(timer);
+  }
+
+  // EPIPE / destroyed-stream errors on the child's stdin just mean the child
+  // exited (fast, or because we killed it \u2014 timeout, abort, tool-use
+  // violation) before or while the prompt was being written. They race the
+  // 'close' event and must not be allowed to preempt the real run outcome.
+  private static isBenignStdinError(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'ERR_STREAM_WRITE_AFTER_END';
+  }
+
+  // True for any command/exec/shell/patch/tool-shaped event, excluding plain
+  // agent_message text output. See TOOL_USE_TYPE_PATTERN above.
+  private static isToolUseEvent(value: any): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const type = typeof value.type === 'string' ? value.type : '';
+    const itemType = typeof value.item?.type === 'string' ? value.item.type : '';
+    if (type.startsWith('agent_message') || itemType === 'agent_message') return false;
+    return TOOL_USE_TYPE_PATTERN.test(type) || TOOL_USE_TYPE_PATTERN.test(itemType);
+  }
+
+  private static extractThreadId(value: any): string | null {
+    if (!value || typeof value !== 'object') return null;
+    if (value.type === 'thread.started' && typeof value.thread_id === 'string') return value.thread_id;
+    return null;
+  }
+
+  // Single construction point for the violation error so the stream() and
+  // collect() messages can't drift apart. Prefers the specific item type
+  // (e.g. "command_execution") over the generic envelope type ("item.completed").
+  private static toolUseViolation(value: any): CodexToolUseViolation {
+    return new CodexToolUseViolation(
+      `Codex CLI attempted to use a tool (event type "${value?.item?.type ?? value?.type}") ` +
+      'despite --sandbox read-only, --ask-for-approval never, and features.shell_tool/unified_exec disabled. ' +
+      'Aborting the run and discarding any output.'
+    );
+  }
+
   // Validate the given path; if it ENOENTs and looks bare (no path separator,
   // i.e. depends on $PATH), fall back to auto-detection and validate that.
   // Returns the resolved path on success so callers can persist it.
   public static async validateExecutable(input: string, timeoutMs = 10_000): Promise<{ success: boolean; error?: string; resolvedPath?: string }> {
     const tryOne = (binPath: string): Promise<{ success: boolean; error?: string }> => new Promise((resolve) => {
-      const child = spawn(this.spawnCmd(binPath), ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+      const child = spawn(this.spawnCmd(binPath), ['--version'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: process.platform === 'win32',
+        // Pinned cwd (this only ever runs --version, but there's no reason to
+        // inherit the Electron process's cwd here either) and a filtered env.
+        cwd: os.tmpdir(),
+        env: this.buildFilteredEnv(),
+      });
       let stderr = '';
       const timer = setTimeout(() => {
-        child.kill('SIGTERM');
+        this.terminateChild(child);
         resolve({ success: false, error: `Codex CLI validation timed out for "${binPath}".` });
       }, timeoutMs);
       child.stderr.on('data', chunk => { stderr += chunk.toString(); });
       child.on('error', error => {
         clearTimeout(timer);
+        this.clearGraceTimer(child);
         resolve({ success: false, error: `Codex CLI was not found at "${binPath}". ${error.message}` });
       });
       child.on('close', code => {
         clearTimeout(timer);
+        this.clearGraceTimer(child);
         if (code === 0) resolve({ success: true });
         else resolve({ success: false, error: `Codex CLI validation failed for "${binPath}"${stderr ? `: ${this.sanitize(stderr)}` : '.'}` });
       });
@@ -179,7 +362,7 @@ export class CodexCliService {
     const first = await tryOne(input);
     if (first.success) return { success: true, resolvedPath: input };
 
-    // Bare command (relies on $PATH) or empty — try filesystem auto-detection.
+    // Bare command (relies on $PATH) or empty \u2014 try filesystem auto-detection.
     const looksBare = !input || !input.includes(path.sep);
     if (looksBare) {
       const detected = this.autoDetectPath();
@@ -202,15 +385,27 @@ export class CodexCliService {
   public static async *stream(path: string, options: CodexCliRunOptions): AsyncGenerator<string, void, unknown> {
     if (options.signal?.aborted) throw new Error('Codex CLI request aborted before start.');
 
+    const workdir = this.createSpawnWorkdir();
+    const startedAt = Date.now();
+    let sessionId: string | null = null;
+    let toolUseObserved = false;
+
+    console.log(`[CodexCliService] spawn: bin=${path} model=${options.model} sandbox=read-only cwd=${workdir} timeoutMs=${options.timeoutMs}`);
+
     const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort);
-    const child = spawn(this.spawnCmd(path), args, { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+    const child = spawn(this.spawnCmd(path), args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+      cwd: workdir,
+      env: this.buildFilteredEnv(),
+    });
     let stdout = '';
     let stderr = '';
     let lineBuffer = '';
     let emitted = false;
     let aborted = false;
 
-    const timer = setTimeout(() => child.kill('SIGTERM'), options.timeoutMs);
+    const timer = setTimeout(() => this.terminateChild(child), options.timeoutMs);
 
     const queue: string[] = [];
     let finished = false;
@@ -225,19 +420,42 @@ export class CodexCliService {
 
     const onAbort = () => {
       aborted = true;
-      child.kill('SIGTERM');
+      this.terminateChild(child);
       if (!failure) failure = new Error('Codex CLI request aborted.');
       wake();
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
     child.stdout.on('data', chunk => {
+      // Once a tool-use violation is flagged, the run is being torn down;
+      // ignore any further data rather than keep scanning/queueing it.
+      if (failure instanceof CodexToolUseViolation) return;
+
       const text = chunk.toString();
       stdout += text;
       lineBuffer += text;
       const lines = lineBuffer.split(/\r?\n/);
       lineBuffer = lines.pop() || '';
       for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          const parsed = this.tryParseJson(trimmed);
+          if (parsed.ok) {
+            const tid = this.extractThreadId(parsed.value);
+            if (tid && !sessionId) sessionId = tid;
+            if (this.isToolUseEvent(parsed.value)) {
+              toolUseObserved = true;
+              failure = this.toolUseViolation(parsed.value);
+              this.terminateChild(child);
+              // Discard anything queued-but-not-yet-yielded from this run;
+              // we never harvest text from a run that used a tool.
+              queue.length = 0;
+              finished = true;
+              wake();
+              return;
+            }
+          }
+        }
         const extracted = this.extractText(line);
         if (extracted) {
           emitted = true;
@@ -252,6 +470,11 @@ export class CodexCliService {
     });
 
     child.stdin.on('error', error => {
+      // EPIPE just means the child exited (or was killed \u2014 e.g. the tool-use
+      // violation teardown) before/while the prompt was being written. The
+      // authoritative run outcome comes from the 'close' handler; don't turn
+      // a benign broken pipe into a run failure.
+      if (this.isBenignStdinError(error)) return;
       if (!failure) {
         failure = new Error(`Codex CLI stdin failed for "${path}". ${error.message}`);
       }
@@ -260,6 +483,7 @@ export class CodexCliService {
 
     child.on('error', error => {
       clearTimeout(timer);
+      this.clearGraceTimer(child);
       failure = new Error(`Codex CLI was not found at "${path}". ${error.message}`);
       finished = true;
       wake();
@@ -267,6 +491,9 @@ export class CodexCliService {
 
     child.on('close', code => {
       clearTimeout(timer);
+      this.clearGraceTimer(child);
+      const durationMs = Date.now() - startedAt;
+      console.log(`[CodexCliService] exit: code=${code} durationMs=${durationMs} sessionId=${sessionId ?? 'unknown'} toolUseObserved=${toolUseObserved}`);
       if (code !== 0 && !failure && !aborted) {
         const codexError = this.extractCodexError(stdout);
         const detail = codexError || (stderr ? this.sanitize(stderr) : '');
@@ -292,6 +519,7 @@ export class CodexCliService {
       }
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
+      this.cleanupSpawnWorkdir(workdir);
     }
 
     if (aborted) {
@@ -299,7 +527,9 @@ export class CodexCliService {
       return;
     }
     if (failure) {
-      if (emitted) {
+      // A run that used a tool is NEVER allowed to surface partial output,
+      // even if some text was emitted before the violating event arrived.
+      if (emitted && !(failure instanceof CodexToolUseViolation)) {
         console.warn('[CodexCliService] Codex CLI stream ended after emitting partial output:', failure.message);
         return;
       }
@@ -316,31 +546,68 @@ export class CodexCliService {
   private static async collect(path: string, options: CodexCliRunOptions): Promise<{ stdout: string; stderr: string }> {
     if (options.signal?.aborted) throw new Error('Codex CLI request aborted before start.');
 
+    const workdir = this.createSpawnWorkdir();
+    const startedAt = Date.now();
+    let sessionId: string | null = null;
+    let toolUseObserved = false;
+
+    console.log(`[CodexCliService] spawn: bin=${path} model=${options.model} sandbox=read-only cwd=${workdir} timeoutMs=${options.timeoutMs}`);
+
     return new Promise((resolve, reject) => {
-      const child = spawn(this.spawnCmd(path), this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort), { stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+      const child = spawn(this.spawnCmd(path), this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort), {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: process.platform === 'win32',
+        cwd: workdir,
+        env: this.buildFilteredEnv(),
+      });
       let stdout = '';
       let stderr = '';
+      let lineBuffer = '';
       let settled = false;
       const settle = (fn: () => void) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.clearGraceTimer(child);
         options.signal?.removeEventListener('abort', onAbort);
+        this.cleanupSpawnWorkdir(workdir);
+        const durationMs = Date.now() - startedAt;
+        console.log(`[CodexCliService] exit: code=${child.exitCode ?? 'n/a'} durationMs=${durationMs} sessionId=${sessionId ?? 'unknown'} toolUseObserved=${toolUseObserved}`);
         fn();
       };
       const onAbort = () => {
-        child.kill('SIGTERM');
+        this.terminateChild(child);
         settle(() => reject(new Error('Codex CLI request aborted.')));
       };
       options.signal?.addEventListener('abort', onAbort, { once: true });
 
       const timer = setTimeout(() => {
-        child.kill('SIGTERM');
+        this.terminateChild(child);
         settle(() => reject(new Error(`Codex CLI timed out after ${options.timeoutMs}ms.`)));
       }, options.timeoutMs);
 
       child.stdout.on('data', chunk => {
-        stdout += chunk.toString();
+        if (settled) return;
+        const text = chunk.toString();
+        stdout += text;
+        lineBuffer += text;
+        const lines = lineBuffer.split(/\r?\n/);
+        lineBuffer = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const parsed = this.tryParseJson(trimmed);
+          if (!parsed.ok) continue;
+          const tid = this.extractThreadId(parsed.value);
+          if (tid && !sessionId) sessionId = tid;
+          if (this.isToolUseEvent(parsed.value)) {
+            toolUseObserved = true;
+            const violation = this.toolUseViolation(parsed.value);
+            this.terminateChild(child);
+            settle(() => reject(violation));
+            return;
+          }
+        }
       });
       child.stderr.on('data', chunk => {
         stderr += chunk.toString();
@@ -361,6 +628,12 @@ export class CodexCliService {
         });
       });
       child.stdin.on('error', error => {
+        // EPIPE = child already exited/was killed before the prompt write
+        // flushed. Do NOT settle here \u2014 that would race the 'close' handler
+        // and could reject a run that actually completed successfully. The
+        // 'close' handler reports the real outcome (and the timeout bounds
+        // the wait if close never arrives).
+        if (this.isBenignStdinError(error)) return;
         settle(() => reject(new Error(`Codex CLI stdin failed for "${path}". ${error.message}`)));
       });
 

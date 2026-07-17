@@ -13,6 +13,9 @@ const compiledPath = path.resolve(__dirname, '../../../dist-electron/electron/se
 const mod = await import(pathToFileURL(compiledPath).href);
 const { CodexCliService, DEFAULT_CODEX_CLI_CONFIG, CODEX_SANDBOX_MODES } = mod;
 
+const registryPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modelRegistry.js');
+const { CODEX } = await import(pathToFileURL(registryPath).href);
+
 // Mock binary that ignores all argv and sleeps 30s — used for in-flight abort/timeout tests.
 // /bin/sleep rejects codex's argv, so we need a script that swallows args.
 const MOCK_HANG_BIN = path.join(os.tmpdir(), `codex-mock-hang-${process.pid}.sh`);
@@ -26,8 +29,10 @@ after(() => {
 test('DEFAULT_CODEX_CLI_CONFIG has expected shape', () => {
   assert.equal(DEFAULT_CODEX_CLI_CONFIG.enabled, false);
   assert.equal(DEFAULT_CODEX_CLI_CONFIG.path, 'codex');
-  assert.equal(DEFAULT_CODEX_CLI_CONFIG.model, 'gpt-5.4');
-  assert.equal(DEFAULT_CODEX_CLI_CONFIG.fastModel, 'gpt-5.3-codex');
+  // Config-default assertions sourced from the registry (Task F1) so a future
+  // model bump in modelRegistry.ts doesn't require touching this test.
+  assert.equal(DEFAULT_CODEX_CLI_CONFIG.model, CODEX.default);
+  assert.equal(DEFAULT_CODEX_CLI_CONFIG.fastModel, CODEX.fast);
   assert.equal(DEFAULT_CODEX_CLI_CONFIG.timeoutMs, 60_000);
   assert.equal(DEFAULT_CODEX_CLI_CONFIG.sandboxMode, 'read-only');
 });
@@ -65,9 +70,13 @@ test('normalizeConfig: invalid sandboxMode falls back to read-only', () => {
   assert.equal(CodexCliService.normalizeConfig({ sandboxMode: undefined }).sandboxMode, 'read-only');
 });
 
-test('normalizeConfig: valid sandboxModes are preserved', () => {
-  assert.equal(CodexCliService.normalizeConfig({ sandboxMode: 'workspace-write' }).sandboxMode, 'workspace-write');
-  assert.equal(CodexCliService.normalizeConfig({ sandboxMode: 'danger-full-access' }).sandboxMode, 'danger-full-access');
+// SECURITY (incident 2026-07-16): danger-full-access + a stalled tool call
+// let Codex force-kill every bash/wsl process on the host. sandboxMode is now
+// ALWAYS clamped to read-only for Iago-spawned Codex CLI processes, no matter
+// what a caller or persisted settings.json requests.
+test('normalizeConfig: legacy sandboxModes (workspace-write, danger-full-access) are clamped to read-only', () => {
+  assert.equal(CodexCliService.normalizeConfig({ sandboxMode: 'workspace-write' }).sandboxMode, 'read-only');
+  assert.equal(CodexCliService.normalizeConfig({ sandboxMode: 'danger-full-access' }).sandboxMode, 'read-only');
 });
 
 test('buildArgs: argv ordering and fixed flags', () => {
@@ -87,10 +96,34 @@ test('buildArgs: defaults sandbox to read-only', () => {
   assert.equal(args[idx + 1], 'read-only');
 });
 
-test('buildArgs: respects explicit sandboxMode', () => {
-  const args = CodexCliService.buildArgs('gpt-5.4', [], 'workspace-write');
-  const idx = args.indexOf('--sandbox');
-  assert.equal(args[idx + 1], 'workspace-write');
+// SECURITY (incident 2026-07-16): every Iago-spawned Codex CLI invocation is
+// hard-locked to read-only + never-approval + no shell/exec tools, no matter
+// what sandboxMode a caller passes. See CodexCliService.buildArgs comment.
+test('buildArgs: IGNORES caller-supplied sandboxMode and always forces read-only', () => {
+  for (const requested of ['workspace-write', 'danger-full-access', 'read-only', undefined]) {
+    const args = CodexCliService.buildArgs('gpt-5.4', [], requested);
+    const idx = args.indexOf('--sandbox');
+    assert.notEqual(idx, -1);
+    assert.equal(args[idx + 1], 'read-only', `sandboxMode="${requested}" should still force read-only`);
+  }
+});
+
+test('buildArgs: always emits --ask-for-approval never', () => {
+  const args = CodexCliService.buildArgs('gpt-5.4');
+  const idx = args.indexOf('--ask-for-approval');
+  assert.notEqual(idx, -1);
+  assert.equal(args[idx + 1], 'never');
+});
+
+test('buildArgs: always disables shell_tool and unified_exec features', () => {
+  const args = CodexCliService.buildArgs('gpt-5.4');
+  assert.ok(args.includes('features.shell_tool=false'));
+  assert.ok(args.includes('features.unified_exec=false'));
+  // Both must be passed via -c (config override), not as bare flags.
+  const shellIdx = args.indexOf('features.shell_tool=false');
+  const execIdx = args.indexOf('features.unified_exec=false');
+  assert.equal(args[shellIdx - 1], '-c');
+  assert.equal(args[execIdx - 1], '-c');
 });
 
 test('buildArgs: image paths are repeated as --image, empties skipped', () => {

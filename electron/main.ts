@@ -411,6 +411,7 @@ import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
+import { CODEX, EMBEDDINGS } from "./llm/modelRegistry"
 
 /** Unified type for all STT providers with optional extended capabilities */
 type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT) & {
@@ -864,11 +865,28 @@ export class AppState {
         llmHelper.setGroqFastTextMode(true);
         console.log('[AppState] Fast mode restored from settings');
       }
+      // SECURITY (incident 2026-07-16): settings.json may still hold a
+      // pre-hardening sandboxMode ('workspace-write' / 'danger-full-access')
+      // from before Iago-spawned Codex CLI calls were locked to read-only.
+      // CodexCliService.normalizeConfig() (called below via setCodexCliConfig)
+      // already clamps this defensively, but we also warn loudly and rewrite
+      // settings.json here so the on-disk value self-heals instead of quietly
+      // relying on the runtime clamp forever.
+      const storedCodexSandboxMode = settingsManager.get('codexCliSandboxMode');
+      if (storedCodexSandboxMode && storedCodexSandboxMode !== 'read-only') {
+        console.warn(
+          `[AppState] SECURITY: settings.json had codexCliSandboxMode="${storedCodexSandboxMode}". ` +
+          'This was disabled after the 2026-07-16 Codex CLI incident (danger-full-access sandbox + a stalled ' +
+          'shell call led Codex to force-kill every bash/wsl process on the host, tearing down all Freshell ' +
+          'terminals). Clamping to "read-only" and rewriting settings.json.'
+        );
+        settingsManager.set('codexCliSandboxMode', 'read-only');
+      }
       llmHelper.setCodexCliConfig({
         enabled: !!settingsManager.get('codexCliEnabled'),
         path: settingsManager.get('codexCliPath') || 'codex',
-        model: settingsManager.get('codexCliModel') || 'gpt-5.4',
-        fastModel: settingsManager.get('codexCliFastModel') || 'gpt-5.3-codex-spark',
+        model: settingsManager.get('codexCliModel') || CODEX.default,
+        fastModel: settingsManager.get('codexCliFastModel') || CODEX.fastSpark,
         timeoutMs: settingsManager.get('codexCliTimeoutMs') || 60_000,
         sandboxMode: settingsManager.get('codexCliSandboxMode') || 'read-only',
         serviceTier: settingsManager.get('codexCliServiceTier') || 'default',
@@ -1042,7 +1060,7 @@ export class AppState {
         const bootstrap = new OllamaBootstrap();
 
         // Fire and forget — don't await this before showing the window
-        const result = await bootstrap.bootstrap('nomic-embed-text', (status: string, percent: number) => {
+        const result = await bootstrap.bootstrap(EMBEDDINGS.ollama, (status: string, percent: number) => {
           // Send progress to renderer via IPC
           this.broadcast('ollama:pull-progress', { status, percent });
         });
