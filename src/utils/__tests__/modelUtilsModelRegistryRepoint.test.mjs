@@ -126,6 +126,16 @@ describe('C6: modelUtils.ts STANDARD_CLOUD_MODELS/CODEX_CLI_MODEL_PRESETS repoin
     );
   });
 
+  test('getStandardCloudModelDisplayName (C7) looks up names across STANDARD_CLOUD_MODELS, not a literal map', () => {
+    assert.match(
+      src,
+      /export const getStandardCloudModelDisplayName = \(id: string\): string \| null => \{/
+    );
+    assert.match(src, /for \(const entry of Object\.values\(STANDARD_CLOUD_MODELS\)\)/);
+    assert.match(src, /const idx = entry\.ids\.indexOf\(id\);/);
+    assert.match(src, /if \(idx !== -1\) return entry\.names\[idx\];/);
+  });
+
   test('no live literal cloud model-ID strings remain outside comments', () => {
     const noComments = stripComments(src);
     for (const literal of [

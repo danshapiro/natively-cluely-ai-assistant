@@ -59,6 +59,10 @@ function makePrewarmer({ isLocalOnlyMode = false, useOllama = false, model = 'ge
   };
 }
 
+// behavioral pin, intentionally literal (Task F1/G1): model IDs in this describe
+// block are arbitrary fixtures for the prewarm provider-routing predicates
+// (isGemini/isClaude/isOpenAi/isGroq) -- not modelRegistry.ts config-default
+// assertions.
 describe('prewarm: provider routing', () => {
   test('routes to Gemini explicit cache for a Gemini model', async () => {
     const p = makePrewarmer({ model: 'gemini-3.1-flash', clients: { gemini: true } });

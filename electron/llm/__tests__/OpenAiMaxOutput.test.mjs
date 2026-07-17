@@ -18,6 +18,10 @@ import assert from 'node:assert/strict';
 
 import { getOpenAiMaxOutput } from '../../../dist-electron/electron/llm/index.js';
 
+// behavioral pin, intentionally literal (Task F1/G1): every model ID in this file
+// pins per-model-family output-token-ceiling policy (OpenAI documented caps), not
+// a modelRegistry.ts config default -- see plan Task G1 exemption allowlist.
+
 // The global default the call sites pass in (LLMHelper MAX_OUTPUT_TOKENS).
 const REQUESTED = 65536;
 

@@ -35,6 +35,9 @@ const minChars = (modelId) =>
 
 const K = 4; // chars per token used by the helper
 
+// behavioral pin, intentionally literal (Task F1/G1): every model ID below pins
+// per-model-family prompt-cache-floor policy, not a config default sourced from
+// modelRegistry.ts -- see plan Task G1 exemption allowlist.
 describe('getClaudeCacheMinChars per-model prompt-cache floor', () => {
   test('claude-opus-4-8 requires the 4,096-token (16,384-char) floor', () => {
     assert.equal(minChars('claude-opus-4-8'), 4096 * K);

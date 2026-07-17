@@ -105,6 +105,9 @@ export const GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 export const CODEX = {
   default: 'gpt-5.4',
   fast: 'gpt-5.3-codex',
+  // Named field (not presets[2].id) so consumers of the fastest Codex CLI
+  // tier don't depend on preset array ordering staying stable.
+  fastSpark: 'gpt-5.3-codex-spark',
   presets: [
     { id: 'gpt-5.5', name: 'ChatGPT 5.5' },
     { id: 'gpt-5.3-codex', name: 'Codex 5.3' },

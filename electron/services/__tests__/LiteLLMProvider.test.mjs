@@ -28,6 +28,9 @@ function stripLiteLLMPrefix(modelId) {
   return modelId.replace('litellm/', '');
 }
 
+// behavioral pin, intentionally literal (Task F1/G1): model IDs below are arbitrary
+// fixtures for the generic litellm/ prefix-detection predicate -- not modelRegistry.ts
+// config-default assertions.
 describe('LiteLLM model id detection + prefix handling', () => {
   test('detects litellm-prefixed model ids', () => {
     assert.equal(isLiteLLMModel('litellm/anthropic/claude-sonnet-4-6'), true);

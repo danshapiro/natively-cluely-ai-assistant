@@ -5,7 +5,10 @@ import Anthropic from "@anthropic-ai/sdk"
 import fs from "fs"
 import { createHash, randomUUID } from "crypto"
 import sharp from "sharp"
-import { ModelVersionManager, ModelFamily, TextModelFamily } from './services/ModelVersionManager'
+import {
+  ModelFamily, TextModelFamily,
+  getTextTieredModels, getAllVisionTiers,
+} from './llm/modelFamilies'
 import {
   HARD_SYSTEM_PROMPT, GROQ_SYSTEM_PROMPT, OPENAI_SYSTEM_PROMPT, CLAUDE_SYSTEM_PROMPT,
   UNIVERSAL_SYSTEM_PROMPT, UNIVERSAL_ANSWER_PROMPT, UNIVERSAL_WHAT_TO_ANSWER_PROMPT,
@@ -264,9 +267,6 @@ export class LLMHelper {
   // Local-only mode: when enabled, cloud providers are blocked
   private isLocalOnlyMode: boolean = false;
 
-  // Self-improving model version manager for vision analysis
-  private modelVersionManager: ModelVersionManager;
-
   // ─── Streaming vision fallback: per-provider health + latency tracking ───
   // Powers the unified multimodal fallback chain (streamVisionWithFallback).
   // Circuit-breaker semantics (values sourced from LiteLLM/Opossum/OpenRouter
@@ -348,8 +348,14 @@ export class LLMHelper {
     // Initialize policy-aware provider router
     this.providerRouter = new ProviderRouter();
 
-    // Initialize model version manager
-    this.modelVersionManager = new ModelVersionManager();
+    // Register the __iagoGetLLMHelper global (VisionProviderRegistry depends on
+    // this). Formerly registered inside initModelVersionManager(); moved here
+    // so it happens unconditionally regardless of that method's lifecycle.
+    try {
+      (global as any).__iagoGetLLMHelper = () => this;
+    } catch {
+      // global isn't writable in some test contexts; ignored.
+    }
 
     // Initialize Groq client if API key provided
     if (groqApiKey) {
@@ -562,28 +568,10 @@ export class LLMHelper {
     return this.isLocalOnlyMode;
   }
 
-  /**
-   * Initialize the self-improving model version manager.
-   * Should be called after all API keys are configured.
-   * Triggers initial model discovery and starts background scheduler.
-   */
   public async initModelVersionManager(): Promise<void> {
-    this.modelVersionManager.setApiKeys({
-      openai: this.openaiApiKey,
-      gemini: this.apiKey,
-      claude: this.claudeApiKey,
-      groq: this.groqApiKey,
-    });
-    await this.modelVersionManager.initialize();
-    console.log(this.modelVersionManager.getSummary());
-    // Register this instance for VisionProviderRegistry (vision-first screen pipeline).
-    // Registry calls a global accessor instead of constructing its own LLMHelper, so
-    // there is exactly one live helper per Electron process with the user's keys/state.
-    try {
-      (global as any).__iagoGetLLMHelper = () => this;
-    } catch {
-      // global isn't writable in some test contexts; ignored.
-    }
+    // Model auto-discovery removed (registry is now the single source of truth).
+    // Retained as a no-op so the ProcessingHelper init call site is unchanged.
+    // The __iagoGetLLMHelper global is now registered in the constructor.
   }
 
   // ─── Vision invocation surface (Phase 3 — VisionProviderRegistry) ────────
@@ -669,8 +657,6 @@ export class LLMHelper {
     if (this.rateLimiters) {
       Object.values(this.rateLimiters).forEach(rl => rl.destroy());
     }
-    // Stop model version manager background scheduler
-    this.modelVersionManager.stopScheduler();
     console.log('[LLMHelper] Keys scrubbed from memory');
   }
 
@@ -760,6 +746,7 @@ export class LLMHelper {
     // the "claude-opus-4-1" prefix.
     if (/^claude-opus-4-[01](-|$)/.test(id)) return 1024 * 4;
     if (id.startsWith("claude-opus-4-") || id.startsWith("claude-haiku-4-5")) return 4096 * 4;
+    // behavioral pin: per-model-family capability entry, not a config default -- exempt from modelRegistry
     if (id.startsWith("claude-sonnet-4-6")) return 2048 * 4;
     if (id.startsWith("claude-3-5-haiku") || id.startsWith("claude-haiku-3-5")) return 2048 * 4;
     if (id.startsWith("claude-")) return 1024 * 4;
@@ -2024,12 +2011,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       type ProviderAttempt = { name: string; execute: () => Promise<string> };
       const providers: ProviderAttempt[] = [];
 
-      // Get auto-discovered text model IDs from ModelVersionManager
-      const textOpenAI = this.modelVersionManager.getTextTieredModels(TextModelFamily.OPENAI).tier1;
-      const textGeminiFlash = this.modelVersionManager.getTextTieredModels(TextModelFamily.GEMINI_FLASH).tier1;
-      const textGeminiPro = this.modelVersionManager.getTextTieredModels(TextModelFamily.GEMINI_PRO).tier1;
-      const textClaude = this.modelVersionManager.getTextTieredModels(TextModelFamily.CLAUDE).tier1;
-      const textGroq = this.modelVersionManager.getTextTieredModels(TextModelFamily.GROQ).tier1;
+      // Registry-derived text model IDs (auto-discovery removed; see modelFamilies.ts)
+      const textOpenAI = getTextTieredModels(TextModelFamily.OPENAI).tier1;
+      const textGeminiFlash = getTextTieredModels(TextModelFamily.GEMINI_FLASH).tier1;
+      const textGeminiPro = getTextTieredModels(TextModelFamily.GEMINI_PRO).tier1;
+      const textClaude = getTextTieredModels(TextModelFamily.CLAUDE).tier1;
+      const textGroq = getTextTieredModels(TextModelFamily.GROQ).tier1;
 
       const routedProviders = routeWithScopeFallback({
         capability: 'chat',
@@ -2927,19 +2914,19 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     };
 
     // ──────────────────────────────────────────────────────────────────
-    // Build 3-tier retry rotation from ModelVersionManager.
+    // Build 3-tier retry rotation from the registry-derived family taxonomy (modelFamilies.ts).
     // PRIORITY ORDER: OpenAI (fastest) → Claude → Gemini Flash-Lite → Gemini
     //                 Flash → Gemini Pro → Groq Scout → remaining providers.
     // Each provider gets MAX_RETRIES_PER_PROVIDER attempts before moving on.
     // Providers are re-ordered dynamically when a provider is unavailable.
-    // NOTE: ModelVersionManager folds flash-lite into the GEMINI_FLASH family
+    // NOTE: the family taxonomy folds flash-lite into the GEMINI_FLASH family
     // (its baseline is 3.5-flash), so flash-lite never surfaces via tiers. We
     // inject it explicitly ahead of the flash tier attempt below so the Gemini
     // cascade leads with the cheapest model.
     // ──────────────────────────────────────────────────────────────────
     const MAX_RETRIES_PER_PROVIDER = 3;
 
-    const allTiers = this.modelVersionManager.getAllVisionTiers();
+    const allTiers = getAllVisionTiers();
 
     // Sort tiers to enforce priority: OpenAI → Claude → Gemini Flash → Gemini Pro → Groq → others
     const VISION_PRIORITY: ModelFamily[] = [
@@ -3089,11 +3076,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         } catch (err: any) {
           console.warn(`[LLMHelper] ⚠️ [${providerName}] attempt ${attempt} failed: ${err.message}`);
 
-          // Event-driven discovery: trigger on 404 / model-not-found errors
           const errMsg = (err.message || '').toLowerCase();
-          if (errMsg.includes('404') || errMsg.includes('not found') || errMsg.includes('deprecated')) {
-            this.modelVersionManager.onModelError(providerName).catch(() => { });
-          }
 
           // Classify error — auth errors should not retry the same provider
           if (errMsg.includes('401') || errMsg.includes('403') || errMsg.includes('unauthorized') ||
@@ -3227,8 +3210,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // ============================================================
-    // SMART DYNAMIC FALLBACK: Build provider list using auto-discovered
-    // text models from ModelVersionManager.
+    // SMART DYNAMIC FALLBACK: Build provider list using registry-derived
+    // text models from modelFamilies.ts.
     // Multimodal requests EXCLUDE Groq (no vision support)
     // Text-only requests can use ALL providers
     // OpenAI/Claude use proper system+user message separation for quality
@@ -3240,12 +3223,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const openaiSystemPrompt = skipSystemPrompt ? undefined : this.injectLanguageInstruction(OPENAI_SYSTEM_PROMPT);
     const claudeSystemPrompt = skipSystemPrompt ? undefined : this.injectLanguageInstruction(CLAUDE_SYSTEM_PROMPT);
 
-    // Get auto-discovered text model IDs from ModelVersionManager
-    const textOpenAI = this.modelVersionManager.getTextTieredModels(TextModelFamily.OPENAI).tier1;
-    const textGeminiFlash = this.modelVersionManager.getTextTieredModels(TextModelFamily.GEMINI_FLASH).tier1;
-    const textGeminiPro = this.modelVersionManager.getTextTieredModels(TextModelFamily.GEMINI_PRO).tier1;
-    const textClaude = this.modelVersionManager.getTextTieredModels(TextModelFamily.CLAUDE).tier1;
-    const textGroq = this.modelVersionManager.getTextTieredModels(TextModelFamily.GROQ).tier1;
+    // Registry-derived text model IDs (auto-discovery removed; see modelFamilies.ts)
+    const textOpenAI = getTextTieredModels(TextModelFamily.OPENAI).tier1;
+    const textGeminiFlash = getTextTieredModels(TextModelFamily.GEMINI_FLASH).tier1;
+    const textGeminiPro = getTextTieredModels(TextModelFamily.GEMINI_PRO).tier1;
+    const textClaude = getTextTieredModels(TextModelFamily.CLAUDE).tier1;
+    const textGroq = getTextTieredModels(TextModelFamily.GROQ).tier1;
 
     if (isMultimodal) {
       // MULTIMODAL PROVIDER ORDER: Codex CLI -> OpenAI -> Gemini Flash-Lite -> Gemini Flash -> Claude -> Gemini Pro -> Groq Scout 4
@@ -3418,7 +3401,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const { userContent, message, context, imagePaths, systemPrompt } = req;
 
     // ── Resolve per-family model tiers (tier1→tier2→tier3 across attempts) ──
-    const tiers = this.modelVersionManager.getAllVisionTiers();
+    const tiers = getAllVisionTiers();
     const tierModel = (family: ModelFamily, attempt: number): string | undefined => {
       const entry = tiers.find(t => t.family === family);
       if (!entry) return undefined;

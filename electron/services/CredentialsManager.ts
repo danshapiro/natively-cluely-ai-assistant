@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import * as crypto from 'crypto';
 import { deriveFallbackKey, encryptCredentialBlob, decryptCredentialBlob } from './credentialFallbackCrypto';
+import { GEMINI_ROLES } from '../llm/modelRegistry';
 
 const CREDENTIALS_PATH = path.join(app.getPath('userData'), 'credentials.enc');
 // App-managed AES fallback, used ONLY when the OS keyring (safeStorage) is
@@ -311,7 +312,7 @@ export class CredentialsManager {
         // the same prompt (measured), and faster output streaming — the
         // low-latency interactive latency target. Full Flash / Pro remain
         // user-selectable for harder problems.
-        return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
+        return this.credentials.defaultModel || GEMINI_ROLES.flashLite;
     }
 
     public getAllCredentials(): StoredCredentials {

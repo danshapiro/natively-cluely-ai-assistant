@@ -26,6 +26,9 @@ function makeSlowClient() {
   return { client, createStarted, finishCreate: () => resolveCreate?.({ name: 'cachedContents/test123' }) };
 }
 
+// behavioral pin, intentionally literal (Task F1/G1): 'gemini-3.5-flash' below is an
+// arbitrary valid model ID used to exercise cache dedupe/non-blocking mechanics --
+// not a modelRegistry.ts config-default assertion.
 const BIG_PROMPT = 'x'.repeat(20000); // well above MIN_PROMPT_CHARS
 
 describe('GeminiPromptCache.getCachedOrWarmInBackground', () => {

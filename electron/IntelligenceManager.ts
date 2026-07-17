@@ -13,14 +13,15 @@ import { SessionTracker } from './SessionTracker';
 import { IntelligenceEngine } from './IntelligenceEngine';
 import { MeetingPersistence } from './MeetingPersistence';
 import { ScreenContext } from './services/screen/ScreenContextService';
+import { GEMINI_ROLES } from './llm/modelRegistry';
 
 // Re-export types for backward compatibility
 export type { TranscriptSegment, SuggestionTrigger, ContextItem } from './SessionTracker';
 export type { IntelligenceMode, IntelligenceModeEvents } from './IntelligenceEngine';
 export type { DynamicAction } from './services/dynamic-actions/DynamicAction';
 
-export const GEMINI_FLASH_MODEL = "gemini-3.5-flash";
-export const GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite";
+export const GEMINI_FLASH_MODEL = GEMINI_ROLES.flash;
+export const GEMINI_FLASH_LITE_MODEL = GEMINI_ROLES.flashLite;
 
 /**
  * IntelligenceManager - Facade for the intelligence layer.

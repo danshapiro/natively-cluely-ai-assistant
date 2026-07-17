@@ -64,3 +64,15 @@ export const prettifyModelId = (id: string): string => {
     if (!id) return '';
     return id.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 };
+
+// Looks up a standard cloud model's display name by wire ID across every
+// provider's dropdown (derived from MODELS[provider].dropdown above).
+// Returns null for IDs outside the closed set (codex CLI, ollama, custom, etc.)
+// so callers can fall back to their own naming (e.g. prettifyModelId).
+export const getStandardCloudModelDisplayName = (id: string): string | null => {
+    for (const entry of Object.values(STANDARD_CLOUD_MODELS)) {
+        const idx = entry.ids.indexOf(id);
+        if (idx !== -1) return entry.names[idx];
+    }
+    return null;
+};

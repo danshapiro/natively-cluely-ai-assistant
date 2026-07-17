@@ -36,6 +36,12 @@ export function embeddingSpaceKey(p: { name: string; model: string; dimensions: 
  * iterating this map — see the v16 block in DatabaseManager.runMigrations).
  * Values are already normalized (lowercase, no `models/` prefix).
  */
+// Exempt from modelRegistry (Task G1): these are historical/frozen embedding-model
+// IDs used only as DB-migration keying for legacy rows written before the v16
+// schema migration. They must stay pinned to what providers shipped with AT THE
+// TIME, not track modelRegistry.ts's current EMBEDDINGS defaults -- bumping a
+// provider's live embedding default must never change what a legacy row's space
+// key resolves to.
 export const LEGACY_PROVIDER_MODEL: Readonly<Record<string, string>> = {
   gemini: 'gemini-embedding-001',
   ollama: 'nomic-embed-text',

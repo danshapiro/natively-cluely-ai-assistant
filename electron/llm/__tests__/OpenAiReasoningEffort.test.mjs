@@ -23,6 +23,9 @@ import assert from 'node:assert/strict';
 
 import { getOpenAiReasoningEffort } from '../../../dist-electron/electron/llm/index.js';
 
+// behavioral pin, intentionally literal (Task F1/G1): every model ID/family below
+// pins per-model reasoning_effort policy (OpenAI's documented valid-value sets),
+// not a modelRegistry.ts config default -- see plan Task G1 exemption allowlist.
 // The valid effort set per model, used to assert our pick is actually accepted.
 const VALID = {
   'gpt-5': ['minimal', 'low', 'medium', 'high'],

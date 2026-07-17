@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import { DatabaseManager } from '../db/DatabaseManager';
+import { EMBEDDINGS } from '../llm/modelRegistry';
 
 export class OllamaBootstrap {
   private baseUrl: string;
@@ -132,7 +133,7 @@ export class OllamaBootstrap {
    * Full bootstrap sequence. Resumes from DB state.
    */
   async bootstrap(
-    model = 'nomic-embed-text',
+    model = EMBEDDINGS.ollama,
     onProgress: (status: string, percent: number) => void
   ): Promise<'not_running' | 'already_pulled' | 'pulled' | 'failed' | 'in_progress'> {
     

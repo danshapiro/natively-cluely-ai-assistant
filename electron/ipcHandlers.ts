@@ -16,6 +16,7 @@ import { BrowserMetadataClassifierService } from './services/browser-context/Bro
 import type { BrowserContextCategory, SafeWebsiteMetadata } from './services/browser-context/types';
 import { SettingsManager, DEFAULT_TRIGGER_CONFIG } from './services/SettingsManager';
 import { SkillsManager } from './services/SkillsManager';
+import { MODELS, GEMINI_ROLES } from './llm/modelRegistry';
 
 import { DOM_CONTEXT_MAX_CHARS } from './config/constants';
 import { AI_RESPONSE_LANGUAGES, RECOGNITION_LANGUAGES } from './config/languages';
@@ -3795,6 +3796,9 @@ export function initializeIpcHandlers(appState: AppState): void {
         let response;
 
         if (provider === 'gemini') {
+          // Model ID here is an API URL path fragment for a connectivity/echo probe,
+          // not a swappable selection default -- exempted from modelRegistry repoint
+          // (see docs/plans/model-registry-implementation.md Task G1 allowlist).
           const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent`;
           response = await axios.post(
             url,
@@ -3810,7 +3814,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           response = await axios.post(
             'https://api.groq.com/openai/v1/chat/completions',
             {
-              model: 'llama-3.3-70b-versatile',
+              model: MODELS.groq.default,
               messages: [{ role: 'user', content: 'Hello' }],
             },
             {
@@ -3834,7 +3838,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           response = await axios.post(
             'https://api.anthropic.com/v1/messages',
             {
-              model: 'claude-sonnet-4-6',
+              model: MODELS.claude.default,
               max_tokens: 10,
               messages: [{ role: 'user', content: 'Hello' }],
             },
@@ -3851,7 +3855,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           response = await axios.post(
             'https://api.deepseek.com/chat/completions',
             {
-              model: 'deepseek-v4-flash',
+              model: MODELS.deepseek.default,
               max_tokens: 10,
               messages: [{ role: 'user', content: 'Hello' }],
             },
@@ -4048,7 +4052,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { model: cm.getDefaultModel() };
     } catch (error: any) {
       console.error('Error getting default model:', error);
-      return { model: 'gemini-3.5-flash' };
+      return { model: GEMINI_ROLES.flash };
     }
   });
 

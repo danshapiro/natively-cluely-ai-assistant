@@ -39,6 +39,9 @@ const {
   DEFAULT_TEXT_FALLBACK_CONFIG,
 } = await import(pathToFileURL(modPath).href);
 
+// behavioral pin, intentionally literal (Task F1/G1): these three Gemini model
+// IDs pin the SERIAL cascade's rung ordering/start-rung selection policy, not a
+// modelRegistry.ts config default -- see plan Task G1 exemption allowlist.
 const FLASH_LITE = 'gemini-3.1-flash-lite';
 const FLASH = 'gemini-3.5-flash';
 const PRO = 'gemini-3.1-pro-preview';

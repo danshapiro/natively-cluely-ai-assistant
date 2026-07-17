@@ -120,9 +120,11 @@ export class ProcessingHelper {
       ragManager.cleanupStaleQueueItems();
     }
 
-    // Initialize self-improving model version manager (background, non-blocking)
+    // Legacy init hook retained as a no-op stub (model auto-discovery removed;
+    // the registry is now the single source of truth). Kept so this call site
+    // needs no edit; see LLMHelper.initModelVersionManager().
     this.llmHelper.initModelVersionManager().catch(err => {
-      console.warn('[ProcessingHelper] ModelVersionManager initialization failed (non-critical):', err.message);
+      console.warn('[ProcessingHelper] initModelVersionManager failed (non-critical):', err.message);
     });
 
     // NEW: Load Default Model Config

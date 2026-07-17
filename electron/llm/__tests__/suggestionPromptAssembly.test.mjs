@@ -221,6 +221,8 @@ test('WhatToAnswerLLM assembles runtime intent, prior responses, and screen cont
   const llmHelper = {
     getCapabilities: () => ({ outputBudgetTokens: 2000, supportsImages: true }),
     getCurrentProvider: () => 'gemini',
+    // behavioral pin, intentionally literal (Task F1/G1): arbitrary valid Gemini
+    // model ID stub for a mocked LLMHelper -- not a modelRegistry.ts config default.
     getCurrentModel: () => 'gemini-3.1-flash-lite-preview',
     isLocalOnly: () => false,
     getPromptTier: () => 'tiny',

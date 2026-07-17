@@ -50,6 +50,12 @@ test('applyCapabilityHint leaves supportsImages unchanged when hint.vision is no
 
 // Regression: no hints are populated in the registry today, so getModelCapabilities must
 // resolve every shipped default exactly as the pattern resolver alone would.
+//
+// behavioral pin, intentionally literal (Task F1/G1): the non-MODELS.*.default literals
+// below (gemini-3.1-flash-lite, gemini-3.1-pro-preview, deepseek-v4-pro, the Groq vision
+// scout ID) exercise modelCapabilities.ts's open-world regex/pattern resolver against
+// specific model-ID *shapes*, not modelRegistry.ts config defaults -- modelCapabilities.ts
+// is itself on the plan's Task G1 exemption allowlist for this reason.
 test('shipped default IDs resolve unchanged (no registry hints populated yet)', () => {
   assert.equal(getModelCapabilities(MODELS.openai.default, false).supportsImages, true); // gpt-5.4
   assert.equal(getModelCapabilities(MODELS.claude.default, false).supportsImages, true); // claude-sonnet-4-6

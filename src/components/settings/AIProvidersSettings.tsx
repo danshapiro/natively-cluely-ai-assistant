@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, Edit2, AlertCircle, CheckCircle, Save, ChevronDown, Check, RefreshCw, ExternalLink, Loader2 } from 'lucide-react';
 import { CODEX_CLI_MODEL, CODEX_CLI_MODEL_PRESETS, codexCliSelectorId, STANDARD_CLOUD_MODELS, prettifyModelId } from '../../utils/modelUtils';
+import { CODEX, MODELS } from '../../../electron/llm/modelRegistry';
 import { validateCurl } from '../../lib/curl-validator';
 import { ProviderCard } from './ProviderCard';
 
@@ -175,12 +176,12 @@ export const AIProvidersSettings: React.FC = () => {
     const [isRefreshingOllama, setIsRefreshingOllama] = useState(false);
 
     // --- Local (Codex CLI) ---
-    const [codexCliConfig, setCodexCliConfig] = useState({ enabled: false, path: 'codex', model: 'gpt-5.4', fastModel: 'gpt-5.3-codex-spark', timeoutMs: 60000, sandboxMode: 'read-only' as string, serviceTier: 'default', modelReasoningEffort: undefined as string | undefined });
+    const [codexCliConfig, setCodexCliConfig] = useState({ enabled: false, path: 'codex', model: CODEX.default, fastModel: CODEX.fastSpark, timeoutMs: 60000, sandboxMode: 'read-only' as string, serviceTier: 'default', modelReasoningEffort: undefined as string | undefined });
     const [codexCliStatus, setCodexCliStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
     const [codexCliError, setCodexCliError] = useState('');
 
     // --- Default Model ---
-    const [defaultModel, setDefaultModel] = useState<string>('gemini-3.5-flash');
+    const [defaultModel, setDefaultModel] = useState<string>(MODELS.gemini.default);
     const [fastResponseMode, setFastResponseMode] = useState(false);
     const [credentialsLoaded, setCredentialsLoaded] = useState(false);
     const canUseFastMode = !!(hasStoredKey.groq || codexCliConfig.enabled);
@@ -960,6 +961,7 @@ export const AIProvidersSettings: React.FC = () => {
                         <CodexCliModelField
                             label="Normal Model"
                             value={codexCliConfig.model}
+                            /* placeholder is illustrative hint text, not a config default — exempt from modelRegistry */
                             placeholder="gpt-5.5"
                             onChange={(model) => setCodexCliConfig(prev => ({ ...prev, model }))}
                             onSelect={(model) => saveCodexCliConfig({ ...codexCliConfig, model })}
@@ -968,6 +970,7 @@ export const AIProvidersSettings: React.FC = () => {
                         <CodexCliModelField
                             label="Fast Model"
                             value={codexCliConfig.fastModel}
+                            /* placeholder is illustrative hint text, not a config default — exempt from modelRegistry */
                             placeholder="gpt-5.3-codex-spark"
                             onChange={(fastModel) => setCodexCliConfig(prev => ({ ...prev, fastModel }))}
                             onSelect={(fastModel) => saveCodexCliConfig({ ...codexCliConfig, fastModel })}

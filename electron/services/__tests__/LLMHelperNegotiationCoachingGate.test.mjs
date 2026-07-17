@@ -6,8 +6,8 @@
 //
 // We exercise the compiled JS in dist-electron so the test runs against the
 // same code path the Electron main process loads. The setup:
-//   1. Stub the `electron` module (LLMHelper -> ModelVersionManager depends on
-//      `app.getPath('userData')` during construction).
+//   1. Stub the `electron` module (LLMHelper's construction touches
+//      `app.getPath('userData')` via other setup).
 //   2. Stub knowledgeOrchestrator so isKnowledgeMode() returns true and
 //      processQuestion() returns a payload with liveNegotiationResponse.
 //   3. Patch ModesManager.getInstance().getActiveMode to return a specific
@@ -82,9 +82,9 @@ const modesPath = path.resolve(distDir, 'electron/services/ModesManager.js');
 const cjsRequire = createRequire(import.meta.url);
 
 // --- Electron stub ----------------------------------------------------------
-// LLMHelper transitively constructs ModelVersionManager which calls
-// `electron.app.getPath('userData')`. We need a tmp dir that exists so the
-// state-persistence loader doesn't ENOENT.
+// LLMHelper's other setup (unrelated to model selection, which is now
+// registry-driven) still calls `electron.app.getPath('userData')`. We need a
+// tmp dir that exists so any state-persistence loader doesn't ENOENT.
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'llmhelper-gate-test-'));
 const electronStub = {
   app: {

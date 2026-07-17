@@ -22,10 +22,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const llmPath = path.resolve(__dirname, '../../../dist-electron/electron/LLMHelper.js');
 const { LLMHelper } = await import(pathToFileURL(llmPath).href);
 
-// The full LLMHelper ctor constructs a ModelVersionManager that needs Electron's
-// app.getPath (absent under ELECTRON_RUN_AS_NODE). We only exercise the private
-// generator streamWithGeminiModel, so invoke it on a MINIMAL `this` that supplies
-// exactly the fields it reads — the real compiled method body runs unchanged.
+// The full LLMHelper ctor touches Electron's app.getPath (absent under
+// ELECTRON_RUN_AS_NODE) via other setup (ModelVersionManager itself was removed
+// — the registry is now the single source of truth). We only exercise the
+// private generator streamWithGeminiModel, so invoke it on a MINIMAL `this`
+// that supplies exactly the fields it reads — the real compiled method body
+// runs unchanged.
+// behavioral pin, intentionally literal (Task F1/G1): 'gemini-3.1-flash-lite' below
+// is an arbitrary valid Gemini model ID used to exercise abort-signal plumbing
+// mechanics -- not a modelRegistry.ts config-default assertion.
 function makeCtx(streamFactory) {
   const captured = { configs: [] };
   const ctx = {
