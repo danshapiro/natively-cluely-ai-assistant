@@ -19,12 +19,28 @@ import { Worker } from 'worker_threads';
 import { buildWorkerInitMessage } from './inferenceConfig';
 import { resolveWhisperWorkerPath } from './workerPathResolver';
 
+// If both channels' LocalWhisperSTT instances cold-start before preload
+// finishes (spawnWorker only ever calls takeWarmWorker() once, at startup),
+// the warm worker becomes unclaimable for the rest of the session -- it
+// would otherwise idle forever as a third loaded inference session,
+// contending for CPU/GPU resources with the two real channels. Terminate it
+// if nobody claims it within this window of going warm.
+const WARM_WORKER_CLAIM_TIMEOUT_MS = 30_000;
+
 class ModelPreloader {
     private warmWorker: Worker | null = null;
     private warmModelId: string | null = null;
     private loadingWorker: Worker | null = null;
     private pendingModelId: string | null = null;
     private loading = false;
+    private warmWorkerClaimTimer: NodeJS.Timeout | null = null;
+
+    private clearClaimTimer(): void {
+        if (this.warmWorkerClaimTimer) {
+            clearTimeout(this.warmWorkerClaimTimer);
+            this.warmWorkerClaimTimer = null;
+        }
+    }
 
     /**
      * Warm up a worker for the given model ID.
@@ -42,6 +58,7 @@ class ModelPreloader {
         }
         // Tear down warm worker for a different model
         if (this.warmWorker) {
+            this.clearClaimTimer();
             this.warmWorker.terminate();
             this.warmWorker = null;
             this.warmModelId = null;
@@ -64,6 +81,16 @@ class ModelPreloader {
                 this.warmModelId = modelId;
                 this.pendingModelId = null;
                 this.loading = false;
+                this.clearClaimTimer();
+                this.warmWorkerClaimTimer = setTimeout(() => {
+                    if (this.warmWorker === w) {
+                        console.log(`[ModelPreloader] Warm worker for ${modelId} unclaimed after ${WARM_WORKER_CLAIM_TIMEOUT_MS}ms -- terminating`);
+                        w.terminate();
+                        this.warmWorker = null;
+                        this.warmModelId = null;
+                    }
+                    this.warmWorkerClaimTimer = null;
+                }, WARM_WORKER_CLAIM_TIMEOUT_MS);
             } else if (msg.type === 'error') {
                 console.warn(`[ModelPreloader] Worker init failed: ${msg.message}`);
                 w.terminate();
@@ -92,6 +119,7 @@ class ModelPreloader {
             const w = this.warmWorker;
             this.warmWorker = null;
             this.warmModelId = null;
+            this.clearClaimTimer();
             console.log(`[ModelPreloader] Handing off warm worker for ${modelId}`);
             return w;
         }
@@ -103,6 +131,7 @@ class ModelPreloader {
     }
 
     terminate(): void {
+        this.clearClaimTimer();
         this.loadingWorker?.terminate();
         this.loadingWorker = null;
         this.warmWorker?.terminate();

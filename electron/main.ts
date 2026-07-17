@@ -1960,6 +1960,13 @@ export class AppState {
   private wireSystemCapture(capture: SystemAudioCapture, label: string = ''): void {
     const prefix = label ? `[Main] ${label} ` : '[Main] ';
     let chunkCount = 0;
+    // Mid-session stall detector \u2014 see MID_SESSION_STALL_MS below for full
+    // rationale. Tracks the last time ANY 'data' event arrived (not amplitude,
+    // just presence) so the heartbeat timer can distinguish "dead capture" from
+    // "quiet room".
+    let lastDataAtMs = 0;
+    let midSessionStallEmitted = false;
+    let heartbeatTimer: NodeJS.Timeout | null = null;
     // Watchdog: if no chunks arrive within 8s of capture start, the most likely
     // causes are (a) Screen Recording permission was revoked between the TCC
     // check and SCK init, (b) the meeting app routes audio to a device the
@@ -1995,6 +2002,48 @@ export class AppState {
         });
       }
     };
+    // MID-SESSION STALL DETECTOR.
+    //
+    // Distinct from the 0-chunks-at-startup watchdog above, which permanently
+    // disarms itself the instant `chunkCount > 0` (see armStuckWatchdog below)
+    // and from SystemAudioHealthClassifier's "sustained-zero-valued-silence"
+    // case, which requires 'data' events to KEEP ARRIVING (just near-zero
+    // amplitude) \u2014 i.e. a genuinely quiet room where the capture is still alive.
+    //
+    // Root cause (confirmed from production Windows logs, 2026-07-16/17): the
+    // native WASAPI loopback capture thread can silently stop delivering ANY
+    // 'data' events for extended periods \u2014 minutes, sometimes for the rest of
+    // the meeting \u2014 with no native 'error' emitted. The Rust capture loop's
+    // `h_event.wait_for_event(3000)` just keeps timing out; the thread is alive,
+    // it simply never wakes again on its own. One observed session: the system
+    // channel delivered 65 chunks in the first ~30s, then delivered ZERO more
+    // for 28 straight minutes (confirmed via DeepgramSTT:system 30s summaries
+    // frozen at sent=65 while DeepgramSTT:mic climbed from ~10k to ~35k in the
+    // same window) \u2014 i.e. the meeting was demonstrably active the whole time.
+    //
+    // setupAudioRecoveryHandler()'s destroy+recreate recovery (capped at 3
+    // attempts, mutex'd against route changes, user-facing banner) only fires
+    // on an explicit 'error' event, so this silent stall previously went
+    // completely undetected: no banner, no recovery, remote audio lost for the
+    // rest of the meeting \u2014 exactly the "picks up my mic, never the remote
+    // party" symptom. A prolonged total ABSENCE of events after having
+    // previously seen normal delivery is a much stronger, qualitatively
+    // different signal than amplitude silence, so we synthesize an 'error' to
+    // reuse the existing capped/mutexed recovery path rather than duplicating
+    // recovery logic here.
+    const MID_SESSION_STALL_MS = 45000;
+    heartbeatTimer = setInterval(() => {
+      if (this.systemAudioCapture !== capture) return; // capture replaced/recovered
+      if (!this.isMeetingActive) return;
+      if (chunkCount === 0) return; // startup case owned by armStuckWatchdog below
+      if (midSessionStallEmitted) return;
+      const idleMs = Date.now() - lastDataAtMs;
+      if (idleMs < MID_SESSION_STALL_MS) return;
+      midSessionStallEmitted = true;
+      console.warn(`${prefix}SystemAudioCapture produced no audio events for ${Math.round(idleMs / 1000)}s after ${chunkCount} chunks \u2014 treating as a dead capture (not silence) and triggering recovery.`);
+      capture.emit('error', new Error(`SystemAudioCapture stalled: no audio events for ${Math.round(idleMs / 1000)}s`));
+    }, 5000);
+
     let stuckTimer: NodeJS.Timeout | null = null;
     const armStuckWatchdog = () => {
       handleSystemAudioHealthDecision(systemAudioHealth.handle({ kind: 'capture-started', nowMs: Date.now() }));
@@ -2038,6 +2087,7 @@ export class AppState {
     // banner up to 12s after the user already stopped.
     const disarmStuckWatchdog = () => {
       if (stuckTimer) { clearTimeout(stuckTimer); stuckTimer = null; }
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
       handleSystemAudioHealthDecision(systemAudioHealth.handle({ kind: 'capture-stopped', nowMs: Date.now() }));
     };
     (capture as any).__disarmStuckWatchdog = disarmStuckWatchdog;
@@ -2047,6 +2097,11 @@ export class AppState {
       const now = Date.now();
       handleSystemAudioHealthDecision(systemAudioHealth.handle({ kind: 'chunk', nowMs: now, chunk }));
       chunkCount++;
+      // Feed the mid-session stall heartbeat: any 'data' event (regardless of
+      // amplitude) proves the capture is still alive, so reset both the clock
+      // and the one-shot emission guard.
+      lastDataAtMs = now;
+      midSessionStallEmitted = false;
       if (chunkCount === 1 && stuckTimer) {
         clearTimeout(stuckTimer);
         stuckTimer = null;

@@ -16,6 +16,8 @@
  */
 import { parentPort } from 'worker_threads';
 import { WhisperProgressAggregator } from './whisperProgressAggregator';
+import { createSerialQueue } from './serialQueue';
+import { raceWithTimeout } from './timeoutRace';
 
 const LANG_MAP: Record<string, string | null> = {
   'auto': null,
@@ -53,6 +55,16 @@ let cachedPromptIds: number[] | null = null;
 const isMoonshineModel = (id: string) => /\/moonshine-/i.test(id);
 
 const PROMPT_TOKEN_CAP = 224; // Whisper's prompt window per generation_whisper.js
+
+// transformers.js `pipe()` calls can hang forever without ever resolving OR
+// rejecting (observed: silent hang, zero errors logged). Because every
+// transcribe is serialized through the `messageQueue` FIFO below (see its
+// comment), a single hung pipe() call permanently wedges every subsequent
+// transcription for that worker/channel -- silently losing transcript
+// segments with no error surfaced anywhere. 20s is >3x the observed p99
+// (~5.8s) for whisper-small.en, so it should never fire on a legitimately
+// slow-but-working transcription, only on a genuine hang.
+const TRANSCRIBE_TIMEOUT_MS = 20_000;
 
 async function updatePromptCache(promptText: string): Promise<void> {
   const trimmed = (promptText ?? '').trim();
@@ -154,11 +166,8 @@ async function loadTransformers(): Promise<{ pipeline: any; env: any }> {
 // pipe()/tokenizer call is ever in flight, in the order messages arrived,
 // which also restores the ordering the `updatePromptCache` comment above
 // already assumes ("the transcribe message handler must remain serial
-// w.r.t. setPrompt").
-let messageQueue: Promise<void> = Promise.resolve();
-function enqueue(task: () => Promise<void>): void {
-  messageQueue = messageQueue.then(task, task);
-}
+// w.r.t. setPrompt"). See serialQueue.ts for the (unit-tested) queue itself.
+const { enqueue } = createSerialQueue();
 
 parentPort.on('message', (msg: any) => {
   if (msg.type === 'init') {
@@ -360,7 +369,16 @@ async function handleTranscribe(msg: any): Promise<void> {
         opts.prompt_ids = cachedPromptIds;
       }
 
-      const result = await pipe(msg.audio, opts);
+      // Race pipe() against a timeout so a hung inference call (see
+      // TRANSCRIBE_TIMEOUT_MS comment above) rejects instead of blocking the
+      // FIFO forever. onnxruntime-node runs inference on a libuv threadpool,
+      // so the worker's event loop -- and the timer inside raceWithTimeout --
+      // stays free even while a native call is stalled.
+      const result = await raceWithTimeout<{ text?: string }>(
+        pipe(msg.audio, opts),
+        TRANSCRIBE_TIMEOUT_MS,
+        `pipe() timed out after ${TRANSCRIBE_TIMEOUT_MS}ms`,
+      );
       parentPort!.postMessage({
         type: streaming ? 'partial' : 'result',
         taskId: msg.taskId,
