@@ -418,7 +418,23 @@ type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreaming
   finalize?: () => void;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
+  // LocalWhisperSTT-only: await any final-transcribe backlog left outstanding
+  // after stop() (queued or in-flight in its per-channel worker). Absent on
+  // every cloud provider (Google/Deepgram/Soniox/ElevenLabs/OpenAI all reply
+  // to finalize()/stop() within ~100-300ms, well inside the fixed grace
+  // window already in endMeeting()) -- callers must use the optional-chained
+  // form (`stt?.waitForDrain?.(ms)`) so it's a no-op for them.
+  waitForDrain?: (maxWaitMs: number) => Promise<void>;
 };
+
+// Safety-bound cap for endMeeting()'s post-stop STT drain wait (see the
+// waitForDrain() call site below). Not a target latency \u2014 the common case
+// resolves in ~0-15s once the last queued whisper final lands. This only
+// matters if the backlog is unusually deep or the worker is wedged; each
+// individual transcribe already self-times-out via whisperWorker's
+// TRANSCRIBE_TIMEOUT_MS (20s), so 30s covers one stuck final plus margin
+// without blocking the Stop flow indefinitely.
+const STT_DRAIN_MAX_MS = 30000;
 
 type ScreenshotWindowMode = 'launcher' | 'overlay';
 
@@ -4385,6 +4401,27 @@ export class AppState {
         // 2. Tear down STT sockets now that finals have arrived.
         this.googleSTT?.stop();
         this.googleSTT_User?.stop();
+
+        // 2b. Wait for any outstanding local-whisper transcription backlog to
+        //     drain before snapshotting the transcript below. Cloud providers
+        //     don't implement waitForDrain (optional-chained \u2014 no-op, resolves
+        //     instantly). LocalWhisperSTT's serial per-channel worker can still
+        //     have 1+ finals queued/in-flight here \u2014 whisper-small.en runs
+        //     6\u201315s+ per final, far past the 250ms grace window above \u2014 and
+        //     `_isDraining` (which keeps the transcript handler above accepting
+        //     trailing finals) stays true for the rest of this IIFE, so this
+        //     wait is what actually keeps the window open long enough for them
+        //     to land. Without it, stopMeeting()'s synchronous session.reset()
+        //     races the backlog and silently drops the user's last sentence(s)
+        //     (the fixture-smoke `dm_rules_question` tail-segment-loss bug).
+        //     Capped at STT_DRAIN_MAX_MS as a safety bound so a stuck backlog
+        //     can't hang Stop indefinitely \u2014 each individual transcribe already
+        //     self-times-out via whisperWorker's TRANSCRIBE_TIMEOUT_MS (20s);
+        //     this cap only matters when multiple finals queue behind each other.
+        await Promise.all([
+          this.googleSTT?.waitForDrain?.(STT_DRAIN_MAX_MS),
+          this.googleSTT_User?.waitForDrain?.(STT_DRAIN_MAX_MS),
+        ]);
 
         // 3. Snapshot transcript + persist placeholder + queue title/summary LLM.
         //    intelligenceManager.stopMeeting itself runs LLM in background.

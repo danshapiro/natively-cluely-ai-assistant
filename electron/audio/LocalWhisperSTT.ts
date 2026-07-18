@@ -260,6 +260,48 @@ export class LocalWhisperSTT extends EventEmitter {
         }
     }
 
+    /**
+     * Await completion of any final-transcribe work still outstanding after
+     * stop() (queued in pendingAudio or in flight in the worker \u2014 see
+     * outstandingFinalCount). Resolves immediately if there's nothing left to
+     * drain (the common case: whisper caught up during the meeting, or this
+     * instance never started).
+     *
+     * This closes the "trailing transcript loss" gap one level up from
+     * stop()'s own worker-lifetime fix: stop() correctly keeps the worker
+     * alive until the backlog clears, but a caller that tears down its
+     * session (snapshots the transcript, persists it) immediately after
+     * calling stop() \u2014 without awaiting this \u2014 can still finalize before
+     * whisper's last 1-2 segments (each 6-15s+ for whisper-small.en) report
+     * their 'result'. See main.ts endMeeting()'s STT-drain wait for the call
+     * site this exists for.
+     *
+     * Bounded by maxWaitMs as a safety net so a stuck backlog can't hang the
+     * caller forever \u2014 each individual transcribe already self-times-out via
+     * whisperWorker's TRANSCRIBE_TIMEOUT_MS, but several queued finals can
+     * still exceed a single task's timeout in aggregate.
+     */
+    public waitForDrain(maxWaitMs: number): Promise<void> {
+        if (this.outstandingFinalCount === 0 && this.pendingAudio.length === 0) {
+            return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+            let settled = false;
+            const onDrained = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                this.removeListener('drained', onDrained);
+                onDrained();
+            }, maxWaitMs);
+            (timer as any).unref?.();
+            this.once('drained', onDrained);
+        });
+    }
+
     write(chunk: Buffer): void {
         if (!this.isActive || !this.vad) return;
         const f32 = resampleToF32(chunk, this.inputSampleRate);
@@ -691,6 +733,12 @@ export class LocalWhisperSTT extends EventEmitter {
     }
 
     private beginWorkerTermination(w: Worker): void {
+        // Every path that reaches here represents "no more outstanding final
+        // work" for this instance (either stop() found nothing to drain, or
+        // the last queued/in-flight final just resolved/errored). Emit
+        // unconditionally so waitForDrain() below always observes the
+        // transition, even if nobody happened to be draining.
+        this.emit('drained');
         this.worker = null;
         this.workerReady = false;
         this.isDrainingFinals = false;
