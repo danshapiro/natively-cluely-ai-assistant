@@ -40,6 +40,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EventEmitter } from 'node:events';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -66,6 +67,36 @@ function fakeWorker() {
         terminate: () => {},
     };
 }
+
+// Real EventEmitter-backed stand-in for worker recycle tests -- unlike
+// fakeWorker() above, this one needs to actually deliver 'message' events
+// so attachWorkerListeners' real handler logic runs.
+function fakeEmitterWorker() {
+    const w = new EventEmitter();
+    w.posted = [];
+    w.terminated = 0;
+    w.postMessage = (msg) => w.posted.push(msg);
+    w.terminate = () => { w.terminated++; };
+    return w;
+}
+
+// Wires stt.spawnWorker (private, erased at compile time) to hand out
+// fakeEmitterWorker() instances and drive them through the REAL
+// attachWorkerListeners()/'ready' path, instead of constructing a real
+// worker_threads Worker (which would try to load an actual model).
+function installFakeSpawn(stt) {
+    const workers = [];
+    stt.spawnWorker = () => {
+        const w = fakeEmitterWorker();
+        workers.push(w);
+        stt.worker = w;
+        stt.attachWorkerListeners();
+        w.emit('message', { type: 'ready' });
+    };
+    return workers;
+}
+
+const TIMEOUT_ERROR_MESSAGE = 'Transcription failed: pipe() timed out after 20000ms';
 
 describe('LocalWhisperSTT.waitForDrain (fixture-smoke tail-segment-loss fix)', () => {
     test('resolves immediately when nothing is outstanding', async () => {
@@ -163,6 +194,118 @@ describe('LocalWhisperSTT.getPendingFinalCount (fixture drain accessor)', () => 
     });
 });
 
+// Regression coverage for the "poisoned worker" bug (2026-07-17 Windows
+// fixture trace): whisper inference on a channel worker degrades and then
+// hangs PERMANENTLY -- every subsequent transcribe on that same worker also
+// times out (mic t3/t4, system s4/t5 -- 4 consecutive hangs). The old
+// pipe()-timeout handling (16a1dcb) correctly unwedged the FIFO by making
+// the timeout reject, but never replaced the poisoned worker object itself,
+// so every later segment on that channel was lost with no error visible
+// anywhere but the timeout log line.
+//
+// THE FIX: attachWorkerListeners' 'error' handler now detects the
+// pipe()-timeout message (`*timed out after*`, from whisperWorker.ts's
+// raceWithTimeout) and calls recycleWorker(): terminate the poisoned worker
+// immediately and cold-start a fresh one via the existing spawnWorker()
+// path. Segments dispatched before the fresh worker reports 'ready' queue
+// into pendingAudio via dispatchFinal's existing !workerReady branch and
+// are flushed to the NEW worker by flushPending() -- no separate
+// re-dispatch machinery needed. Capped at MAX_WORKER_RECYCLES (3) per
+// session/channel; past the cap, falls back to the pre-fix
+// timeout-and-drop behavior (worker left in place, no further recycling).
+describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipeline fix)', () => {
+    test('a pipe()-timeout error terminates the poisoned worker and spawns a fresh one', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+
+        stt.spawnWorker(); // simulates the initial spawnWorker() call from start()
+        const original = stt.worker;
+
+        original.emit('message', { type: 'error', taskId: 't7', message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(original.terminated, 1, 'the poisoned worker must be terminated');
+        assert.notStrictEqual(stt.worker, original, 'stt.worker must now point at a fresh worker instance');
+        assert.strictEqual(stt.workerReady, true, 'fresh worker in this test reports ready synchronously');
+    });
+
+    test('a final segment dispatched after recycle goes to the fresh worker, never the poisoned one', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        original.emit('message', { type: 'error', taskId: 't1', message: TIMEOUT_ERROR_MESSAGE });
+        const fresh = stt.worker;
+        assert.notStrictEqual(fresh, original);
+
+        stt.dispatchFinal(new Float32Array(10));
+
+        assert.strictEqual(fresh.posted.length, 1, 'the next final segment must be sent to the fresh worker');
+        assert.strictEqual(original.posted.length, 0, 'the poisoned worker must receive no further work');
+    });
+
+    test('a streaming-tick timeout also triggers recycle (poisoning is not final-only)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        // 's'-prefixed taskId: a streaming partial, not a final.
+        original.emit('message', { type: 'error', taskId: 's4', message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(original.terminated, 1);
+        assert.notStrictEqual(stt.worker, original);
+    });
+
+    test('recycling is capped at 3 per session -- the 4th timeout falls back to timeout-and-drop', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        const workers = installFakeSpawn(stt);
+        stt.spawnWorker();
+
+        for (let i = 0; i < 3; i++) {
+            stt.worker.emit('message', { type: 'error', taskId: `t${i}`, message: TIMEOUT_ERROR_MESSAGE });
+        }
+        assert.strictEqual(workers.length, 4, '1 initial worker + 3 recycles = 4 workers total');
+        const exhaustedWorker = stt.worker;
+
+        exhaustedWorker.emit('message', { type: 'error', taskId: 't99', message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(workers.length, 4, 'no additional worker is spawned once the recycle cap is reached');
+        assert.strictEqual(stt.worker, exhaustedWorker, 'the exhausted worker remains in place (current timeout-and-drop behavior)');
+        assert.strictEqual(exhaustedWorker.terminated, 0, 'the worker at the cap is not torn down by recycle logic');
+    });
+
+    test('workerRecycleCount resets to zero on a new session start()', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.workerRecycleCount = 3; // simulate an exhausted previous session
+        // Avoid side effects unrelated to this assertion (real worker spawn,
+        // live streaming-loop timer) -- start() itself is what we're testing.
+        stt.spawnWorker = () => {};
+        stt.startStreamingLoop = () => {};
+        stt.start();
+        assert.strictEqual(stt.workerRecycleCount, 0);
+        stt.stop();
+    });
+
+    test('a non-timeout error does not trigger a recycle', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        const workers = installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        original.emit('message', { type: 'error', taskId: 't1', message: 'Transcription failed: some other error' });
+
+        assert.strictEqual(workers.length, 1, 'no recycle for a non-timeout error');
+        assert.strictEqual(stt.worker, original);
+        assert.strictEqual(original.terminated, 0);
+    });
+});
+
 describe('main.ts STT-drain seam (static source check)', () => {
     const mainSourcePath = path.resolve(__dirname, '../../main.ts');
     const mainSource = fs.readFileSync(mainSourcePath, 'utf8');
@@ -222,14 +365,35 @@ describe('FixtureRun.ts drain/teardown seam (static source check)', () => {
         assert.match(fixtureRunSource, /DEFAULT_DRAIN_MAX_MS\s*=\s*90000/);
     });
 
-    test('run_end is written only after awaiting endMeeting background teardown', () => {
+    test('run_end is written only after racing endMeeting background teardown against a bounded cap', () => {
+        // Regression guard for the 2026-07-17 "run_end never written" bug:
+        // waitForMeetingTeardown() is unbounded (teardown includes
+        // stopMeeting()'s post-call summary LLM ladder, which never
+        // completes in the keyless fixture env), so it must be raced
+        // against a cap -- never awaited directly -- with run_end written
+        // unconditionally once the race settles either way.
         const endMeetingIdx = fixtureRunSource.indexOf('await appState.endMeeting();');
-        const teardownIdx = fixtureRunSource.indexOf('await appState.waitForMeetingTeardown();', endMeetingIdx);
-        const runEndIdx = fixtureRunSource.indexOf("fixtureLog('run_end'", teardownIdx);
-        assert.ok(endMeetingIdx >= 0 && teardownIdx >= 0 && runEndIdx >= 0, 'all three markers must be present');
+        const raceIdx = fixtureRunSource.indexOf('Promise.race([', endMeetingIdx);
+        const teardownCallIdx = fixtureRunSource.indexOf('appState.waitForMeetingTeardown()', endMeetingIdx);
+        const runEndIdx = fixtureRunSource.indexOf("fixtureLog('run_end'", raceIdx);
         assert.ok(
-            endMeetingIdx < teardownIdx && teardownIdx < runEndIdx,
-            'ordering must be: endMeeting() -> await waitForMeetingTeardown() -> run_end log, so trailing accepted finals are persisted before exit'
+            endMeetingIdx >= 0 && raceIdx >= 0 && teardownCallIdx >= 0 && runEndIdx >= 0,
+            'all markers must be present'
         );
+        assert.ok(
+            endMeetingIdx < raceIdx && raceIdx < teardownCallIdx && teardownCallIdx < runEndIdx,
+            'ordering must be: endMeeting() -> bounded Promise.race (including waitForMeetingTeardown()) -> run_end log'
+        );
+        // waitForMeetingTeardown() must NOT be awaited directly (unbounded) --
+        // only referenced inside the race.
+        assert.doesNotMatch(
+            fixtureRunSource,
+            /await appState\.waitForMeetingTeardown\(\);/,
+            'waitForMeetingTeardown() must not be awaited directly -- it has no internal bound and can hang forever on the post-call summary LLM ladder'
+        );
+    });
+
+    test('the teardown race is bounded by a 20s cap so a hung teardown cannot block run_end forever', () => {
+        assert.match(fixtureRunSource, /DEFAULT_TEARDOWN_WAIT_CAP_MS\s*=\s*20000/);
     });
 });

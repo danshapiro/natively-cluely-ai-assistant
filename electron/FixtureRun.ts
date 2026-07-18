@@ -29,6 +29,15 @@ const DEFAULT_DRAIN_MS = 10000;
 const DEFAULT_QUIESCENCE_MS = 12000;
 const DEFAULT_DRAIN_MAX_MS = 90000;
 const DEFAULT_TIMEOUT_PADDING_MS = 120000;
+// Cap on waiting for endMeeting()'s background teardown (waitForMeetingTeardown).
+// The STT tail-final drain already happened above (drainUntilTranscriptQuiescence
+// + endMeeting()'s own bounded waitForDrain), so all that's left here is a short
+// settle for those accepted transcripts to flush to the JSONL. Teardown ALSO
+// includes stopMeeting()'s post-call summary LLM ladder, which has no bound of
+// its own and never completes in a keyless fixture environment -- an unbounded
+// await here hung run_end (and the smoke test) forever. run_end must always be
+// written, so this is a race against a cap, not an unbounded await.
+const DEFAULT_TEARDOWN_WAIT_CAP_MS = 20000;
 
 interface FixtureRunAppState {
     startMeeting(metadata?: unknown): Promise<void>;
@@ -556,11 +565,25 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
 
         await appState.endMeeting();
         // endMeeting intentionally returns after starting its background STT
-        // drain/persistence IIFE so the live UI remains responsive. Fixture
-        // autorun must explicitly await that work before run_end + app.exit;
-        // otherwise accepted trailing finals die with the process.
-        await appState.waitForMeetingTeardown();
-        fixtureLog('meeting_ended', {});
+        // drain/persistence IIFE so the live UI remains responsive. The STT
+        // tail-final drain already happened above (drainUntilTranscriptQuiescence
+        // + endMeeting()'s own bounded waitForDrain), so this is a short settle
+        // for those accepted transcripts to flush to the JSONL -- NOT an
+        // unbounded wait. Teardown also includes stopMeeting()'s post-call
+        // summary LLM ladder, which has no bound of its own and never
+        // completes in a keyless fixture environment, so we race the real
+        // teardown against a bounded cap rather than awaiting it directly.
+        // run_end must ALWAYS be written -- a hung teardown must not prevent it.
+        const teardownWaitCapMs = Number(process.env.IAGO_FIXTURE_TEARDOWN_WAIT_MS) > 0
+            ? Number(process.env.IAGO_FIXTURE_TEARDOWN_WAIT_MS) : DEFAULT_TEARDOWN_WAIT_CAP_MS;
+        const teardownOutcome = await Promise.race([
+            appState.waitForMeetingTeardown().then((): 'completed' => 'completed'),
+            new Promise<'timed-out'>((resolve) => {
+                const teardownCapTimer = setTimeout(() => resolve('timed-out'), teardownWaitCapMs);
+                (teardownCapTimer as any).unref?.();
+            }),
+        ]);
+        fixtureLog('meeting_ended', { teardown: teardownOutcome });
 
         fixtureLog('run_end', { status: 'ok', totals: transcriptTotals });
         await finish(0);

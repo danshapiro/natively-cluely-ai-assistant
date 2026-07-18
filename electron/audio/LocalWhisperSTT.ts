@@ -120,6 +120,19 @@ export class LocalWhisperSTT extends EventEmitter {
     // don't pin the event loop with stale termination timers.
     private workerTerminateTimer: ReturnType<typeof setTimeout> | null = null;
 
+    // Worker-poisoning recovery: transformers.js' pipe() can hang past
+    // TRANSCRIBE_TIMEOUT_MS and, once it does, the underlying pipeline
+    // object appears to stay corrupted -- every subsequent transcribe on
+    // that SAME worker also hangs and times out (observed: 4 consecutive
+    // 20s timeouts across both channels, tail utterances losing all text).
+    // recycleWorker() terminates the poisoned worker and cold-starts a
+    // fresh one so later segments have a working pipeline to run against.
+    // Capped per session/channel so a systemically broken environment
+    // (e.g. no working ONNX backend) doesn't spin up workers forever --
+    // past the cap we fall back to the pre-fix timeout-and-drop behavior.
+    private workerRecycleCount = 0;
+    private static readonly MAX_WORKER_RECYCLES = 3;
+
     // Streaming inference loop state.
     // Self-chaining setTimeout (not setInterval) so the delay can adapt at
     // each tick — the worker can be slower than STREAMING_INTERVAL_MS for
@@ -238,6 +251,7 @@ export class LocalWhisperSTT extends EventEmitter {
         this.isActive = true;
         this.writeGuardBlockedLogged = false;
         this.lastTickSkipReason = null;
+        this.workerRecycleCount = 0;
         this.trace('SESSION start');
         this.vad = new VadProcessor(this.channelLabel);
         this.spawnWorker();
@@ -786,10 +800,15 @@ export class LocalWhisperSTT extends EventEmitter {
             } else if (msg.type === 'error') {
                 console.error('[LocalWhisperSTT] Worker error:', msg.message);
                 this.trace(`WORKER_ERROR taskId=${msg.taskId ?? 'n/a'} message=${msg.message}`);
+                // Track whether this error already tore the worker down via the
+                // normal drain-completion path, so recycleWorker() below doesn't
+                // redundantly terminate/replace a worker we're discarding anyway.
+                let workerTornDownByDrain = false;
                 if (msg.taskId?.startsWith('t')) {
                     this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
                     if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
                         this.beginWorkerTermination(this.worker);
+                        workerTornDownByDrain = true;
                     }
                 }
                 // If the failed task was the in-flight streaming one, unblock
@@ -810,6 +829,14 @@ export class LocalWhisperSTT extends EventEmitter {
                             ? 'Local Whisper is not supported on macOS 12 (Monterey) or earlier. Please upgrade to macOS 13 Ventura or later, or use a cloud STT provider.'
                             : 'Local Whisper model not found. Please download a model in Settings → Audio.'
                     ));
+                }
+                // pipe()-timeout errors (see raceWithTimeout in whisperWorker.ts)
+                // indicate a poisoned pipeline: the SAME worker keeps hanging on
+                // every subsequent transcribe. Recycle it so later segments run
+                // against a fresh, working pipeline instead of silently losing
+                // text forever (see recycleWorker() for the cap/fallback).
+                if (!workerTornDownByDrain && msg.message.includes('timed out after')) {
+                    this.recycleWorker();
                 }
             }
         });
@@ -864,5 +891,51 @@ export class LocalWhisperSTT extends EventEmitter {
         // unref so the timer doesn't pin the Node event loop on app quit.
         (t as any).unref?.();
         this.workerTerminateTimer = t;
+    }
+
+    /**
+     * Recover from a poisoned worker after a pipe()-timeout error. Unlike
+     * beginWorkerTermination (which represents "this instance is done and
+     * won't need a worker again"), this is "this worker is broken but the
+     * session is still live" -- terminate it immediately (no 5s grace; a
+     * worker that just proved it hangs indefinitely has nothing in flight
+     * worth waiting for) and cold-start a replacement via the same
+     * spawnWorker() path start() uses. Any final segments that arrive
+     * before the fresh worker reports 'ready' fall through dispatchFinal's
+     * existing !workerReady branch into pendingAudio, then get flushed to
+     * the NEW worker by flushPending() -- no separate re-dispatch logic
+     * needed.
+     *
+     * Capped at MAX_WORKER_RECYCLES per session/channel: if the environment
+     * is systemically broken (e.g. every worker hangs), recycling forever
+     * would just churn ~7s model reloads without ever producing text. Past
+     * the cap we fall back to the pre-fix behavior (timeout-and-drop on the
+     * same worker) so a broken environment fails the same way it always did
+     * rather than looping.
+     */
+    private recycleWorker(): void {
+        if (this.workerRecycleCount >= LocalWhisperSTT.MAX_WORKER_RECYCLES) {
+            this.trace(`WORKER_RECYCLE_SKIPPED reason=max-recycles-reached count=${this.workerRecycleCount}`);
+            return;
+        }
+        this.workerRecycleCount++;
+        this.trace(`WORKER_RECYCLE reason=transcribe-timeout count=${this.workerRecycleCount}`);
+
+        const dead = this.worker;
+        this.worker = null;
+        this.workerReady = false;
+        // Any in-flight streaming task on the dead worker will never respond.
+        this.streamingTaskInFlight = false;
+        this.streamingTaskId = null;
+        // Fresh worker gets a fresh (empty) prompt cache -- must re-push on ready.
+        this.contextPromptSentToWorker = '';
+        if (dead) {
+            dead.removeAllListeners('message');
+            dead.removeAllListeners('error');
+            dead.terminate();
+        }
+        if (this.isActive) {
+            this.spawnWorker();
+        }
     }
 }
