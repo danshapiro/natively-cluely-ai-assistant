@@ -2004,6 +2004,32 @@ export class AppState {
   private wireSystemCapture(capture: SystemAudioCapture, label: string = ''): void {
     const prefix = label ? `[Main] ${label} ` : '[Main] ';
     let chunkCount = 0;
+
+    // TRUTH: broadcast what the native backend ACTUALLY opened once Rust
+    // resolves it (~1-8s after start() -- see SystemAudioCapture.
+    // getResolvedDeviceId doc comment). This replaces the pre-fix pattern of
+    // broadcasting the REQUESTED device id optimistically right after the
+    // synchronous, lazy-init constructor returned -- before Rust had
+    // resolved (or even opened) any device. Root cause of a 2026-07 incident:
+    // a stale persisted WASAPI endpoint GUID silently opened the default
+    // device while the UI claimed the user's chosen device for days, with no
+    // signal anywhere that a fallback had occurred. Wiring this once here
+    // (rather than at each construction call site) means every path that
+    // creates a SystemAudioCapture -- initial pipeline setup, reconfigure,
+    // resume-from-sleep, recovery, default-output-follow, explicit
+    // set-output-device -- gets the same ground-truth broadcast for free.
+    capture.on('resolved_device', ({ id, usedFallback }: { id: string; usedFallback: boolean }) => {
+      console.log(`${prefix}Resolved output device: '${id}' (fallback: ${usedFallback})`);
+      this.broadcastDeviceSelection({
+        kind: 'output',
+        requested: this._lastRequestedOutputDeviceId || null,
+        actual: usedFallback ? 'default' : id,
+        fellBack: usedFallback,
+        // Reuse the existing fallback-notice UI path so a silently-resolved
+        // fallback surfaces the same banner as every other output fallback.
+        reason: usedFallback ? 'device-not-found' : undefined,
+      });
+    });
     // Mid-session stall detector \u2014 see MID_SESSION_STALL_MS below for full
     // rationale. Tracks the last time ANY 'data' event arrived (not amplitude,
     // just presence) so the heartbeat timer can distinguish "dead capture" from
@@ -2438,18 +2464,12 @@ export class AppState {
         // no banner ever surfaced.
         try {
           this.systemAudioCapture = createSystemAudioCapture();
+          // Transparency: tell the renderer which device is actually being
+          // captured, even on the no-metadata default path. wireSystemCapture's
+          // 'resolved_device' listener broadcasts this once Rust reports the
+          // REAL resolved device (after start() -- construction alone hasn't
+          // opened anything yet, see the listener's doc comment).
           this.wireSystemCapture(this.systemAudioCapture);
-          // Transparency: tell the renderer which device is actually being captured
-          // even on the no-metadata default path. Previously only reconfigureAudio
-          // broadcast this, so a meeting started without an explicit device choice
-          // left the UI in the dark about whether system audio was using the
-          // expected output route.
-          this.broadcastDeviceSelection({
-            kind: 'output',
-            requested: null,
-            actual: 'default',
-            fellBack: false,
-          });
         } catch (capErr) {
           console.error('[Main] SystemAudioCapture construction failed:', capErr);
           this.systemAudioCapture = null;
@@ -2960,7 +2980,46 @@ export class AppState {
     // WASAPI device contention, CPAL stream open). The common case — user
     // starts a second meeting with the same mic/speakers — hits this path.
     let wantedInput = this.normalizeDeviceId(inputDeviceId);
-    const wantedOutput = this.normalizeDeviceId(outputDeviceId);
+    let wantedOutput = this.normalizeDeviceId(outputDeviceId);
+
+    // FORENSICS: log the full live output-device enumeration once at
+    // meeting start. Root-cause incident: a persisted WASAPI endpoint GUID
+    // went stale with nothing in the logs showing what devices were actually
+    // available at the time, making the silent fallback nearly undiagnosable
+    // after the fact. One log call, id + name per line.
+    let liveOutputDevices: Array<{ id: string; name: string }> = [];
+    try {
+      liveOutputDevices = AudioDevices.getOutputDevices();
+      console.log(
+        `[Main] Output device enumeration at meeting start (${liveOutputDevices.length}):\n` +
+        liveOutputDevices.map(d => `  - ${d.id} :: ${d.name}`).join('\n'),
+      );
+    } catch (e) {
+      console.warn('[Main] Output device enumeration failed (non-fatal):', e);
+    }
+
+    // VALIDATE the persisted output id against the live enumeration before
+    // using it. A concrete (non-"default") id that no longer appears live
+    // means the persisted selection is stale -- device unplugged/renamed, or
+    // the confirmed root cause: Windows regenerated the WASAPI endpoint GUID.
+    // Left unvalidated, the native backend's find_device_by_id would silently
+    // fall back to the system default with no signal to JS (windows.rs). Fail
+    // this forward explicitly instead: broadcast the fallback now (don't wait
+    // on the async resolved_device signal for a fact we already know), and
+    // bind 'default' so every downstream check in this function (HFP
+    // avoidance, same-device conflict, skip-if-unchanged) reasons about what
+    // will ACTUALLY be requested.
+    if (wantedOutput && liveOutputDevices.length > 0 && !liveOutputDevices.some(d => d.id === wantedOutput)) {
+      console.warn(`[Main] Persisted output device id '${wantedOutput}' not found in live enumeration -- treating as stale, binding to default instead.`);
+      this.broadcastDeviceSelection({
+        kind: 'output',
+        requested: wantedOutput,
+        actual: 'default',
+        fellBack: true,
+        reason: 'device-not-found',
+      });
+      wantedOutput = undefined;
+    }
 
     // Auto-fallback for the "same device on both sides" conflict (most common
     // with AirPods used for both listening and the meeting mic). macOS won't
@@ -3093,14 +3152,13 @@ export class AppState {
         console.log('[Main] Initializing SystemAudioCapture...');
         this.systemAudioCapture = createSystemAudioCapture(wantedOutput);
         this._sysSttRateApplied = false;
+        // wireSystemCapture's 'resolved_device' listener broadcasts the REAL
+        // resolved device once Rust reports it (after start(), below) --
+        // see that listener's doc comment for why the optimistic broadcast
+        // that used to live here (assuming wantedOutput was honored) was the
+        // root cause of a silent-fallback incident.
         this.wireSystemCapture(this.systemAudioCapture, '(Reconfigured)');
         console.log('[Main] SystemAudioCapture initialized.');
-        this.broadcastDeviceSelection({
-          kind: 'output',
-          requested: wantedOutput || null,
-          actual: wantedOutput || 'default',
-          fellBack: false,
-        });
       } catch (err) {
         console.warn('[Main] Failed to initialize SystemAudioCapture with preferred ID. Falling back to default.', err);
         try {
@@ -3613,17 +3671,13 @@ export class AppState {
       // picked that device and we honor it.
       const fresh = createSystemAudioCapture(targetDeviceId);
       this.systemAudioCapture = fresh;
+      // wireSystemCapture's 'resolved_device' listener broadcasts the REAL
+      // resolved device (and clears "interviewer went silent" banners) once
+      // Rust reports it after start(), below -- see that listener's doc
+      // comment for why the optimistic broadcast that used to live here was
+      // the root cause of a silent-fallback incident.
       this.wireSystemCapture(fresh, opts.logPrefix);
       fresh.start();
-      // Tell the renderer what's happening so any "interviewer went silent"
-      // banners can clear once chunks resume.
-      this.broadcastDeviceSelection({
-        kind: 'output',
-        requested: targetDeviceId || null,
-        actual: targetDeviceId || 'default',
-        fellBack: false,
-        reason: opts.broadcastReason,
-      });
       console.log(`${opts.logPrefix} SystemAudioCapture rebound (target=${targetDeviceId || 'default'}).`);
     } finally {
       this._defaultOutputSwitchInProgress = false;

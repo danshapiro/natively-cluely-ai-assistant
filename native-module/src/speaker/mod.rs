@@ -68,6 +68,16 @@ pub mod fallback {
         pub fn resume(&mut self) -> Result<()> {
             unreachable!("SpeakerStream is never constructed on this platform")
         }
+        // Matches the resolved_device_id()/used_fallback() surface added to
+        // windows.rs and macos.rs SpeakerStream so lib.rs's cross-platform
+        // SystemAudioCapture::start() compiles unconditionally. Never
+        // reached: SpeakerInput::new() always errors on this platform.
+        pub fn resolved_device_id(&self) -> &str {
+            unreachable!("SpeakerStream is never constructed on this platform")
+        }
+        pub fn used_fallback(&self) -> bool {
+            unreachable!("SpeakerStream is never constructed on this platform")
+        }
     }
 
     pub fn list_output_devices() -> Result<Vec<(String, String)>> {

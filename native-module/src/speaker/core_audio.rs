@@ -27,6 +27,13 @@ pub struct SpeakerInput {
     _ctx: Box<Ctx>,
     consumer: Option<HeapCons<f32>>,
     current_sample_rate: Arc<AtomicU32>,
+    /// The CoreAudio device UID that was ACTUALLY tapped. See windows.rs's
+    /// CaptureInit doc comment for the cross-platform rationale -- mirrored
+    /// here minimally so JS can report ground truth on macOS too.
+    resolved_device_id: String,
+    /// True when a concrete requested device UID was not found and the tap
+    /// fell back to the default output device instead.
+    used_fallback: bool,
 }
 
 impl SpeakerInput {
@@ -48,6 +55,10 @@ impl SpeakerInput {
         }
 
         // 1. Find the target output device
+        // TRUTH: track whether the requested device was actually found so we
+        // can report ground truth to JS instead of assuming the request was
+        // honored. Mirrors windows.rs's CaptureInit.used_fallback.
+        let mut used_fallback = false;
         let output_device = match device_id {
             Some(ref uid) if !uid.is_empty() && uid != "default" => {
                 let requested_uid = strip_audio_suffix(uid);
@@ -63,6 +74,7 @@ impl SpeakerInput {
                             "[CoreAudioTap] Requested output UID '{}' not found; falling back to default output device",
                             uid
                         );
+                        used_fallback = true;
                         ca::System::default_output_device()?
                     }
                 }
@@ -171,6 +183,8 @@ impl SpeakerInput {
             _ctx: ctx,
             consumer: Some(consumer),
             current_sample_rate,
+            resolved_device_id: output_uid.to_string(),
+            used_fallback,
         })
     }
 
@@ -181,6 +195,8 @@ impl SpeakerInput {
             _ctx: self._ctx,
             _tap: self.tap,
             current_sample_rate: self.current_sample_rate,
+            resolved_device_id: self.resolved_device_id,
+            used_fallback: self.used_fallback,
         })
     }
 }
@@ -256,6 +272,8 @@ pub struct SpeakerStream {
     _ctx: Box<Ctx>,
     _tap: ca::TapGuard,
     current_sample_rate: Arc<AtomicU32>,
+    resolved_device_id: String,
+    used_fallback: bool,
 }
 
 impl SpeakerStream {
@@ -265,6 +283,18 @@ impl SpeakerStream {
 
     pub fn take_consumer(&mut self) -> Option<HeapCons<f32>> {
         self.consumer.take()
+    }
+
+    /// The CoreAudio device UID that was ACTUALLY tapped. See windows.rs's
+    /// CaptureInit doc comment for the cross-platform rationale.
+    pub fn resolved_device_id(&self) -> &str {
+        &self.resolved_device_id
+    }
+
+    /// True if a concrete requested device UID could not be found and the
+    /// tap fell back to the default output device instead.
+    pub fn used_fallback(&self) -> bool {
+        self.used_fallback
     }
 
     /// Pause the aggregate device without destroying it.

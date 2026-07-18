@@ -319,6 +319,20 @@ impl SpeakerStream {
     pub fn take_consumer(&mut self) -> Option<HeapCons<f32>> {
         self.consumer.take()
     }
+
+    /// ScreenCaptureKit captures global system audio, not a per-device
+    /// stream, so there is no resolved endpoint id to report. Hardcoded
+    /// empty per macos.rs's facade doc comment -- this is the honest
+    /// answer for this backend, not a placeholder.
+    pub fn resolved_device_id(&self) -> &str {
+        ""
+    }
+
+    /// SCK never binds to a specific device, so there is no fallback
+    /// condition to detect. Always false.
+    pub fn used_fallback(&self) -> bool {
+        false
+    }
 }
 
 impl Drop for SpeakerStream {

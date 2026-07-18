@@ -13,6 +13,10 @@ export class SystemAudioCapture extends EventEmitter {
     private monitor: any = null;
     private chunkCount: number = 0;
     private sampleRatePollTimers: NodeJS.Timeout[] = [];
+    // TRUTH: separate timer bucket for polling the Rust-resolved device id
+    // (see getResolvedDeviceId doc comment). Cleared independently in stop()
+    // alongside sampleRatePollTimers.
+    private resolvedDevicePollTimers: NodeJS.Timeout[] = [];
     // See MicrophoneCapture for the full rationale — same idempotent
     // teardown-tracking pattern. Awaiting stop() guarantees the CoreAudio
     // Tap / SCK / WASAPI handle has been released before the caller
@@ -73,6 +77,47 @@ export class SystemAudioCapture extends EventEmitter {
             console.warn('[SystemAudioCapture] getNativeSampleRate failed:', e);
         }
         return 0;
+    }
+
+    /**
+     * TRUTH: the device id the native backend ACTUALLY opened for capture,
+     * populated asynchronously by Rust's background init thread (~1-8s after
+     * start()). Returns null before that completes or if unavailable. Callers
+     * must not assume the constructor's `deviceId` argument was honored —
+     * that's exactly the bug this method exists to catch (see
+     * getUsedFallback doc comment).
+     */
+    public getResolvedDeviceId(): string | null {
+        if (!this.monitor) return null;
+        try {
+            if (typeof this.monitor.getResolvedDeviceId === 'function') {
+                return this.monitor.getResolvedDeviceId() || null;
+            }
+        } catch (e) {
+            console.warn('[SystemAudioCapture] getResolvedDeviceId failed:', e);
+        }
+        return null;
+    }
+
+    /**
+     * TRUTH: true if the requested output device id could not be found by
+     * the native backend and capture silently opened the platform default
+     * device instead. Root-caused incident: a persisted WASAPI endpoint GUID
+     * went stale (Windows regenerated it), the native side fell back to the
+     * default device, and this flag never existed — the renderer broadcast
+     * "using your requested device" while capturing the wrong physical
+     * speaker for days. Poll via the 'resolved_device' event after start().
+     */
+    public getUsedFallback(): boolean {
+        if (!this.monitor) return false;
+        try {
+            if (typeof this.monitor.getUsedFallback === 'function') {
+                return !!this.monitor.getUsedFallback();
+            }
+        } catch (e) {
+            console.warn('[SystemAudioCapture] getUsedFallback failed:', e);
+        }
+        return false;
     }
 
     /**
@@ -163,6 +208,26 @@ export class SystemAudioCapture extends EventEmitter {
                 this.sampleRatePollTimers.push(setTimeout(pollRate, 8000));
             }
 
+            // TRUTH: poll for the Rust-resolved device id / fallback flag,
+            // mirroring the sample-rate poll above. Rust resolves this
+            // asynchronously in its background init thread; reading before
+            // that completes returns an empty id. main.ts listens for
+            // 'resolved_device' to broadcast what ACTUALLY opened instead of
+            // what was requested (root cause of the 2026-07 silent-fallback
+            // incident: the requested id was broadcast unconditionally,
+            // before Rust had resolved anything).
+            if (typeof this.monitor.getResolvedDeviceId === 'function') {
+                const pollResolvedDevice = () => {
+                    const id = this.monitor?.getResolvedDeviceId?.();
+                    if (id) {
+                        const usedFallback = !!this.monitor?.getUsedFallback?.();
+                        this.emit('resolved_device', { id, usedFallback });
+                    }
+                };
+                this.resolvedDevicePollTimers.push(setTimeout(pollResolvedDevice, 1000));
+                this.resolvedDevicePollTimers.push(setTimeout(pollResolvedDevice, 8000));
+            }
+
             this.emit('start');
         } catch (error) {
             console.error('[SystemAudioCapture] Failed to start:', error);
@@ -227,6 +292,8 @@ export class SystemAudioCapture extends EventEmitter {
         // stale timers from reading a null or re-created monitor on the next start().
         for (const t of this.sampleRatePollTimers) clearTimeout(t);
         this.sampleRatePollTimers = [];
+        for (const t of this.resolvedDevicePollTimers) clearTimeout(t);
+        this.resolvedDevicePollTimers = [];
 
         console.log('[SystemAudioCapture] Stopping capture (deferred native teardown)...');
         this.isRecording = false;

@@ -61,7 +61,11 @@ describe('main.ts: DefaultOutputWatcher default-following gate (static source ch
     });
 
     test('reconfigureAudio and setOutputDevice both route through normalizeDeviceId before setting _lastRequestedOutputDeviceId', () => {
-        assert.match(mainSource, /const wantedOutput = this\.normalizeDeviceId\(outputDeviceId\);/);
+        // reconfigureAudio's wantedOutput is `let`, not `const`, as of the
+        // stale-device-id validation fix: it may be reassigned to `undefined`
+        // when the persisted id isn't found in the live enumeration (see
+        // SystemAudioDeviceTruth.test.mjs's VALIDATE suite).
+        assert.match(mainSource, /let wantedOutput = this\.normalizeDeviceId\(outputDeviceId\);/);
         assert.match(mainSource, /const wantedOutput = this\.normalizeDeviceId\(deviceId\);/);
     });
 });

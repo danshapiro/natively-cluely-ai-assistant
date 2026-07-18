@@ -85,6 +85,29 @@ impl SpeakerStream {
         }
     }
 
+    /// The device that was ACTUALLY used for capture. CoreAudio Tap resolves
+    /// a real per-device UID (see core_audio.rs). ScreenCaptureKit captures
+    /// global system audio regardless of any requested device id, so there is
+    /// no single "resolved device" to report -- empty string, hardcoded, is
+    /// the honest answer for that backend rather than a fabricated one.
+    pub fn resolved_device_id(&self) -> String {
+        match &self.backend {
+            BackendStream::CoreAudio(s) => s.resolved_device_id().to_string(),
+            BackendStream::Sck(_) => String::new(),
+        }
+    }
+
+    /// True if a concrete requested device could not be found and capture
+    /// fell back to the default. Always false for ScreenCaptureKit: it never
+    /// binds to a specific device, so there is no fallback to detect (see
+    /// resolved_device_id doc comment above).
+    pub fn used_fallback(&self) -> bool {
+        match &self.backend {
+            BackendStream::CoreAudio(s) => s.used_fallback(),
+            BackendStream::Sck(_) => false,
+        }
+    }
+
     /// Pause the underlying audio stream without destroying it.
     pub fn pause(&mut self) {
         match &mut self.backend {

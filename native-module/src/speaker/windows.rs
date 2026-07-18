@@ -20,12 +20,31 @@ pub struct SpeakerInput {
     device_id: Option<String>,
 }
 
+/// Result of the WASAPI device-resolution + open handshake, sent from the
+/// capture thread back to `stream()` via `init_tx`. Carries not just the
+/// sample rate but WHICH device actually opened, so callers (lib.rs -> JS)
+/// can report ground truth instead of assuming the requested device was
+/// honored. Root-caused incident: a stale persisted endpoint GUID made
+/// `find_device_by_id` return None, capture silently opened the DEFAULT
+/// device instead, and JS had no way to know -- it broadcast the requested
+/// id as if it were the actual one for 3 days.
+struct CaptureInit {
+    sample_rate: u32,
+    /// The WASAPI endpoint id of the device that was ACTUALLY opened.
+    resolved_device_id: String,
+    /// True when a concrete device id was requested but not found, and
+    /// capture fell back to `get_default_device()` instead.
+    used_fallback: bool,
+}
+
 pub struct SpeakerStream {
     consumer: Option<HeapCons<f32>>,
     waker_state: Arc<Mutex<WakerState>>,
     capture_thread: Option<thread::JoinHandle<()>>,
     actual_sample_rate: u32,
     data_ready: Arc<(Mutex<bool>, Condvar)>,
+    resolved_device_id: String,
+    used_fallback: bool,
 }
 
 impl SpeakerStream {
@@ -39,6 +58,18 @@ impl SpeakerStream {
 
     pub fn data_ready_signal(&self) -> Arc<(Mutex<bool>, Condvar)> {
         self.data_ready.clone()
+    }
+
+    /// The WASAPI endpoint id that was ACTUALLY opened for capture. May
+    /// differ from the id the caller requested -- see `used_fallback()`.
+    pub fn resolved_device_id(&self) -> &str {
+        &self.resolved_device_id
+    }
+
+    /// True if a concrete requested device id could not be found and
+    /// capture silently opened the system default device instead.
+    pub fn used_fallback(&self) -> bool {
+        self.used_fallback
     }
 }
 
@@ -141,8 +172,8 @@ impl SpeakerInput {
             }
         });
 
-        let actual_sample_rate = match init_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(rate)) => rate,
+        let init = match init_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(init)) => init,
             Ok(Err(e)) => {
                 // Init failed. Tear down the thread we just spawned (it'll exit
                 // on its own since capture_audio_loop already returned), then
@@ -164,12 +195,21 @@ impl SpeakerInput {
             }
         };
 
+        if init.used_fallback {
+            error!(
+                "[SpeakerInput] Requested output device id not found; fell back to default device (resolved: {})",
+                init.resolved_device_id
+            );
+        }
+
         Ok(SpeakerStream {
             consumer: Some(consumer),
             waker_state,
             capture_thread: Some(capture_thread),
-            actual_sample_rate,
+            actual_sample_rate: init.sample_rate,
             data_ready,
+            resolved_device_id: init.resolved_device_id,
+            used_fallback: init.used_fallback,
         })
     }
 
@@ -177,7 +217,7 @@ impl SpeakerInput {
         mut producer: HeapProd<f32>,
         waker_state: Arc<Mutex<WakerState>>,
         data_ready: Arc<(Mutex<bool>, Condvar)>,
-        init_tx: mpsc::Sender<Result<u32>>,
+        init_tx: mpsc::Sender<Result<CaptureInit>>,
         device_id: Option<String>,
     ) -> Result<()> {
         let init_result = (|| -> Result<_> {
@@ -187,15 +227,27 @@ impl SpeakerInput {
             // errors, propagate via ? so init_tx surfaces the failure to JS
             // instead of letting the thread die silently and leaving callers
             // with a fake 44100Hz stream that never produces samples.
-            let device = match device_id.as_deref() {
+            //
+            // TRUTH: record which device ACTUALLY opened (resolved_device_id)
+            // and whether that differs from the request (used_fallback), so
+            // the caller can report ground truth instead of assuming the
+            // requested id was honored. See CaptureInit doc comment.
+            let (device, used_fallback) = match device_id.as_deref() {
                 Some(id) if !id.is_empty() => match find_device_by_id(&Direction::Render, id) {
-                    Some(d) => d,
-                    None => get_default_device(&Direction::Render)
-                        .map_err(|e| anyhow::anyhow!("device '{}' not found and default lookup failed: {}", id, e))?,
+                    Some(d) => (d, false),
+                    None => {
+                        let d = get_default_device(&Direction::Render)
+                            .map_err(|e| anyhow::anyhow!("device '{}' not found and default lookup failed: {}", id, e))?;
+                        (d, true)
+                    }
                 },
-                _ => get_default_device(&Direction::Render)
-                    .map_err(|e| anyhow::anyhow!("default render device unavailable: {}", e))?,
+                _ => {
+                    let d = get_default_device(&Direction::Render)
+                        .map_err(|e| anyhow::anyhow!("default render device unavailable: {}", e))?;
+                    (d, false)
+                }
             };
+            let resolved_device_id = device.get_id().unwrap_or_default();
 
             let mut audio_client = device
                 .get_iaudioclient()
@@ -231,12 +283,23 @@ impl SpeakerInput {
                 .start_stream()
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-            Ok((h_event, render_client, actual_rate, audio_client))
+            Ok((
+                h_event,
+                render_client,
+                actual_rate,
+                audio_client,
+                resolved_device_id,
+                used_fallback,
+            ))
         })();
 
         match init_result {
-            Ok((h_event, render_client, sample_rate, audio_client)) => {
-                let _ = init_tx.send(Ok(sample_rate));
+            Ok((h_event, render_client, sample_rate, audio_client, resolved_device_id, used_fallback)) => {
+                let _ = init_tx.send(Ok(CaptureInit {
+                    sample_rate,
+                    resolved_device_id,
+                    used_fallback,
+                }));
                 loop {
                     {
                         let state = waker_state.lock().unwrap();
@@ -248,6 +311,21 @@ impl SpeakerInput {
 
                     // Timeout is normal when no audio is playing — WASAPI loopback
                     // doesn't fire events during silence. Just continue waiting.
+                    //
+                    // FOLLOW-UP (deferred, not implemented here): confirmed secondary
+                    // bug — event-driven WASAPI loopback with no keepalive can starve
+                    // (sessions freeze mid-call, or dead-start for tens of seconds)
+                    // because the render endpoint stops signaling h_event when nothing
+                    // else is actively rendering to it. The standard fix is a second,
+                    // silent, shared-mode RENDER IAudioClient opened on the same
+                    // endpoint, continuously fed zero-filled buffers to keep the
+                    // hardware clock/event signaling alive alongside this loopback
+                    // capture. Deferred out of this change because it requires a new
+                    // concurrent IAudioClient + its own buffer-pump loop/thread with
+                    // lifetime tied to this one, cannot be compiled or tested in this
+                    // (WSL/Linux) environment at all, and the priority-1-3 truth/
+                    // validation/forensics fixes above must not be put at risk by a
+                    // larger, unverifiable change riding along with them.
                     if h_event.wait_for_event(3000).is_err() {
                         continue;
                     }

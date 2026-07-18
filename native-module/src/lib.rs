@@ -4,7 +4,7 @@
 extern crate napi_derive;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -134,6 +134,15 @@ pub struct SystemAudioCapture {
     /// HFP/Bluetooth-degradation detection — distinct from the emitted rate above.
     native_sample_rate: Arc<AtomicU32>,
     device_id: Option<String>,
+    /// TRUTH: the device id the platform backend ACTUALLY opened for capture,
+    /// populated by the background init thread once speaker::SpeakerInput
+    /// resolves. Empty until then. See speaker::windows::CaptureInit for the
+    /// root-cause rationale (a stale persisted endpoint GUID silently opening
+    /// the wrong physical device with no way for JS to detect it).
+    resolved_device_id: Arc<Mutex<String>>,
+    /// TRUTH: true if the requested device_id could not be found and capture
+    /// silently fell back to the platform default device instead.
+    used_fallback: Arc<AtomicBool>,
 }
 
 #[napi]
@@ -151,7 +160,29 @@ impl SystemAudioCapture {
             // background thread reports the real hardware rate.
             native_sample_rate: Arc::new(AtomicU32::new(48000)),
             device_id,
+            resolved_device_id: Arc::new(Mutex::new(String::new())),
+            used_fallback: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// TRUTH: the device id ACTUALLY opened for capture, as reported by the
+    /// platform backend after resolution completes (~1-8s after start()).
+    /// Empty string before that. main.ts polls this (mirroring the
+    /// sample-rate poll pattern) so the device-selection-applied broadcast
+    /// reflects ground truth instead of the id that was merely requested.
+    #[napi]
+    pub fn get_resolved_device_id(&self) -> String {
+        self.resolved_device_id
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// TRUTH: true if the requested device could not be found and capture
+    /// silently fell back to the platform default device.
+    #[napi]
+    pub fn get_used_fallback(&self) -> bool {
+        self.used_fallback.load(Ordering::Acquire)
     }
 
     /// EMITTED sample rate — the rate of the PCM handed to STT (16000 when the
@@ -187,15 +218,25 @@ impl SystemAudioCapture {
         let sample_rate_shared = self.sample_rate.clone();
         let native_rate_shared = self.native_sample_rate.clone();
         let device_id = self.device_id.clone();
+        let resolved_device_id_shared = self.resolved_device_id.clone();
+        let used_fallback_shared = self.used_fallback.clone();
 
         // ALL init + DSP runs in background thread — start() returns INSTANTLY
         self.capture_thread = Some(thread::spawn(move || {
             // 1. SpeakerInput Init (takes 5-7 seconds — runs OFF main thread)
             println!("[SystemAudioCapture] Background init starting...");
+            // TRUTH: if the FIRST attempt (with the requested device_id) fails
+            // outright and we retry with None, that is unambiguously a
+            // fallback regardless of what the retry itself resolves to — the
+            // original request was not honored. Recorded here because this
+            // Err path is a different failure mode than the per-platform
+            // silent device-not-found fallback tracked inside stream() below.
+            let mut outer_forced_fallback = false;
             let input = match speaker::SpeakerInput::new(device_id.clone()) {
                 Ok(i) => i,
                 Err(e) => {
                     println!("[SystemAudioCapture] Init failed: {}. Trying default...", e);
+                    outer_forced_fallback = device_id.is_some();
                     match speaker::SpeakerInput::new(None) {
                         Ok(i) => i,
                         Err(e2) => {
@@ -246,6 +287,22 @@ impl SystemAudioCapture {
             let native_rate = stream.sample_rate();
             // Publish the real native hardware rate for diagnostics / HFP detection.
             native_rate_shared.store(native_rate, Ordering::Release);
+
+            // TRUTH: publish the device ACTUALLY opened, and whether a
+            // fallback occurred, so JS can broadcast ground truth instead of
+            // assuming the requested device_id was honored. See CaptureInit
+            // (windows.rs) and the resolved_device_id/used_fallback fields on
+            // SystemAudioCapture above for the full rationale.
+            let resolved_id = stream.resolved_device_id().to_string();
+            let fell_back = stream.used_fallback() || outer_forced_fallback;
+            if let Ok(mut guard) = resolved_device_id_shared.lock() {
+                *guard = resolved_id.clone();
+            }
+            used_fallback_shared.store(fell_back, Ordering::Release);
+            println!(
+                "[SystemAudioCapture] Resolved device: '{}' (fallback: {})",
+                resolved_id, fell_back
+            );
 
             // Build the high-quality anti-aliased resampler (native -> 16kHz).
             // If native is already 16kHz, or construction fails, fall back to
