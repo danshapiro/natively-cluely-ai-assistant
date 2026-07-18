@@ -24,19 +24,26 @@ function extractMethod(signaturePattern, label) {
   return mainSource.slice(start, i - 1);
 }
 
-test('default-output route-change rebuild aborts when the meeting generation has changed mid-await', () => {
-  const body = extractMethod(/private\s+async\s+handleDefaultOutputChanged\s*\([^)]*\)[^{]*\{/, 'handleDefaultOutputChanged');
+test('default-output route-change rebuild (rebindSystemAudioCapture) aborts when the meeting generation has changed mid-await', () => {
+  // NOTE (output-device-picker fix, 2026-07-17): this generation-guard logic
+  // was extracted from handleDefaultOutputChanged into a shared
+  // rebindSystemAudioCapture helper so an explicit mid-meeting output-device
+  // change (Settings) could reuse the same rebind machinery as the
+  // route-change watcher. handleDefaultOutputChanged is now a thin wrapper
+  // that awaits rebindSystemAudioCapture(undefined, ...) — see
+  // BeforeQuitShutdownRace.test.mjs for a check that the delegation exists.
+  const body = extractMethod(/private\s+async\s+rebindSystemAudioCapture\s*\([^)]*\)[^{]*\{/, 'rebindSystemAudioCapture');
   assert.ok(
     /const\s+meetingGeneration\s*=\s*this\._meetingGeneration/.test(body),
-    'BUG: handleDefaultOutputChanged must capture _meetingGeneration at entry.',
+    'BUG: rebindSystemAudioCapture must capture _meetingGeneration at entry.',
   );
   assert.ok(
     /const\s+isCurrentMeeting\s*=\s*\(\)\s*=>\s*this\.isMeetingActive\s*&&\s*this\._meetingGeneration\s*===\s*meetingGeneration/.test(body),
-    'BUG: handleDefaultOutputChanged must verify both isMeetingActive and captured generation.',
+    'BUG: rebindSystemAudioCapture must verify both isMeetingActive and captured generation.',
   );
   assert.ok(
     /await\s+resolveMacScreenCaptureCapability[\s\S]*if\s*\(\s*!isCurrentMeeting\s*\(\s*\)\s*\)\s*\{[\s\S]*return;/.test(body),
-    'BUG: handleDefaultOutputChanged must re-check the generation after awaiting resolveMacScreenCaptureCapability before mutating systemAudioCapture.',
+    'BUG: rebindSystemAudioCapture must re-check the generation after awaiting resolveMacScreenCaptureCapability before mutating systemAudioCapture.',
   );
 });
 

@@ -16,6 +16,14 @@
 // The bail MUST happen BEFORE the flow sets its own flag, otherwise the cross
 // check is moot.
 //
+// NOTE (output-device-picker fix, 2026-07-17): handleDefaultOutputChanged's
+// device-swap body (including this guard) was extracted into a shared
+// `rebindSystemAudioCapture` helper so an explicit mid-meeting output-device
+// change (Settings) could reuse the same rebind machinery as the route-change
+// watcher. handleDefaultOutputChanged is now a thin wrapper that awaits
+// rebindSystemAudioCapture(undefined, ...) — the checks below now target
+// rebindSystemAudioCapture, the guard's actual home.
+//
 // Strategy: source-level static check on electron/main.ts. main.ts is 5000+
 // lines and boots DB/IPC/intelligence on import, so we extract method bodies
 // via brace balancing — same pattern as MicRecoveryUsesCanonicalWiring.test.mjs.
@@ -103,31 +111,38 @@ function extractRecoveryErrorListenerBody(src) {
     return extractBalancedBlock(handlerBody, openBraceIdx);
 }
 
-const handleDefaultOutputChangedBody = extractMethodBody(source, 'handleDefaultOutputChanged');
+// NOTE (output-device-picker fix, 2026-07-17): the guard logic below lived
+// directly in handleDefaultOutputChanged and was extracted into a shared
+// rebindSystemAudioCapture helper so an explicit mid-meeting output-device
+// change (Settings) could reuse the same rebind machinery. All the checks
+// below now target rebindSystemAudioCapture, the guard's actual home;
+// handleDefaultOutputChanged is now a thin wrapper that awaits it.
+const rebindSystemAudioCaptureBody = extractMethodBody(source, 'rebindSystemAudioCapture');
 const recoveryErrorListenerBody = extractRecoveryErrorListenerBody(source);
 
-// ---------- handleDefaultOutputChanged checks the recovery flag ----------
+// ---------- rebindSystemAudioCapture checks the recovery flag ----------
 
-test('handleDefaultOutputChanged bails when _systemAudioRecoveryInProgress is true', () => {
+test('rebindSystemAudioCapture bails when _systemAudioRecoveryInProgress is true', () => {
     // Look for an `if (this._systemAudioRecoveryInProgress) ...` followed by a
     // `return` inside the same if-block (either inline or in a braced body).
     const guardRe = /if\s*\(\s*this\._systemAudioRecoveryInProgress\s*\)\s*(?:\{[^}]*\breturn\b[^}]*\}|[^;]*\breturn\b)/;
     assert.ok(
-        guardRe.test(handleDefaultOutputChangedBody),
-        'BUG: handleDefaultOutputChanged must check `this._systemAudioRecoveryInProgress` and `return` early. ' +
-        'Without this cross-flow guard, a route change racing with a recovery can orphan one of the two ' +
-        'newly-created SystemAudioCapture instances (still running, still feeding STT, still holding the tap).',
+        guardRe.test(rebindSystemAudioCaptureBody),
+        'BUG: rebindSystemAudioCapture must check `this._systemAudioRecoveryInProgress` and `return` early. ' +
+        'Without this cross-flow guard, a route change (or explicit device change) racing with a recovery can ' +
+        'orphan one of the two newly-created SystemAudioCapture instances (still running, still feeding STT, ' +
+        'still holding the tap).',
     );
 });
 
-test('handleDefaultOutputChanged checks _systemAudioRecoveryInProgress BEFORE setting its own flag', () => {
-    const crossCheckIdx = handleDefaultOutputChangedBody.search(/this\._systemAudioRecoveryInProgress/);
-    const ownFlagSetIdx = handleDefaultOutputChangedBody.search(/this\._defaultOutputSwitchInProgress\s*=\s*true/);
-    assert.ok(crossCheckIdx >= 0, 'expected `this._systemAudioRecoveryInProgress` to be referenced in handleDefaultOutputChanged');
-    assert.ok(ownFlagSetIdx >= 0, 'expected `this._defaultOutputSwitchInProgress = true` to be set in handleDefaultOutputChanged');
+test('rebindSystemAudioCapture checks _systemAudioRecoveryInProgress BEFORE setting its own flag', () => {
+    const crossCheckIdx = rebindSystemAudioCaptureBody.search(/this\._systemAudioRecoveryInProgress/);
+    const ownFlagSetIdx = rebindSystemAudioCaptureBody.search(/this\._defaultOutputSwitchInProgress\s*=\s*true/);
+    assert.ok(crossCheckIdx >= 0, 'expected `this._systemAudioRecoveryInProgress` to be referenced in rebindSystemAudioCapture');
+    assert.ok(ownFlagSetIdx >= 0, 'expected `this._defaultOutputSwitchInProgress = true` to be set in rebindSystemAudioCapture');
     assert.ok(
         crossCheckIdx < ownFlagSetIdx,
-        'BUG: handleDefaultOutputChanged must check `_systemAudioRecoveryInProgress` BEFORE setting `_defaultOutputSwitchInProgress = true`. ' +
+        'BUG: rebindSystemAudioCapture must check `_systemAudioRecoveryInProgress` BEFORE setting `_defaultOutputSwitchInProgress = true`. ' +
         'Otherwise the cross-flow mutex is moot — the flag is already claimed by the time we notice the other flow.',
     );
 });

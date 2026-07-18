@@ -82,6 +82,50 @@ test('same-device route conflict emits one actionable user warning', () => {
   assert.equal(duplicate.type, 'none');
 });
 
+// Regression coverage for the 2026-07-17 output-picker incident: a capture
+// bound to the wrong/stale output device produces zero chunks for the
+// ENTIRE meeting. Pre-fix, the classifier logged once at watchdogMs and then
+// stayed silent forever -- no escalation, no recovery, no user-facing signal.
+test('zero chunks escalate to warn-user at stuckEscalationMs after the initial log', () => {
+  const health = new SystemAudioHealthClassifier({ watchdogMs: 12_000, stuckEscalationMs: 45_000 });
+  health.handle({ kind: 'capture-started', nowMs: 0 });
+
+  const softLog = health.handle({ kind: 'watchdog-tick', nowMs: 12_000 });
+  assert.equal(softLog.type, 'log');
+  assert.equal(softLog.reason, 'initial-silence-no-chunks');
+
+  // Re-arms silently between 12s and 45s -- still no chunks, not yet escalated.
+  assert.equal(health.handle({ kind: 'watchdog-tick', nowMs: 20_000 }).type, 'none');
+  assert.equal(health.handle({ kind: 'watchdog-tick', nowMs: 44_999 }).type, 'none');
+
+  const escalation = health.handle({ kind: 'watchdog-tick', nowMs: 45_000 });
+  assert.deepEqual(escalation, {
+    type: 'warn-user',
+    reason: 'no-chunks-ever-received',
+    terminal: false,
+    stuck: true,
+    message: escalation.message,
+  });
+  assert.match(escalation.message, /0 chunks in 45s/);
+
+  // Escalation fires exactly once -- subsequent ticks are no-ops.
+  assert.equal(health.handle({ kind: 'watchdog-tick', nowMs: 46_000 }).type, 'none');
+});
+
+test('a chunk arriving before stuckEscalationMs cancels the zero-chunk escalation', () => {
+  const health = new SystemAudioHealthClassifier({ watchdogMs: 12_000, stuckEscalationMs: 45_000 });
+  health.handle({ kind: 'capture-started', nowMs: 0 });
+
+  assert.equal(health.handle({ kind: 'watchdog-tick', nowMs: 12_000 }).type, 'log');
+
+  // Audio finally arrives at 30s -- classifier must never escalate afterward,
+  // even if a stale watchdog-tick fires past the 45s mark.
+  assertNoUserWarning(health.handle({ kind: 'chunk', nowMs: 30_000, chunk: rampChunk() }));
+
+  const afterChunk = health.handle({ kind: 'watchdog-tick', nowMs: 45_000 });
+  assert.equal(afterChunk.type, 'none');
+});
+
 test('inter-chunk gaps are diagnostics only', () => {
   const health = new SystemAudioHealthClassifier({ interChunkGapLogMs: 2_000 });
   health.handle({ kind: 'capture-started', nowMs: 0 });

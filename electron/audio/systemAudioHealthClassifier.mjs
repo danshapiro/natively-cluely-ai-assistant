@@ -2,6 +2,13 @@ const DEFAULT_WATCHDOG_MS = 12_000;
 const DEFAULT_ZERO_OBSERVATION_MS = 12_000;
 const DEFAULT_MEANINGFUL_PEAK_TO_PEAK = 100;
 const DEFAULT_INTER_CHUNK_GAP_LOG_MS = 2_000;
+// Zero-chunk escalation (2026-07-17 output-picker incident): the initial
+// watchdog-tick log at DEFAULT_WATCHDOG_MS is soft and re-arms silently
+// forever if chunks never arrive at all -- pre-fix, a capture bound to the
+// wrong (or a stale, unplugged) output device produced zero chunks for the
+// ENTIRE meeting with nothing beyond one 12s log line. Matches
+// MID_SESSION_STALL_MS in main.ts's mid-session heartbeat for consistency.
+const DEFAULT_STUCK_ESCALATION_MS = 45_000;
 
 function peakToPeakInt16LE(chunk) {
   if (!Buffer.isBuffer(chunk) || chunk.length < 2) return 0;
@@ -31,6 +38,7 @@ export class SystemAudioHealthClassifier {
     this.zeroObservationMs = options.zeroObservationMs ?? DEFAULT_ZERO_OBSERVATION_MS;
     this.meaningfulPeakToPeak = options.meaningfulPeakToPeak ?? DEFAULT_MEANINGFUL_PEAK_TO_PEAK;
     this.interChunkGapLogMs = options.interChunkGapLogMs ?? DEFAULT_INTER_CHUNK_GAP_LOG_MS;
+    this.stuckEscalationMs = options.stuckEscalationMs ?? DEFAULT_STUCK_ESCALATION_MS;
     this.reset();
   }
 
@@ -44,6 +52,7 @@ export class SystemAudioHealthClassifier {
     this.sameDeviceWarningEmitted = false;
     this.noChunkLogEmitted = false;
     this.zeroValuedLogEmitted = false;
+    this.stuckEscalationEmitted = false;
   }
 
   handle(event) {
@@ -79,16 +88,39 @@ export class SystemAudioHealthClassifier {
   }
 
   handleWatchdogTick(event) {
-    if (this.stopped || this.chunkCount > 0 || this.noChunkLogEmitted) return { type: 'none' };
+    if (this.stopped || this.chunkCount > 0) return { type: 'none' };
     const startedAtMs = this.startedAtMs ?? event.nowMs;
-    if (event.nowMs - startedAtMs < this.watchdogMs) return { type: 'none' };
+    const elapsedMs = event.nowMs - startedAtMs;
 
-    this.noChunkLogEmitted = true;
+    if (!this.noChunkLogEmitted) {
+      if (elapsedMs < this.watchdogMs) return { type: 'none' };
+      this.noChunkLogEmitted = true;
+      return {
+        type: 'log',
+        level: 'warn',
+        reason: 'initial-silence-no-chunks',
+        message: `SystemAudioCapture produced 0 chunks in ${Math.round(this.watchdogMs / 1000)}s — treating as initial silence unless another capture health signal fails.`,
+      };
+    }
+
+    // Re-armed escalation: the soft log above fires once and, pre-fix, never
+    // followed up -- a capture that legitimately never produces a single
+    // chunk (wrong/stale output device, nothing routed to it) logged one line
+    // at watchdogMs and then stayed silent for the rest of the meeting. If
+    // we're STILL at zero chunks by stuckEscalationMs, escalate to a user-
+    // facing warning and let the caller synthesize an 'error' to trigger the
+    // existing capped/mutexed recovery path (see main.ts's handling of this
+    // decision for the mirrored synthesis).
+    if (this.stuckEscalationEmitted) return { type: 'none' };
+    if (elapsedMs < this.stuckEscalationMs) return { type: 'none' };
+
+    this.stuckEscalationEmitted = true;
     return {
-      type: 'log',
-      level: 'warn',
-      reason: 'initial-silence-no-chunks',
-      message: `SystemAudioCapture produced 0 chunks in ${Math.round(this.watchdogMs / 1000)}s — treating as initial silence unless another capture health signal fails.`,
+      type: 'warn-user',
+      reason: 'no-chunks-ever-received',
+      terminal: false,
+      stuck: true,
+      message: `SystemAudioCapture produced 0 chunks in ${Math.round(this.stuckEscalationMs / 1000)}s — likely no remote audio is routed to the selected Output Device. Triggering recovery.`,
     };
   }
 

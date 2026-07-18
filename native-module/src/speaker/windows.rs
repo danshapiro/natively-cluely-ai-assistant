@@ -72,6 +72,16 @@ pub fn list_output_devices() -> Result<Vec<(String, String)>> {
         .get_nbr_devices()
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut list = Vec::new();
+    // Synthetic "follow the OS default" entry, mirroring microphone.rs's
+    // list_input_devices() pattern exactly. Pre-fix, this list contained only
+    // concrete WASAPI endpoint ids, so the Settings picker could never
+    // represent "no explicit choice" \u2014 every selection (including whatever
+    // happened to be first in the enumeration) got persisted as a pinned
+    // endpoint id and silently defeated DefaultOutputWatcher's follow-default
+    // behavior forever, even after the user changed their OS output device
+    // (2026-07-17 incident). SpeakerInput::new() below already special-cases
+    // the literal "default" id, so this entry is a real, working selection.
+    list.push(("default".to_string(), "System Default".to_string()));
 
     for i in 0..count {
         if let Ok(device) = collection.get_device_at_index(i) {

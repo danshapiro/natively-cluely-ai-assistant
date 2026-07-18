@@ -15,6 +15,12 @@ use cidre::core_audio as ca;
 pub fn list_output_devices() -> Result<Vec<(String, String)>> {
     let all_devices = ca::System::devices()?;
     let mut list = Vec::new();
+    // Synthetic "follow the OS default" entry \u2014 same rationale as
+    // windows.rs's list_output_devices() (see comment there). core_audio.rs's
+    // SpeakerInput::new already special-cases the literal "default" id
+    // (falls through to ca::System::default_output_device()), so this is a
+    // real, working selection, not just a UI placeholder.
+    list.push(("default".to_string(), "System Default".to_string()));
     for device in all_devices {
         if let Ok(cfg) = device.output_stream_cfg() {
             if cfg.number_buffers() > 0 {

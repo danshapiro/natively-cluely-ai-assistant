@@ -4098,6 +4098,15 @@ export function initializeIpcHandlers(appState: AppState): void {
     return AudioDevices.getOutputDevices();
   });
 
+  // Live-apply an output-device change from Settings. If a meeting is in
+  // progress, rebinds SystemAudioCapture immediately (via
+  // AppState.setOutputDevice -> rebindSystemAudioCapture) instead of
+  // silently deferring the change to the next meeting.
+  safeHandle('set-output-device', async (_, deviceId?: string | null) => {
+    await appState.setOutputDevice(deviceId);
+    return { success: true };
+  });
+
   safeHandle('start-audio-test', async (event, deviceId?: string) => {
     await appState.startAudioTest(deviceId);
     return { success: true };

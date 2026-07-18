@@ -2045,6 +2045,35 @@ export class AppState {
           stuck: decision.stuck,
         });
       }
+      // Zero-chunk escalation: the classifier re-arms after its 12s soft log
+      // (initial-silence-no-chunks) and, if STILL zero chunks at 45s, escalates
+      // to warn-user instead of logging forever. This mirrors the mid-session
+      // stall detector's rationale above (MID_SESSION_STALL_MS) but for a
+      // capture that never produced a single chunk in the first place — most
+      // often because the selected Output Device isn't the one actually
+      // routing the remote party's audio (e.g. a stale pinned device from the
+      // 2026-07-17 output-picker bug). Synthesize an 'error' the same way the
+      // mid-session heartbeat does so this reuses the existing capped/mutexed
+      // destroy+recreate recovery path instead of duplicating recovery logic.
+      if (decision.type === 'warn-user' && decision.reason === 'no-chunks-ever-received') {
+        console.warn(`${prefix}${decision.message}`);
+        this.sendAudioCaptureFailed( {
+          channel: 'system',
+          message: decision.message,
+          attempt: 0,
+          maxAttempts: 3,
+          terminal: decision.terminal,
+          stuck: decision.stuck,
+        });
+        this.broadcastDeviceSelection({
+          kind: 'output',
+          requested: this._lastRequestedOutputDeviceId || null,
+          actual: null,
+          fellBack: true,
+          reason: 'system-audio-no-chunks',
+        });
+        capture.emit('error', new Error(decision.message));
+      }
     };
     // MID-SESSION STALL DETECTOR.
     //
@@ -3512,7 +3541,23 @@ export class AppState {
     this.stopDefaultOutputWatcher();
   }
 
-  private async handleDefaultOutputChanged(): Promise<void> {
+  /**
+   * Shared device-swap core used by BOTH the default-output watcher's
+   * automatic rebind (OS route changed, follow the new default) and the
+   * explicit mid-meeting output-device change requested via Settings
+   * (setOutputDevice below). Destroys the current SystemAudioCapture and
+   * recreates it bound to `targetDeviceId` (undefined = follow system
+   * default).
+   *
+   * Extracted from the route-change-only handleDefaultOutputChanged so a
+   * user picking a *specific* output device mid-meeting gets the same
+   * live-rebind behavior instead of requiring a full meeting restart to
+   * pick up the change (see setOutputDevice).
+   */
+  private async rebindSystemAudioCapture(
+    targetDeviceId: string | undefined,
+    opts: { logPrefix: string; broadcastReason: string },
+  ): Promise<void> {
     const meetingGeneration = this._meetingGeneration;
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
     if (this._isQuitting) return;
@@ -3522,13 +3567,13 @@ export class AppState {
     // Both flows destroy + recreate `this.systemAudioCapture` and both await
     // resolveMacScreenCaptureCapability. Without this guard, the two `await`s
     // can interleave such that the recovery's `fresh` instance is assigned to
-    // `this.systemAudioCapture`, then the route-change's `fresh` overwrites it
+    // `this.systemAudioCapture`, then this rebind's `fresh` overwrites it
     // — leaving recovery's instance orphaned (still running, emitting chunks,
     // holding a CoreAudio Tap, double-writing to STT). Dropping this cycle is
-    // safe: the watcher's setInterval will re-fire and pick up the route
-    // change once recovery's instance is in place.
+    // safe: the watcher's setInterval (or the user re-picking the device)
+    // will re-fire once recovery's instance is in place.
     if (this._systemAudioRecoveryInProgress) {
-      console.log('[DefaultOutputWatcher] Recovery in progress — deferring route-change rebuild.');
+      console.log(opts.logPrefix + ' Recovery in progress — deferring rebind.');
       return;
     }
     this._defaultOutputSwitchInProgress = true;
@@ -3544,7 +3589,7 @@ export class AppState {
       this._systemAudioRecoveryAttempts = 0;
       this._systemAudioConsecutiveFailures = 0;
 
-      const screenCapability = await resolveMacScreenCaptureCapability('default output route change');
+      const screenCapability = await resolveMacScreenCaptureCapability(opts.broadcastReason);
       if (this._isQuitting) return;
       if (!isCurrentMeeting()) {
         return;
@@ -3553,7 +3598,7 @@ export class AppState {
         this.sendSystemAudioPermissionDenied( screenCapability.message ?? formatPermissionMessage('screen-recording-denied'));
         this.broadcastDeviceSelection({
           kind: 'output',
-          requested: null,
+          requested: targetDeviceId || null,
           actual: null,
           fellBack: true,
           reason: 'screen-recording-permission-denied',
@@ -3561,26 +3606,62 @@ export class AppState {
         return;
       }
 
-      // Pass undefined (not the new device id) so CoreAudio picks up the new
-      // default at construction time. This is intentional: binding to a
-      // stable id would defeat the whole point of "follow the user's route".
-      const fresh = createSystemAudioCapture(undefined);
+      // Pass targetDeviceId straight through: undefined means "follow the
+      // system default" (CoreAudio/WASAPI resolve it at construction time —
+      // binding to a stable id here would defeat the whole point of
+      // "follow the user's route"); a concrete id means the user explicitly
+      // picked that device and we honor it.
+      const fresh = createSystemAudioCapture(targetDeviceId);
       this.systemAudioCapture = fresh;
-      this.wireSystemCapture(fresh, '(RouteChanged)');
+      this.wireSystemCapture(fresh, opts.logPrefix);
       fresh.start();
       // Tell the renderer what's happening so any "interviewer went silent"
       // banners can clear once chunks resume.
       this.broadcastDeviceSelection({
         kind: 'output',
-        requested: null,
-        actual: 'default',
+        requested: targetDeviceId || null,
+        actual: targetDeviceId || 'default',
         fellBack: false,
-        reason: 'output-route-changed',
+        reason: opts.broadcastReason,
       });
-      console.log('[DefaultOutputWatcher] CoreAudio Tap rebound to new default output.');
+      console.log(`${opts.logPrefix} SystemAudioCapture rebound (target=${targetDeviceId || 'default'}).`);
     } finally {
       this._defaultOutputSwitchInProgress = false;
     }
+  }
+
+  private async handleDefaultOutputChanged(): Promise<void> {
+    await this.rebindSystemAudioCapture(undefined, {
+      logPrefix: '[DefaultOutputWatcher]',
+      broadcastReason: 'output-route-changed',
+    });
+  }
+
+  /**
+   * Live-apply an output-device change made in Settings while a meeting is
+   * in progress. Pre-fix, a mid-meeting output-device change only updated
+   * localStorage — it took effect on the NEXT meeting, silently ignoring the
+   * user's choice for the one currently running. If no meeting is active,
+   * this just records the preference for the next reconfigureAudio/
+   * startMeeting call (mirroring what localStorage already does, but keeping
+   * `_lastRequestedOutputDeviceId` — and therefore the DefaultOutputWatcher
+   * gate — in sync immediately rather than only at meeting start).
+   *
+   * `deviceId` of null/undefined/''/'default' means "follow system default"
+   * (see normalizeDeviceId's doc comment for why that keeps
+   * DefaultOutputWatcher active instead of pinning forever).
+   */
+  public async setOutputDevice(deviceId: string | null | undefined): Promise<void> {
+    const wantedOutput = this.normalizeDeviceId(deviceId);
+    this._lastRequestedOutputDeviceId = wantedOutput;
+    if (!this.isMeetingActive) {
+      console.log(`[Main] set-output-device: no meeting active — remembered for next start (target=${wantedOutput || 'default'}).`);
+      return;
+    }
+    await this.rebindSystemAudioCapture(wantedOutput, {
+      logPrefix: '[SetOutputDevice]',
+      broadcastReason: 'output-device-changed',
+    });
   }
 
   // Mic-side equivalent of setupAudioRecoveryHandler. Pre-fix the cpal err_fn

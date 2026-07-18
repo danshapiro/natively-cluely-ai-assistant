@@ -11,9 +11,17 @@
 // affected the keyboard tap on quit.
 //
 // Fix: a hard `if (this._isQuitting) return;` at the top of both the
-// interval body AND handleDefaultOutputChanged. setQuitting(true) is
+// interval body AND the device-swap core. setQuitting(true) is
 // already called BEFORE stopDefaultOutputWatcherForShutdown() in the
 // before-quit handler, so the guard catches the window deterministically.
+//
+// NOTE (output-device-picker fix, 2026-07-17): handleDefaultOutputChanged's
+// device-swap body (including this guard) was extracted into a shared
+// `rebindSystemAudioCapture` helper so the same rebind machinery could also
+// be driven by an explicit mid-meeting output-device change from Settings.
+// handleDefaultOutputChanged is now a thin wrapper that awaits
+// rebindSystemAudioCapture(undefined, ...) — the guard below is checked
+// against rebindSystemAudioCapture, the guard's actual home.
 //
 // Strategy: structural assertions against main.ts source.
 
@@ -50,24 +58,36 @@ test('DefaultOutputWatcher interval body bails immediately when this._isQuitting
   );
 });
 
-test('handleDefaultOutputChanged bails immediately when this._isQuitting is true', () => {
-  // Find the method body.
-  const methodIdx = mainSource.indexOf('private async handleDefaultOutputChanged(');
-  assert.ok(methodIdx >= 0, 'could not locate handleDefaultOutputChanged');
+test('rebindSystemAudioCapture (handleDefaultOutputChanged\'s device-swap core) bails immediately when this._isQuitting is true', () => {
+  // Find the method body. handleDefaultOutputChanged is now a thin wrapper
+  // that awaits rebindSystemAudioCapture(undefined, ...) — see NOTE above.
+  const methodIdx = mainSource.indexOf('private async rebindSystemAudioCapture(');
+  assert.ok(methodIdx >= 0, 'could not locate rebindSystemAudioCapture');
   // Inspect a generous chunk of the body for both the guard and the first await.
   const methodBody = mainSource.slice(methodIdx, methodIdx + 3500);
   assert.ok(
     /if\s*\(\s*this\._isQuitting\s*\)\s*return/.test(methodBody),
-    'BUG: handleDefaultOutputChanged must guard `if (this._isQuitting) return;` at the top (before any await). Otherwise the async fire-and-forget interval body can land here while V8 is mid-teardown.',
+    'BUG: rebindSystemAudioCapture must guard `if (this._isQuitting) return;` at the top (before any await). Otherwise the async fire-and-forget interval body (via handleDefaultOutputChanged) can land here while V8 is mid-teardown.',
   );
 
   // The _isQuitting guard must come before the first `await` inside the method.
   const quittingIdx = methodBody.search(/if\s*\(\s*this\._isQuitting\s*\)\s*return/);
   const firstAwaitIdx = methodBody.indexOf('await ');
-  assert.ok(firstAwaitIdx > 0, 'sanity: handleDefaultOutputChanged has at least one await');
+  assert.ok(firstAwaitIdx > 0, 'sanity: rebindSystemAudioCapture has at least one await');
   assert.ok(
     quittingIdx < firstAwaitIdx,
     'BUG: the _isQuitting guard must run BEFORE the first await — once we yield, V8 teardown can start and the resumed body would race the disposal of native bindings.',
+  );
+});
+
+test('handleDefaultOutputChanged delegates to rebindSystemAudioCapture (following the OS default)', () => {
+  const methodIdx = mainSource.indexOf('private async handleDefaultOutputChanged(');
+  assert.ok(methodIdx >= 0, 'could not locate handleDefaultOutputChanged');
+  const methodBody = mainSource.slice(methodIdx, methodIdx + 300);
+  assert.match(
+    methodBody,
+    /await this\.rebindSystemAudioCapture\(undefined,/,
+    'BUG: handleDefaultOutputChanged must delegate to rebindSystemAudioCapture so it inherits the shared _isQuitting/mutex guards.',
   );
 });
 

@@ -1221,17 +1221,37 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         window.electronAPI?.getOutputDevices() || Promise.resolve([])
                     ]);
 
-                    // Map to shape compatible with CustomSelect (which expects MediaDeviceInfo-like objects)
-                    const formatDevices = (devs: any[]) => devs.map(d => ({
+                    // Map to shape compatible with CustomSelect (which expects MediaDeviceInfo-like objects).
+                    // `kind` must reflect which list this is -- previously hardcoded to
+                    // 'audioinput' for BOTH inputs and outputs, mislabeling every output
+                    // device entry (harmless for CustomSelect's own rendering today, but
+                    // an accuracy bug waiting to bite the next consumer of this shape).
+                    const formatDevices = (devs: any[], kind: MediaDeviceKind) => devs.map(d => ({
                         deviceId: d.id,
                         label: d.name,
-                        kind: 'audioinput' as MediaDeviceKind,
+                        kind,
                         groupId: '',
                         toJSON: () => d
                     }));
 
-                    setInputDevices(formatDevices(inputs));
-                    setOutputDevices(formatDevices(outputs));
+                    setInputDevices(formatDevices(inputs, 'audioinput'));
+                    setOutputDevices(formatDevices(outputs, 'audiooutput'));
+
+                    // One-time migration (2026-07-17 output-picker incident): pre-fix, the
+                    // output device list never offered a "System Default" ('default') entry,
+                    // so every saved preferredOutputDeviceId was pinned to a concrete WASAPI/
+                    // CoreAudio endpoint id -- silently defeating DefaultOutputWatcher's
+                    // follow-the-OS-default behavior forever, even after the user changed
+                    // their OS output device. Reset any pre-existing concrete pin to
+                    // 'default' exactly once so affected users regain default-following
+                    // without needing to take any action themselves.
+                    if (!localStorage.getItem('outputDeviceMigratedToDefault_v1')) {
+                        const existingOutput = localStorage.getItem('preferredOutputDeviceId');
+                        if (existingOutput && existingOutput !== 'default') {
+                            localStorage.setItem('preferredOutputDeviceId', 'default');
+                        }
+                        localStorage.setItem('outputDeviceMigratedToDefault_v1', 'true');
+                    }
 
                     // Load saved preferences
                     const savedInput = localStorage.getItem('preferredInputDeviceId');
@@ -2722,6 +2742,13 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 onChange={(id) => {
                                                     setSelectedOutput(id);
                                                     localStorage.setItem('preferredOutputDeviceId', id);
+                                                    // Live-apply mid-meeting: pre-fix, changing the output
+                                                    // device in Settings only updated localStorage, which
+                                                    // took effect on the NEXT meeting -- silently ignoring
+                                                    // the choice for one already in progress.
+                                                    window.electronAPI?.setOutputDevice?.(id).catch((err) => {
+                                                        console.error('[Settings] Failed to live-apply output device:', err);
+                                                    });
                                                 }}
                                                 placeholder="Default Speakers"
                                             />
