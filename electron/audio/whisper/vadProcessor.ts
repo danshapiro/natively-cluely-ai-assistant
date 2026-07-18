@@ -38,6 +38,15 @@ export class VadProcessor {
   // edge-detection on isInSpeech() can miss those cases.
   private segmentIdCounter = 0;
 
+  // Optional channel label ('mic' / 'system') for [STTTRACE] log lines —
+  // purely cosmetic, has no effect on VAD behavior.
+  constructor(private readonly channelLabel: string = '') {}
+
+  /** [STTTRACE] Log-only, no control-flow effect. */
+  private trace(msg: string): void {
+    console.log(`[STTTRACE] t=${Date.now()} ch=${this.channelLabel || 'unknown'} vad:${msg}`);
+  }
+
   push(samples: Float32Array): SpeechSegment[] {
     const segments: SpeechSegment[] = [];
 
@@ -70,6 +79,7 @@ export class VadProcessor {
           this.speechDurationMs = 0;
           this.speechBuffer = [];
           this.segmentIdCounter++;
+          this.trace(`SPEECH_START segId=${this.segmentIdCounter}`);
         }
       }
 
@@ -86,10 +96,13 @@ export class VadProcessor {
         if (this.speechDurationMs >= MAX_SPEECH_MS) {
           const seg = this.buildSegment();
           if (seg) segments.push(seg);
+          this.trace(`FORCE_FLUSH segId=${this.segmentIdCounter} durationMs=${this.speechDurationMs}`);
           this.resetSpeech();
         } else if (this.hangoverCount <= 0) {
           // End of speech
-          if (this.speechFrameCount >= MIN_SPEECH_FRAMES) {
+          const willEmit = this.speechFrameCount >= MIN_SPEECH_FRAMES;
+          this.trace(`SPEECH_END segId=${this.segmentIdCounter} durationMs=${this.speechDurationMs} frames=${this.speechFrameCount} emit=${willEmit}`);
+          if (willEmit) {
             const seg = this.buildSegment();
             if (seg) segments.push(seg);
           }

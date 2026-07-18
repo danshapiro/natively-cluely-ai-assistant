@@ -1729,7 +1729,15 @@ export class AppState {
       // window between Stop click and STT socket close so the user's last
       // sentence isn't silently dropped.
       if (!this.isMeetingActive && !this._isDraining) {
+        // [STTTRACE] Log-only, finals only (partials would be too noisy) —
+        // shows exactly when a completed transcript is dropped by this guard.
+        if (segment.isFinal) {
+          console.log(`[STTTRACE] t=${Date.now()} ch=${speaker} MAIN_GUARD drop isMeetingActive=${this.isMeetingActive} isDraining=${this._isDraining}`);
+        }
         return;
+      }
+      if (segment.isFinal) {
+        console.log(`[STTTRACE] t=${Date.now()} ch=${speaker} MAIN_GUARD accept isMeetingActive=${this.isMeetingActive} isDraining=${this._isDraining}`);
       }
 
       this.intelligenceManager.handleTranscript({

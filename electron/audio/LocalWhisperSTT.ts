@@ -80,6 +80,14 @@ export class LocalWhisperSTT extends EventEmitter {
     // Optional channel label ('mic' / 'system') — disambiguates log lines
     // when both LocalWhisperSTT instances run the same model.
     private channelLabel = '';
+
+    // ── [STTTRACE] instrumentation state ──────────────────────────────
+    // Dedup flags so trace logs fire only on state TRANSITIONS, never per
+    // chunk/tick. Debugging aid for the post-silence-gap transcript-loss
+    // investigation; behavior-neutral (log-only, no control-flow changes).
+    private writeGuardBlockedLogged = false;
+    private lastTickSkipReason: string | null = null;
+
     private worker: Worker | null = null;
     private vad: VadProcessor | null = null;
     private isActive = false;
@@ -211,12 +219,27 @@ export class LocalWhisperSTT extends EventEmitter {
         this.contextPromptSentToWorker = this.contextPrompt;
     }
 
+    /**
+     * [STTTRACE] Concise, always-on trace logging for the post-silence-gap
+     * transcript-loss investigation. Log-only — never gates or alters
+     * control flow. Uses Date.now() (shared wall clock across the main
+     * thread and worker threads) so lines from both channels and the
+     * worker can be interleaved and the timeline reconstructed.
+     */
+    private trace(msg: string): void {
+        const ch = this.channelLabel || 'unknown';
+        console.log(`[STTTRACE] t=${Date.now()} ch=${ch} ${msg}`);
+    }
+
     start(): void {
         if (this.isActive) return;
         this.isDrainingFinals = false;
         this.outstandingFinalCount = 0;
         this.isActive = true;
-        this.vad = new VadProcessor();
+        this.writeGuardBlockedLogged = false;
+        this.lastTickSkipReason = null;
+        this.trace('SESSION start');
+        this.vad = new VadProcessor(this.channelLabel);
         this.spawnWorker();
         this.startStreamingLoop();
     }
@@ -224,6 +247,7 @@ export class LocalWhisperSTT extends EventEmitter {
     stop(): void {
         if (!this.isActive) return;
         this.isActive = false;
+        this.trace('SESSION stop');
 
         this.stopStreamingLoop();
         if (this.gapFlushTimer) {
@@ -235,7 +259,10 @@ export class LocalWhisperSTT extends EventEmitter {
             const segs = this.vad.flush();
             this.vad = null;
             this.isDrainingFinals = true;
-            segs.forEach(s => this.dispatchFinal(s.samples));
+            segs.forEach(s => {
+                this.trace(`SEGMENT CLOSE reason=stop-flush durationMs=${s.durationMs} samples=${s.samples.length}`);
+                this.dispatchFinal(s.samples);
+            });
         }
 
         this.resetAgreementState();
@@ -303,10 +330,25 @@ export class LocalWhisperSTT extends EventEmitter {
     }
 
     write(chunk: Buffer): void {
-        if (!this.isActive || !this.vad) return;
+        if (!this.isActive || !this.vad) {
+            // [STTTRACE] Log once per transition into the blocked state, not
+            // per chunk (write() is called every ~20ms).
+            if (!this.writeGuardBlockedLogged) {
+                this.writeGuardBlockedLogged = true;
+                this.trace(`write() BLOCKED isActive=${this.isActive} vad=${!!this.vad}`);
+            }
+            return;
+        }
+        if (this.writeGuardBlockedLogged) {
+            this.writeGuardBlockedLogged = false;
+            this.trace('write() RESUMED processing');
+        }
         const f32 = resampleToF32(chunk, this.inputSampleRate);
         const segs = this.vad.push(f32);
-        segs.forEach(s => this.dispatchFinal(s.samples));
+        segs.forEach(s => {
+            this.trace(`SEGMENT CLOSE reason=vad-hangover durationMs=${s.durationMs} samples=${s.samples.length}`);
+            this.dispatchFinal(s.samples);
+        });
 
         // Soft-commit: if a segment has grown past MAX_SEGMENT_MS, force a
         // final pass and start a new (tail-keep) segment. The softCommit
@@ -314,7 +356,10 @@ export class LocalWhisperSTT extends EventEmitter {
         const open = this.vad.peekOpenSegment();
         if (open && open.durationMs >= LocalWhisperSTT.MAX_SEGMENT_MS) {
             const committed = this.vad.softCommit();
-            if (committed) this.dispatchFinal(committed.samples);
+            if (committed) {
+                this.trace(`SEGMENT CLOSE reason=soft-commit durationMs=${committed.durationMs} samples=${committed.samples.length}`);
+                this.dispatchFinal(committed.samples);
+            }
         }
 
         // Telemetry: re-stamp segmentOpenedAt whenever the open VAD segment
@@ -328,6 +373,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 this.trackedSegmentId = id;
                 this.segmentOpenedAt = performance.now();
                 this.firstPartialEmittedForSegment = 0;
+                this.trace(`SEGMENT OPEN segId=${id}`);
             }
         }
 
@@ -337,7 +383,10 @@ export class LocalWhisperSTT extends EventEmitter {
             this.gapFlushTimer = null;
             if (this.isActive && this.vad) {
                 const pending = this.vad.flush();
-                pending.forEach(s => this.dispatchFinal(s.samples));
+                pending.forEach(s => {
+                    this.trace(`SEGMENT CLOSE reason=gap-flush-timer durationMs=${s.durationMs} samples=${s.samples.length}`);
+                    this.dispatchFinal(s.samples);
+                });
             }
         }, LocalWhisperSTT.GAP_FLUSH_MS);
     }
@@ -345,13 +394,17 @@ export class LocalWhisperSTT extends EventEmitter {
     finalize(): void {
         if (!this.isActive || !this.vad) return;
         const segs = this.vad.flush();
-        segs.forEach(s => this.dispatchFinal(s.samples));
+        segs.forEach(s => {
+            this.trace(`SEGMENT CLOSE reason=finalize-flush durationMs=${s.durationMs} samples=${s.samples.length}`);
+            this.dispatchFinal(s.samples);
+        });
     }
 
     /* ──────────────── Streaming inference loop ──────────────── */
 
     private startStreamingLoop(): void {
         if (this.streamingTimer) return;
+        this.trace('STREAMING_LOOP start');
         this.streamingNextDelayMs = this.streamingIntervalBaseMs;
         this.streamingStallCount = 0;
         this.scheduleNextStreamingTick();
@@ -381,27 +434,46 @@ export class LocalWhisperSTT extends EventEmitter {
             clearTimeout(this.streamingTimer);
             this.streamingTimer = null;
         }
+        this.trace('STREAMING_LOOP stop');
         this.streamingTaskInFlight = false;
         this.streamingTaskId = null;
         this.streamingStallCount = 0;
         this.streamingNextDelayMs = this.streamingIntervalBaseMs;
     }
 
+    /**
+     * [STTTRACE] Log a tick-skip reason, but only on transition (i.e. not
+     * every single tick) so a long stretch of e.g. "no-open-segment" while
+     * the channel is silent doesn't spam the log.
+     */
+    private logTickSkip(reason: string): void {
+        if (this.lastTickSkipReason === reason) return;
+        this.lastTickSkipReason = reason;
+        this.trace(`TICK skip reason=${reason}`);
+    }
+
     private streamingTick(): void {
         if (!this.isActive || !this.vad || !this.workerReady || !this.worker) {
+            this.logTickSkip(`inactive-or-no-worker(active=${this.isActive},vad=${!!this.vad},workerReady=${this.workerReady})`);
             this.recordStreamingStall();
             return;
         }
         // Cheap early-return: skip the peekOpenSegment allocation when the
         // VAD isn't currently in a speech segment.
-        if (!this.vad.isInSpeech()) { this.recordStreamingStall(); return; }
+        if (!this.vad.isInSpeech()) { this.logTickSkip('no-open-segment'); this.recordStreamingStall(); return; }
         // Don't stack streaming requests — wait for the previous one to finish.
-        if (this.streamingTaskInFlight) { this.recordStreamingStall(); return; }
+        if (this.streamingTaskInFlight) { this.logTickSkip('task-in-flight'); this.recordStreamingStall(); return; }
 
         const open = this.vad.peekOpenSegment();
         if (!open || open.durationMs < this.streamingMinAudioMs) {
+            this.logTickSkip(`insufficient-audio(${open?.durationMs ?? 0}ms<${this.streamingMinAudioMs}ms)`);
             this.recordStreamingStall();
             return;
+        }
+
+        if (this.lastTickSkipReason !== null) {
+            this.trace(`TICK resumed (was skipping: ${this.lastTickSkipReason})`);
+            this.lastTickSkipReason = null;
         }
 
         // Successful dispatch — reset backoff to base interval.
@@ -564,7 +636,10 @@ export class LocalWhisperSTT extends EventEmitter {
     /* ──────────────── Final segment dispatch ──────────────── */
 
     private dispatchFinal(audio: Float32Array): void {
-        if (!this.worker) return;
+        if (!this.worker) {
+            this.trace(`dispatchFinal EARLY-RETURN reason=no-worker samples=${audio.length}`);
+            return;
+        }
 
         // A final pass closes the streaming window — clear agreement state so
         // the next segment starts clean.
@@ -584,6 +659,7 @@ export class LocalWhisperSTT extends EventEmitter {
             const MAX_PENDING = 500;
             if (this.pendingAudio.length < MAX_PENDING) {
                 this.pendingAudio.push(audio.slice());
+                this.trace(`QUEUE final reason=worker-not-ready queuePos=${this.pendingAudio.length} outstanding=${this.outstandingFinalCount}`);
             } else {
                 console.warn('[LocalWhisperSTT] Pending queue full — dropping oldest segment');
                 this.pendingAudio.shift();
@@ -591,6 +667,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 // The dropped segment's task will never be sent, so it will
                 // never produce a result/error to decrement the counter.
                 this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
+                this.trace(`QUEUE full - dropped oldest outstanding=${this.outstandingFinalCount}`);
             }
             return;
         }
@@ -601,6 +678,9 @@ export class LocalWhisperSTT extends EventEmitter {
     private sendTranscribe(audio: Float32Array, streaming: boolean): void {
         if (!this.worker) return;
         const taskId = `${streaming ? 's' : 't'}${++this.taskCounter}`;
+        // 16 samples/ms at the VAD/worker's fixed 16kHz sample rate.
+        const audioMs = Math.round(audio.length / 16);
+        this.trace(`DISPATCH taskId=${taskId} kind=${streaming ? 'streaming-tick' : 'final'} audioMs=${audioMs}`);
         const copy = audio.slice();
         this.worker.postMessage(
             { type: 'transcribe', taskId, audio: copy, language: this.language, streaming },
@@ -631,6 +711,11 @@ export class LocalWhisperSTT extends EventEmitter {
         if (!this.worker) return;
 
         this.worker.on('message', (msg: WorkerOutMessage) => {
+            // [STTTRACE] Log every worker message as received, before any
+            // filtering/drop logic runs, so drops can be correlated with
+            // what actually arrived from the worker.
+            this.trace(`WORKER_MSG type=${msg.type} taskId=${(msg as any).taskId ?? 'n/a'} textLen=${(msg as any).text?.length ?? 0}`);
+
             if (msg.type === 'ready') {
                 this.workerReady = true;
                 this.flushPending();
@@ -640,7 +725,10 @@ export class LocalWhisperSTT extends EventEmitter {
             // After stop(), allow only the explicitly flushed final segments to
             // return during the 5s drain window; partials and unrelated worker
             // messages remain ignored on a torn-down instance.
-            if (!this.isActive && !(this.isDrainingFinals && msg.type === 'result')) return;
+            if (!this.isActive && !(this.isDrainingFinals && msg.type === 'result')) {
+                this.trace(`DROP taskId=${(msg as any).taskId ?? 'n/a'} reason=inactive-not-draining isActive=${this.isActive} isDrainingFinals=${this.isDrainingFinals}`);
+                return;
+            }
 
             if (msg.type === 'partial') {
                 // Drop partials whose segment has already been finalized — the
@@ -648,20 +736,26 @@ export class LocalWhisperSTT extends EventEmitter {
                 // taskId is invalidated, so a late partial would otherwise
                 // corrupt the next segment.
                 if (msg.taskId !== this.streamingTaskId) {
+                    this.trace(`DROP taskId=${msg.taskId} reason=stale-partial expectedTaskId=${this.streamingTaskId}`);
                     this.streamingTaskInFlight = false;
                     return;
                 }
                 this.handleStreamingPartial(msg.text);
             } else if (msg.type === 'result') {
                 const text = filterHallucination(msg.text);
+                let latencyMs: number | null = null;
                 if (text) {
                     if (this.segmentOpenedAt > 0) {
                         const dt = performance.now() - this.segmentOpenedAt;
                         if (dt > 0 && dt < LocalWhisperSTT.LATENCY_MAX_MS) {
                             this.recordLatency(this.finalLatencies, dt);
+                            latencyMs = Math.round(dt);
                         }
                     }
+                    this.trace(`RESULT taskId=${msg.taskId} latencyMs=${latencyMs ?? 'NA'} textLen=${text.length} -> emit`);
                     this.emit('transcript', { text, isFinal: true, confidence: 0.9 });
+                } else {
+                    this.trace(`DROP taskId=${msg.taskId} reason=hallucination-or-empty rawTextLen=${msg.text?.length ?? 0}`);
                 }
                 // Reset segment timer regardless of emit (silent finals also close
                 // the segment). Next write() that opens a fresh VAD segment will
@@ -678,6 +772,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 }
             } else if (msg.type === 'error') {
                 console.error('[LocalWhisperSTT] Worker error:', msg.message);
+                this.trace(`WORKER_ERROR taskId=${msg.taskId ?? 'n/a'} message=${msg.message}`);
                 if (msg.taskId?.startsWith('t')) {
                     this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
                     if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
