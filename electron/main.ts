@@ -425,6 +425,7 @@ type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreaming
   // window already in endMeeting()) -- callers must use the optional-chained
   // form (`stt?.waitForDrain?.(ms)`) so it's a no-op for them.
   waitForDrain?: (maxWaitMs: number) => Promise<void>;
+  getPendingFinalCount?: () => number;
 };
 
 // Safety-bound cap for endMeeting()'s post-stop STT drain wait (see the
@@ -1609,6 +1610,25 @@ export class AppState {
   private _audioTestStarting = false;               // P2-12: in-flight guard against concurrent calls
   private googleSTT: STTProvider | null = null; // Interviewer
   private googleSTT_User: STTProvider | null = null; // User
+
+  /**
+   * Fixture autorun lifecycle hook: aggregate unsettled final-transcribe work
+   * across both STT channels. Cloud providers do not expose this optional
+   * capability and therefore contribute zero.
+   */
+  public getPendingSttFinalCount(): number {
+    return (this.googleSTT?.getPendingFinalCount?.() ?? 0)
+      + (this.googleSTT_User?.getPendingFinalCount?.() ?? 0);
+  }
+
+  /**
+   * Fixture autorun lifecycle hook: endMeeting() intentionally returns after
+   * launching _pendingTeardown so the live UI stays responsive. Autorun must
+   * await it before exiting the process, or trailing finals are truncated.
+   */
+  public async waitForMeetingTeardown(): Promise<void> {
+    await this._pendingTeardown;
+  }
 
   private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
     const { CredentialsManager } = require('./services/CredentialsManager');

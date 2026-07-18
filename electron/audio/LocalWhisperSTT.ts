@@ -329,6 +329,19 @@ export class LocalWhisperSTT extends EventEmitter {
         });
     }
 
+    /**
+     * Number of final transcript tasks that have not produced a result/error.
+     *
+     * outstandingFinalCount is incremented before a final is either posted to
+     * the worker or placed in pendingAudio, so it already includes both the
+     * worker's serial FIFO (queued + in-flight) and the worker-not-ready queue.
+     * pendingAudio is therefore a subset, not an additional count. max() keeps
+     * this accessor conservative if that invariant is ever violated.
+     */
+    public getPendingFinalCount(): number {
+        return Math.max(this.outstandingFinalCount, this.pendingAudio.length);
+    }
+
     write(chunk: Buffer): void {
         if (!this.isActive || !this.vad) {
             // [STTTRACE] Log once per transition into the blocked state, not

@@ -18,23 +18,23 @@ import { parseWavFile } from './audio/FixtureCapture';
 //   3. appState.startMeeting() — real pipeline construction picks up
 //      FixtureCapture instances via captureFactory (see main.ts)
 //   4. wait for both fixture channels to finish playback ('fixture_complete')
-//   5. drain until transcript quiescence: no transcript event for
-//      IAGO_FIXTURE_QUIESCENCE_MS, with IAGO_FIXTURE_DRAIN_MS as a minimum
-//      floor and IAGO_FIXTURE_DRAIN_MAX_MS as an overall cap (local-whisper
-//      can lag real time on short fixtures — a fixed drain discarded its
-//      backlog; see drainUntilTranscriptQuiescence)
+//   5. drain until transcript quiescence AND no final-transcribe work remains,
+//      with IAGO_FIXTURE_DRAIN_MS as a minimum floor and
+//      IAGO_FIXTURE_DRAIN_MAX_MS as an overall cap (local-whisper can lag
+//      real time on short fixtures; see drainUntilTranscriptQuiescence)
 //   6. appState.endMeeting() — real teardown + persistence
-//   7. brief grace window for background meeting-save, then quit
+//   7. await endMeeting's background teardown, then quit
 
 const DEFAULT_DRAIN_MS = 10000;
 const DEFAULT_QUIESCENCE_MS = 12000;
 const DEFAULT_DRAIN_MAX_MS = 90000;
 const DEFAULT_TIMEOUT_PADDING_MS = 120000;
-const POST_END_MEETING_GRACE_MS = 3000;
 
 interface FixtureRunAppState {
     startMeeting(metadata?: unknown): Promise<void>;
     endMeeting(): Promise<void>;
+    getPendingSttFinalCount(): number;
+    waitForMeetingTeardown(): Promise<void>;
 }
 
 let logStream: fs.WriteStream | null = null;
@@ -353,20 +353,25 @@ async function ensureFixtureWhisperModels(): Promise<void> {
 }
 
 /**
- * Post-playback drain: wait for transcript QUIESCENCE instead of a fixed
- * delay. local-whisper lags real time on short fixtures — the Windows smoke
- * run showed turn 3 + most of turn 4 still in whisper's backlog when the
- * fixed 10s drain expired, so endMeeting() discarded them (the 190s fixture
- * masked this because whisper had the whole meeting to catch up).
+ * Post-playback drain: wait for transcript QUIESCENCE and for every final
+ * dispatched to local-whisper to settle. Transcript age alone is not a
+ * backlog signal: a serial worker can spend 6-15s+ on each queued final with
+ * no transcript event between results. The Windows dnd-smoke trace proved
+ * the old 12s quiescence condition fired while four finals were still owed.
  *
  * Semantics: total drain = max(DRAIN_MS floor, time until no transcript
- * event — interim or final — for QUIESCENCE_MS), capped at DRAIN_MAX_MS.
+ * event — interim or final — for QUIESCENCE_MS AND pending finals == 0),
+ * capped at DRAIN_MAX_MS.
  * Returns the drain_complete fields for logging.
  */
-async function drainUntilTranscriptQuiescence(drainFloorMs: number): Promise<{
+async function drainUntilTranscriptQuiescence(
+    drainFloorMs: number,
+    getPendingFinalCount: () => number,
+): Promise<{
     reason: 'quiescence' | 'cap' | 'floor';
     waitedMs: number;
     lastTranscriptAgeMs: number;
+    pendingFinalCount: number;
 }> {
     const quiescenceMs = Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) > 0
         ? Number(process.env.IAGO_FIXTURE_QUIESCENCE_MS) : DEFAULT_QUIESCENCE_MS;
@@ -382,16 +387,21 @@ async function drainUntilTranscriptQuiescence(drainFloorMs: number): Promise<{
         // No transcript ever (e.g. silent fixture) counts as quiescent from
         // the start of the drain, so the floor is the only wait.
         const lastTranscriptAgeMs = lastTranscriptAtMs > 0 ? now - lastTranscriptAtMs : waitedMs;
+        const pendingFinalCount = Math.max(0, getPendingFinalCount());
 
         if (waitedMs >= capMs) {
-            return { reason: 'cap', waitedMs, lastTranscriptAgeMs };
+            return { reason: 'cap', waitedMs, lastTranscriptAgeMs, pendingFinalCount };
         }
-        if (waitedMs >= drainFloorMs && lastTranscriptAgeMs >= quiescenceMs) {
+        if (
+            waitedMs >= drainFloorMs
+            && lastTranscriptAgeMs >= quiescenceMs
+            && pendingFinalCount === 0
+        ) {
             // 'floor': quiescence was already satisfied when the floor expired
             // (the floor was the binding constraint). 'quiescence': we waited
             // beyond the floor for transcripts to go quiet.
             const reason = waitedMs < drainFloorMs + POLL_MS ? 'floor' : 'quiescence';
-            return { reason, waitedMs, lastTranscriptAgeMs };
+            return { reason, waitedMs, lastTranscriptAgeMs, pendingFinalCount };
         }
     }
 }
@@ -530,23 +540,27 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
         await waitForFixtureCompletion();
         fixtureLog('playback_complete', {});
 
-        // Drain until transcript quiescence (floor = drainMs, capped) so a
-        // lagging local-whisper backlog isn't discarded by endMeeting().
-        const drain = await drainUntilTranscriptQuiescence(drainMs);
+        // Drain until transcript quiescence AND both local-whisper workers
+        // report zero queued/in-flight finals. The cap remains the safety
+        // bound for a stuck worker.
+        const drain = await drainUntilTranscriptQuiescence(
+            drainMs,
+            () => appState.getPendingSttFinalCount(),
+        );
         fixtureLog('drain_complete', {
             reason: drain.reason,
             waitedMs: drain.waitedMs,
             lastTranscriptAgeMs: drain.lastTranscriptAgeMs,
+            pendingFinalCount: drain.pendingFinalCount,
         });
 
         await appState.endMeeting();
+        // endMeeting intentionally returns after starting its background STT
+        // drain/persistence IIFE so the live UI remains responsive. Fixture
+        // autorun must explicitly await that work before run_end + app.exit;
+        // otherwise accepted trailing finals die with the process.
+        await appState.waitForMeetingTeardown();
         fixtureLog('meeting_ended', {});
-
-        // Brief grace window for endMeeting()'s background teardown (STT
-        // drain + intelligenceManager.stopMeeting() persistence) to land
-        // before we quit. There is no public completion signal to await here
-        // (see report — this is the one place we settle for a fixed delay).
-        await new Promise((resolve) => setTimeout(resolve, POST_END_MEETING_GRACE_MS));
 
         fixtureLog('run_end', { status: 'ok', totals: transcriptTotals });
         await finish(0);

@@ -126,6 +126,43 @@ describe('LocalWhisperSTT.waitForDrain (fixture-smoke tail-segment-loss fix)', (
     });
 });
 
+// Regression coverage for the fixture-smoke "run ends before whisper's tail
+// backlog clears" bug (2026-07-17, dnd-smoke: system t5/t6 and mic t3/t4
+// finals were still queued/in-flight when the old fixed-quiescence drain
+// declared the run done). getPendingFinalCount() is the accessor
+// FixtureRun.ts's drain loop polls -- it must report the SAME outstanding
+// work waitForDrain() above already awaits (same fields, no duplicated
+// bookkeeping), zero when idle, and never negative.
+describe('LocalWhisperSTT.getPendingFinalCount (fixture drain accessor)', () => {
+    test('is zero when nothing outstanding', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        assert.strictEqual(stt.getPendingFinalCount(), 0);
+    });
+
+    test('reflects outstandingFinalCount (dispatched-to-worker finals)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.outstandingFinalCount = 3;
+        assert.strictEqual(stt.getPendingFinalCount(), 3);
+    });
+
+    test('reflects pendingAudio (worker-not-ready queue) even if outstandingFinalCount is understated', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        // dispatchFinal always increments outstandingFinalCount before queuing,
+        // so pendingAudio.length should never exceed it in practice -- but the
+        // accessor takes the max defensively, and this proves that guard works.
+        stt.pendingAudio.push(new Float32Array(10), new Float32Array(10));
+        assert.strictEqual(stt.getPendingFinalCount(), 2);
+    });
+
+    test('drops to zero once beginWorkerTermination fires (mirrors waitForDrain convergence)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.outstandingFinalCount = 2;
+        assert.strictEqual(stt.getPendingFinalCount(), 2);
+        stt.beginWorkerTermination(fakeWorker());
+        assert.strictEqual(stt.getPendingFinalCount(), 0);
+    });
+});
+
 describe('main.ts STT-drain seam (static source check)', () => {
     const mainSourcePath = path.resolve(__dirname, '../../main.ts');
     const mainSource = fs.readFileSync(mainSourcePath, 'utf8');
@@ -140,5 +177,59 @@ describe('main.ts STT-drain seam (static source check)', () => {
             'ordering must be: stt.stop() -> await waitForDrain() -> stopMeeting()'
         );
         assert.match(mainSource, /await Promise\.all\(\[\s*this\.googleSTT\?\.waitForDrain\?\.\(STT_DRAIN_MAX_MS\),\s*this\.googleSTT_User\?\.waitForDrain\?\.\(STT_DRAIN_MAX_MS\),\s*\]\);/);
+    });
+
+    test('exposes getPendingSttFinalCount aggregating both channels for fixture autorun', () => {
+        assert.match(
+            mainSource,
+            /getPendingSttFinalCount\(\)\s*:\s*number\s*{\s*return\s*\(this\.googleSTT\?\.getPendingFinalCount\?\.\(\)\s*\?\?\s*0\)\s*\+\s*\(this\.googleSTT_User\?\.getPendingFinalCount\?\.\(\)\s*\?\?\s*0\);/,
+            'getPendingSttFinalCount must sum both channels, optional-chained so cloud providers (no getPendingFinalCount) contribute 0'
+        );
+    });
+
+    test('exposes waitForMeetingTeardown awaiting the background endMeeting IIFE', () => {
+        assert.match(
+            mainSource,
+            /waitForMeetingTeardown\(\)\s*:\s*Promise<void>\s*{\s*await\s*this\._pendingTeardown;\s*}/,
+            'waitForMeetingTeardown must await _pendingTeardown so fixture autorun does not exit before trailing finals are persisted'
+        );
+    });
+});
+
+// Regression coverage for the fixture-smoke "run ends before whisper's tail
+// backlog clears" bug: FixtureRun.ts's drain loop must gate on pending
+// final-transcribe work (via appState.getPendingSttFinalCount()), not just
+// transcript-event quiescence, and the process must not write run_end / exit
+// until endMeeting()'s background teardown (which persists trailing finals)
+// has actually completed.
+describe('FixtureRun.ts drain/teardown seam (static source check)', () => {
+    const fixtureRunSourcePath = path.resolve(__dirname, '../../FixtureRun.ts');
+    const fixtureRunSource = fs.readFileSync(fixtureRunSourcePath, 'utf8');
+
+    test('quiescence loop requires pendingFinalCount === 0 in addition to transcript-age quiescence', () => {
+        assert.match(
+            fixtureRunSource,
+            /waitedMs\s*>=\s*drainFloorMs\s*&&\s*lastTranscriptAgeMs\s*>=\s*quiescenceMs\s*&&\s*pendingFinalCount\s*===\s*0/,
+            'the drain loop must not declare quiescence while whisper still owes final transcripts'
+        );
+    });
+
+    test('pendingFinalCount is sourced from appState.getPendingSttFinalCount()', () => {
+        assert.match(fixtureRunSource, /\(\)\s*=>\s*appState\.getPendingSttFinalCount\(\)/);
+    });
+
+    test('drain max cap is raised to 90s to accommodate degraded serial whisper latency', () => {
+        assert.match(fixtureRunSource, /DEFAULT_DRAIN_MAX_MS\s*=\s*90000/);
+    });
+
+    test('run_end is written only after awaiting endMeeting background teardown', () => {
+        const endMeetingIdx = fixtureRunSource.indexOf('await appState.endMeeting();');
+        const teardownIdx = fixtureRunSource.indexOf('await appState.waitForMeetingTeardown();', endMeetingIdx);
+        const runEndIdx = fixtureRunSource.indexOf("fixtureLog('run_end'", teardownIdx);
+        assert.ok(endMeetingIdx >= 0 && teardownIdx >= 0 && runEndIdx >= 0, 'all three markers must be present');
+        assert.ok(
+            endMeetingIdx < teardownIdx && teardownIdx < runEndIdx,
+            'ordering must be: endMeeting() -> await waitForMeetingTeardown() -> run_end log, so trailing accepted finals are persisted before exit'
+        );
     });
 });
