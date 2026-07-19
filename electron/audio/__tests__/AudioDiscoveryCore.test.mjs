@@ -157,6 +157,85 @@ test('winner fails after latch -> re-arm from scratch, no persist', () => {
   assert.equal(persist, undefined, 'winnerFailed must NOT emit a persist effect');
 });
 
+test('stale pinned device at start -> revert to Auto (re-arm)', () => {
+  // A pinned device that no longer exists at meeting start should silently
+  // revert to Auto (re-arm discovery) instead of falling back / warning.
+  // Design Section 5: "If a pinned device is missing at meeting start, that
+  // side silently reverts to Auto (re-arms discovery)."
+  const side = initSide({ candidateIds: ['a', 'b'], pinnedId: 'gone' });
+  assert.equal(side.pinnedId, 'gone');
+
+  const { state, effects } = reduceSide(side, { type: 'pinnedMissing', pinnedId: 'gone' }, cfg);
+
+  // Reverted to ARMED, pin cleared.
+  assert.equal(state.phase, 'ARMED');
+  assert.equal(state.pinnedId, undefined, 'pinnedId should be cleared on revert to Auto');
+
+  // An openCandidates effect re-arms discovery.
+  const open = effects.find((e) => e.type === 'openCandidates');
+  assert.ok(open, 'pinnedMissing should re-arm discovery with an openCandidates effect');
+
+  // An emitState effect with phase ARMED signals the pill flip back to Auto.
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'pinnedMissing should emit an emitState effect');
+  assert.equal(emit.phase, 'ARMED');
+
+  // No warn effect — reverting to Auto is silent.
+  const warn = effects.find((e) => e.type === 'warn');
+  assert.equal(warn, undefined, 'pinnedMissing must NOT emit a warn effect');
+});
+
+// warning truth table (design Section 5): failure-to-open warns; proven-silence never warns
+test('proven side silence does NOT warn; open-failure DOES warn', () => {
+  // Row: "Proven device (latched, or manual-and-once-sounded) goes silent -> No"
+  // A side that is LIVE and proven true (latched by discovery, heard sound)
+  // must NOT emit a warn effect on silence — quiet is normal.
+  const provenLive = {
+    ...initSide({ candidateIds: ['a', 'b'] }),
+    phase: 'LIVE',
+    proven: true,
+    pinnedId: undefined,
+    persistedValue: 'a',
+  };
+  {
+    const { state, effects } = reduceSide(provenLive, { type: 'silence' }, cfg);
+    const warn = effects.find((e) => e.type === 'warn');
+    assert.equal(warn, undefined, 'silence on a proven (LIVE) side must NOT warn');
+    // State unchanged.
+    assert.equal(state.phase, 'LIVE');
+    assert.equal(state.proven, true);
+  }
+
+  // Row: "Discovery exhausted — all candidates fail to OPEN -> Yes"
+  // From ARMED, if every candidate failed to open, that's a genuine
+  // hardware/permission failure -> warn effect.
+  const armed = initSide({ candidateIds: ['a', 'b'] });
+  {
+    const { state, effects } = reduceSide(armed, { type: 'allCandidatesFailedToOpen' }, cfg);
+    const warn = effects.find((e) => e.type === 'warn');
+    assert.ok(warn, 'allCandidatesFailedToOpen from ARMED must emit a warn effect');
+    // ARMED-in-progress is never warned EXCEPT failure-to-open; state stays ARMED.
+    assert.equal(state.phase, 'ARMED');
+  }
+
+  // Row: "Manually-picked device that has NEVER produced any sound since
+  // selection -> Yes". A manual pick is LIVE but proven false (never heard
+  // sound). neverProvenTimeout must warn.
+  const manualNeverProven = {
+    ...initSide({ candidateIds: ['a', 'b'] }),
+    phase: 'LIVE',
+    proven: false,
+    pinnedId: 'a',
+    persistedValue: 'a',
+  };
+  {
+    const { state, effects } = reduceSide(manualNeverProven, { type: 'neverProvenTimeout' }, cfg);
+    const warn = effects.find((e) => e.type === 'warn');
+    assert.ok(warn, 'neverProvenTimeout on a manual-pick (proven false) side must warn');
+    assert.equal(state.phase, 'LIVE');
+  }
+});
+
 test('non-consecutive frames do not accumulate streak', () => {
   const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
   const started = reduceSide(side, { type: 'start' }, cfg).state;

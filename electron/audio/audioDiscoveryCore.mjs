@@ -77,6 +77,14 @@ export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
       return handleResolved(state, event, cfg);
     case 'winnerFailed':
       return handleWinnerFailed(state, cfg);
+    case 'pinnedMissing':
+      return handlePinnedMissing(state, cfg);
+    case 'silence':
+      return handleSilence(state, cfg);
+    case 'allCandidatesFailedToOpen':
+      return handleAllCandidatesFailedToOpen(state, cfg);
+    case 'neverProvenTimeout':
+      return handleNeverProvenTimeout(state, cfg);
     default:
       return { state, effects: [] };
   }
@@ -203,6 +211,94 @@ function handleWinnerFailed(state, cfg) {
       { type: 'openCandidates', candidateIds },
       { type: 'emitState', phase: 'ARMED' },
     ],
+  };
+}
+
+/**
+ * Stale-pinned device on later launch (design Section 5): if a pinned device
+ * is missing at meeting start, that side silently reverts to Auto (re-arms
+ * discovery) instead of showing a fallback banner. The pill visibly flips
+ * back to "Auto".
+ *
+ * Revert to ARMED, clear the pin, emit openCandidates (re-open candidates)
+ * + emitState { phase:'ARMED' }. NO warn effect — reverting to Auto is
+ * silent.
+ */
+function handlePinnedMissing(state, cfg) {
+  const candidateIds = capCandidates(state.candidateIds, cfg);
+  return {
+    state: {
+      ...state,
+      phase: 'ARMED',
+      pinnedId: undefined,
+      candidate: undefined,
+      winner: undefined,
+      perDevice: {},
+    },
+    effects: [
+      { type: 'openCandidates', candidateIds },
+      { type: 'emitState', phase: 'ARMED' },
+    ],
+  };
+}
+
+// warning truth table (design Section 5): failure-to-open warns; proven-silence never warns
+//
+// | Condition                                             | Warns? | Handler                  |
+// |-------------------------------------------------------|--------|--------------------------|
+// | Discovery exhausted — all candidates fail to OPEN     | Yes    | handleAllCandidatesFailed|
+// | Pinned/latched device fails to OPEN                   | Yes    | (failure-to-open)        |
+// | Manually-picked device, NEVER produced sound          | Yes    | handleNeverProvenTimeout |
+// | Proven device goes silent                             | No     | handleSilence (suppressed)|
+// | Side is ARMED (discovery in progress)                 | No     | (no path except fail-open)|
+
+/**
+ * Silence event on a LIVE side. Per the truth table, a PROVEN device going
+ * silent NEVER warns — people mute themselves and meetings go quiet all the
+ * time. The warn effect is explicitly suppressed when s.proven is true.
+ *
+ * Returns the state unchanged with no effects.
+ */
+function handleSilence(state, _cfg) {
+  if (state.phase !== 'LIVE') {
+    return { state, effects: [] };
+  }
+  // Proven device silence is explicitly suppressed — no warn effect.
+  return { state, effects: [] };
+}
+
+/**
+ * Discovery exhausted: every candidate failed to OPEN (design Section 5).
+ * Genuine hardware/permission failure -> warn effect. The side stays ARMED
+ * (the host may choose to surface the warning and/or retry).
+ */
+function handleAllCandidatesFailedToOpen(state, _cfg) {
+  return {
+    state,
+    effects: [{ type: 'warn', reason: 'allCandidatesFailedToOpen' }],
+  };
+}
+
+/**
+ * Never-proven timeout on a manually-picked device (design Section 5): a
+ * manually-picked device that has NEVER produced any sound since selection
+ * triggers the "never-proven" warning. The existing classifier timings
+ * apply only pre-first-sound (until proven).
+ *
+ * Only warns when proven is false. A proven device going silent is handled
+ * by handleSilence (no warn).
+ */
+function handleNeverProvenTimeout(state, _cfg) {
+  if (state.phase !== 'LIVE') {
+    return { state, effects: [] };
+  }
+  if (state.proven) {
+    // Already proven — silence is normal, no warn.
+    return { state, effects: [] };
+  }
+  return {
+    state,
+    effects: [{ type: 'warn', reason: 'neverProven' }],
   };
 }
 
