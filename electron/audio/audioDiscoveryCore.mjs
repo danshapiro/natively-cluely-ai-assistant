@@ -73,6 +73,8 @@ export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
       return handleStart(state, cfg);
     case 'energy':
       return handleEnergy(state, event, cfg);
+    case 'resolved':
+      return handleResolved(state, event, cfg);
     default:
       return { state, effects: [] };
   }
@@ -126,6 +128,43 @@ function handleEnergy(state, event, cfg) {
   return {
     state: { ...state, phase: 'ARMED', perDevice },
     effects: [],
+  };
+}
+
+/**
+ * Resolve event: fired once the STT stream is live and the native
+ * resolved_device truth id is known.
+ *
+ * Persist rule (design Section 5):
+ *   if event.resolvedId === cfg.osDefaultId -> persist { value:'default', follow:true }
+ *   else                                     -> persist { value: resolvedId, follow:false }
+ *
+ * ALWAYS uses the resolved (truth) id, never the requested (winner) id.
+ * Transition to LIVE, set proven=true, persistedValue=value.
+ * Emit emitState { phase:'LIVE', resolvedId }.
+ */
+function handleResolved(state, event, cfg) {
+  if (state.phase !== 'HANDOFF') {
+    return { state, effects: [] };
+  }
+  const { resolvedId } = event;
+  const osDefaultId = cfg.osDefaultId ?? DEFAULT_CONFIG.osDefaultId;
+
+  const isDefault = resolvedId === osDefaultId;
+  const value = isDefault ? 'default' : resolvedId;
+  const follow = isDefault;
+
+  return {
+    state: {
+      ...state,
+      phase: 'LIVE',
+      proven: true,
+      persistedValue: value,
+    },
+    effects: [
+      { type: 'persist', value, follow },
+      { type: 'emitState', phase: 'LIVE', resolvedId },
+    ],
   };
 }
 

@@ -74,6 +74,51 @@ test('single loud frame (transient) does not confirm', () => {
   assert.equal(r3.state.perDevice['mic-usb'].streak, 1);
 });
 
+test('winner IS OS default -> latch default sentinel (follow mode)', () => {
+  const side = { ...initSide({ candidateIds: ['mic-usb', 'mic-default'] }), phase: 'HANDOFF', winner: 'mic-default' };
+  const { state, effects } = reduceSide(side, { type: 'resolved', resolvedId: 'mic-default' }, cfg);
+
+  // Persist rule (design Section 5): resolvedId === osDefaultId -> persist { value: 'default', follow: true }
+  const persist = effects.find((e) => e.type === 'persist');
+  assert.ok(persist, 'expected a persist effect');
+  assert.equal(persist.value, 'default');
+  assert.equal(persist.follow, true);
+
+  // Transition to LIVE, set proven=true, persistedValue=value.
+  assert.equal(state.phase, 'LIVE');
+  assert.equal(state.proven, true);
+  assert.equal(state.persistedValue, 'default');
+
+  // Emit emitState { phase: 'LIVE', resolvedId }.
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect');
+  assert.equal(emit.phase, 'LIVE');
+  assert.equal(emit.resolvedId, 'mic-default');
+});
+
+test('winner is NOT OS default -> latch concrete resolved id', () => {
+  const side = { ...initSide({ candidateIds: ['mic-usb', 'mic-default'] }), phase: 'HANDOFF', winner: 'mic-usb' };
+  // resolvedId is the concrete truth id from the native layer, NOT the requested winner id.
+  const { state, effects } = reduceSide(side, { type: 'resolved', resolvedId: 'mic-usb-resolved' }, cfg);
+
+  // Persist rule: resolvedId !== osDefaultId -> persist { value: resolvedId, follow: false }
+  const persist = effects.find((e) => e.type === 'persist');
+  assert.ok(persist, 'expected a persist effect');
+  assert.equal(persist.value, 'mic-usb-resolved');
+  assert.equal(persist.follow, false);
+
+  // Transition to LIVE, set proven=true, persistedValue=value.
+  assert.equal(state.phase, 'LIVE');
+  assert.equal(state.proven, true);
+  assert.equal(state.persistedValue, 'mic-usb-resolved');
+
+  // Emit emitState { phase: 'LIVE', resolvedId }.
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect');
+  assert.equal(emit.phase, 'LIVE');
+  assert.equal(emit.resolvedId, 'mic-usb-resolved');
+});
+
 test('non-consecutive frames do not accumulate streak', () => {
   const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
   const started = reduceSide(side, { type: 'start' }, cfg).state;
