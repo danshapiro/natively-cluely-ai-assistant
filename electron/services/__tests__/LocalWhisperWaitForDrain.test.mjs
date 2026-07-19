@@ -59,25 +59,23 @@ const { LocalWhisperSTT } = await import(
     pathToFileURL(resolveCompiled('../../../dist-electron/electron/audio/LocalWhisperSTT.js')).href
 );
 
-// Minimal stand-in for the worker_threads Worker instance beginWorkerTermination
-// tears down -- only the two methods it actually calls.
+// Fake child-process transport (utilityProcess stand-in): EventEmitter +
+// the exact surface production code touches -- postMessage, kill()
+// (OS-level, returns boolean), 'message'/'exit' events. worker_threads'
+// terminate() is GONE (run-4: terminating a Worker mid-DML raised an MSVC
+// C++ exception into the shared process, 0xE06D7363).
 function fakeWorker() {
-    return {
-        removeAllListeners: () => {},
-        terminate: () => {},
-    };
-}
-
-// Real EventEmitter-backed stand-in for worker recycle tests -- unlike
-// fakeWorker() above, this one needs to actually deliver 'message' events
-// so attachWorkerListeners' real handler logic runs.
-function fakeEmitterWorker() {
     const w = new EventEmitter();
     w.posted = [];
-    w.terminated = 0;
+    w.killed = 0;
     w.postMessage = (msg) => w.posted.push(msg);
-    w.terminate = () => { w.terminated++; };
+    w.kill = () => { w.killed++; return true; };
     return w;
+}
+
+// Alias kept for the recycle tests' readability -- same fake child transport.
+function fakeEmitterWorker() {
+    return fakeWorker();
 }
 
 // Wires stt.spawnWorker (private, erased at compile time) to hand out
@@ -229,7 +227,7 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
         // (0xFFFF7003). The recycle must send a cooperative shutdown instead;
         // the hard terminate is only the reaper's bounded-grace FALLBACK.
         assert.ok(original.posted.some(m => m.type === 'shutdown'), 'the poisoned worker must be asked to shut down cooperatively');
-        assert.strictEqual(original.terminated, 0, 'no immediate hard terminate -- that is the crash trigger this fix removes');
+        assert.strictEqual(original.killed, 0, 'no immediate hard terminate -- that is the crash trigger this fix removes');
         assert.notStrictEqual(stt.worker, original, 'stt.worker must now point at a fresh worker instance');
         assert.strictEqual(stt.workerReady, true, 'fresh worker in this test reports ready synchronously');
     });
@@ -265,7 +263,7 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
         original.emit('message', { type: 'error', taskId: 's4', message: TIMEOUT_ERROR_MESSAGE });
 
         assert.ok(original.posted.some(m => m.type === 'shutdown'), 'streaming-timeout recycle also reaps cooperatively');
-        assert.strictEqual(original.terminated, 0);
+        assert.strictEqual(original.killed, 0);
         assert.notStrictEqual(stt.worker, original);
     });
 
@@ -285,7 +283,7 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
 
         assert.strictEqual(workers.length, 4, 'no additional worker is spawned once the recycle cap is reached');
         assert.strictEqual(stt.worker, exhaustedWorker, 'the exhausted worker remains in place (current timeout-and-drop behavior)');
-        assert.strictEqual(exhaustedWorker.terminated, 0, 'the worker at the cap is not torn down by recycle logic');
+        assert.strictEqual(exhaustedWorker.killed, 0, 'the worker at the cap is not torn down by recycle logic');
     });
 
     test('workerRecycleCount resets to zero on a new session start()', () => {
@@ -311,7 +309,7 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
 
         assert.strictEqual(workers.length, 1, 'no recycle for a non-timeout error');
         assert.strictEqual(stt.worker, original);
-        assert.strictEqual(original.terminated, 0);
+        assert.strictEqual(original.killed, 0);
     });
 });
 
@@ -498,10 +496,10 @@ describe('LocalWhisperSTT recycle graceful reaper (native-abort fix: shutdown-fi
             original.posted.filter(m => m.type === 'shutdown').length, 1,
             'exactly one cooperative shutdown request must be sent to the dead worker',
         );
-        assert.strictEqual(original.terminated, 0, 'no hard terminate inside the grace window');
+        assert.strictEqual(original.killed, 0, 'no hard terminate inside the grace window');
 
         await new Promise(r => setTimeout(r, 140));
-        assert.strictEqual(original.terminated, 1, 'the hard-terminate fallback must fire after graceMs if the worker never exits');
+        assert.strictEqual(original.killed, 1, 'the hard-terminate fallback must fire after graceMs if the worker never exits');
     });
 
     test('a dead worker that exits cooperatively within grace is never hard-terminated', async () => {
@@ -516,7 +514,7 @@ describe('LocalWhisperSTT recycle graceful reaper (native-abort fix: shutdown-fi
         original.emit('exit', 0); // cooperative self-exit (worker's shutdown handler ran)
 
         await new Promise(r => setTimeout(r, 140));
-        assert.strictEqual(original.terminated, 0, 'cooperative exit must cancel the fallback -- terminate mid-DML is the crash trigger');
+        assert.strictEqual(original.killed, 0, 'cooperative exit must cancel the fallback -- terminate mid-DML is the crash trigger');
     });
 
     test('the replacement worker spawns IMMEDIATELY -- it never waits for the dead worker to exit', () => {
@@ -534,7 +532,7 @@ describe('LocalWhisperSTT recycle graceful reaper (native-abort fix: shutdown-fi
         const fresh = stt.worker;
         assert.notStrictEqual(fresh, original, 'replacement must exist synchronously after recycle');
         assert.strictEqual(fresh.posted.filter(m => m.type === 'transcribe').length, 1, 'the requeued in-flight final must reach the replacement without waiting for the dead worker');
-        assert.strictEqual(original.terminated, 0, 'the dead worker has not even been hard-terminated yet');
+        assert.strictEqual(original.killed, 0, 'the dead worker has not even been hard-terminated yet');
     });
 
     test('a recycle after stop() still reaps the dead worker gracefully (shutdown sent, no immediate terminate)', () => {
@@ -551,7 +549,79 @@ describe('LocalWhisperSTT recycle graceful reaper (native-abort fix: shutdown-fi
         original.emit('message', { type: 'error', taskId: original.posted[0].taskId, message: TIMEOUT_ERROR_MESSAGE });
 
         assert.ok(original.posted.some(m => m.type === 'shutdown'), 'post-stop recycle must also use cooperative shutdown');
-        assert.strictEqual(original.terminated, 0, 'no immediate terminate on the post-stop path either');
+        assert.strictEqual(original.killed, 0, 'no immediate terminate on the post-stop path either');
+    });
+});
+
+// PROCESS ISOLATION (attempt 2, run-4 evidence): whisper workers are now
+// Electron utilityProcess children. Two new behaviors:
+//   1. A native crash inside the worker takes only the CHILD down -- the
+//      host sees an unexpected 'exit' event and must recover the channel
+//      (respawn, replan in-flight finals) instead of dying with it.
+//   2. A killed child that never emits 'exit' is a leaked zombie (counted
+//      in workerReaper.mjs); past MAX_LEAKED_ZOMBIES the channel must stop
+//      recycling (pre-fix timeout-and-drop fallback) rather than stacking
+//      a 4th corpse -- but must NEVER block on one.
+describe('LocalWhisperSTT process isolation (unexpected child exit + zombie cap)', () => {
+    test('an unexpected worker exit (isolated native crash) respawns the channel and requeues in-flight finals', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        stt.dispatchFinal(new Float32Array(10));
+        assert.strictEqual(original.posted.filter(m => m.type === 'transcribe').length, 2);
+
+        // The child process dies (e.g. DML crash) -- 0 warning, just 'exit'.
+        original.emit('exit', 0xC0000005);
+
+        const fresh = stt.worker;
+        assert.notStrictEqual(fresh, original, 'a replacement must be spawned after an unexpected child exit');
+        assert.strictEqual(
+            fresh.posted.filter(m => m.type === 'transcribe').length, 2,
+            'both in-flight finals must be requeued to the replacement (same replan path as a timeout recycle)',
+        );
+        assert.strictEqual(original.killed, 0, 'the child is already dead -- nothing to kill or reap');
+        assert.ok(!original.posted.some(m => m.type === 'shutdown'), 'no shutdown message to a corpse');
+    });
+
+    test('an unexpected exit of an ALREADY-REPLACED worker is ignored (stale exit from a reaped child)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        const workers = installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        // Recycle replaces the worker; the reaped original later exits.
+        original.emit('message', { type: 'error', taskId: 't1', message: TIMEOUT_ERROR_MESSAGE });
+        const fresh = stt.worker;
+        assert.notStrictEqual(fresh, original);
+        const workerCountAfterRecycle = workers.length;
+
+        original.emit('exit', 0);
+
+        assert.strictEqual(workers.length, workerCountAfterRecycle, 'a stale exit must not trigger another respawn');
+        assert.strictEqual(stt.worker, fresh);
+    });
+
+    test('past the leaked-zombie cap, a timeout no longer recycles (no 4th corpse) -- worker left in place, pipeline not blocked', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        const workers = installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+        // Injection seam: the compiled bundle carries its own copy of
+        // workerReaper.mjs's module state, so tests override the accessor.
+        stt.zombieLeakCount = () => 3;
+
+        original.emit('message', { type: 'error', taskId: 't1', message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(workers.length, 1, 'no replacement may be spawned while 3 corpses are leaked');
+        assert.strictEqual(stt.worker, original, 'the worker stays in place (pre-fix timeout-and-drop fallback)');
+        assert.strictEqual(original.killed, 0);
+        assert.ok(!original.posted.some(m => m.type === 'shutdown'), 'no reap either -- nothing changes');
     });
 });
 

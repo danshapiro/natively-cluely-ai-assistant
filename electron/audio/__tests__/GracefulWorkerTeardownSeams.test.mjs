@@ -1,18 +1,27 @@
-// Static source checks for the graceful-worker-teardown seams introduced by
-// the 2026-07-19 native-abort fix (0xFFFF7003: worker_threads terminate()
-// mid-DirectML-inference, racing a fresh worker spawn on the same GPU).
+// Static source checks for the graceful-worker-teardown seams -- ATTEMPT 2:
+// PROCESS ISOLATION (run-4 evidence, fixture-smoke on Windows, build
+// 5ad6c3f): graceful shutdown cannot succeed against a hard-hung DML thread
+// (the worker's shutdown drain blocked forever on the unsettled pipe), and
+// hard-terminating a worker_threads Worker raised an MSVC C++ exception
+// (0xE06D7363) INTO the shared Electron main process -- instant death.
+//
+// Whisper workers are therefore hosted in Electron utilityProcess children
+// (real OS processes): kill() is OS-level (TerminateProcess) and cannot
+// raise into main; a native crash inside the worker takes only the worker
+// down.
 //
 // The behavioral halves are covered by executable tests:
-//   - WorkerLifecycleGate.test.mjs   (spawn/terminate serialization)
-//   - WorkerReaper.test.mjs          (shutdown-first, grace fallback)
+//   - WorkerLifecycleGate.test.mjs   (spawn/kill serialization)
+//   - WorkerReaper.test.mjs          (shutdown-first, kill fallback,
+//                                     gate-holds-until-exit, zombie leak cap)
 //   - WhisperWorkerShutdown.test.mjs (worker-side cooperative drain)
 //   - LocalWhisperWaitForDrain.test.mjs (recycle drives the real compiled
-//     class through the reaper with fake workers)
+//     class through the reaper with fake child-process transports)
 //
-// These checks pin the WIRING that can't run headless: ModelPreloader's real
-// preload() constructs a real Worker (would load an actual model), and
-// main.ts's crashReporter must start before app-ready in a real Electron
-// process. Follows the established main.ts / FixtureRun.ts static-check
+// These checks pin the WIRING that can't run headless: utilityProcess.fork
+// requires a live Electron main process, ModelPreloader's real preload()
+// spawns a real child, and main.ts's crashReporter must start before
+// app-ready. Follows the established main.ts / FixtureRun.ts static-check
 // precedent in LocalWhisperWaitForDrain.test.mjs.
 //
 // Run via: node --test electron/audio/__tests__/
@@ -26,40 +35,103 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
 
+describe('workerTransport.ts -- utilityProcess hosting (static source check)', () => {
+    const src = read('../whisper/workerTransport.ts');
+
+    test('spawns via utilityProcess.fork (real OS child process, not worker_threads)', () => {
+        assert.match(src, /utilityProcess\.fork\(/);
+        assert.doesNotMatch(src, /new Worker\(/);
+    });
+
+    test('inherits stdio so the worker\u2019s pipe/shutdown instrumentation reaches the dev log', () => {
+        assert.match(src, /stdio:\s*'inherit'/);
+    });
+
+    test('tags the child with a serviceName for OS-level process triage', () => {
+        assert.match(src, /serviceName/);
+    });
+
+    test('carries the packaged-build asar/unpacked verification warning for the Windows run', () => {
+        assert.match(src, /asarUnpack|asar/i, 'the packaged-path risk must be documented loudly at the fork site');
+    });
+});
+
+describe('whisperWorker.ts -- child-side transport (static source check)', () => {
+    const src = read('../whisper/whisperWorker.ts');
+
+    test('supports utilityProcess hosting via process.parentPort (MessagePortMain)', () => {
+        assert.match(src, /process\s*(?:as\s+any\s*)?\)?\.parentPort/, 'must detect the Electron utilityProcess parent port');
+        // MessagePortMain delivers MessageEvent objects -- the payload is
+        // event.data, NOT the event itself (worker_threads delivers the
+        // message directly). Getting this wrong silently drops every message.
+        assert.match(src, /\.data/, 'MessagePortMain messages must be unwrapped via event.data');
+    });
+
+    test('retains the worker_threads fallback so compiled-module test harnesses can still drive it', () => {
+        assert.match(src, /worker_threads/);
+    });
+
+    test('all parent messaging flows through one transport seam (no bare parentPort!.postMessage remains)', () => {
+        assert.doesNotMatch(src, /parentPort!\.postMessage/);
+        assert.match(src, /postToParent\(/);
+    });
+
+    test('normalizes the audio payload defensively (structured clone across process IPC, no transferables)', () => {
+        assert.match(src, /instanceof Float32Array/);
+    });
+});
+
 describe('ModelPreloader graceful teardown (static source check)', () => {
     const src = read('../whisper/modelPreloader.ts');
 
-    test('the unclaimed-warm-worker timeout path reaps cooperatively instead of hard-terminating', () => {
+    test('spawns warm workers via the utilityProcess transport, gated', () => {
+        assert.match(src, /spawnWhisperWorkerProcess\(/);
+        assert.doesNotMatch(src, /new Worker\(/);
+        assert.match(src, /workerLifecycleGate\.runExclusive\(/);
+    });
+
+    test('the unclaimed-warm-worker timeout path reaps cooperatively instead of hard-killing', () => {
         const idx = src.indexOf('unclaimed after');
         assert.ok(idx >= 0, 'the unclaimed-warm-worker log/path must still exist');
         const reapIdx = src.indexOf('graceTerminateWorker(', idx);
         assert.ok(reapIdx >= 0, 'the unclaimed path must hand the warm worker to graceTerminateWorker');
-        // No direct force-kill left in that block (search up to the reap call).
-        assert.ok(
-            !src.slice(idx, reapIdx).includes('.terminate()'),
-            'the unclaimed path must not call .terminate() directly -- that is the reaper fallback\u2019s job',
-        );
+        const between = src.slice(idx, reapIdx);
+        assert.ok(!between.includes('.kill()') && !between.includes('.terminate()'),
+            'the unclaimed path must not kill directly -- that is the reaper fallback\u2019s job');
     });
 
-    test('warm-worker spawns go through the shared workerLifecycleGate', () => {
-        assert.match(src, /workerLifecycleGate\.runExclusive\(/);
-        assert.match(src, /new Worker\(/);
+    test('remaining hard teardowns (cancelled load, quit) go through gatedHardKill -- never a bare kill()/terminate()', () => {
+        assert.match(src, /gatedHardKill\(/);
+        assert.doesNotMatch(src, /\n\s*(?:this\.)?\w+[!?]?\.(?:terminate|kill)\(\);/,
+            'no bare worker kill/terminate call sites may remain in ModelPreloader');
     });
 
-    test('remaining hard terminate() calls are routed through the gate (model-switch cancel, app-quit teardown)', () => {
-        // Every direct `X.terminate()` on a Worker must be gone from
-        // ModelPreloader -- replaced by the gate helper or the reaper.
-        assert.doesNotMatch(src, /\n\s*(?:this\.)?\w+[!?]?\.terminate\(\);/,
-            'no bare worker .terminate() call sites may remain in ModelPreloader');
+    test('takeWarmWorker detaches the preloader\u2019s own listeners before handing the child off', () => {
+        // Without this, the preloader\u2019s load-time message listener stays
+        // attached after handoff -- and its error branch would KILL the now
+        //-ACTIVE channel worker on any transcribe error (latent pre-existing
+        // bug, worker_threads era).
+        const idx = src.indexOf('takeWarmWorker(');
+        const ret = src.indexOf('return w;', idx);
+        const block = src.slice(idx, ret);
+        assert.match(block, /removeAllListeners\('message'\)/);
+        assert.match(block, /removeAllListeners\('exit'\)/);
     });
 });
 
 describe('LocalWhisperSTT graceful teardown (static source check)', () => {
     const src = read('../LocalWhisperSTT.ts');
 
-    test('recycleWorker() reaps the poisoned worker via graceTerminateWorker -- never a bare dead.terminate()', () => {
+    test('spawns via the utilityProcess transport, gated -- no worker_threads Worker remains', () => {
+        assert.match(src, /spawnWhisperWorkerProcess\(/);
+        assert.doesNotMatch(src, /new Worker\(/);
+        assert.doesNotMatch(src, /from 'worker_threads'/);
+        assert.match(src, /workerLifecycleGate\.runExclusive\(/);
+    });
+
+    test('recycleWorker() reaps the poisoned worker via graceTerminateWorker -- never a bare kill/terminate', () => {
         assert.match(src, /graceTerminateWorker\(/);
-        assert.doesNotMatch(src, /dead\.terminate\(\)/);
+        assert.doesNotMatch(src, /dead\.(?:terminate|kill)\(\)/);
     });
 
     test('recycleWorker() spawns the replacement BEFORE handing the dead worker to the reaper', () => {
@@ -76,18 +148,23 @@ describe('LocalWhisperSTT graceful teardown (static source check)', () => {
         assert.match(src, /unsettledPipeTaskId/);
     });
 
-    test('cold-start worker spawns go through the shared workerLifecycleGate', () => {
-        assert.match(src, /workerLifecycleGate\.runExclusive\(/);
+    test('recycleWorker() respects the leaked-zombie cap (never stacks a 4th corpse)', () => {
+        const recycleIdx = src.indexOf('private recycleWorker(');
+        const block = src.slice(recycleIdx, src.indexOf('replanInFlightFinals();', recycleIdx));
+        assert.match(block, /zombie/i, 'the zombie-cap check must gate recycling');
     });
 
-    test('beginWorkerTermination\u2019s delayed terminate is gate-wrapped (no hard teardown may overlap a spawn)', () => {
+    test('beginWorkerTermination reaps the drained worker cooperatively (no timer-delayed hard kill)', () => {
         const idx = src.indexOf('private beginWorkerTermination(');
         assert.ok(idx >= 0);
         const end = src.indexOf('private recycleWorker(', idx);
         const block = src.slice(idx, end);
-        assert.ok(!/\bw\.terminate\(\)/.test(block) || /runExclusive/.test(block),
-            'beginWorkerTermination must route w.terminate() through the gate');
-        assert.match(block, /runExclusive/);
+        assert.match(block, /graceTerminateWorker\(/);
+        assert.ok(!/\bw\.(?:terminate|kill)\(\)/.test(block), 'no direct kill of the drained worker -- the reaper owns the fallback');
+    });
+
+    test('handles unexpected child exit (isolated native crash) by recovering the channel', () => {
+        assert.match(src, /WORKER_EXIT_UNEXPECTED/);
     });
 });
 

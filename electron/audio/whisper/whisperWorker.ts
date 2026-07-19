@@ -14,7 +14,7 @@
  * the compiler never sees the import expression and Node.js handles it
  * loaded as a true dynamic ESM import at runtime.
  */
-import { parentPort } from 'worker_threads';
+import { parentPort as nodeParentPort } from 'worker_threads';
 import { WhisperProgressAggregator } from './whisperProgressAggregator';
 import { createSerialQueue } from './serialQueue';
 import { raceWithTimeout } from './timeoutRace';
@@ -159,7 +159,53 @@ const ENGLISH_ONLY_MODELS = new Set([
   'Xenova/whisper-medium.en',
 ]);
 
-if (!parentPort) throw new Error('whisperWorker must be run as a Worker thread');
+// ── Parent transport (PROCESS ISOLATION, attempt 2) ────────────────────────
+// This worker is hosted in an Electron utilityProcess (real OS child
+// process -- see workerTransport.ts for the run-4 rationale: terminating a
+// worker_threads Worker hard-hung in native DML raised an MSVC C++
+// exception into the shared main process). Under utilityProcess the parent
+// channel is `process.parentPort` (a MessagePortMain whose 'message' events
+// deliver a MessageEvent -- payload is event.data, NOT the event itself).
+// The worker_threads parentPort is retained as a fallback so compiled-module
+// test harnesses (and any legacy path) can still drive this file.
+const electronParentPort: any = (process as any).parentPort;
+if (!electronParentPort && !nodeParentPort) {
+  throw new Error('whisperWorker must run under an Electron utilityProcess (process.parentPort) or a worker_threads Worker');
+}
+
+function postToParent(msg: unknown): void {
+  if (electronParentPort) electronParentPort.postMessage(msg);
+  else nodeParentPort!.postMessage(msg);
+}
+
+function onParentMessage(handler: (msg: any) => void): void {
+  if (electronParentPort) {
+    electronParentPort.on('message', (event: any) => handler(event?.data ?? event));
+    // MessagePortMain queues messages until start() -- harmless if the
+    // listener registration already started it.
+    electronParentPort.start?.();
+  } else {
+    nodeParentPort!.on('message', handler);
+  }
+}
+
+// Audio arrives via structured clone across a process boundary (no
+// transferables -- utilityProcess transfer lists accept only
+// MessagePortMain). Float32Array SHOULD survive the clone intact; this
+// guard reconstructs it defensively if the IPC layer ever hands us a plain
+// view/buffer instead, and fails loud (error response upstream) rather
+// than feeding garbage into the pipeline.
+let audioNormalizeWarned = false;
+function normalizeAudio(a: any): Float32Array {
+  if (a instanceof Float32Array) return a;
+  if (!audioNormalizeWarned) {
+    audioNormalizeWarned = true;
+    console.warn(`[WhisperWorker] transcribe audio arrived as ${a?.constructor?.name ?? typeof a} -- reconstructing Float32Array (structured-clone quirk)`);
+  }
+  if (a instanceof ArrayBuffer) return new Float32Array(a);
+  if (ArrayBuffer.isView(a)) return new Float32Array(a.buffer, a.byteOffset, Math.floor(a.byteLength / 4));
+  return Float32Array.from(a ?? []);
+}
 
 // Loads @huggingface/transformers via a real dynamic import() at runtime.
 // Using new Function prevents TypeScript from rewriting import() → require()
@@ -197,7 +243,7 @@ async function loadTransformers(): Promise<{ pipeline: any; env: any }> {
 // w.r.t. setPrompt"). See serialQueue.ts for the (unit-tested) queue itself.
 const { enqueue } = createSerialQueue();
 
-parentPort.on('message', (msg: any) => {
+onParentMessage((msg: any) => {
   if (msg.type === 'init') {
     enqueue(() => handleInit(msg));
   } else if (msg.type === 'setPrompt') {
@@ -239,7 +285,7 @@ async function handleShutdown(): Promise<void> {
     ]);
   }
   try {
-    parentPort!.postMessage({ type: 'shutdown-drained', unsettledPipeTaskId: activePipe?.taskId ?? null });
+    postToParent({ type: 'shutdown-drained', unsettledPipeTaskId: activePipe?.taskId ?? null });
   } catch { /* host may already be gone -- exit regardless */ }
   try {
     await (pipe as any)?.dispose?.();
@@ -255,7 +301,7 @@ async function handleInit(msg: any): Promise<void> {
     // surfaces as a structured `error` postMessage rather than an unhandled
     // worker throw (which would leave the host's workerReady stuck false).
     if (msg.dtype === undefined || msg.dtype === null) {
-      parentPort!.postMessage({
+      postToParent({
         type: 'error',
         message: 'init.dtype is required (use resolveInferenceConfig().dtype)',
       });
@@ -347,7 +393,7 @@ async function handleInit(msg: any): Promise<void> {
         progress_callback: (data: any) => {
           const { pct } = aggregator.update(data);
           if (pct === null) return;
-          parentPort!.postMessage({
+          postToParent({
             type: 'progress',
             modelId: msg.modelId,
             progress: pct,
@@ -359,7 +405,7 @@ async function handleInit(msg: any): Promise<void> {
       cachedPromptText = '';
       cachedPromptIds = null;
 
-      parentPort!.postMessage({ type: 'ready' });
+      postToParent({ type: 'ready' });
     } catch (e: any) {
       // Full failure dump (2026-06-13 diag): the error message alone ("Protobuf
       // parsing failed") doesn't say WHICH file or WHY. Log the full error, stack,
@@ -374,7 +420,7 @@ async function handleInit(msg: any): Promise<void> {
           stackHead: String(e?.stack || '').split('\n').slice(0, 5).join(' | '),
         });
       } catch { /* noop */ }
-      parentPort!.postMessage({
+      postToParent({
         type: 'error',
         message: `Failed to load model: ${e.message}`,
       });
@@ -388,11 +434,11 @@ async function handleTranscribe(msg: any): Promise<void> {
     // 'error' (same shape as any pipe failure) so the host's
     // outstandingFinalCount/inFlightFinals accounting reconciles normally.
     if (shutdownController.isShuttingDown()) {
-      parentPort!.postMessage(shutdownController.rejectTranscribe(msg.taskId));
+      postToParent(shutdownController.rejectTranscribe(msg.taskId));
       return;
     }
     if (!pipe) {
-      parentPort!.postMessage({ type: 'error', taskId: msg.taskId, message: 'Model not loaded' });
+      postToParent({ type: 'error', taskId: msg.taskId, message: 'Model not loaded' });
       return;
     }
     try {
@@ -473,9 +519,12 @@ async function handleTranscribe(msg: any): Promise<void> {
       // smoke-run log exactly when a native call was in flight -- and, on a
       // recycle, whether the reaped worker's inference was still live.
       const startedAt = Date.now();
-      const audioMs = Math.round((msg.audio?.length ?? 0) / 16);
+      // Structured clone across the process boundary -- normalize
+      // defensively (see normalizeAudio above).
+      const audioPayload = normalizeAudio(msg.audio);
+      const audioMs = Math.round((audioPayload.length ?? 0) / 16);
       console.log(`[WhisperWorker][pipe] START taskId=${msg.taskId} kind=${streaming ? 'streaming' : 'final'} audioMs=${audioMs} timeoutMs=${timeoutMs}`);
-      const rawPipe: Promise<{ text?: string }> = pipe(msg.audio, opts);
+      const rawPipe: Promise<{ text?: string }> = pipe(audioPayload, opts);
       const pipeState = { taskId: msg.taskId, startedAt, raceTimedOut: false };
       activePipe = pipeState;
       activePipeSettled = Promise.resolve(rawPipe).then(() => 'resolved', () => 'rejected').then((outcome) => {
@@ -493,7 +542,7 @@ async function handleTranscribe(msg: any): Promise<void> {
         timeoutMs,
         `pipe() timed out after ${timeoutMs}ms`,
       );
-      parentPort!.postMessage({
+      postToParent({
         type: streaming ? 'partial' : 'result',
         taskId: msg.taskId,
         text: result.text ?? '',
@@ -504,7 +553,7 @@ async function handleTranscribe(msg: any): Promise<void> {
       if (activePipe && activePipe.taskId === msg.taskId && String(e?.message ?? '').includes('timed out after')) {
         activePipe.raceTimedOut = true;
       }
-      parentPort!.postMessage({
+      postToParent({
         type: 'error',
         taskId: msg.taskId,
         message: `Transcription failed: ${e.message}`,

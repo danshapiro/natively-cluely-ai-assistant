@@ -14,22 +14,23 @@
  * the ONNX model weights file is already in the OS disk-cache after the first
  * worker loaded it, making the cold-start much faster than the first load.
  *
- * TEARDOWN SAFETY (2026-07-19 native-abort fix, exit 0xFFFF7003): this class
- * participates in the shared workerLifecycleGate + graceful-reaper protocol.
- * The unclaimed-warm-worker timeout fired ~22s before the observed crash, in
- * the same window as a recycle terminate and a cold-start spawn — three
- * worker teardowns/starts against one GPU device. All spawns and every hard
- * terminate here are serialized through workerLifecycleGate, and the
- * unclaimed warm worker is reaped cooperatively (shutdown message first,
- * bounded-grace terminate fallback — see workerReaper.mjs) instead of being
- * force-killed.
+ * PROCESS ISOLATION (attempt 2, 2026-07-19 run-4 evidence): warm workers are
+ * Electron utilityProcess children (see workerTransport.ts) — a native DML
+ * crash or hard-hang inside one can no longer take the app down, and the
+ * hard-kill fallback is an OS-level kill() instead of the worker_threads
+ * terminate() that raised an MSVC C++ exception (0xE06D7363) into main.
+ * All spawns and every hard kill here are serialized through
+ * workerLifecycleGate (holding until the child actually exits — see
+ * gatedHardKill), and the unclaimed warm worker is reaped cooperatively
+ * (shutdown message first, bounded-grace kill fallback — workerReaper.mjs).
  */
 
-import { Worker } from 'worker_threads';
 import { buildWorkerInitMessage } from './inferenceConfig';
 import { resolveWhisperWorkerPath } from './workerPathResolver';
 import { workerLifecycleGate } from './workerLifecycleGate.mjs';
-import { graceTerminateWorker } from './workerReaper.mjs';
+import { graceTerminateWorker, gatedHardKill } from './workerReaper.mjs';
+import { spawnWhisperWorkerProcess } from './workerTransport';
+import type { WhisperWorkerHandle } from './workerTransport';
 
 // If both channels' LocalWhisperSTT instances cold-start before preload
 // finishes (spawnWorker only ever calls takeWarmWorker() once, at startup),
@@ -41,9 +42,9 @@ import { graceTerminateWorker } from './workerReaper.mjs';
 const WARM_WORKER_CLAIM_TIMEOUT_MS = 30_000;
 
 class ModelPreloader {
-    private warmWorker: Worker | null = null;
+    private warmWorker: WhisperWorkerHandle | null = null;
     private warmModelId: string | null = null;
-    private loadingWorker: Worker | null = null;
+    private loadingWorker: WhisperWorkerHandle | null = null;
     private pendingModelId: string | null = null;
     private loading = false;
     private warmWorkerClaimTimer: NodeJS.Timeout | null = null;
@@ -56,17 +57,19 @@ class ModelPreloader {
     }
 
     /**
-     * Hard-terminate a worker, serialized through the shared lifecycle gate
-     * so the forced teardown can never overlap another participant's worker
-     * spawn (the 2026-07-19 native-abort collision). Used for workers that
-     * cannot cooperate: a mid-model-load cancel (its FIFO is busy inside
-     * init) and app-quit teardown. Idle WARM workers get the cooperative
-     * reaper instead (see the unclaimed path below).
+     * Hard-kill a child, serialized through the shared lifecycle gate --
+     * which HOLDS until the child actually exits (see gatedHardKill /
+     * workerReaper.mjs: run 4 proved that releasing the gate mid-kill
+     * un-serializes the exact teardown/spawn overlap it exists to prevent).
+     * Used for children that cannot cooperate: a mid-model-load cancel (its
+     * FIFO is busy inside init) and app-quit teardown. Idle WARM workers
+     * get the cooperative reaper instead (see the unclaimed path below).
      */
-    private gatedTerminate(w: Worker, label: string): void {
-        workerLifecycleGate
-            .runExclusive(`hard-terminate:preloader-${label}`, () => Promise.resolve(w.terminate()).catch(() => {}))
-            .catch(() => { /* gate logs cap-releases itself */ });
+    private gatedKill(w: WhisperWorkerHandle, label: string): void {
+        gatedHardKill(w, {
+            label: `preloader-${label}`,
+            gate: workerLifecycleGate,
+        }).catch(() => { /* reaper logs its own outcomes */ });
     }
 
     /**
@@ -80,8 +83,11 @@ class ModelPreloader {
 
         // Cancel any in-progress load for a different model
         if (this.loadingWorker) {
-            this.gatedTerminate(this.loadingWorker, 'cancelled-load');
+            const cancelled = this.loadingWorker;
             this.loadingWorker = null;
+            cancelled.removeAllListeners('message');
+            cancelled.removeAllListeners('exit');
+            this.gatedKill(cancelled, 'cancelled-load');
         }
         // Tear down warm worker for a different model. It is idle (never
         // transcribed), so the cooperative reaper exits it almost instantly.
@@ -93,6 +99,7 @@ class ModelPreloader {
             this.warmModelId = null;
             stale.removeAllListeners('message');
             stale.removeAllListeners('error');
+            stale.removeAllListeners('exit');
             graceTerminateWorker(stale, {
                 label: `preloader-stale-warm(${staleId})`,
                 gate: workerLifecycleGate,
@@ -106,12 +113,12 @@ class ModelPreloader {
 
         const workerPath = resolveWhisperWorkerPath();
         // Spawn through the shared gate (sync fast path when no teardown is
-        // in flight; deferred behind any in-progress hard terminate).
-        let spawnedSync: Worker | null = null;
+        // in flight; deferred behind any in-progress hard kill).
+        let spawnedSync: WhisperWorkerHandle | null = null;
         const spawnPromise = workerLifecycleGate.runExclusive(
             `spawn:preloader(${modelId})`,
             () => {
-                const w = new Worker(workerPath);
+                const w = spawnWhisperWorkerProcess(workerPath, 'preloader');
                 spawnedSync = w;
                 return w;
             },
@@ -123,10 +130,12 @@ class ModelPreloader {
         spawnPromise.then((w) => {
             // The preload may have been superseded/cancelled while deferred.
             if (this.pendingModelId !== modelId || !this.loading || this.loadingWorker) {
-                Promise.resolve((w as Worker).terminate()).catch(() => {});
+                // Child was just forked, no ORT session yet (init is only
+                // posted in beginLoad) -- a plain OS kill is safe.
+                try { (w as WhisperWorkerHandle).kill(); } catch { /* already dead */ }
                 return;
             }
-            this.beginLoad(w as Worker, modelId);
+            this.beginLoad(w as WhisperWorkerHandle, modelId);
         }).catch((err) => {
             console.warn('[ModelPreloader] Deferred warm-worker spawn failed:', err?.message ?? err);
             if (this.pendingModelId === modelId) {
@@ -136,7 +145,7 @@ class ModelPreloader {
         });
     }
 
-    private beginLoad(w: Worker, modelId: string): void {
+    private beginLoad(w: WhisperWorkerHandle, modelId: string): void {
         this.loadingWorker = w;
 
         w.on('message', (msg: any) => {
@@ -153,13 +162,14 @@ class ModelPreloader {
                         console.log(`[ModelPreloader] Warm worker for ${modelId} unclaimed after ${WARM_WORKER_CLAIM_TIMEOUT_MS}ms -- reaping (cooperative shutdown)`);
                         this.warmWorker = null;
                         this.warmModelId = null;
-                        // Idle worker, loaded DML session: NEVER force-kill
-                        // (2026-07-19 native abort) -- cooperative shutdown
-                        // disposes the ORT session cleanly and self-exits;
-                        // hard terminate only as the reaper's bounded-grace
-                        // fallback, serialized via the lifecycle gate.
+                        // Idle child with a loaded DML session: cooperative
+                        // shutdown disposes the ORT session cleanly and
+                        // self-exits; OS-level kill only as the reaper's
+                        // bounded-grace fallback, serialized (exit-awaited)
+                        // via the lifecycle gate.
                         w.removeAllListeners('message');
                         w.removeAllListeners('error');
+                        w.removeAllListeners('exit');
                         graceTerminateWorker(w, {
                             label: `preloader-unclaimed-warm(${modelId})`,
                             gate: workerLifecycleGate,
@@ -169,18 +179,30 @@ class ModelPreloader {
                 }, WARM_WORKER_CLAIM_TIMEOUT_MS);
             } else if (msg.type === 'error') {
                 console.warn(`[ModelPreloader] Worker init failed: ${msg.message}`);
-                this.gatedTerminate(w, 'init-failed');
                 this.loadingWorker = null;
                 this.pendingModelId = null;
                 this.loading = false;
+                w.removeAllListeners('message');
+                w.removeAllListeners('exit');
+                this.gatedKill(w, 'init-failed');
             }
         });
 
-        w.on('error', (err) => {
-            console.warn('[ModelPreloader] Worker error:', err.message);
-            this.loadingWorker = null;
-            this.pendingModelId = null;
-            this.loading = false;
+        // utilityProcess children have no 'error' event -- a crash or
+        // unexpected death surfaces as 'exit'. Reset whatever state this
+        // child owned so a later preload() can start fresh.
+        w.on('exit', (code: number) => {
+            if (this.loadingWorker === w) {
+                console.warn(`[ModelPreloader] Warm worker exited during load (code=${code})`);
+                this.loadingWorker = null;
+                this.pendingModelId = null;
+                this.loading = false;
+            } else if (this.warmWorker === w) {
+                console.warn(`[ModelPreloader] Warm worker exited unexpectedly (code=${code}) -- clearing warm slot`);
+                this.clearClaimTimer();
+                this.warmWorker = null;
+                this.warmModelId = null;
+            }
         });
 
         w.postMessage(buildWorkerInitMessage(modelId));
@@ -189,13 +211,20 @@ class ModelPreloader {
     /**
      * Hand off the warm worker to a caller and clear the cache.
      * Returns null if no warm worker is available for that model ID.
+     *
+     * Detaches the preloader's own listeners first: leaving the load-time
+     * message listener attached after handoff meant its 'error' branch
+     * would KILL the now-ACTIVE channel worker on any transcribe error
+     * (latent pre-existing bug from the worker_threads era).
      */
-    takeWarmWorker(modelId: string): Worker | null {
+    takeWarmWorker(modelId: string): WhisperWorkerHandle | null {
         if (this.warmModelId === modelId && this.warmWorker) {
             const w = this.warmWorker;
             this.warmWorker = null;
             this.warmModelId = null;
             this.clearClaimTimer();
+            w.removeAllListeners('message');
+            w.removeAllListeners('exit');
             console.log(`[ModelPreloader] Handing off warm worker for ${modelId}`);
             return w;
         }
@@ -208,9 +237,17 @@ class ModelPreloader {
 
     terminate(): void {
         this.clearClaimTimer();
-        if (this.loadingWorker) this.gatedTerminate(this.loadingWorker, 'quit-loading');
+        if (this.loadingWorker) {
+            this.loadingWorker.removeAllListeners('message');
+            this.loadingWorker.removeAllListeners('exit');
+            this.gatedKill(this.loadingWorker, 'quit-loading');
+        }
         this.loadingWorker = null;
-        if (this.warmWorker) this.gatedTerminate(this.warmWorker, 'quit-warm');
+        if (this.warmWorker) {
+            this.warmWorker.removeAllListeners('message');
+            this.warmWorker.removeAllListeners('exit');
+            this.gatedKill(this.warmWorker, 'quit-warm');
+        }
         this.warmWorker = null;
         this.warmModelId = null;
         this.pendingModelId = null;

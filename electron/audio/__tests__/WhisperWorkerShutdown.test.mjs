@@ -59,9 +59,10 @@ describe('whisperShutdown controller (pure decision logic)', () => {
 
     test('worker-side settle wait is SHORTER than the host reaper grace (cooperative exit must win the race)', () => {
         // If the worker waited longer for its unsettled pipe than the host
-        // waits before hard-terminating, the cooperative path could never
-        // complete in the worst case and the fallback terminate -- the exact
-        // crash trigger -- would fire every time.
+        // waits before hard-killing, the cooperative path could never
+        // complete in the worst case and the fallback kill would fire every
+        // time. Run 4 proved a hard-hung DML pipe NEVER settles, so the
+        // wait is now short (and kill() of an OS child is safe anyway).
         assert.ok(
             SHUTDOWN_PIPE_SETTLE_WAIT_MS < DEFAULT_REAP_GRACE_MS,
             `SHUTDOWN_PIPE_SETTLE_WAIT_MS (${SHUTDOWN_PIPE_SETTLE_WAIT_MS}) must be < DEFAULT_REAP_GRACE_MS (${DEFAULT_REAP_GRACE_MS})`,

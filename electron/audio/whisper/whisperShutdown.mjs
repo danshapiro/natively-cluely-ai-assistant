@@ -12,10 +12,13 @@
 
 // How long the shutdown drain waits for a still-unsettled native pipe()
 // call to finish before disposing/exiting anyway. MUST stay shorter than
-// the host reaper's DEFAULT_REAP_GRACE_MS (30s, workerReaper.mjs) --
+// the host reaper's DEFAULT_REAP_GRACE_MS (10s, workerReaper.mjs) --
 // otherwise the cooperative exit could never win the race against the
-// hard-terminate fallback, which is the exact crash trigger being avoided.
-export const SHUTDOWN_PIPE_SETTLE_WAIT_MS = 25_000;
+// hard-kill fallback. Short by design after run-4: a hard-hung DML pipe
+// NEVER settles (observed: 25s wait blocked forever), and under process
+// isolation the host's kill() is OS-level and safe, so there is no value
+// in a long worker-side wait -- it only delays the inevitable kill.
+export const SHUTDOWN_PIPE_SETTLE_WAIT_MS = 8_000;
 
 export function createShutdownController() {
     let shuttingDown = false;

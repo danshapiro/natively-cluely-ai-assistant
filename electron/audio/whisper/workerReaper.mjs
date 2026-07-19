@@ -1,108 +1,205 @@
-// Graceful reaper for whisper worker_threads Workers that may have an
-// onnxruntime-node native call (DirectML inference) in flight.
+// Graceful reaper for whisper workers -- PROCESS-ISOLATION edition
+// (attempt 2, after run-4 evidence).
 //
-// THE BUG THIS FIXES (2026-07-19 fixture-smoke run 3, Windows): the app died
-// with a native abort (exit 0xFFFF7003, crashpad "not connected", zero log
-// lines after "Cold-starting worker") the moment LocalWhisperSTT.
-// recycleWorker() called dead.terminate() on a worker whose timed-out
-// pipe() call was STILL executing natively on the worker's libuv threadpool
-// -- while the replacement worker's DML session init raced that teardown on
-// the same GPU device. worker_threads' terminate() tears the thread down
-// mid-native-call; ORT/DML cannot be safely interrupted there.
+// HISTORY:
+//   Run 3 (worker_threads, immediate terminate): recycleWorker() force-
+//   terminated a worker whose onnxruntime-node DirectML inference was still
+//   executing natively -> native abort 0xFFFF7003 took the whole app down.
+//   Run 4 (worker_threads, attempt 1 = cooperative shutdown + 30s grace +
+//   gated terminate): the hard-hung DML pipe NEVER settles, so the worker's
+//   shutdown drain blocked forever and never self-exited; the grace expired
+//   and the gated hard-terminate raised an MSVC C++ exception (0xE06D7363)
+//   INTO the shared process -- instant death. worker_threads terminate() of
+//   a thread hard-hung in native DML is simply not survivable.
 //
-// THE FIX: never synchronously force-terminate a whisper worker. Send the
-// cooperative {type:'shutdown'} message instead -- the worker settles its
-// in-flight pipe() (bounded), disposes the ORT pipeline cleanly, and
-// self-exits (see whisperWorker.ts handleShutdown / whisperShutdown.mjs).
-// Only if the worker has not exited within `graceMs` does the hard
-// terminate() fallback fire -- routed through the shared
-// workerLifecycleGate so a forced teardown can never overlap a fresh
-// worker spawn's DML session init.
+// ATTEMPT 2: whisper workers are Electron utilityProcess children -- real
+// OS processes (see workerTransport.ts). worker.kill() is OS-level
+// (TerminateProcess on Windows): it cannot raise a C++ exception into the
+// main process, and a native crash inside the worker takes only the worker
+// down. The reaper contract therefore becomes:
+//   - Cooperative {type:'shutdown'} first (clean ORT/DML disposal when the
+//     worker is healthy enough to cooperate).
+//   - kill() fallback after a SHORT grace (10s -- kill is safe now).
+//   - The gated kill HOLDS the workerLifecycleGate until the child's 'exit'
+//     event ACTUALLY arrives: a fresh worker spawn must never race a dying
+//     process's GPU teardown. (Run 4's 10s gate escape hatch released the
+//     gate mid-kill and un-serialized the exact overlap it exists to
+//     prevent -- never again: warn loudly at KILL_EXIT_WARN_MS, release
+//     only at the absolute ZOMBIE_LEAK_AFTER_MS cap.)
+//   - A corpse that never exits is LEAKED (logged, counted, capped at
+//     MAX_LEAKED_ZOMBIES) rather than ever blocking the pipeline --
+//     LocalWhisperSTT stops recycling past the cap so corpses can't stack.
 //
 // Pure .mjs module (whisperRecycleQueue.mjs precedent): imported directly by
 // LocalWhisperSTT.ts and modelPreloader.ts, and by tests, no build step.
 
-export const DEFAULT_REAP_GRACE_MS = 30_000;
+export const DEFAULT_REAP_GRACE_MS = 10_000;
 
-// Bound on how long the gated hard-terminate may hold the lifecycle gate.
-// worker.terminate()'s promise resolves when the thread actually exits --
-// which, for a thread stuck in a native DML call, may be never. Holding the
-// gate for that long would block every other channel's spawn; release after
-// this cap (the terminate continues unsupervised, no worse than pre-fix).
-export const HARD_TERMINATE_GATE_CAP_MS = 10_000;
+// Warn (loudly, but KEEP holding the gate) if a killed child hasn't emitted
+// 'exit' after this long. OS-level kill normally completes in milliseconds;
+// crossing this threshold means something is deeply wrong with the child.
+export const KILL_EXIT_WARN_MS = 10_000;
+
+// Absolute cap on how long a gated kill may hold the lifecycle gate waiting
+// for 'exit'. Past this, the corpse is leaked (counted below) and the gate
+// releases so the pipeline is never blocked on it.
+export const ZOMBIE_LEAK_AFTER_MS = 30_000;
+
+// Leaked-corpse budget per app session. LocalWhisperSTT consults the count
+// and stops recycling once it's reached -- a 4th corpse is never created.
+export const MAX_LEAKED_ZOMBIES = 3;
+
+let leakedZombieCount = 0;
+export function getLeakedZombieCount() { return leakedZombieCount; }
+/** Test seam -- production never resets (corpses are real OS processes). */
+export function resetLeakedZombieCount() { leakedZombieCount = 0; }
 
 /**
- * Reap a worker gracefully: cooperative shutdown first, bounded-grace hard
- * terminate as fallback. The caller must detach its own message/error
- * listeners BEFORE handing the worker over -- the reaper attaches its own
- * private listeners (exit tracking, shutdown-drained instrumentation, error
- * swallowing) and nothing else may react to this worker again.
+ * Hard-kill a child process and (if a gate is provided) hold the lifecycle
+ * gate until it ACTUALLY exits -- warn at warnAfterMs, leak the corpse and
+ * release at zombieLeakAfterMs. Safe against kill() returning false or
+ * throwing (already-dead children).
  *
- * @param {object} worker  worker_threads.Worker (or a test double exposing
- *   postMessage/terminate/once/on).
+ * @param {object} worker  utilityProcess child (or test double with
+ *   kill/once/on).
+ * @param {object} [options]
+ * @param {string} [options.label]
+ * @param {{runExclusive: Function}|null} [options.gate]
+ * @param {Function} [options.log]
+ * @param {number} [options.warnAfterMs]
+ * @param {number} [options.zombieLeakAfterMs]
+ * @returns {Promise<string>} outcome: 'exited' | 'zombie-leaked'
+ */
+export function gatedHardKill(worker, {
+    label = 'worker',
+    gate = null,
+    log = (...args) => console.log(...args),
+    warnAfterMs = KILL_EXIT_WARN_MS,
+    zombieLeakAfterMs = ZOMBIE_LEAK_AFTER_MS,
+} = {}) {
+    const doKill = () => new Promise((resolve) => {
+        let settled = false;
+        let warnTimer = null;
+        let zombieTimer = null;
+        const finish = (outcome) => {
+            if (settled) return;
+            settled = true;
+            if (warnTimer) clearTimeout(warnTimer);
+            if (zombieTimer) clearTimeout(zombieTimer);
+            resolve(outcome);
+        };
+
+        worker.once?.('exit', (code) => {
+            log(`[WorkerReaper] ${label}: child exited (code=${code ?? 'n/a'}) -- kill complete, gate releasing`);
+            finish('exited');
+        });
+
+        let killedOk = false;
+        try {
+            killedOk = worker.kill() !== false;
+        } catch (err) {
+            log(`[WorkerReaper] ${label}: kill() threw (${err?.message ?? err}) -- child likely already dead, waiting for exit`);
+        }
+        if (!killedOk) {
+            log(`[WorkerReaper] ${label}: kill() returned false -- still waiting for exit (may already be dying)`);
+        }
+
+        warnTimer = setTimeout(() => {
+            log(`[WorkerReaper] ${label}: STILL no exit ${warnAfterMs}ms after kill() -- continuing to hold the lifecycle gate (spawns blocked) until exit or the ${zombieLeakAfterMs}ms absolute cap`);
+        }, warnAfterMs);
+        warnTimer.unref?.();
+
+        zombieTimer = setTimeout(() => {
+            leakedZombieCount++;
+            log(`[WorkerReaper] ${label}: ZOMBIE -- no exit ${zombieLeakAfterMs}ms after kill(); leaking the corpse (pid=${worker.pid ?? 'n/a'}, leaked total=${leakedZombieCount}/${MAX_LEAKED_ZOMBIES}) and releasing the gate -- the pipeline is never blocked on a corpse`);
+            finish('zombie-leaked');
+        }, zombieLeakAfterMs);
+        zombieTimer.unref?.();
+    });
+
+    if (gate) {
+        // Gate capMs is a pure backstop ABOVE the zombie cap -- doKill
+        // always resolves itself at zombieLeakAfterMs, so the gate's
+        // "releasing unsupervised" path never applies to kills.
+        return gate.runExclusive(`hard-kill:${label}`, doKill, { capMs: zombieLeakAfterMs + 5_000 });
+    }
+    return doKill();
+}
+
+/**
+ * Reap a worker gracefully: cooperative shutdown first, gated hard kill()
+ * as fallback after graceMs. The caller must detach its own
+ * message/error/exit listeners BEFORE handing the worker over -- the reaper
+ * attaches its own private listeners (exit tracking, shutdown-drained
+ * instrumentation, error swallowing) and nothing else may react to this
+ * worker again.
+ *
+ * @param {object} worker  utilityProcess child (or a test double exposing
+ *   postMessage/kill/once/on).
  * @param {object} [options]
  * @param {string} [options.label]     Log-correlation label (channel, reason).
- * @param {number} [options.graceMs]   How long the worker gets to exit
- *   cooperatively before the hard-terminate fallback fires.
+ * @param {number} [options.graceMs]   Cooperative-exit window before kill().
  * @param {{runExclusive: Function}|null} [options.gate]  The shared
- *   workerLifecycleGate; the FALLBACK terminate runs through it (the
- *   cooperative shutdown message deliberately does not).
+ *   workerLifecycleGate; the FALLBACK kill runs through it (the cooperative
+ *   shutdown message deliberately does not).
  * @param {Function} [options.log]
+ * @param {number} [options.warnAfterMs]       Forwarded to gatedHardKill.
+ * @param {number} [options.zombieLeakAfterMs] Forwarded to gatedHardKill.
  */
 export function graceTerminateWorker(worker, {
     label = 'worker',
     graceMs = DEFAULT_REAP_GRACE_MS,
     gate = null,
     log = (...args) => console.log(...args),
+    warnAfterMs = KILL_EXIT_WARN_MS,
+    zombieLeakAfterMs = ZOMBIE_LEAK_AFTER_MS,
 } = {}) {
     let exited = false;
+    let killInitiated = false;
     let graceTimer = null;
 
     // Private reaper listeners -- the only ones left on this worker.
     worker.once?.('exit', (code) => {
         exited = true;
         if (graceTimer) clearTimeout(graceTimer);
-        log(`[WorkerReaper] ${label}: exited cooperatively (code=${code ?? 'n/a'}) -- no hard terminate needed`);
+        if (!killInitiated) {
+            log(`[WorkerReaper] ${label}: exited cooperatively (code=${code ?? 'n/a'}) -- no hard kill needed`);
+        }
     });
     worker.on?.('message', (msg) => {
         if (msg && msg.type === 'shutdown-drained') {
             // Validation instrumentation for the native-abort investigation:
             // did this worker still have an unsettled native pipe() when it
-            // drained for shutdown? (A hard terminate at that moment is the
-            // suspected crash trigger.)
+            // drained for shutdown?
             log(`[WorkerReaper] ${label}: shutdown-drained (unsettledPipeTaskId=${msg.unsettledPipeTaskId ?? 'none'})`);
         }
     });
-    // A dying worker can emit 'error' -- without a listener, EventEmitter
-    // throws and takes the process down (the exact teardown-window crash
-    // class this module exists to remove).
+    // utilityProcess emits no 'error' event, but worker_threads doubles and
+    // legacy paths might -- without a listener, EventEmitter throws and
+    // takes the process down (the exact teardown-window crash class this
+    // module exists to remove).
     worker.on?.('error', (err) => {
         log(`[WorkerReaper] ${label}: error from dying worker (ignored): ${err?.message ?? err}`);
     });
 
-    const hardTerminate = () => {
+    const fallbackKill = () => {
         if (exited) return;
-        log(`[WorkerReaper] ${label}: no cooperative exit within ${graceMs}ms -- hard-terminating (gated)`);
-        const doTerminate = () => Promise.resolve(worker.terminate()).catch(() => {});
-        if (gate) {
-            gate.runExclusive(`hard-terminate:${label}`, doTerminate, { capMs: HARD_TERMINATE_GATE_CAP_MS })
-                .catch(() => { /* gate rejections already logged by the gate */ });
-        } else {
-            doTerminate();
-        }
+        killInitiated = true;
+        log(`[WorkerReaper] ${label}: no cooperative exit within ${graceMs}ms -- hard-killing (OS-level, gated)`);
+        gatedHardKill(worker, { label, gate, log, warnAfterMs, zombieLeakAfterMs }).catch(() => {});
     };
 
     try {
         worker.postMessage({ type: 'shutdown' });
     } catch (err) {
         // Message channel already dead -- the worker cannot cooperate, so a
-        // grace wait is pointless. Terminate now (still gated).
-        log(`[WorkerReaper] ${label}: shutdown message failed (${err?.message ?? err}) -- worker unreachable, terminating immediately`);
-        hardTerminate();
+        // grace wait is pointless. Kill now (still gated).
+        log(`[WorkerReaper] ${label}: shutdown message failed (${err?.message ?? err}) -- worker unreachable, killing immediately`);
+        fallbackKill();
         return;
     }
 
-    graceTimer = setTimeout(hardTerminate, graceMs);
+    graceTimer = setTimeout(fallbackKill, graceMs);
     // unref so a pending grace timer can't pin the event loop on app quit.
     graceTimer.unref?.();
 }
