@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
 
-use crate::audio_config::{PROBE_RING_BUFFER_SAMPLES, RING_BUFFER_SAMPLES};
+use crate::audio_config::{PROBE_PREROLL_SAMPLES, PROBE_RING_BUFFER_SAMPLES, RING_BUFFER_SAMPLES};
 
 /// List available input devices
 pub fn list_input_devices() -> Result<Vec<(String, String)>> {
@@ -638,6 +638,76 @@ impl MicProbe {
     pub fn sustained_energy(&self) -> f32 {
         self.energy_recent(PROBE_PREROLL_SAMPLES)
     }
+
+    /// Atomic pre-roll handoff: given the winning latch's sample index,
+    /// return one contiguous, monotonically-numbered PCM run spanning
+    /// `[latch_index - PROBE_PREROLL_SAMPLES, latch_index)` -- clamped to
+    /// the earliest sample still retained in the ring and to the latest
+    /// sample actually written -- plus the starting sample index of that
+    /// run.
+    ///
+    /// Locks the probe ring for the entire read, which is the same lock
+    /// the capture callback holds for the entire duration of its write
+    /// (see `write_probe_samples`, which advances the sample counter
+    /// *before* releasing that lock). Because of that, this method can
+    /// never observe a buffer write that is only partially applied, nor a
+    /// sample counter that has advanced ahead of the data it counts.
+    ///
+    /// ATOMIC HANDOFF: contiguous pre-roll [onset-500ms .. latch], one sample counter, no seam
+    pub fn take_buffered(&self, latch_index: u64) -> (Vec<f32>, u64) {
+        let ring = self
+            .ring
+            .lock()
+            .expect("ProbeRing mutex poisoned in take_buffered");
+        let total_written = self.sample_index.load(Ordering::Relaxed);
+        preroll_window(&ring, total_written, latch_index)
+    }
+}
+
+/// Pure windowing/clamping core of [`MicProbe::take_buffered`]. Operates on
+/// an already-locked `ProbeRing` and the sample counter value observed
+/// under that same lock, so it is trivially unit-testable without a real
+/// audio device -- the atomicity guarantee lives in the caller's lock
+/// scope, not in this function.
+///
+/// Returns `(samples, start_index)` where `samples` is the contiguous,
+/// chronologically-ordered PCM run and `start_index` is the monotonic
+/// sample-counter value of `samples[0]`.
+fn preroll_window(ring: &ProbeRing, total_written: u64, latch_index: u64) -> (Vec<f32>, u64) {
+    if total_written == 0 {
+        return (Vec::new(), 0);
+    }
+
+    let ring_len = ring.len() as u64;
+    // Oldest sample-counter value still physically present in the ring;
+    // anything before this has already been overwritten.
+    let earliest_available = total_written.saturating_sub(ring_len);
+    let latest_available = total_written - 1;
+
+    // Nominal window: [latch_index - PROBE_PREROLL_SAMPLES, latch_index],
+    // clamped to what the ring actually retains and to what has been
+    // written so far.
+    let requested_start = latch_index.saturating_sub(PROBE_PREROLL_SAMPLES as u64);
+    let start_index = requested_start.max(earliest_available);
+    let end_index = latch_index.min(latest_available);
+
+    if end_index < start_index {
+        return (Vec::new(), start_index);
+    }
+
+    let count = (end_index - start_index + 1) as usize;
+    // How many newer samples exist beyond our window's end (0 when the
+    // latch is the most recent sample written).
+    let back_from_latest = (latest_available - end_index) as usize;
+
+    // `recent` returns the most recent `frames` samples, oldest-first,
+    // clamped to what's available. Requesting `back_from_latest + count`
+    // and trimming the trailing `back_from_latest` newer samples yields
+    // exactly our target window.
+    let recent_all = ring.recent(back_from_latest + count);
+    let take = count.min(recent_all.len());
+
+    (recent_all[..take].to_vec(), start_index)
 }
 
 impl Drop for MicProbe {
@@ -809,7 +879,7 @@ mod tests {
 
 #[cfg(test)]
 mod probe_tests {
-    use super::{rms, ProbeRing};
+    use super::{preroll_window, rms, ProbeRing};
 
     #[test]
     fn probe_ring_recent_returns_all_samples_before_full() {
@@ -888,5 +958,102 @@ mod probe_tests {
     #[should_panic(expected = "ProbeRing capacity must be > 0")]
     fn probe_ring_rejects_zero_capacity() {
         ProbeRing::new(0);
+    }
+
+    // -- take_buffered() atomic pre-roll handoff -----------------------
+    //
+    // `preroll_window` is the pure, testable core of
+    // `MicProbe::take_buffered`: it takes an already-locked `ProbeRing`
+    // plus the sample counter value observed under that same lock, so
+    // these tests exercise the exact windowing/clamping logic without
+    // needing a real audio device.
+
+    #[test]
+    fn preroll_window_returns_contiguous_run_with_full_preroll_available() {
+        // Ring large enough to hold the full PROBE_PREROLL_SAMPLES window
+        // plus headroom, so the requested start is NOT clamped by ring
+        // wraparound -- only by the latch position itself.
+        let capacity = super::PROBE_PREROLL_SAMPLES + 5_000;
+        let mut ring = ProbeRing::new(capacity);
+        let total_written: u64 = super::PROBE_PREROLL_SAMPLES as u64 + 1_000;
+        for i in 0..total_written {
+            ring.push(i as f32);
+        }
+
+        // Latch 1000 samples after the pre-roll window's earliest point.
+        let latch_index = total_written; // matches sample_index() semantics
+        let (samples, start_index) = preroll_window(&ring, total_written, latch_index);
+
+        let expected_start = latch_index - super::PROBE_PREROLL_SAMPLES as u64;
+        assert_eq!(start_index, expected_start);
+        assert_eq!(samples.len(), (latch_index - expected_start) as usize);
+        // Monotonically numbered: first sample value equals its own index,
+        // contiguous through to the latch.
+        assert_eq!(samples.first().copied(), Some(expected_start as f32));
+        assert_eq!(samples.last().copied(), Some((latch_index - 1) as f32));
+        for (i, &v) in samples.iter().enumerate() {
+            assert_eq!(v, (expected_start + i as u64) as f32, "seam at offset {i}");
+        }
+    }
+
+    #[test]
+    fn preroll_window_clamps_to_ring_wraparound_when_history_overwritten() {
+        // Small ring: far less capacity than PROBE_PREROLL_SAMPLES, so the
+        // ring itself has already overwritten samples older than what the
+        // nominal (latch - PROBE_PREROLL_SAMPLES) window would request.
+        let mut ring = ProbeRing::new(10);
+        let total_written: u64 = 30;
+        for i in 0..total_written {
+            ring.push(i as f32);
+        }
+        let latch_index = 25u64;
+
+        let (samples, start_index) = preroll_window(&ring, total_written, latch_index);
+
+        // earliest_available = total_written - ring.len() = 30 - 10 = 20
+        assert_eq!(start_index, 20);
+        assert_eq!(samples, vec![20.0, 21.0, 22.0, 23.0, 24.0, 25.0]);
+    }
+
+    #[test]
+    fn preroll_window_clamps_to_buffer_start_near_beginning_of_capture() {
+        // Latch happens before a full PROBE_PREROLL_SAMPLES of history
+        // exists -- start must clamp to 0, not go negative.
+        let mut ring = ProbeRing::new(100);
+        let total_written: u64 = 5;
+        for i in 0..total_written {
+            ring.push(i as f32);
+        }
+        let latch_index = 4u64;
+
+        let (samples, start_index) = preroll_window(&ring, total_written, latch_index);
+
+        assert_eq!(start_index, 0);
+        assert_eq!(samples, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn preroll_window_returns_empty_when_nothing_written_yet() {
+        let ring = ProbeRing::new(10);
+        let (samples, start_index) = preroll_window(&ring, 0, 0);
+        assert!(samples.is_empty());
+        assert_eq!(start_index, 0);
+    }
+
+    #[test]
+    fn preroll_window_clamps_end_when_latch_index_beyond_total_written() {
+        // Defensive: a stale/future latch_index should clamp to the latest
+        // sample actually available rather than panicking or overreading.
+        let mut ring = ProbeRing::new(50);
+        let total_written: u64 = 10;
+        for i in 0..total_written {
+            ring.push(i as f32);
+        }
+        let latch_index = 1_000u64;
+
+        let (samples, start_index) = preroll_window(&ring, total_written, latch_index);
+
+        assert_eq!(start_index, 0);
+        assert_eq!(samples, (0..10).map(|i| i as f32).collect::<Vec<f32>>());
     }
 }
