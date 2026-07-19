@@ -29,6 +29,7 @@
 //   --drain-ms        ms to wait for trailing finals after stop() (default: 15000)
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { createRequire } from 'module';
@@ -223,6 +224,81 @@ function loadCompiledAudioClass(distElectronDir, fileName, exportName) {
     return cls;
 }
 
+// LocalWhisperSTT-only: two structural gaps between "run the compiled class
+// standalone under plain node" and "run inside the real Electron app",
+// both documented here and in the README rather than silently patched away.
+//
+// (1) modelManager.ts's getModelsDir() does `const { app } = require('electron')`
+//     to compute the model cache dir. Under plain node, requiring the
+//     `electron` npm package returns a path STRING (the Electron binary
+//     location), not the app/BrowserWindow API -- so `app` destructures to
+//     undefined and `app.getPath` throws. This call is NOT wrapped in a
+//     try/catch on the path spawnWorker() actually uses (only a separate,
+//     best-effort config call is). Fix: pre-populate Node's module cache so
+//     `require('electron')` resolves to a minimal stub `{ app: { getPath } }`
+//     -- the model cache simply lands in an OS temp dir instead of the real
+//     app's userData dir. Functionally inert for gate 2's purposes (burst/
+//     live seam behavior), since it only changes WHERE models are cached.
+//
+// (2) workerPathResolver.ts's __dirname-based whisperWorker.js lookup has
+//     two candidates, and BOTH assume this module is bundled as part of
+//     dist-electron/electron/main.js (the real app's only entry point) --
+//     see that file's own header comment. build-electron.js's findTs()
+//     also compiles LocalWhisperSTT.ts as ITS OWN separate entry point
+//     (dist-electron/electron/audio/LocalWhisperSTT.js), so when the
+//     resolver runs bundled into THAT file instead, __dirname is
+//     dist-electron/electron/audio/ and neither candidate path resolves
+//     to the real dist-electron/electron/audio/whisper/whisperWorker.js.
+//     This is a genuine structural mismatch, not something to route around
+//     silently: the fix here is to place a sibling copy of the real
+//     compiled worker file where candidate 1 expects it. The worker's
+//     CODE is still the real compiled output -- this only fixes where the
+//     resolver's (main.js-bundle-shaped) path assumption looks for it.
+function ensureElectronStub() {
+    let electronPath;
+    try {
+        electronPath = require.resolve('electron');
+    } catch {
+        return; // 'electron' isn't resolvable at all here -- nothing to stub over.
+    }
+    if (require.cache[electronPath]?.__gate2Stub) return;
+    const userDataDir = path.join(os.tmpdir(), 'iago-gate2-poc-userdata');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    require.cache[electronPath] = {
+        id: electronPath,
+        filename: electronPath,
+        loaded: true,
+        __gate2Stub: true,
+        exports: {
+            app: {
+                getPath: (name) => {
+                    const dir = path.join(userDataDir, name || 'default');
+                    fs.mkdirSync(dir, { recursive: true });
+                    return dir;
+                },
+                isPackaged: false,
+                getName: () => 'iago-gate2-poc',
+            },
+        },
+    };
+}
+
+function ensureWhisperWorkerSiblingCopy(distElectronDir) {
+    const audioDir = path.join(distElectronDir, 'electron', 'audio');
+    const expectedByResolver = path.join(audioDir, 'whisperWorker.js'); // candidate 1 -- see comment above
+    const realCompiledOutput = path.join(audioDir, 'whisper', 'whisperWorker.js');
+    if (fs.existsSync(expectedByResolver) || !fs.existsSync(realCompiledOutput)) return;
+    fs.copyFileSync(realCompiledOutput, expectedByResolver);
+    const map = `${realCompiledOutput}.map`;
+    if (fs.existsSync(map)) {
+        try {
+            fs.copyFileSync(map, `${expectedByResolver}.map`);
+        } catch {
+            /* best-effort only -- sourcemap absence doesn't affect correctness */
+        }
+    }
+}
+
 // Per Task 2.1's findings: the backends actually wired into electron/main.ts
 // (grep results + manual read of each client), the exact method each
 // exposes to accept a PCM chunk, and the credential each needs. See the
@@ -251,6 +327,8 @@ export const BACKEND_REGISTRY = {
     'local-whisper': {
         requiredEnv: [],
         create(distDir, opts) {
+            ensureElectronStub();
+            ensureWhisperWorkerSiblingCopy(distDir);
             const LocalWhisperSTT = loadCompiledAudioClass(distDir, 'LocalWhisperSTT.js', 'LocalWhisperSTT');
             // Deliberately NOT the app's default (Xenova/whisper-small.en, 244MB) --
             // a smaller model keeps this spike's first-run download quick. This is
