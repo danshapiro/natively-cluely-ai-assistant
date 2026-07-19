@@ -41,6 +41,7 @@
  */
 
 import type { UtilityProcess } from 'electron';
+import { createLineRelay } from './workerStdioRelay.mjs';
 
 /**
  * The exact surface LocalWhisperSTT / ModelPreloader / workerReaper touch.
@@ -71,10 +72,30 @@ export function spawnWhisperWorkerProcess(workerPath: string, label: string): Wh
     const child: UtilityProcess = utilityProcess.fork(workerPath, [], {
         // OS-level tag for process-explorer / crash-dump triage.
         serviceName: `iago-whisper-${label}`,
-        // The worker's [WhisperWorker][pipe] / [shutdown] instrumentation
-        // must reach the parent's stdout (dev log, fixture-smoke triage).
-        stdio: 'inherit',
+        // Piped (NOT 'inherit') so stdout/stderr are real Node streams we can
+        // relay through console with a worker-label prefix. 'inherit' looked
+        // equivalent to the old worker_threads behavior but is not: it
+        // channels the child's output through OS-level file-descriptor
+        // inheritance, bypassing the console plumbing the dev log reads from
+        // -- the worker's [WhisperWorker][pipe] / [diag] / model-loading
+        // lines silently stopped appearing (see workerStdioRelay.mjs).
+        stdio: ['ignore', 'pipe', 'pipe'],
     });
+
+    // Relay the worker's stdout/stderr line-by-line into the parent's
+    // console, prefixed with its label, so dev-log/fixture-smoke triage sees
+    // the same instrumentation the worker_threads era surfaced for free.
+    const stdoutRelay = createLineRelay(`whisper:${label}`, (line) => console.log(line));
+    const stderrRelay = createLineRelay(`whisper:${label}`, (line) => console.error(line));
+    child.stdout?.on('data', (chunk: Buffer) => stdoutRelay.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => stderrRelay.push(chunk));
+    // Flush any buffered partial-line remainder on exit, then the relay
+    // permanently closes itself -- no relay after the worker has exited.
+    child.once('exit', () => {
+        stdoutRelay.flush();
+        stderrRelay.flush();
+    });
+
     child.once('spawn', () => {
         console.log(`[WhisperWorkerTransport] ${label}: spawned pid=${child.pid ?? 'n/a'} (${workerPath})`);
     });

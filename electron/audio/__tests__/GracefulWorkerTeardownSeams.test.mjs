@@ -43,8 +43,14 @@ describe('workerTransport.ts -- utilityProcess hosting (static source check)', (
         assert.doesNotMatch(src, /new Worker\(/);
     });
 
-    test('inherits stdio so the worker\u2019s pipe/shutdown instrumentation reaches the dev log', () => {
-        assert.match(src, /stdio:\s*'inherit'/);
+    test('pipes stdio (not inherit) and relays it so the worker\u2019s pipe/shutdown instrumentation reaches the dev log', () => {
+        // 'inherit' looked equivalent but silently drops worker console
+        // output under utilityProcess (see workerStdioRelay.mjs / run-5
+        // evidence) -- stdout/stderr must be piped and relayed instead.
+        // Full behavioral coverage: WorkerStdioRelay.test.mjs.
+        assert.doesNotMatch(src, /stdio:\s*'inherit'/);
+        assert.match(src, /stdio:\s*\[[^\]]*'pipe'[^\]]*'pipe'[^\]]*\]|stdio:\s*'pipe'/);
+        assert.match(src, /createLineRelay/, 'the piped output must be relayed through console, not silently dropped');
     });
 
     test('tags the child with a serviceName for OS-level process triage', () => {
