@@ -12,11 +12,11 @@ use ringbuf::{
     traits::{Producer, Split},
     HeapCons, HeapProd, HeapRb,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
 
-use crate::audio_config::RING_BUFFER_SAMPLES;
+use crate::audio_config::{PROBE_RING_BUFFER_SAMPLES, RING_BUFFER_SAMPLES};
 
 /// List available input devices
 pub fn list_input_devices() -> Result<Vec<(String, String)>> {
@@ -444,6 +444,340 @@ impl Drop for MicrophoneStream {
     }
 }
 
+/// Fixed-size circular buffer backing `MicProbe`.
+///
+/// Continuously overwrites the oldest sample as new ones arrive -- silence
+/// overwrites for free, so the probe can run indefinitely with fixed memory
+/// and no consumer ever needing to drain it. This is intentionally separate
+/// from the lock-free SPSC ring used by the real pipeline (`build_input_stream`
+/// above): probe mode has no real-time consumer to race against, so a plain
+/// `Mutex`-guarded buffer is simpler and sufficient.
+struct ProbeRing {
+    buffer: Vec<f32>,
+    /// Index the NEXT sample will be written to.
+    write_pos: usize,
+    /// True once `write_pos` has wrapped at least once (buffer fully populated).
+    filled: bool,
+}
+
+impl ProbeRing {
+    fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "ProbeRing capacity must be > 0");
+        Self {
+            buffer: vec![0.0; capacity],
+            write_pos: 0,
+            filled: false,
+        }
+    }
+
+    fn push(&mut self, sample: f32) {
+        let len = self.buffer.len();
+        self.buffer[self.write_pos] = sample;
+        self.write_pos += 1;
+        if self.write_pos == len {
+            self.write_pos = 0;
+            self.filled = true;
+        }
+    }
+
+    fn push_slice(&mut self, samples: &[f32]) {
+        for &s in samples {
+            self.push(s);
+        }
+    }
+
+    /// How many valid (written) samples currently live in the buffer.
+    fn len(&self) -> usize {
+        if self.filled {
+            self.buffer.len()
+        } else {
+            self.write_pos
+        }
+    }
+
+    /// Return the most recent `frames` samples in chronological order
+    /// (oldest first). Returns fewer than `frames` if the ring hasn't been
+    /// filled that much yet.
+    fn recent(&self, frames: usize) -> Vec<f32> {
+        let available = self.len();
+        let frames = frames.min(available);
+        let cap = self.buffer.len();
+        let mut out = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let idx = (self.write_pos + cap - frames + i) % cap;
+            out.push(self.buffer[idx]);
+        }
+        out
+    }
+}
+
+/// Root-mean-square of a sample slice. Returns 0.0 for an empty slice.
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
+    (sum_sq / samples.len() as f32).sqrt()
+}
+
+/// Probe-mode microphone sensor.
+///
+/// PROBE MODE: no DSP, no STT feed. This struct opens an input device into
+/// its own `PROBE_RING_BUFFER_SAMPLES` ring (separate from the pipeline's
+/// `RING_BUFFER_SAMPLES` ring used by `MicrophoneStream`), continuously
+/// overwriting the oldest samples. It tracks a monotonic sample counter and
+/// exposes an energy reading over the most recent window so higher-level
+/// logic can decide when ambient sound is sustained enough to warrant
+/// opening the real DSP/STT pipeline. It never pushes into the pipeline's
+/// consumer and never touches the DSP thread.
+pub struct MicProbe {
+    stream: Option<Stream>,
+    ring: Arc<Mutex<ProbeRing>>,
+    /// Monotonic count of samples written since the probe was opened.
+    /// PROBE MODE: no DSP, no STT feed -- this counter is the only pipeline
+    /// coupling, and it flows one-way outward for diagnostics/handoff only.
+    sample_index: Arc<AtomicU64>,
+    is_running: Arc<AtomicBool>,
+    sample_rate: u32,
+}
+
+impl MicProbe {
+    /// Open a probe-mode capture stream on the given device (or the default
+    /// device if `None`). Follows the same device-resolution pattern as
+    /// `MicrophoneStream::new`, but writes into the probe ring instead of
+    /// the pipeline consumer.
+    pub fn new(device_id: Option<String>) -> Result<Self> {
+        let host = cpal::default_host();
+        let device = resolve_input_device(&host, device_id.as_deref())?;
+
+        let config = pick_supported_config(&device)?;
+
+        let sample_rate = config.sample_rate().0;
+        let channels = config.channels() as usize;
+
+        println!(
+            "[MicProbe] Device: {}, Rate: {}Hz, Channels: {}, Format: {:?}",
+            device.name().unwrap_or_default(),
+            sample_rate,
+            channels,
+            config.sample_format()
+        );
+
+        let ring = Arc::new(Mutex::new(ProbeRing::new(PROBE_RING_BUFFER_SAMPLES)));
+        let sample_index = Arc::new(AtomicU64::new(0));
+        let is_running = Arc::new(AtomicBool::new(false));
+
+        let stream = build_probe_input_stream(
+            &device,
+            &config,
+            channels,
+            ring.clone(),
+            sample_index.clone(),
+            is_running.clone(),
+        )?;
+
+        Ok(Self {
+            stream: Some(stream),
+            ring,
+            sample_index,
+            is_running,
+            sample_rate,
+        })
+    }
+
+    /// Start capturing audio into the probe ring.
+    pub fn play(&self) -> Result<()> {
+        if let Some(ref stream) = self.stream {
+            stream
+                .play()
+                .map_err(|e| anyhow::anyhow!("Failed to start probe stream: {}", e))?;
+            self.is_running.store(true, Ordering::SeqCst);
+            println!("[MicProbe] Stream started");
+        }
+        Ok(())
+    }
+
+    /// Pause capturing.
+    pub fn pause(&self) -> Result<()> {
+        if let Some(ref stream) = self.stream {
+            stream
+                .pause()
+                .map_err(|e| anyhow::anyhow!("Failed to pause probe stream: {}", e))?;
+            self.is_running.store(false, Ordering::SeqCst);
+            println!("[MicProbe] Stream paused");
+        }
+        Ok(())
+    }
+
+    /// Get the input sample rate.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Check if the probe stream is running.
+    pub fn is_running(&self) -> bool {
+        self.is_running.load(Ordering::SeqCst)
+    }
+
+    /// Monotonic count of samples written since the probe was opened.
+    pub fn sample_index(&self) -> u64 {
+        self.sample_index.load(Ordering::Relaxed)
+    }
+
+    /// Multi-frame RMS energy over the most recent `frames` samples.
+    pub fn energy_recent(&self, frames: usize) -> f32 {
+        let ring = self
+            .ring
+            .lock()
+            .expect("ProbeRing mutex poisoned in energy_recent");
+        rms(&ring.recent(frames))
+    }
+
+    /// Sustained ambient energy reading, computed over the pre-onset
+    /// pre-roll window (`PROBE_PREROLL_SAMPLES`).
+    pub fn sustained_energy(&self) -> f32 {
+        self.energy_recent(PROBE_PREROLL_SAMPLES)
+    }
+}
+
+impl Drop for MicProbe {
+    fn drop(&mut self) {
+        self.is_running.store(false, Ordering::SeqCst);
+        // Stream will be dropped and stopped automatically
+    }
+}
+
+/// Build the probe-mode input stream.
+///
+/// PROBE MODE: no DSP, no STT feed. The callback only writes into the probe
+/// ring and advances the monotonic sample counter -- it never touches the
+/// pipeline's producer, the DSP condvar, or the STT consumer.
+fn build_probe_input_stream(
+    device: &cpal::Device,
+    config: &cpal::SupportedStreamConfig,
+    channels: usize,
+    ring: Arc<Mutex<ProbeRing>>,
+    sample_index: Arc<AtomicU64>,
+    is_running: Arc<AtomicBool>,
+) -> Result<Stream> {
+    let err_fn = |err: cpal::StreamError| {
+        eprintln!("[MicProbe] Stream error: {}", err);
+    };
+
+    /// PROBE MODE: no DSP, no STT feed. Shared by all sample-format arms
+    /// below -- writes samples into the probe ring and advances the
+    /// monotonic sample counter only.
+    fn write_probe_samples(
+        samples: impl Iterator<Item = f32>,
+        ring: &Arc<Mutex<ProbeRing>>,
+        sample_index: &Arc<AtomicU64>,
+    ) {
+        let mut count: u64 = 0;
+        if let Ok(mut ring) = ring.lock() {
+            for sample in samples {
+                ring.push(sample);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            sample_index.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+
+    let stream = match config.sample_format() {
+        SampleFormat::F32 => {
+            let ring_f32 = ring;
+            let sample_index_f32 = sample_index;
+            device.build_input_stream(
+                &config.clone().into(),
+                move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    if !is_running.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    // PROBE MODE: no DSP, no STT feed
+                    if channels > 1 {
+                        write_probe_samples(
+                            data.chunks(channels).map(|chunk| chunk[0]),
+                            &ring_f32,
+                            &sample_index_f32,
+                        );
+                    } else {
+                        write_probe_samples(data.iter().copied(), &ring_f32, &sample_index_f32);
+                    }
+                },
+                err_fn,
+                None,
+            )?
+        }
+        SampleFormat::I16 => {
+            let ring_i16 = ring;
+            let sample_index_i16 = sample_index;
+            device.build_input_stream(
+                &config.clone().into(),
+                move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                    if !is_running.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    // PROBE MODE: no DSP, no STT feed
+                    if channels > 1 {
+                        write_probe_samples(
+                            data.chunks(channels)
+                                .map(|chunk| chunk[0] as f32 / 32768.0),
+                            &ring_i16,
+                            &sample_index_i16,
+                        );
+                    } else {
+                        write_probe_samples(
+                            data.iter().map(|&s| s as f32 / 32768.0),
+                            &ring_i16,
+                            &sample_index_i16,
+                        );
+                    }
+                },
+                err_fn,
+                None,
+            )?
+        }
+        SampleFormat::I32 => {
+            let ring_i32 = ring;
+            let sample_index_i32 = sample_index;
+            device.build_input_stream(
+                &config.clone().into(),
+                move |data: &[i32], _: &cpal::InputCallbackInfo| {
+                    if !is_running.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    // PROBE MODE: no DSP, no STT feed
+                    if channels > 1 {
+                        write_probe_samples(
+                            data.chunks(channels)
+                                .map(|chunk| chunk[0] as f32 / 2147483648.0),
+                            &ring_i32,
+                            &sample_index_i32,
+                        );
+                    } else {
+                        write_probe_samples(
+                            data.iter().map(|&s| s as f32 / 2147483648.0),
+                            &ring_i32,
+                            &sample_index_i32,
+                        );
+                    }
+                },
+                err_fn,
+                None,
+            )?
+        }
+        format => {
+            return Err(anyhow::anyhow!(
+                "Unsupported probe sample format: {:?}",
+                format
+            ));
+        }
+    };
+
+    Ok(stream)
+}
+
 #[cfg(test)]
 mod tests {
     use super::normalize_device_name;
@@ -470,5 +804,89 @@ mod tests {
     #[test]
     fn normalize_idempotent_on_clean_name() {
         assert_eq!(normalize_device_name("built-in microphone"), "built-in microphone");
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::{rms, ProbeRing};
+
+    #[test]
+    fn probe_ring_recent_returns_all_samples_before_full() {
+        let mut ring = ProbeRing::new(8);
+        ring.push_slice(&[1.0, 2.0, 3.0]);
+        // Only 3 samples written so far into an 8-capacity ring.
+        assert_eq!(ring.recent(8), vec![1.0, 2.0, 3.0]);
+        assert_eq!(ring.len(), 3);
+    }
+
+    #[test]
+    fn probe_ring_overwrites_oldest_samples_when_full() {
+        let mut ring = ProbeRing::new(4);
+        // Push 6 samples into a 4-capacity ring: 1,2 should be overwritten.
+        ring.push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(ring.len(), 4);
+        assert_eq!(ring.recent(4), vec![3.0, 4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn probe_ring_recent_returns_chronological_order() {
+        let mut ring = ProbeRing::new(5);
+        ring.push_slice(&[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]);
+        // Capacity 5, wrote 7 -> oldest two (10, 20) overwritten.
+        // Remaining in order: 30, 40, 50, 60, 70
+        assert_eq!(ring.recent(3), vec![50.0, 60.0, 70.0]);
+        assert_eq!(ring.recent(5), vec![30.0, 40.0, 50.0, 60.0, 70.0]);
+    }
+
+    #[test]
+    fn probe_ring_recent_caps_at_available_samples() {
+        let mut ring = ProbeRing::new(100);
+        ring.push_slice(&[1.0, 2.0]);
+        // Requesting more frames than have ever been written should not panic
+        // and should return only what's actually available.
+        assert_eq!(ring.recent(50), vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn rms_of_silence_is_zero() {
+        let silence = vec![0.0_f32; 100];
+        assert_eq!(rms(&silence), 0.0);
+    }
+
+    #[test]
+    fn rms_of_empty_slice_is_zero() {
+        let empty: Vec<f32> = Vec::new();
+        assert_eq!(rms(&empty), 0.0);
+    }
+
+    #[test]
+    fn rms_of_constant_signal_equals_amplitude() {
+        // RMS of a constant-amplitude signal equals that amplitude.
+        let constant = vec![0.5_f32; 10];
+        assert!((rms(&constant) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rms_computes_expected_value_for_known_samples() {
+        // RMS of [3, 4] = sqrt((9 + 16) / 2) = sqrt(12.5) ~= 3.535534
+        let samples = [3.0_f32, 4.0];
+        let expected = (12.5_f32).sqrt();
+        assert!((rms(&samples) - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn energy_recent_via_ring_and_rms_matches_direct_computation() {
+        let mut ring = ProbeRing::new(4);
+        ring.push_slice(&[0.0, 0.0, 3.0, 4.0]);
+        let energy = rms(&ring.recent(2));
+        let expected = (12.5_f32).sqrt();
+        assert!((energy - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    #[should_panic(expected = "ProbeRing capacity must be > 0")]
+    fn probe_ring_rejects_zero_capacity() {
+        ProbeRing::new(0);
     }
 }

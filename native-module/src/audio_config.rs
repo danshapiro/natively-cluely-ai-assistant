@@ -38,6 +38,19 @@ pub const DSP_POLL_MS: u64 = 5;
 /// At 48kHz = ~680ms buffer (plenty of headroom)
 pub const RING_BUFFER_SAMPLES: usize = 32768;
 
+/// Probe-mode ring buffer size in samples (SEPARATE from the pipeline's
+/// `RING_BUFFER_SAMPLES` above -- do not confuse the two). This ring backs
+/// `MicProbe`, a no-DSP/no-STT ambient-energy sensor that continuously
+/// overwrites its oldest samples so it can run indefinitely with fixed
+/// memory and no consumer ever needing to drain it.
+/// 96,000 samples @ 48kHz = ~2.0s of rolling audio history.
+pub const PROBE_RING_BUFFER_SAMPLES: usize = 96_000; // ~2.0s @ 48kHz
+
+/// Pre-onset pre-roll retained on latch when probe mode detects sustained
+/// energy and hands off to the real pipeline. 24,000 samples @ 48kHz =
+/// ~500ms of audio preceding the detected onset.
+pub const PROBE_PREROLL_SAMPLES: usize = 24_000; // pre-onset pre-roll retained on latch (~500ms @ 48kHz)
+
 /// Number of 20ms DSP frames coalesced into a single tsfn (V8 boundary)
 /// callback. Each tsfn.call traverses the JS bridge, allocates a Buffer
 /// wrapper, and routes through the napi event loop — non-trivial overhead
