@@ -20,16 +20,29 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 export const OVERLAY_OPACITY_MIN = 0.35;
 export const OVERLAY_OPACITY_MAX = 1;
-/** @deprecated Use getDefaultOverlayOpacity() for theme-aware default. */
-export const OVERLAY_OPACITY_DEFAULT = 0.65;
-export const OVERLAY_OPACITY_DEFAULT_DARK = 0.80;
-export const OVERLAY_OPACITY_DEFAULT_LIGHT = 0.70;
 
-/** Returns the correct default opacity based on the currently active theme. */
-export const getDefaultOverlayOpacity = (): number =>
-    document.documentElement.getAttribute('data-theme') === 'light'
-        ? OVERLAY_OPACITY_DEFAULT_LIGHT
-        : OVERLAY_OPACITY_DEFAULT_DARK;
+/**
+ * Legacy default value from before per-theme defaults existed. NOT the
+ * current default -- kept only so stored-opacity "was this ever explicitly
+ * user-set?" checks (see App.tsx / SettingsOverlay.tsx) can recognize old
+ * installs that auto-saved this value and let them fall through to the
+ * current default (getDefaultOverlayOpacity()) instead of being pinned
+ * forever at a value the user never actually chose.
+ */
+export const OVERLAY_OPACITY_LEGACY_DEFAULT = 0.65;
+
+/**
+ * The current default opacity: fully opaque. A user who never touches the
+ * slider gets a solid overlay that reads clearly against any background,
+ * in either theme -- no per-theme softening needed at 100%.
+ */
+export const OVERLAY_OPACITY_DEFAULT = OVERLAY_OPACITY_MAX;
+
+/** Returns the current default opacity. Kept as a function (rather than a
+ * bare re-export of the constant) since call sites already call it this way
+ * and it leaves room for the default to become conditional again later
+ * without touching every call site. */
+export const getDefaultOverlayOpacity = (): number => OVERLAY_OPACITY_DEFAULT;
 
 export const clampOverlayOpacity = (opacity: number) => clamp(opacity, OVERLAY_OPACITY_MIN, OVERLAY_OPACITY_MAX);
 

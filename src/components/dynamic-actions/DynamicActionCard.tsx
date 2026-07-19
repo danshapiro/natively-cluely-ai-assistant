@@ -53,35 +53,35 @@ export const DynamicActionCard: React.FC<Props> = ({ action, isPrimary, onAccept
       data-testid={`dynamic-action-card-${action.id}`}
     >
       <div className="flex items-center justify-center w-7 h-7 rounded-full overlay-icon-surface shrink-0">
-        <Zap className={`w-3.5 h-3.5 ${isPrimary ? 'text-blue-300' : 'text-white/70'}`} />
+        <Zap className={`w-3.5 h-3.5 ${isPrimary ? 'text-accent-primary' : 'overlay-text-secondary'}`} />
       </div>
 
       <div className="flex flex-col flex-1 min-w-0 leading-tight">
         <div className="flex items-baseline gap-2">
           <span className="text-[12px] font-semibold overlay-text-primary truncate">{action.label}</span>
           {confidencePct > 0 && (
-            <span className="text-[10px] tabular-nums text-white/40 shrink-0">{confidencePct}%</span>
+            <span className="text-[10px] tabular-nums overlay-text-muted shrink-0">{confidencePct}%</span>
           )}
         </div>
         {evidenceSnippet && (
-          <span className="text-[10.5px] text-white/55 truncate">"{evidenceSnippet}"</span>
+          <span className="text-[10.5px] overlay-text-muted truncate">"{evidenceSnippet}"</span>
         )}
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
         {isPrimary && (
-          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium text-white/60 overlay-control-surface border">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium overlay-text-muted overlay-control-surface border">
             Tab
           </kbd>
         )}
-        <ChevronRight className="w-3.5 h-3.5 text-white/40 group-hover:text-white/70 transition-colors" />
+        <ChevronRight className="w-3.5 h-3.5 overlay-text-muted opacity-70 group-hover:opacity-100 transition-opacity" />
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation()
             onDismiss(action.id)
           }}
-          className="ml-0.5 p-1 rounded-full text-white/30 hover:text-white/70 hover:bg-white/10 transition-colors opacity-0 group-hover:opacity-100"
+          className="ml-0.5 p-1 rounded-full overlay-text-muted hover:bg-white/10 transition-colors opacity-0 group-hover:opacity-100"
           title="Dismiss"
           aria-label={`Dismiss ${action.label}`}
         >

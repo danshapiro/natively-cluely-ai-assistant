@@ -23,7 +23,7 @@ import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import {
     clampOverlayOpacity,
     getOverlayAppearance,
-    OVERLAY_OPACITY_DEFAULT,
+    OVERLAY_OPACITY_LEGACY_DEFAULT,
     OVERLAY_OPACITY_MIN,
     getDefaultOverlayOpacity,
 } from '../lib/overlayAppearance';
@@ -508,7 +508,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         const stored = localStorage.getItem('iago_overlay_opacity');
         const parsed = stored ? parseFloat(stored) : NaN;
         // Treat missing value or the old default (0.65) as "not user-set"
-        const isUserSet = Number.isFinite(parsed) && parsed !== OVERLAY_OPACITY_DEFAULT;
+        const isUserSet = Number.isFinite(parsed) && parsed !== OVERLAY_OPACITY_LEGACY_DEFAULT;
         return isUserSet ? clampOverlayOpacity(parsed) : getDefaultOverlayOpacity();
     });
 
@@ -517,7 +517,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     useEffect(() => {
         const stored = localStorage.getItem('iago_overlay_opacity');
         const parsed = stored ? parseFloat(stored) : NaN;
-        const isUserSet = Number.isFinite(parsed) && parsed !== OVERLAY_OPACITY_DEFAULT;
+        const isUserSet = Number.isFinite(parsed) && parsed !== OVERLAY_OPACITY_LEGACY_DEFAULT;
         if (!isUserSet) {
             setOverlayOpacity(getDefaultOverlayOpacity());
         }
