@@ -358,11 +358,28 @@ async function main() {
     console.log('\nPASS/FAIL is a human judgment call (word order + no dup/loss at the seam vs. the expected utterance above) -- see README.');
 }
 
+// On Windows, writes to a redirected/piped stdout are asynchronous at the
+// libuv level -- calling process.exit() immediately after the last
+// console.log() can truncate output that hasn't been flushed to the pipe
+// yet (a well-known Node-on-Windows footgun). So: set exitCode and let the
+// process exit NATURALLY once its event loop drains (which also guarantees
+// stdout is fully flushed first). A generous, unref'd safety-net timer
+// force-exits only if something (stray timer/worker) is still keeping the
+// process alive well after the run should have finished.
+function scheduleSafetyNetExit(code, delayMs = 20000) {
+    const timer = setTimeout(() => process.exit(code), delayMs);
+    timer.unref();
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
     main()
-        .then(() => process.exit(0))
+        .then(() => {
+            process.exitCode = 0;
+            scheduleSafetyNetExit(0);
+        })
         .catch((e) => {
             console.error(e);
-            process.exit(1);
+            process.exitCode = 1;
+            scheduleSafetyNetExit(1);
         });
 }
