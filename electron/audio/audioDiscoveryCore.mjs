@@ -75,6 +75,8 @@ export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
       return handleEnergy(state, event, cfg);
     case 'resolved':
       return handleResolved(state, event, cfg);
+    case 'winnerFailed':
+      return handleWinnerFailed(state, cfg);
     default:
       return { state, effects: [] };
   }
@@ -164,6 +166,42 @@ function handleResolved(state, event, cfg) {
     effects: [
       { type: 'persist', value, follow },
       { type: 'emitState', phase: 'LIVE', resolvedId },
+    ],
+  };
+}
+
+/**
+ * Winner-failed-after-latch: the STT stream for the latched winner failed to
+ * come up. Re-arm the discovery from scratch.
+ *
+ * By the time we reach HANDOFF, the host has already torn down the losing
+ * candidates' rolling buffers/streams (they were discarded once the winner
+ * latched). Re-arming therefore must re-open a FRESH candidate set rather
+ * than resume stale per-device streaks — those are gone.
+ *
+ * Reset phase to ARMED, clear winner/candidate/perDevice, and emit
+ * openCandidates (fresh set) + emitState { phase:'ARMED' }.
+ *
+ * No persist effect: per design Section 3 the persisted value is not written
+ * until a winner survives all the way to LIVE. A failed winner has not
+ * survived, so we leave persistence untouched.
+ */
+function handleWinnerFailed(state, cfg) {
+  if (state.phase !== 'HANDOFF') {
+    return { state, effects: [] };
+  }
+  const candidateIds = capCandidates(state.candidateIds, cfg);
+  return {
+    state: {
+      ...state,
+      phase: 'ARMED',
+      winner: undefined,
+      candidate: undefined,
+      perDevice: {},
+    },
+    effects: [
+      { type: 'openCandidates', candidateIds },
+      { type: 'emitState', phase: 'ARMED' },
     ],
   };
 }

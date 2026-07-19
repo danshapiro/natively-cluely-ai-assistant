@@ -119,6 +119,44 @@ test('winner is NOT OS default -> latch concrete resolved id', () => {
   assert.equal(emit.resolvedId, 'mic-usb-resolved');
 });
 
+test('winner fails after latch -> re-arm from scratch, no persist', () => {
+  // State forced: phase HANDOFF, winner 'b', candidateIds ['b','c'].
+  // Losers (i.e. 'c') are already torn down by the host once a winner latched.
+  // On winnerFailed we must re-arm from scratch: reset to ARMED, clear
+  // winner/candidate/perDevice, and re-open a FRESH candidate set.
+  const side = {
+    ...initSide({ candidateIds: ['b', 'c'] }),
+    phase: 'HANDOFF',
+    winner: 'b',
+    candidate: 'b',
+    perDevice: { b: { streak: 3, lastFrame: 3 }, c: { streak: 0, lastFrame: 3 } },
+  };
+
+  const { state, effects } = reduceSide(side, { type: 'winnerFailed' }, cfg);
+
+  // Phase reset to ARMED.
+  assert.equal(state.phase, 'ARMED');
+  // Winner / candidate / perDevice cleared.
+  assert.equal(state.winner, undefined);
+  assert.equal(state.candidate, undefined);
+  assert.deepEqual(state.perDevice, {});
+
+  // An openCandidates effect is present (re-open a fresh candidate set).
+  const open = effects.find((e) => e.type === 'openCandidates');
+  assert.ok(open, 'expected an openCandidates effect on winnerFailed');
+  assert.ok(Array.isArray(open.candidateIds) && open.candidateIds.length > 0,
+    'openCandidates should carry a fresh non-empty candidate set');
+
+  // emitState { phase: 'ARMED' } present.
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect on winnerFailed');
+  assert.equal(emit.phase, 'ARMED');
+
+  // NO persist effect (design Section 3: not written until a winner survives to LIVE).
+  const persist = effects.find((e) => e.type === 'persist');
+  assert.equal(persist, undefined, 'winnerFailed must NOT emit a persist effect');
+});
+
 test('non-consecutive frames do not accumulate streak', () => {
   const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
   const started = reduceSide(side, { type: 'start' }, cfg).state;
