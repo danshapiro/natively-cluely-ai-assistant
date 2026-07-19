@@ -56,6 +56,14 @@ fn i16_slice_to_le_bytes(samples: &[i16]) -> Vec<u8> {
     bytemuck::cast_slice::<i16, u8>(samples).to_vec()
 }
 
+/// Convert an f32 slice (raw probe-mode PCM -- see `AudioProbe::take_buffered`
+/// below) to little-endian bytes for a napi `Buffer` hand-off. Same
+/// zero-copy-reinterpret rationale as `i16_slice_to_le_bytes` above.
+#[inline]
+fn f32_slice_to_le_bytes(samples: &[f32]) -> Vec<u8> {
+    bytemuck::cast_slice::<f32, u8>(samples).to_vec()
+}
+
 /// Coalesces up to `CHUNK_BATCH_COUNT` Send/SendSilence DSP frames into a
 /// single tsfn (V8 boundary) call. Each tsfn invocation traverses the napi
 /// scheduler, allocates a JS Buffer wrapper, and dispatches an event-loop
@@ -700,6 +708,176 @@ impl MicrophoneCapture {
 impl Drop for MicrophoneCapture {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+// ============================================================================
+// AUDIO PROBE — unified napi surface for mic + speaker probe-mode
+// ============================================================================
+
+/// Internal enum holding the platform-specific probe backend.
+enum ProbeInner {
+    Mic(microphone::MicProbe),
+    #[cfg(target_os = "windows")]
+    Speaker(speaker::windows::SpeakerProbe),
+}
+
+/// Napi-exposed probe wrapper. JS creates one via `openAudioProbe("mic"|"speaker", deviceId?)`
+/// and calls `play()`, `energyRecent()`, `takeBuffered()`, etc. without knowing
+/// whether the backend is a CPAL input stream or a WASAPI loopback — both expose
+/// the same probe-mode contract (no DSP, no STT feed, atomic handoff).
+#[napi]
+pub struct AudioProbe {
+    inner: ProbeInner,
+}
+
+/// Napi return object for `takeBuffered` — the PCM pre-roll bytes and the
+/// sample index of the first sample in that buffer.
+#[napi(object)]
+pub struct ProbeBuffer {
+    /// f32 PCM samples as little-endian bytes (zero-copy cast via bytemuck).
+    pub samples: Buffer,
+    /// Sample index of the first sample in `samples`.
+    pub start_index: i64,
+}
+
+/// Non-napi factory — callable from `#[cfg(test)]` with a `&str` kind.
+/// The napi wrapper `open_audio_probe` delegates here.
+pub fn open_probe(kind: &str, device_id: Option<String>) -> napi::Result<AudioProbe> {
+    match kind {
+        "mic" => {
+            let probe = microphone::MicProbe::new(device_id)
+                .map_err(|e| napi::Error::from_reason(format!("MicProbe open failed: {}", e)))?;
+            Ok(AudioProbe {
+                inner: ProbeInner::Mic(probe),
+            })
+        }
+        #[cfg(target_os = "windows")]
+        "speaker" => {
+            let probe = speaker::windows::SpeakerProbe::new(device_id)
+                .map_err(|e| napi::Error::from_reason(format!("SpeakerProbe open failed: {}", e)))?;
+            Ok(AudioProbe {
+                inner: ProbeInner::Speaker(probe),
+            })
+        }
+        other => Err(napi::Error::from_reason(format!(
+            "unknown kind '{}'",
+            other
+        ))),
+    }
+}
+
+/// JS-facing factory: open a probe-mode capture.
+/// `kind` is `"mic"` (all platforms) or `"speaker"` (Windows only).
+#[napi]
+pub fn open_audio_probe(kind: String, device_id: Option<String>) -> napi::Result<AudioProbe> {
+    open_probe(&kind, device_id)
+}
+
+#[napi]
+impl AudioProbe {
+    /// Start capturing into the probe ring.
+    /// Mic: starts the CPAL stream. Speaker (Windows): no-op (capture starts in constructor).
+    #[napi]
+    pub fn play(&self) -> napi::Result<()> {
+        match &self.inner {
+            ProbeInner::Mic(p) => p
+                .play()
+                .map_err(|e| napi::Error::from_reason(format!("{}", e))),
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(_) => Ok(()), // capture starts in new()
+        }
+    }
+
+    /// Pause capturing.
+    /// Mic: pauses the CPAL stream. Speaker (Windows): no-op.
+    #[napi]
+    pub fn pause(&self) -> napi::Result<()> {
+        match &self.inner {
+            ProbeInner::Mic(p) => p
+                .pause()
+                .map_err(|e| napi::Error::from_reason(format!("{}", e))),
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(_) => Ok(()),
+        }
+    }
+
+    /// Multi-frame RMS energy over the most recent `frames` samples.
+    #[napi]
+    pub fn energy_recent(&self, frames: u32) -> f32 {
+        match &self.inner {
+            ProbeInner::Mic(p) => p.energy_recent(frames as usize),
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(p) => p.energy_recent(frames as usize),
+        }
+    }
+
+    /// Atomic pre-roll handoff: given the winning latch's sample index,
+    /// return one contiguous PCM run spanning `[latch - PROBE_PREROLL, latch)`
+    /// plus the starting sample index of that run.
+    ///
+    /// ATOMIC HANDOFF: contiguous pre-roll, one sample counter, no seam.
+    #[napi]
+    pub fn take_buffered(&self, latch_index: i64) -> ProbeBuffer {
+        let latch = latch_index as u64;
+        let (samples, start_index) = match &self.inner {
+            ProbeInner::Mic(p) => p.take_buffered(latch),
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(p) => p.take_buffered(latch),
+        };
+        ProbeBuffer {
+            samples: Buffer::from(f32_slice_to_le_bytes(&samples)),
+            start_index: start_index as i64,
+        }
+    }
+
+    /// TRUTH: the device id ACTUALLY opened for capture, as reported by the
+    /// platform backend after resolution completes. Empty string before that.
+    #[napi]
+    pub fn get_resolved_device_id(&self) -> String {
+        match &self.inner {
+            ProbeInner::Mic(_) => String::new(), // mic probe doesn't resolve device id
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(p) => p.resolved_device_id().to_string(),
+        }
+    }
+
+    /// Native hardware sample rate of the probe stream.
+    #[napi]
+    pub fn get_sample_rate(&self) -> u32 {
+        match &self.inner {
+            ProbeInner::Mic(p) => p.sample_rate(),
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(p) => p.sample_rate(),
+        }
+    }
+
+    /// Monotonic count of samples written since the probe was opened.
+    #[napi]
+    pub fn get_sample_index(&self) -> i64 {
+        match &self.inner {
+            ProbeInner::Mic(p) => p.sample_index() as i64,
+            #[cfg(target_os = "windows")]
+            ProbeInner::Speaker(p) => p.sample_index() as i64,
+        }
+    }
+}
+
+#[cfg(test)]
+mod audio_probe_tests {
+    use super::{f32_slice_to_le_bytes, open_probe};
+
+    #[test]
+    fn open_probe_rejects_unknown_kind() {
+        let err = open_probe("bogus", None).expect_err("bogus kind must be rejected");
+        assert!(err.reason.contains("unknown kind 'bogus'"));
+    }
+
+    #[test]
+    fn f32_slice_to_le_bytes_matches_manual_encoding() {
+        let samples = [1.0f32, -2.5, 0.0];
+        let expected: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert_eq!(f32_slice_to_le_bytes(&samples), expected);
     }
 }
 
