@@ -42,6 +42,8 @@ import { buildWorkerInitMessage } from './whisper/inferenceConfig';
 import { resolveWhisperWorkerPath } from './whisper/workerPathResolver';
 import type { WorkerOutMessage } from './whisper/types';
 import { planFinalTaskRecycle } from './whisperRecycleQueue.mjs';
+import { workerLifecycleGate } from './whisper/workerLifecycleGate.mjs';
+import { graceTerminateWorker, DEFAULT_REAP_GRACE_MS } from './whisper/workerReaper.mjs';
 
 // A final-transcribe task queued for (re)dispatch once a worker is ready.
 // `retries` is 0 for a task dispatched for the first time, and > 0 once
@@ -152,6 +154,16 @@ export class LocalWhisperSTT extends EventEmitter {
     // past the cap we fall back to the pre-fix timeout-and-drop behavior.
     private workerRecycleCount = 0;
     private static readonly MAX_WORKER_RECYCLES = 3;
+    // Grace window a recycled (poisoned) worker gets to exit cooperatively
+    // after the reaper's 'shutdown' message before the hard-terminate
+    // fallback fires (see graceTerminateWorker / workerReaper.mjs).
+    // Instance field (not const) so tests can shrink it.
+    private workerReapGraceMs = DEFAULT_REAP_GRACE_MS;
+    // Set while a cold-start spawn is deferred behind the workerLifecycleGate
+    // (a hard terminate is mid-flight). dispatchFinal must keep QUEUEING
+    // segments into pendingAudio during that window instead of dropping them
+    // on the `!this.worker` early-return.
+    private pendingSpawn: Promise<unknown> | null = null;
 
     // Streaming inference loop state.
     // Self-chaining setTimeout (not setInterval) so the delay can adapt at
@@ -685,7 +697,7 @@ export class LocalWhisperSTT extends EventEmitter {
     /* ──────────────── Final segment dispatch ──────────────── */
 
     private dispatchFinal(audio: Float32Array): void {
-        if (!this.worker) {
+        if (!this.worker && !this.pendingSpawn) {
             this.trace(`dispatchFinal EARLY-RETURN reason=no-worker samples=${audio.length}`);
             return;
         }
@@ -757,13 +769,58 @@ export class LocalWhisperSTT extends EventEmitter {
             this.workerReady = true;
             this.attachWorkerListeners();
             this.flushPending();
-        } else {
-            console.log(`[LocalWhisperSTT] Cold-starting worker for ${this.modelId}`);
-            const workerPath = resolveWhisperWorkerPath();
-            this.worker = new Worker(workerPath);
-            this.attachWorkerListeners();
-            this.worker.postMessage(buildWorkerInitMessage(this.modelId));
+            return;
         }
+        console.log(`[LocalWhisperSTT] Cold-starting worker for ${this.modelId}`);
+        const workerPath = resolveWhisperWorkerPath();
+        // Serialize thread creation against every hard worker teardown via
+        // the shared workerLifecycleGate (2026-07-19 native-abort fix: a
+        // forced terminate of a worker mid-DML-inference must never overlap
+        // a fresh worker's DML session init on the same GPU). The gate runs
+        // the spawn SYNCHRONOUSLY when free -- the overwhelmingly common
+        // case -- so this method keeps its synchronous contract; only while
+        // a hard terminate is actually mid-flight is the spawn deferred.
+        let spawnedSync: Worker | null = null;
+        const spawnPromise = workerLifecycleGate.runExclusive(
+            `spawn:whisper[${this.channelLabel || 'unknown'}]`,
+            () => {
+                const w = new Worker(workerPath);
+                spawnedSync = w;
+                return w;
+            },
+        );
+        if (spawnedSync) {
+            this.adoptColdWorker(spawnedSync);
+            return;
+        }
+        // Deferred path: a hard terminate holds the gate. Segments arriving
+        // meanwhile queue into pendingAudio (see dispatchFinal's
+        // pendingSpawn check) and flush on the new worker's 'ready'.
+        this.trace('SPAWN deferred reason=lifecycle-gate-held');
+        this.pendingSpawn = spawnPromise;
+        spawnPromise.then((w) => {
+            const stillWanted = this.pendingSpawn === spawnPromise && this.isActive && !this.worker;
+            this.pendingSpawn = null;
+            if (!stillWanted) {
+                // Session stopped (or another worker appeared) while this
+                // spawn waited. The thread was just created and has no ORT
+                // session yet (init is only posted on adoption), so a plain
+                // terminate is safe here.
+                Promise.resolve((w as Worker).terminate()).catch(() => {});
+                return;
+            }
+            this.trace('SPAWN completed after gate wait');
+            this.adoptColdWorker(w as Worker);
+        }).catch((err) => {
+            if (this.pendingSpawn === spawnPromise) this.pendingSpawn = null;
+            console.error('[LocalWhisperSTT] Deferred worker spawn failed:', err);
+        });
+    }
+
+    private adoptColdWorker(w: Worker): void {
+        this.worker = w;
+        this.attachWorkerListeners();
+        this.worker.postMessage(buildWorkerInitMessage(this.modelId));
     }
 
     private attachWorkerListeners(): void {
@@ -887,7 +944,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 // against a fresh, working pipeline instead of silently losing
                 // text forever (see recycleWorker() for the cap/fallback).
                 if (!workerTornDownByDrain && isTimeoutError) {
-                    this.recycleWorker();
+                    this.recycleWorker(msg.taskId);
                 }
             }
         });
@@ -938,7 +995,10 @@ export class LocalWhisperSTT extends EventEmitter {
         if (this.workerTerminateTimer) clearTimeout(this.workerTerminateTimer);
         const t = setTimeout(() => {
             this.workerTerminateTimer = null;
-            w.terminate();
+            // Serialized against worker spawns (2026-07-19 native-abort
+            // fix): even this "idle worker" terminate must never overlap a
+            // fresh worker's DML session init on the shared GPU device.
+            workerLifecycleGate.runExclusive('hard-terminate:whisper-drained', () => w.terminate()).catch(() => {});
         }, 5000);
         // unref so the timer doesn't pin the Node event loop on app quit.
         (t as any).unref?.();
@@ -949,14 +1009,25 @@ export class LocalWhisperSTT extends EventEmitter {
      * Recover from a poisoned worker after a pipe()-timeout error. Unlike
      * beginWorkerTermination (which represents "this instance is done and
      * won't need a worker again"), this is "this worker is broken but the
-     * session is still live" -- terminate it immediately (no 5s grace; a
-     * worker that just proved it hangs indefinitely has nothing in flight
-     * worth waiting for) and cold-start a replacement via the same
-     * spawnWorker() path start() uses. Any final segments that arrive
-     * before the fresh worker reports 'ready' fall through dispatchFinal's
-     * existing !workerReady branch into pendingAudio, then get flushed to
-     * the NEW worker by flushPending() -- no separate re-dispatch logic
-     * needed.
+     * session is still live" -- detach it, spawn a replacement, and hand
+     * the dead worker to the graceful reaper (graceTerminateWorker /
+     * workerReaper.mjs): cooperative 'shutdown' message first, hard
+     * terminate() only after a bounded grace window.
+     *
+     * WHY NOT TERMINATE IMMEDIATELY (2026-07-19 native abort, exit
+     * 0xFFFF7003): the timed-out pipe() call is usually STILL executing
+     * natively on the dead worker's libuv threadpool (onnxruntime-node
+     * DirectML EP) -- the raceWithTimeout only unblocks the FIFO, it cannot
+     * cancel the native call. worker_threads' terminate() tears the thread
+     * down mid-DML-inference, which aborts the whole process, especially
+     * while the replacement worker's DML session init races the teardown on
+     * the same GPU device. The reaper + workerLifecycleGate remove both
+     * halves of that collision.
+     *
+     * Any final segments that arrive before the fresh worker reports
+     * 'ready' fall through dispatchFinal's existing !workerReady branch
+     * into pendingAudio, then get flushed to the NEW worker by
+     * flushPending() -- no separate re-dispatch logic needed.
      *
      * Capped at MAX_WORKER_RECYCLES per session/channel: if the environment
      * is systemically broken (e.g. every worker hangs), recycling forever
@@ -964,8 +1035,12 @@ export class LocalWhisperSTT extends EventEmitter {
      * the cap we fall back to the pre-fix behavior (timeout-and-drop on the
      * same worker) so a broken environment fails the same way it always did
      * rather than looping.
+     *
+     * @param timedOutTaskId The task whose pipe()-timeout triggered this
+     *   recycle -- its native call is presumed still unsettled on the dead
+     *   worker (crash-validation instrumentation).
      */
-    private recycleWorker(): void {
+    private recycleWorker(timedOutTaskId?: string): void {
         if (this.workerRecycleCount >= LocalWhisperSTT.MAX_WORKER_RECYCLES) {
             this.trace(`WORKER_RECYCLE_SKIPPED reason=max-recycles-reached count=${this.workerRecycleCount}`);
             return;
@@ -982,9 +1057,12 @@ export class LocalWhisperSTT extends EventEmitter {
         // Fresh worker gets a fresh (empty) prompt cache -- must re-push on ready.
         this.contextPromptSentToWorker = '';
         if (dead) {
+            // Detach this instance's listeners; the reaper (below) attaches
+            // its own private ones. Reaping happens AFTER the replacement
+            // spawn so the channel is never worker-less for longer than the
+            // spawn itself.
             dead.removeAllListeners('message');
             dead.removeAllListeners('error');
-            dead.terminate();
         }
 
         // Re-home or drop every final-transcribe task that was already
@@ -994,7 +1072,22 @@ export class LocalWhisperSTT extends EventEmitter {
 
         if (this.isActive) {
             this.spawnWorker();
-        } else if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0) {
+        }
+
+        if (dead) {
+            // Crash-validation instrumentation: the timed-out task's native
+            // pipe() is presumed still unsettled on this worker (see the
+            // worker-side [WhisperWorker][pipe] SETTLED-AFTER-TIMEOUT line
+            // for ground truth).
+            this.trace(`WORKER_RECYCLE_REAP graceMs=${this.workerReapGraceMs} unsettledPipeTaskId=${timedOutTaskId ?? 'unknown'}`);
+            graceTerminateWorker(dead, {
+                label: `whisper[${this.channelLabel || 'unknown'}]-recycle`,
+                graceMs: this.workerReapGraceMs,
+                gate: workerLifecycleGate,
+            });
+        }
+
+        if (!this.isActive && this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0) {
             // Session already stopped (isActive false) and, after
             // replanInFlightFinals reconciled everything, nothing is left
             // outstanding -- no replacement worker will ever be spawned to

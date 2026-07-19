@@ -91,16 +91,35 @@ export interface WorkerSetPromptMessage {
   type: 'setPrompt';
   prompt: string;
 }
-export type WorkerInMessage = WorkerInitMessage | WorkerTranscribeMessage | WorkerSetPromptMessage;
+/**
+ * Cooperative shutdown request (see workerReaper.mjs / whisperWorker.ts
+ * handleShutdown). Sent by the host's graceful reaper INSTEAD of
+ * worker.terminate() -- force-terminating a worker whose onnxruntime-node
+ * DirectML inference is still executing natively is the suspected trigger
+ * of the 2026-07-19 native abort (0xFFFF7003). The worker settles its
+ * in-flight pipe() (bounded), disposes the pipeline, and self-exits;
+ * terminate() remains only as the reaper's bounded-grace fallback.
+ */
+export interface WorkerShutdownMessage {
+  type: 'shutdown';
+}
+export type WorkerInMessage = WorkerInitMessage | WorkerTranscribeMessage | WorkerSetPromptMessage | WorkerShutdownMessage;
 
 export interface WorkerReadyResponse { type: 'ready'; }
 export interface WorkerResultResponse { type: 'result'; taskId: string; text: string; }
 export interface WorkerPartialResponse { type: 'partial'; taskId: string; text: string; }
 export interface WorkerErrorResponse { type: 'error'; taskId?: string; message: string; }
 export interface WorkerProgressResponse { type: 'progress'; modelId: string; progress: number; }
+/**
+ * Emitted by the worker's shutdown drain just before it exits: reports
+ * whether a native pipe() call was still unsettled (crash-validation
+ * instrumentation -- see the [WorkerReaper] log lines).
+ */
+export interface WorkerShutdownDrainedResponse { type: 'shutdown-drained'; unsettledPipeTaskId: string | null; }
 export type WorkerOutMessage =
   | WorkerReadyResponse
   | WorkerResultResponse
   | WorkerPartialResponse
   | WorkerErrorResponse
-  | WorkerProgressResponse;
+  | WorkerProgressResponse
+  | WorkerShutdownDrainedResponse;

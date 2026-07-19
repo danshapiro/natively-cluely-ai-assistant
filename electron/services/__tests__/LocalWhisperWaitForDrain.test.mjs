@@ -214,7 +214,7 @@ describe('LocalWhisperSTT.getPendingFinalCount (fixture drain accessor)', () => 
 // session/channel; past the cap, falls back to the pre-fix
 // timeout-and-drop behavior (worker left in place, no further recycling).
 describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipeline fix)', () => {
-    test('a pipe()-timeout error terminates the poisoned worker and spawns a fresh one', () => {
+    test('a pipe()-timeout error reaps the poisoned worker (cooperative shutdown, NOT immediate terminate) and spawns a fresh one', () => {
         const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
         stt.isActive = true;
         installFakeSpawn(stt);
@@ -224,7 +224,12 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
 
         original.emit('message', { type: 'error', taskId: 't7', message: TIMEOUT_ERROR_MESSAGE });
 
-        assert.strictEqual(original.terminated, 1, 'the poisoned worker must be terminated');
+        // 2026-07-19 native-abort fix: terminate() on a worker whose DirectML
+        // inference is still executing natively crashes the whole app
+        // (0xFFFF7003). The recycle must send a cooperative shutdown instead;
+        // the hard terminate is only the reaper's bounded-grace FALLBACK.
+        assert.ok(original.posted.some(m => m.type === 'shutdown'), 'the poisoned worker must be asked to shut down cooperatively');
+        assert.strictEqual(original.terminated, 0, 'no immediate hard terminate -- that is the crash trigger this fix removes');
         assert.notStrictEqual(stt.worker, original, 'stt.worker must now point at a fresh worker instance');
         assert.strictEqual(stt.workerReady, true, 'fresh worker in this test reports ready synchronously');
     });
@@ -243,7 +248,10 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
         stt.dispatchFinal(new Float32Array(10));
 
         assert.strictEqual(fresh.posted.length, 1, 'the next final segment must be sent to the fresh worker');
-        assert.strictEqual(original.posted.length, 0, 'the poisoned worker must receive no further work');
+        assert.strictEqual(
+            original.posted.filter(m => m.type === 'transcribe').length, 0,
+            'the poisoned worker must receive no further transcribe work (its only post-recycle message is the shutdown request)',
+        );
     });
 
     test('a streaming-tick timeout also triggers recycle (poisoning is not final-only)', () => {
@@ -256,7 +264,8 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
         // 's'-prefixed taskId: a streaming partial, not a final.
         original.emit('message', { type: 'error', taskId: 's4', message: TIMEOUT_ERROR_MESSAGE });
 
-        assert.strictEqual(original.terminated, 1);
+        assert.ok(original.posted.some(m => m.type === 'shutdown'), 'streaming-timeout recycle also reaps cooperatively');
+        assert.strictEqual(original.terminated, 0);
         assert.notStrictEqual(stt.worker, original);
     });
 
@@ -456,6 +465,93 @@ describe('LocalWhisperSTT recycle task-loss fix (in-flight finals requeued, not 
 
         stt.dispatchFinal(new Float32Array(10));
         assert.strictEqual(fresh.posted.length, 2, 'a brand-new final dispatched afterward also reaches the fresh worker');
+    });
+});
+
+// Regression coverage for the 2026-07-19 NATIVE ABORT (fixture-smoke run 3,
+// Windows, exit 0xFFFF7003 / crashpad "not connected"): recycleWorker()
+// called dead.terminate() IMMEDIATELY on a worker whose timed-out pipe()
+// call was still executing natively on the worker's libuv threadpool
+// (onnxruntime-node DirectML EP) -- while the replacement worker's DML
+// session init raced that teardown on the same GPU device. worker_threads
+// terminate() mid-native-DML-call aborts the whole process.
+//
+// THE FIX: recycleWorker() spawns the replacement first (in-flight finals
+// are re-planned exactly as before), then hands the poisoned worker to the
+// graceful reaper (workerReaper.mjs): cooperative {type:'shutdown'} message
+// first, hard terminate() only as a bounded-grace fallback -- and that
+// fallback is serialized against ALL worker spawns through the shared
+// workerLifecycleGate so a forced teardown can never overlap a fresh DML
+// session init.
+describe('LocalWhisperSTT recycle graceful reaper (native-abort fix: shutdown-first, grace-bounded terminate)', () => {
+    test('recycle sends cooperative shutdown before any terminate; hard terminate fires only after the grace window', async () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        stt.workerReapGraceMs = 40; // production default 30s -- shrink for the test
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        original.emit('message', { type: 'error', taskId: 't1', message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.deepStrictEqual(
+            original.posted.filter(m => m.type === 'shutdown').length, 1,
+            'exactly one cooperative shutdown request must be sent to the dead worker',
+        );
+        assert.strictEqual(original.terminated, 0, 'no hard terminate inside the grace window');
+
+        await new Promise(r => setTimeout(r, 140));
+        assert.strictEqual(original.terminated, 1, 'the hard-terminate fallback must fire after graceMs if the worker never exits');
+    });
+
+    test('a dead worker that exits cooperatively within grace is never hard-terminated', async () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        stt.workerReapGraceMs = 40;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        original.emit('message', { type: 'error', taskId: 't1', message: TIMEOUT_ERROR_MESSAGE });
+        original.emit('exit', 0); // cooperative self-exit (worker's shutdown handler ran)
+
+        await new Promise(r => setTimeout(r, 140));
+        assert.strictEqual(original.terminated, 0, 'cooperative exit must cancel the fallback -- terminate mid-DML is the crash trigger');
+    });
+
+    test('the replacement worker spawns IMMEDIATELY -- it never waits for the dead worker to exit', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        original.emit('message', { type: 'error', taskId: original.posted[0].taskId, message: TIMEOUT_ERROR_MESSAGE });
+
+        // Synchronously after the recycle: fresh worker in place, requeued
+        // final already flowing to it, dead worker still "alive" (no exit).
+        const fresh = stt.worker;
+        assert.notStrictEqual(fresh, original, 'replacement must exist synchronously after recycle');
+        assert.strictEqual(fresh.posted.filter(m => m.type === 'transcribe').length, 1, 'the requeued in-flight final must reach the replacement without waiting for the dead worker');
+        assert.strictEqual(original.terminated, 0, 'the dead worker has not even been hard-terminated yet');
+    });
+
+    test('a recycle after stop() still reaps the dead worker gracefully (shutdown sent, no immediate terminate)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        stt.isActive = false;
+        stt.isDrainingFinals = true;
+
+        original.emit('message', { type: 'error', taskId: original.posted[0].taskId, message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.ok(original.posted.some(m => m.type === 'shutdown'), 'post-stop recycle must also use cooperative shutdown');
+        assert.strictEqual(original.terminated, 0, 'no immediate terminate on the post-stop path either');
     });
 });
 

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer } from "electron"
+import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, crashReporter } from "electron"
 import "./appIdentity"
 // Dev-only fixture playback mode: redirect userData BEFORE anything reads it
 // (per-userData single-instance lock, CredentialsManager's module-scope
@@ -16,6 +16,27 @@ import { autoUpdater } from "electron-updater"
 
 if (!app.isPackaged) {
   require('dotenv').config();
+}
+
+// Native crash-dump capture for dev/fixture runs ONLY (unpackaged). The
+// 2026-07-19 fixture-smoke run died with a NATIVE abort (exit 0xFFFF7003)
+// and crashpad logged "not connected" -- no handler was running, so no
+// minidump was written and the faulting module (suspected: onnxruntime
+// DirectML teardown racing a worker_threads terminate()) could not be
+// identified. Starting the crashReporter locally (uploadToServer: false, no
+// submitURL) spins up the crashpad handler so any repro leaves a .dmp under
+// app.getPath('crashDumps') for triage. Deliberately NOT enabled for
+// packaged/production builds -- zero behavior change there.
+if (!app.isPackaged) {
+  try {
+    crashReporter.start({
+      uploadToServer: false,
+      compress: true,
+    });
+    console.log(`[Main] crashReporter enabled (local dumps only) -> ${app.getPath('crashDumps')}`);
+  } catch (err) {
+    console.warn('[Main] crashReporter.start failed (non-fatal):', err);
+  }
 }
 
 

@@ -20,6 +20,7 @@ import { createSerialQueue } from './serialQueue';
 import { raceWithTimeout } from './timeoutRace';
 import { resolveTranscribeTimeoutMs } from './transcribeTimeout';
 import { resolveOnnxFileName } from './inferenceConfig';
+import { createShutdownController } from './whisperShutdown.mjs';
 
 const LANG_MAP: Record<string, string | null> = {
   'auto': null,
@@ -73,6 +74,25 @@ const PROMPT_TOKEN_CAP = 224; // Whisper's prompt window per generation_whisper.
 // hang triggers LocalWhisperSTT.recycleWorker() on a perfectly healthy
 // (just slow-starting) worker (2026-07-19 fixture-smoke, 73% CPU load).
 let transcribeCount = 0;
+
+// ── Cooperative shutdown + in-flight pipe tracking ─────────────────────────
+// The host-side reaper (workerReaper.mjs) sends {type:'shutdown'} instead of
+// force-terminating this thread: worker_threads' terminate() mid-native-DML
+// call is the suspected trigger of the 2026-07-19 native abort (0xFFFF7003).
+// The controller (whisperShutdown.mjs, pure/unit-tested) decides; this file
+// owns the side effects.
+const shutdownController = createShutdownController();
+
+// The RAW pipe() promise currently executing (or still executing natively
+// after its raceWithTimeout already rejected -- ORT keeps running on the
+// libuv threadpool; the race only unblocks the FIFO). Tracked for:
+//   (a) instrumentation: START / END / SETTLED-AFTER-TIMEOUT trace lines so
+//       a smoke run shows exactly whether a terminate raced a live native
+//       call (crash-validation, 2026-07-19 investigation), and
+//   (b) shutdown: handleShutdown waits (bounded) for this to settle before
+//       disposing the pipeline and exiting.
+let activePipe: { taskId: string; startedAt: number; raceTimedOut: boolean } | null = null;
+let activePipeSettled: Promise<void> = Promise.resolve();
 
 async function updatePromptCache(promptText: string): Promise<void> {
   const trimmed = (promptText ?? '').trim();
@@ -184,8 +204,51 @@ parentPort.on('message', (msg: any) => {
     enqueue(() => updatePromptCache(msg.prompt));
   } else if (msg.type === 'transcribe') {
     enqueue(() => handleTranscribe(msg));
+  } else if (msg.type === 'shutdown') {
+    // Flag flips SYNCHRONOUSLY (before the drain handler is enqueued) so
+    // every transcribe already sitting in the FIFO behind older work sees
+    // it and errors out instead of starting new inference. The drain
+    // handler itself is enqueued so it runs only after the in-flight
+    // handleTranscribe (if any) has settled its raceWithTimeout.
+    shutdownController.markShutdown();
+    enqueue(() => handleShutdown());
   }
 });
+
+/**
+ * Cooperative shutdown drain (host-side counterpart: workerReaper.mjs).
+ * By the time this runs, every earlier FIFO entry has settled -- but a
+ * transcribe that hit its raceWithTimeout may STILL have its raw pipe()
+ * executing natively on the libuv threadpool. Give it a bounded window to
+ * settle (terminating the thread mid-native-DML-call is the suspected
+ * 2026-07-19 native-abort trigger), then dispose the ORT pipeline cleanly
+ * and end this thread ourselves -- so the host's hard-terminate fallback
+ * never needs to fire.
+ */
+async function handleShutdown(): Promise<void> {
+  const unsettled = activePipe;
+  const waitMs = shutdownController.resolvePipeSettleWaitMs(!!unsettled);
+  if (unsettled && waitMs > 0) {
+    console.log(`[WhisperWorker][shutdown] waiting up to ${waitMs}ms for unsettled pipe() (taskId=${unsettled.taskId}) before exit`);
+    await Promise.race([
+      activePipeSettled,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, waitMs);
+        (t as any).unref?.();
+      }),
+    ]);
+  }
+  try {
+    parentPort!.postMessage({ type: 'shutdown-drained', unsettledPipeTaskId: activePipe?.taskId ?? null });
+  } catch { /* host may already be gone -- exit regardless */ }
+  try {
+    await (pipe as any)?.dispose?.();
+  } catch (e: any) {
+    console.warn('[WhisperWorker][shutdown] pipeline dispose failed (non-fatal):', e?.message);
+  }
+  console.log('[WhisperWorker][shutdown] exiting cleanly');
+  process.exit(0);
+}
 
 async function handleInit(msg: any): Promise<void> {
     // Validate required fields BEFORE entering the try/catch so the error
@@ -319,6 +382,15 @@ async function handleInit(msg: any): Promise<void> {
 }
 
 async function handleTranscribe(msg: any): Promise<void> {
+    // Never start new inference once a shutdown has been requested -- the
+    // whole point of the cooperative-reap path is that the thread winds down
+    // with NO native call in flight. Queued transcribes get a terminal
+    // 'error' (same shape as any pipe failure) so the host's
+    // outstandingFinalCount/inFlightFinals accounting reconciles normally.
+    if (shutdownController.isShuttingDown()) {
+      parentPort!.postMessage(shutdownController.rejectTranscribe(msg.taskId));
+      return;
+    }
     if (!pipe) {
       parentPort!.postMessage({ type: 'error', taskId: msg.taskId, message: 'Model not loaded' });
       return;
@@ -394,8 +466,30 @@ async function handleTranscribe(msg: any): Promise<void> {
       const isFirstTranscribe = transcribeCount === 0;
       transcribeCount++;
       const timeoutMs = resolveTranscribeTimeoutMs(isFirstTranscribe);
+
+      // Instrumentation for the 2026-07-19 native-abort investigation: the
+      // raw pipe() keeps executing natively even after raceWithTimeout
+      // rejects. START/END/SETTLED-AFTER-TIMEOUT lines make it visible in a
+      // smoke-run log exactly when a native call was in flight -- and, on a
+      // recycle, whether the reaped worker's inference was still live.
+      const startedAt = Date.now();
+      const audioMs = Math.round((msg.audio?.length ?? 0) / 16);
+      console.log(`[WhisperWorker][pipe] START taskId=${msg.taskId} kind=${streaming ? 'streaming' : 'final'} audioMs=${audioMs} timeoutMs=${timeoutMs}`);
+      const rawPipe: Promise<{ text?: string }> = pipe(msg.audio, opts);
+      const pipeState = { taskId: msg.taskId, startedAt, raceTimedOut: false };
+      activePipe = pipeState;
+      activePipeSettled = Promise.resolve(rawPipe).then(() => 'resolved', () => 'rejected').then((outcome) => {
+        if (activePipe === pipeState) activePipe = null;
+        const elapsedMs = Date.now() - startedAt;
+        if (pipeState.raceTimedOut) {
+          console.log(`[WhisperWorker][pipe] SETTLED-AFTER-TIMEOUT taskId=${msg.taskId} outcome=${outcome} elapsedMs=${elapsedMs}`);
+        } else {
+          console.log(`[WhisperWorker][pipe] END taskId=${msg.taskId} outcome=${outcome} elapsedMs=${elapsedMs}`);
+        }
+      });
+
       const result = await raceWithTimeout<{ text?: string }>(
-        pipe(msg.audio, opts),
+        rawPipe,
         timeoutMs,
         `pipe() timed out after ${timeoutMs}ms`,
       );
@@ -405,6 +499,11 @@ async function handleTranscribe(msg: any): Promise<void> {
         text: result.text ?? '',
       });
     } catch (e: any) {
+      // Mark the still-running native call so its eventual settle logs as
+      // SETTLED-AFTER-TIMEOUT (the dangerous window for a hard terminate).
+      if (activePipe && activePipe.taskId === msg.taskId && String(e?.message ?? '').includes('timed out after')) {
+        activePipe.raceTimedOut = true;
+      }
       parentPort!.postMessage({
         type: 'error',
         taskId: msg.taskId,
