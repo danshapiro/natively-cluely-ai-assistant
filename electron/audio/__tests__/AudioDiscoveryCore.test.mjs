@@ -53,3 +53,38 @@ test('sustained energy above floor for sustainFrames -> CONFIRMING', () => {
   assert.ok(emit, 'expected an emitState effect on CONFIRMING');
   assert.equal(emit.phase, 'CONFIRMING');
 });
+
+test('single loud frame (transient) does not confirm', () => {
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  const started = reduceSide(side, { type: 'start' }, cfg).state;
+
+  // Frame 1: very loud transient (level 5000) -> streak becomes 1, ARMED.
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 1 }, cfg);
+  assert.equal(r1.state.phase, 'ARMED');
+  assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
+
+  // Frame 2: silence (level 0) -> streak resets to 0.
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 0, frame: 2 }, cfg);
+  assert.equal(r2.state.phase, 'ARMED');
+  assert.equal(r2.state.perDevice['mic-usb'].streak, 0);
+
+  // Frame 3: another loud frame -> streak only reaches 1 (0+1), not sustainFrames.
+  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 3 }, cfg);
+  assert.equal(r3.state.phase, 'ARMED');
+  assert.equal(r3.state.perDevice['mic-usb'].streak, 1);
+});
+
+test('non-consecutive frames do not accumulate streak', () => {
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  const started = reduceSide(side, { type: 'start' }, cfg).state;
+
+  // Frame 1: level 500 -> streak becomes 1.
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1 }, cfg);
+  assert.equal(r1.state.phase, 'ARMED');
+  assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
+
+  // Frame 5: level 500 again, but gap (frames 2-4 missing) -> streak resets to 1, not 2.
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 5 }, cfg);
+  assert.equal(r2.state.phase, 'ARMED');
+  assert.equal(r2.state.perDevice['mic-usb'].streak, 1);
+});
