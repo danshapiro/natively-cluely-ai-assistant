@@ -30,15 +30,24 @@ fallback target.
 
 **Which backends are ACTUALLY usable in this dev environment (checked
 without ever printing the values):** every cloud credential in this
-checkout's `.env` (`DEEPGRAM_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`,
+repo's `.env` file (`DEEPGRAM_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`,
 `GOOGLE_CLIENT_ID`/`SECRET`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`,
-`GROQ_API_KEY`) is still the literal `.env.example` placeholder — i.e.
-**unset**. That means `GoogleSTT` (the app's own universal fallback) is
-*also* not usable here today. The only backend that can be driven for real
-in this environment, with no credentials required, is **`local-whisper`**.
-This matches `tools/audio-fixtures/README.md`'s fixture-smoke default
+`GROQ_API_KEY`, checked in both the WSL repo and the Windows build
+checkout) is still the literal `.env.example` placeholder. The harness
+itself never loads `.env` (unlike the Electron app, which loads it at
+startup) — it only sees whatever is already in the live process
+environment. On the actual Windows machine this harness ran on, that live
+environment turned out to have a **real, working `GOOGLE_APPLICATION_CREDENTIALS`**
+pointing at a `gcloud auth application-default login` ADC file
+(`%APPDATA%\gcloud\application_default_credentials.json`) — set as a
+persistent Windows user environment variable, independent of the repo's
+`.env`. So `google` was NOT credential-blocked in practice (see the real
+run below); `deepgram` genuinely was (`DEEPGRAM_API_KEY` unset in the live
+environment, real BLOCKED exit). **`local-whisper`** remains the only
+backend that produced a real end-to-end transcript, matching
+`tools/audio-fixtures/README.md`'s fixture-smoke default
 (`npm run test:fixture-smoke` uses `local-whisper` STT) — it's the only
-backend this dev machine has ever actually exercised.
+backend this dev machine has ever actually exercised successfully.
 
 The harness (`run.mjs`) implements a `BACKEND_REGISTRY` for all three of
 `deepgram` / `google` / `local-whisper` (Soniox/OpenAI/ElevenLabs were not in
@@ -155,16 +164,20 @@ authoritative per-backend entries. Summary:
 
 | Backend | Status | Evidence |
 | --- | --- | --- |
-| `local-whisper` | **PASS** | Real run against `test/fixtures/audio/dnd-smoke.mic.wav` via the compiled `LocalWhisperSTT` class — see `%TEMP%\gate2-local-whisper.log`. FINAL transcript matched the expected mic-channel utterance in order, no duplicated/dropped words across the burst→live seam. |
-| `deepgram` | **BLOCKED** — not FAIL | `DEEPGRAM_API_KEY` is unset (`.env.example` placeholder) in this environment. The harness exits code 3 rather than fabricate a result. Needs a real Deepgram API key to close this gate for this backend. |
-| `google` | **BLOCKED** — not FAIL | `GOOGLE_APPLICATION_CREDENTIALS` is unset (`.env.example` placeholder) in this environment — and this is also `main.ts`'s own universal cloud fallback, so **no cloud STT backend is currently configured on this machine**. Needs a real service-account JSON path to close this gate for this backend. |
+| `local-whisper` | **PASS** | Real run against `test/fixtures/audio/dnd-smoke.mic.wav` via the compiled `LocalWhisperSTT` class (`Xenova/whisper-tiny.en`) — see `%TEMP%\gate2-local-whisper.log`. Expected: *"You see a rusted iron door, and a goblin asleep beside it. Sure. Roll a d20 and add your stealth."* Received FINAL transcript (concatenated): *"You see a rusted iron door. and a goblin asleep beside it. Sure. Roll a D20 and add your stealth."* Same words, same order, no duplication, no loss, across the burst→live seam (burst = first 3s, live = remaining ~20s) — only differences are punctuation/casing (STT normalization, not a seam defect). |
+| `deepgram` | **BLOCKED** — not FAIL | `DEEPGRAM_API_KEY` is genuinely unset in the live shell environment (harness doesn't load `.env`) — real exit code 3, see `%TEMP%\gate2-deepgram.log`. Needs a real Deepgram API key to close this gate for this backend. |
+| `google` | **FAIL (environment-configuration, not seam)** — real attempt made | `GOOGLE_APPLICATION_CREDENTIALS` turned out to be genuinely set in the live Windows environment (a `gcloud auth application-default login` ADC file, set independent of the repo's `.env`), so the harness was NOT credential-blocked and `GoogleSTT` made a real gRPC connection — see `%TEMP%\gate2-google.log`. It received a real, immediate `7 PERMISSION_DENIED: Cloud Speech-to-Text API has not been used in project directordeck before or it is disabled.` No transcript was produced; the seam itself was never exercised. This is a real, actionable environment gap (enable the Speech-to-Text API for that GCP project, or point at a project that has it enabled) — not a fabricated result and not evidence the seam handling itself fails. |
 
 **Escalation:** per the "no fallback" rule, Gate 2 is only *partially*
 closed. `local-whisper` — the one backend this environment can actually run
 end-to-end today (and the one `npm run test:fixture-smoke` already
-exercises) — passes with real evidence. Deepgram and Google remain
-open pending real credentials; this is a genuine gap, not a design failure,
-and is called out explicitly rather than assumed away.
+exercises) — passes with real evidence. `deepgram` is blocked on a missing
+API key. `google` has working credentials but the linked GCP project
+doesn't have the Speech-to-Text API enabled, so its burst→live seam
+behavior remains genuinely untested. Both are real, disclosed gaps —
+closing them requires either a Deepgram API key, enabling the Speech-to-Text
+API on a real GCP project (or pointing at one that already has it), or an
+explicit user decision to accept `local-whisper`-only closure for this gate.
 
 ## Open question: provider-safe catch-up rate
 
@@ -177,6 +190,14 @@ for every run.
 
 | Backend | Burst seconds | Burst send duration | Catch-up ratio | Verdict |
 | --- | --- | --- | --- | --- |
-| local-whisper (Xenova/whisper-tiny.en) | see `%TEMP%\gate2-local-whisper.log` | see log | see log | PASS (no seam duplication/loss observed) |
-| deepgram | n/a | n/a | n/a | BLOCKED (no credentials) |
-| google | n/a | n/a | n/a | BLOCKED (no credentials) |
+| local-whisper (Xenova/whisper-tiny.en) | 3.00s | 48ms | 62.5x realtime | PASS (no seam duplication/loss observed) |
+| deepgram | n/a | n/a | n/a | BLOCKED (`DEEPGRAM_API_KEY` unset) |
+| google | 3.00s | 2ms | 1500.0x realtime | Burst accepted instantly by the local write() call (buffers client-side before the gRPC stream flushes), but the stream itself errored (`PERMISSION_DENIED`, API not enabled) before any transcript came back — catch-up rate for the actual wire/backpressure behavior is unmeasured. |
+
+Note on `local-whisper`'s catch-up ratio: unlike the cloud backends (which
+have a real network connection/backpressure to catch up against),
+`LocalWhisperSTT.write()` is fully synchronous local VAD buffering with no
+connection concept — "catch-up" here just reflects how fast the burst can
+be pushed into that buffer, not a provider rate limit. The seam behavior
+that matters (correct word order / no dup/loss across burst→live) is
+exactly what the PASS result above verifies.
