@@ -18,6 +18,8 @@ import { parentPort } from 'worker_threads';
 import { WhisperProgressAggregator } from './whisperProgressAggregator';
 import { createSerialQueue } from './serialQueue';
 import { raceWithTimeout } from './timeoutRace';
+import { resolveTranscribeTimeoutMs } from './transcribeTimeout';
+import { resolveOnnxFileName } from './inferenceConfig';
 
 const LANG_MAP: Record<string, string | null> = {
   'auto': null,
@@ -61,10 +63,16 @@ const PROMPT_TOKEN_CAP = 224; // Whisper's prompt window per generation_whisper.
 // transcribe is serialized through the `messageQueue` FIFO below (see its
 // comment), a single hung pipe() call permanently wedges every subsequent
 // transcription for that worker/channel -- silently losing transcript
-// segments with no error surfaced anywhere. 20s is >3x the observed p99
-// (~5.8s) for whisper-small.en, so it should never fire on a legitimately
-// slow-but-working transcription, only on a genuine hang.
-const TRANSCRIBE_TIMEOUT_MS = 20_000;
+// segments with no error surfaced anywhere. The steady-state 20s timeout
+// (see transcribeTimeout.ts) is >3x the observed p99 (~5.8s) for
+// whisper-small.en, so it should never fire on a legitimately
+// slow-but-working transcription, only on a genuine hang. The FIRST
+// transcribe after this worker starts gets a longer cold-start allowance
+// instead (see transcribeCount below) -- session/model warm-up legitimately
+// makes it slower than every later call, and misclassifying that as a
+// hang triggers LocalWhisperSTT.recycleWorker() on a perfectly healthy
+// (just slow-starting) worker (2026-07-19 fixture-smoke, 73% CPU load).
+let transcribeCount = 0;
 
 async function updatePromptCache(promptText: string): Promise<void> {
   const trimmed = (promptText ?? '').trim();
@@ -221,8 +229,14 @@ async function handleInit(msg: any): Promise<void> {
         const _path = require('path');
         const _orgName = String(msg.modelId).split('/');
         const _modelDir = _path.join(String(msg.cacheDir), _orgName[0] || '', _orgName[1] || '', 'onnx');
-        const _encName = typeof dtype === 'string' && dtype !== 'fp32' ? `encoder_model_${dtype}.onnx` : 'encoder_model.onnx';
-        const _decName = typeof dtype === 'string' && dtype !== 'fp32' ? `decoder_model_merged_${dtype}.onnx` : 'decoder_model_merged.onnx';
+        // resolveOnnxFileName handles BOTH dtype shapes (uniform string or
+        // the mixed per-file Record WHISPER_SAFE_DTYPE actually uses on
+        // Windows/Linux) and maps to transformers.js's real on-disk suffix
+        // (q8 -> `_quantized`, not `_q8`) -- previously this only handled a
+        // string dtype, so on the real mixed config it silently statted the
+        // unquantized filename and reported a bogus -1 byte count.
+        const _encName = resolveOnnxFileName('encoder_model', dtype);
+        const _decName = resolveOnnxFileName('decoder_model_merged', dtype);
         const _stat = (p: string) => { try { return _fs.statSync(p).size; } catch { return -1; } };
         let _ortVer = 'unknown';
         try { _ortVer = require('onnxruntime-node/package.json').version; } catch { /* bundled? */ }
@@ -369,15 +383,21 @@ async function handleTranscribe(msg: any): Promise<void> {
         opts.prompt_ids = cachedPromptIds;
       }
 
-      // Race pipe() against a timeout so a hung inference call (see
-      // TRANSCRIBE_TIMEOUT_MS comment above) rejects instead of blocking the
-      // FIFO forever. onnxruntime-node runs inference on a libuv threadpool,
-      // so the worker's event loop -- and the timer inside raceWithTimeout --
-      // stays free even while a native call is stalled.
+      // Race pipe() against a timeout so a hung inference call rejects
+      // instead of blocking the FIFO forever. onnxruntime-node runs
+      // inference on a libuv threadpool, so the worker's event loop -- and
+      // the timer inside raceWithTimeout -- stays free even while a native
+      // call is stalled. The FIRST transcribe this worker ever processes
+      // gets a longer cold-start allowance (session/model warm-up, EP
+      // fallback) than every steady-state one after it -- see
+      // transcribeTimeout.ts.
+      const isFirstTranscribe = transcribeCount === 0;
+      transcribeCount++;
+      const timeoutMs = resolveTranscribeTimeoutMs(isFirstTranscribe);
       const result = await raceWithTimeout<{ text?: string }>(
         pipe(msg.audio, opts),
-        TRANSCRIBE_TIMEOUT_MS,
-        `pipe() timed out after ${TRANSCRIBE_TIMEOUT_MS}ms`,
+        timeoutMs,
+        `pipe() timed out after ${timeoutMs}ms`,
       );
       parentPort!.postMessage({
         type: streaming ? 'partial' : 'result',

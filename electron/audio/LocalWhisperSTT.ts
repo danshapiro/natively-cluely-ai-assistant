@@ -41,6 +41,13 @@ import { modelPreloader } from './whisper/modelPreloader';
 import { buildWorkerInitMessage } from './whisper/inferenceConfig';
 import { resolveWhisperWorkerPath } from './whisper/workerPathResolver';
 import type { WorkerOutMessage } from './whisper/types';
+import { planFinalTaskRecycle } from './whisperRecycleQueue.mjs';
+
+// A final-transcribe task queued for (re)dispatch once a worker is ready.
+// `retries` is 0 for a task dispatched for the first time, and > 0 once
+// requeued by recycleWorker() after a poisoned-worker timeout (see
+// planFinalTaskRecycle / whisperRecycleQueue.mjs).
+type PendingFinal = { audio: Float32Array; retries: number };
 
 export class LocalWhisperSTT extends EventEmitter {
     private readonly modelId: string;
@@ -106,10 +113,23 @@ export class LocalWhisperSTT extends EventEmitter {
     // counted, so backlog built up while active was silently dropped when
     // beginWorkerTermination's 5s grace timer expired mid-inference).
     private outstandingFinalCount = 0;
-    // Pending audio waiting for the worker to become ready. Always finals —
+    // Pending finals waiting for the worker to become ready. Always finals —
     // streaming partials are never queued (they're best-effort and only fire
-    // while a segment is open AND the worker is ready).
-    private pendingAudio: Float32Array[] = [];
+    // while a segment is open AND the worker is ready). Each entry tracks its
+    // own retry count so a task requeued by recycleWorker() (see below) isn't
+    // retried more than once.
+    private pendingAudio: PendingFinal[] = [];
+    // taskId -> audio/retries for every final dispatched to the CURRENT
+    // worker (sent via postMessage, awaiting 'result'/'error'). Removed on
+    // resolution. This is what closes the "recycle loses in-flight finals"
+    // bug: without it, a task already handed to a worker that gets
+    // recycled (see recycleWorker()) had no client-side record and was
+    // permanently lost when the dead worker was terminated — the worker's
+    // own internal FIFO died with it. recycleWorker() reads this map to
+    // decide (via planFinalTaskRecycle, whisperRecycleQueue.mjs) which
+    // tasks get one retry against the replacement worker and which must be
+    // dropped (with outstandingFinalCount reconciled either way).
+    private inFlightFinals: Map<string, { audio: Float32Array; retries: number }> = new Map();
 
     // Gap-flush: ensures a segment closes even if Rust SilenceSuppressor
     // stops sending audio before VAD's hangover completes.
@@ -248,6 +268,8 @@ export class LocalWhisperSTT extends EventEmitter {
         if (this.isActive) return;
         this.isDrainingFinals = false;
         this.outstandingFinalCount = 0;
+        this.inFlightFinals.clear();
+        this.pendingAudio = [];
         this.isActive = true;
         this.writeGuardBlockedLogged = false;
         this.lastTickSkipReason = null;
@@ -685,12 +707,12 @@ export class LocalWhisperSTT extends EventEmitter {
         if (!this.workerReady) {
             const MAX_PENDING = 500;
             if (this.pendingAudio.length < MAX_PENDING) {
-                this.pendingAudio.push(audio.slice());
+                this.pendingAudio.push({ audio: audio.slice(), retries: 0 });
                 this.trace(`QUEUE final reason=worker-not-ready queuePos=${this.pendingAudio.length} outstanding=${this.outstandingFinalCount}`);
             } else {
                 console.warn('[LocalWhisperSTT] Pending queue full — dropping oldest segment');
                 this.pendingAudio.shift();
-                this.pendingAudio.push(audio.slice());
+                this.pendingAudio.push({ audio: audio.slice(), retries: 0 });
                 // The dropped segment's task will never be sent, so it will
                 // never produce a result/error to decrement the counter.
                 this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
@@ -702,12 +724,22 @@ export class LocalWhisperSTT extends EventEmitter {
         this.sendTranscribe(audio, false);
     }
 
-    private sendTranscribe(audio: Float32Array, streaming: boolean): void {
+    /**
+     * `retries` is 0 for a first-time dispatch and > 0 when recycleWorker()
+     * is requeuing a task that survived a dead worker (see
+     * planFinalTaskRecycle / whisperRecycleQueue.mjs). Only non-streaming
+     * (final) tasks are tracked in inFlightFinals — streaming ticks are
+     * best-effort and never requeued.
+     */
+    private sendTranscribe(audio: Float32Array, streaming: boolean, retries = 0): void {
         if (!this.worker) return;
         const taskId = `${streaming ? 's' : 't'}${++this.taskCounter}`;
         // 16 samples/ms at the VAD/worker's fixed 16kHz sample rate.
         const audioMs = Math.round(audio.length / 16);
-        this.trace(`DISPATCH taskId=${taskId} kind=${streaming ? 'streaming-tick' : 'final'} audioMs=${audioMs}`);
+        this.trace(`DISPATCH taskId=${taskId} kind=${streaming ? 'streaming-tick' : 'final'} audioMs=${audioMs}${!streaming && retries > 0 ? ` retry=${retries}` : ''}`);
+        if (!streaming) {
+            this.inFlightFinals.set(taskId, { audio, retries });
+        }
         const copy = audio.slice();
         this.worker.postMessage(
             { type: 'transcribe', taskId, audio: copy, language: this.language, streaming },
@@ -749,10 +781,18 @@ export class LocalWhisperSTT extends EventEmitter {
                 return;
             }
 
-            // After stop(), allow only the explicitly flushed final segments to
-            // return during the 5s drain window; partials and unrelated worker
-            // messages remain ignored on a torn-down instance.
-            if (!this.isActive && !(this.isDrainingFinals && msg.type === 'result')) {
+            // After stop(), allow only the explicitly flushed final segments'
+            // outcomes to return during the drain window; partials and
+            // unrelated worker messages remain ignored on a torn-down
+            // instance. 'error' is included alongside 'result' (not just
+            // 'result') because a final can fail (including via a
+            // pipe()-timeout that triggers recycleWorker() below) just as
+            // easily post-stop as pre-stop -- dropping that message would
+            // leave outstandingFinalCount permanently non-zero, hanging
+            // stop()'s drain until the 90s waitForDrain cap for a task that
+            // will never resolve (the exact accounting-leak this class's
+            // recycle-on-timeout path exists to avoid).
+            if (!this.isActive && !(this.isDrainingFinals && (msg.type === 'result' || msg.type === 'error'))) {
                 this.trace(`DROP taskId=${(msg as any).taskId ?? 'n/a'} reason=inactive-not-draining isActive=${this.isActive} isDrainingFinals=${this.isDrainingFinals}`);
                 return;
             }
@@ -793,6 +833,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 // increment — decrement unconditionally (not just while
                 // isDrainingFinals) so the count stays accurate for whenever
                 // stop() eventually runs.
+                this.inFlightFinals.delete(msg.taskId);
                 this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
                 if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
                     this.beginWorkerTermination(this.worker);
@@ -804,7 +845,17 @@ export class LocalWhisperSTT extends EventEmitter {
                 // normal drain-completion path, so recycleWorker() below doesn't
                 // redundantly terminate/replace a worker we're discarding anyway.
                 let workerTornDownByDrain = false;
-                if (msg.taskId?.startsWith('t')) {
+                const isTimeoutError = msg.message.includes('timed out after');
+                const isFinalTask = !!msg.taskId?.startsWith('t');
+                // Timeout errors on a final task are handled ENTIRELY by
+                // recycleWorker() below -- it re-plans every task still in
+                // inFlightFinals, INCLUDING this one (see
+                // planFinalTaskRecycle / whisperRecycleQueue.mjs), deciding
+                // retry vs. drop with its own outstandingFinalCount
+                // reconciliation. Reconciling the count here too would
+                // double-count this task.
+                if (isFinalTask && !isTimeoutError) {
+                    this.inFlightFinals.delete(msg.taskId);
                     this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
                     if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0 && this.worker) {
                         this.beginWorkerTermination(this.worker);
@@ -835,7 +886,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 // every subsequent transcribe. Recycle it so later segments run
                 // against a fresh, working pipeline instead of silently losing
                 // text forever (see recycleWorker() for the cap/fallback).
-                if (!workerTornDownByDrain && msg.message.includes('timed out after')) {
+                if (!workerTornDownByDrain && isTimeoutError) {
                     this.recycleWorker();
                 }
             }
@@ -861,7 +912,7 @@ export class LocalWhisperSTT extends EventEmitter {
         // prompt for whichever transcribe arrives next).
         this.maybePushPromptToWorker();
         const queued = this.pendingAudio.splice(0);
-        queued.forEach(audio => this.sendTranscribe(audio, false));
+        queued.forEach(item => this.sendTranscribe(item.audio, false, item.retries));
         if (this.isDrainingFinals && queued.length === 0 && this.outstandingFinalCount === 0 && this.worker) {
             this.beginWorkerTermination(this.worker);
         }
@@ -878,6 +929,7 @@ export class LocalWhisperSTT extends EventEmitter {
         this.workerReady = false;
         this.isDrainingFinals = false;
         this.outstandingFinalCount = 0;
+        this.inFlightFinals.clear();
         // Reset the sent-prompt tracker: a future spawnWorker call will get a
         // fresh worker with empty cache, so we must re-push on next ready.
         this.contextPromptSentToWorker = '';
@@ -934,8 +986,78 @@ export class LocalWhisperSTT extends EventEmitter {
             dead.removeAllListeners('error');
             dead.terminate();
         }
+
+        // Re-home or drop every final-transcribe task that was already
+        // dispatched to the dead worker and will never receive a
+        // result/error now that it's gone (see replanInFlightFinals).
+        this.replanInFlightFinals();
+
         if (this.isActive) {
             this.spawnWorker();
+        } else if (this.isDrainingFinals && this.outstandingFinalCount === 0 && this.pendingAudio.length === 0) {
+            // Session already stopped (isActive false) and, after
+            // replanInFlightFinals reconciled everything, nothing is left
+            // outstanding -- no replacement worker will ever be spawned to
+            // process a requeue, so let the drain complete now instead of
+            // hanging until waitForDrain's cap expires.
+            this.isDrainingFinals = false;
+            this.emit('drained');
+        }
+    }
+
+    /**
+     * Decide the fate of every final-transcribe task that was already
+     * dispatched to the just-terminated worker (tracked in inFlightFinals)
+     * and will never receive a result/error now that it's gone -- the
+     * "recycle loses in-flight finals" bug. The decision is made PURELY by
+     * planFinalTaskRecycle (whisperRecycleQueue.mjs, unit-tested in
+     * isolation); this method only applies it:
+     *   - toRetry: audio moves back into pendingAudio (flushed to the
+     *     replacement worker once it reports 'ready' via the existing
+     *     flushPending() path -- no separate re-dispatch machinery needed).
+     *   - toDrop: outstandingFinalCount is decremented so stop()'s drain
+     *     can still converge instead of waiting forever for a task that
+     *     will never resolve.
+     */
+    private replanInFlightFinals(): void {
+        // If no replacement worker will ever be spawned (session already
+        // stopped), anything still sitting in pendingAudio from an earlier
+        // not-yet-ready window is equally unrecoverable -- nothing will
+        // ever flush it. Drop it here too so drain doesn't hang on it.
+        if (!this.isActive && this.pendingAudio.length > 0) {
+            this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - this.pendingAudio.length);
+            this.pendingAudio = [];
+        }
+
+        if (this.inFlightFinals.size === 0) return;
+
+        const tasks = Array.from(this.inFlightFinals.entries()).map(([taskId, entry]) => ({
+            taskId,
+            audio: entry.audio,
+            retries: entry.retries,
+        }));
+        this.inFlightFinals.clear();
+
+        const { toRetry, toDrop } = planFinalTaskRecycle(tasks, { willRespawnWorker: this.isActive }) as {
+            toRetry: Array<{ taskId: string; audio: Float32Array; retries: number }>;
+            toDrop: Array<{ taskId: string; audio: Float32Array; retries: number; reason: string }>;
+        };
+
+        for (const task of toDrop) {
+            this.trace(`WORKER_RECYCLE_DROP taskId=${task.taskId} retries=${task.retries} reason=${task.reason}`);
+            this.outstandingFinalCount = Math.max(0, this.outstandingFinalCount - 1);
+        }
+
+        if (toRetry.length > 0) {
+            // Prepend so retried tasks (dispatched before the recycle) are
+            // sent ahead of anything that arrives afterward, preserving
+            // original order. In practice pendingAudio is empty here (the
+            // worker was ready right up until the timeout), but this stays
+            // correct even if that invariant is ever violated.
+            this.pendingAudio = [
+                ...toRetry.map(t => ({ audio: t.audio, retries: t.retries })),
+                ...this.pendingAudio,
+            ];
         }
     }
 }

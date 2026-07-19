@@ -306,6 +306,159 @@ describe('LocalWhisperSTT worker recycle on transcribe-timeout (poisoned-pipelin
     });
 });
 
+// Regression coverage for the "recycle loses in-flight finals" bug
+// (2026-07-19 fixture-smoke on Windows, 73% CPU across 32 cores): the
+// worker-recycle fix above correctly terminates a poisoned worker and
+// spawns a fresh one -- but every final-transcribe task ALREADY dispatched
+// to the dead worker (postMessage sent, awaiting 'result') was permanently
+// lost. dispatchFinal()/sendTranscribe() retained no client-side copy of
+// the audio, so those segments could never be recovered, and
+// outstandingFinalCount was never reconciled for them either -- stop()'s
+// drain would wait forever (until the 90s waitForDrain cap) for a count
+// that could never reach zero. Evidence: mic channel dispatched finals
+// t1-t4; t1 timed out -> recycle -> t2-t4 never resolved; 0 user finals;
+// teardown=timed-out, pendingFinalCount=6/8.
+//
+// THE FIX: LocalWhisperSTT now retains a taskId -> {audio, retries} map
+// (inFlightFinals) for every dispatched final. recycleWorker() gathers
+// every task still in that map (INCLUDING the one whose timeout triggered
+// the recycle -- it produced no text, so it deserves one retry too) and
+// asks the pure planFinalTaskRecycle() (whisperRecycleQueue.mjs) what to
+// do with each: retry once against the replacement worker, or drop with
+// outstandingFinalCount reconciliation (either because it already used its
+// one retry, or because the session is no longer active and no
+// replacement worker will ever come along to process it).
+describe('LocalWhisperSTT recycle task-loss fix (in-flight finals requeued, not lost)', () => {
+    test('finals already in flight when the worker recycles are requeued to the replacement worker, not lost', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        // Three finals dispatched to the healthy worker -- mirrors the
+        // fixture trace: t1 times out, t2/t3 are still awaiting a 'result'
+        // when that happens.
+        stt.dispatchFinal(new Float32Array(10));
+        stt.dispatchFinal(new Float32Array(10));
+        stt.dispatchFinal(new Float32Array(10));
+        assert.strictEqual(original.posted.length, 3, 'all three finals dispatched to the original worker');
+        const [t1] = original.posted.map(m => m.taskId);
+
+        original.emit('message', { type: 'error', taskId: t1, message: TIMEOUT_ERROR_MESSAGE });
+
+        const fresh = stt.worker;
+        assert.notStrictEqual(fresh, original);
+        assert.strictEqual(
+            fresh.posted.length, 3,
+            'all three in-flight finals (t1 included) must be re-dispatched to the replacement worker, none silently dropped',
+        );
+    });
+
+    test('outstandingFinalCount does not leak or double-count across a successful requeue', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        stt.dispatchFinal(new Float32Array(10));
+        assert.strictEqual(stt.outstandingFinalCount, 2);
+
+        const [t1] = original.posted.map(m => m.taskId);
+        original.emit('message', { type: 'error', taskId: t1, message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(
+            stt.outstandingFinalCount, 2,
+            'count must still reflect both tasks -- requeued, not resolved, and not double-counted by the retry dispatch',
+        );
+
+        // Resolve both retried tasks against the fresh worker -- count must
+        // drain to zero exactly like any normal result.
+        const fresh = stt.worker;
+        fresh.posted.forEach(m => {
+            fresh.emit('message', { type: 'result', taskId: m.taskId, text: 'ok' });
+        });
+        assert.strictEqual(stt.outstandingFinalCount, 0);
+    });
+
+    test('a recycle triggered after the session has already stopped drops in-flight finals and lets drain complete (no 90s hang)', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        stt.dispatchFinal(new Float32Array(10));
+        const [t1] = original.posted.map(m => m.taskId);
+        assert.strictEqual(stt.outstandingFinalCount, 2);
+
+        // stop() already ran and kept this worker alive to drain (isActive
+        // false, isDrainingFinals true) when the timeout fires -- no
+        // replacement worker will ever be spawned to process a requeue.
+        stt.isActive = false;
+        stt.isDrainingFinals = true;
+
+        let drained = false;
+        stt.once('drained', () => { drained = true; });
+
+        original.emit('message', { type: 'error', taskId: t1, message: TIMEOUT_ERROR_MESSAGE });
+
+        assert.strictEqual(drained, true, "'drained' must fire -- nothing will ever process a requeued task with isActive=false");
+        assert.strictEqual(stt.outstandingFinalCount, 0, 'count must be fully reconciled, not left stuck non-zero');
+        assert.strictEqual(stt.pendingAudio.length, 0, 'no orphaned entries left in pendingAudio with no worker to flush them');
+    });
+
+    test('a final that times out twice (already used its one retry) is dropped on the second recycle, with count reconciliation', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        const [t1] = original.posted.map(m => m.taskId);
+        assert.strictEqual(stt.outstandingFinalCount, 1);
+
+        // First timeout: t1 gets one retry, re-dispatched under a NEW
+        // taskId to the fresh worker.
+        original.emit('message', { type: 'error', taskId: t1, message: TIMEOUT_ERROR_MESSAGE });
+        const fresh1 = stt.worker;
+        assert.strictEqual(fresh1.posted.length, 1, 'the retry must be dispatched to the fresh worker');
+        assert.strictEqual(stt.outstandingFinalCount, 1, 'still outstanding -- retried, not resolved');
+        const retryTaskId = fresh1.posted[0].taskId;
+
+        // Second timeout on the SAME retried task -- it already used its
+        // one retry, so this time it must be dropped, with the count
+        // reconciled down instead of leaking.
+        fresh1.emit('message', { type: 'error', taskId: retryTaskId, message: TIMEOUT_ERROR_MESSAGE });
+        const fresh2 = stt.worker;
+        assert.notStrictEqual(fresh2, fresh1);
+        assert.strictEqual(fresh2.posted.length, 0, 'the task must be DROPPED on its second timeout, not retried again');
+        assert.strictEqual(stt.outstandingFinalCount, 0, 'count must reconcile to zero once the task is dropped');
+    });
+
+    test('a fresh final dispatched after a requeue still reaches the replacement worker alongside the retried ones', () => {
+        const stt = new LocalWhisperSTT('Xenova/whisper-tiny.en');
+        stt.isActive = true;
+        installFakeSpawn(stt);
+        stt.spawnWorker();
+        const original = stt.worker;
+
+        stt.dispatchFinal(new Float32Array(10));
+        const [t1] = original.posted.map(m => m.taskId);
+        original.emit('message', { type: 'error', taskId: t1, message: TIMEOUT_ERROR_MESSAGE });
+
+        const fresh = stt.worker;
+        assert.strictEqual(fresh.posted.length, 1, 'the retried task reaches the fresh worker');
+
+        stt.dispatchFinal(new Float32Array(10));
+        assert.strictEqual(fresh.posted.length, 2, 'a brand-new final dispatched afterward also reaches the fresh worker');
+    });
+});
+
 describe('main.ts STT-drain seam (static source check)', () => {
     const mainSourcePath = path.resolve(__dirname, '../../main.ts');
     const mainSource = fs.readFileSync(mainSourcePath, 'utf8');

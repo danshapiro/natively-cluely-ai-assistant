@@ -45,6 +45,45 @@ const WHISPER_SAFE_DTYPE: Record<string, string> = {
     decoder_with_past_model: 'q8',
 };
 
+// Maps a resolved dtype value to the on-disk filename suffix
+// @huggingface/transformers itself uses (utils/dtypes.js's
+// DEFAULT_DTYPE_SUFFIX_MAPPING) -- NOT a naive `_${dtype}` string. Notably
+// q8 maps to `_quantized`, not `_q8`. Keep in sync with that mapping if the
+// library adds new dtypes.
+const ONNX_FILE_SUFFIX_BY_DTYPE: Record<string, string> = {
+    fp32: '',
+    fp16: '_fp16',
+    int8: '_int8',
+    uint8: '_uint8',
+    q8: '_quantized',
+    q4: '_q4',
+    q4f16: '_q4f16',
+    bnb4: '_bnb4',
+};
+
+/**
+ * Resolves the real on-disk ONNX filename for one model component (e.g.
+ * `encoder_model`, `decoder_model_merged`), given the dtype configuration
+ * resolveInferenceConfig() produced for the current platform.
+ *
+ * `dtype` may be a single string (uniform across every component, e.g. the
+ * Apple Silicon 'fp32' path) or a per-component Record keyed by basename
+ * (WHISPER_SAFE_DTYPE's shape, e.g. Windows/Linux). A basename missing from
+ * a Record dtype defaults to 'fp32' (unquantized, no suffix) rather than
+ * throwing -- matches transformers.js's own fallback for unspecified
+ * components.
+ *
+ * Used by whisperWorker.ts's init-time diagnostics to stat the file that is
+ * ACTUALLY loaded, instead of guessing (previous bug: the diag only handled
+ * a string dtype, so on the real mixed-dtype config it silently statted the
+ * unquantized filename and reported a bogus -1 byte count for the decoder).
+ */
+export function resolveOnnxFileName(baseName: string, dtype: string | Record<string, string>): string {
+    const resolved = typeof dtype === 'string' ? dtype : (dtype[baseName] ?? 'fp32');
+    const suffix = ONNX_FILE_SUFFIX_BY_DTYPE[resolved] ?? '';
+    return `${baseName}${suffix}.onnx`;
+}
+
 /**
  * Scale the catalog `sizeMb` (which is measured for the default mixed-q8
  * download: fp32 encoder + q8 decoders) toward the bytes the CURRENT platform
