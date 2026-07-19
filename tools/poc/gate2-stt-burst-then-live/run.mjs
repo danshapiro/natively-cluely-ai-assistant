@@ -30,7 +30,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { createRequire } from 'module';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -371,7 +371,16 @@ function scheduleSafetyNetExit(code, delayMs = 20000) {
     timer.unref();
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// NOTE: `import.meta.url === 'file://' + process.argv[1]` (the pattern this
+// skeleton started with) is Windows-broken -- process.argv[1] is a native
+// path with backslashes and a drive letter (e.g. C:\Users\...\run.mjs),
+// which does NOT string-match import.meta.url's proper file:// URI (e.g.
+// file:///C:/Users/.../run.mjs). That mismatch made main() silently never
+// run on Windows (zero output, exit code 0) -- pathToFileURL() builds the
+// URL correctly cross-platform, which is the fix.
+const isMainModule = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainModule) {
     main()
         .then(() => {
             process.exitCode = 0;
