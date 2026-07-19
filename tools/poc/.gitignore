@@ -1,0 +1,4 @@
+# POC build artifacts — commit source, not builds
+**/target/
+*.log
+poc-results-*.json
