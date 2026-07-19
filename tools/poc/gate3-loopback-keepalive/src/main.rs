@@ -125,6 +125,11 @@ fn run_loopback_capture(
     stats: Arc<Mutex<CandidateStats>>,
     running: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn Error>> {
+    // COM apartment state is per-OS-thread, not inherited from the thread
+    // that spawned this one. Discovered live on Windows: omitting this call
+    // makes every WASAPI call on this thread fail with
+    // "CoInitialize has not been called" (0x800401F0).
+    wasapi::initialize_mta().ok()?;
     let device = find_device_by_id(&Direction::Render, device_id)
         .ok_or("could not re-resolve device on capture thread")?;
     let mut audio_client = device.get_iaudioclient()?;
@@ -211,6 +216,9 @@ fn run_keepalive_render(
     stats: Arc<Mutex<CandidateStats>>,
     running: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn Error>> {
+    // See matching comment in run_loopback_capture: COM apartment state is
+    // per-OS-thread and must be initialized on this thread independently.
+    wasapi::initialize_mta().ok()?;
     let device = find_device_by_id(&Direction::Render, device_id)
         .ok_or("could not re-resolve device on keepalive thread")?;
     let mut audio_client = device.get_iaudioclient()?;
@@ -263,6 +271,17 @@ fn run_keepalive_render(
 }
 
 fn main() {
+    // COM apartment state is per-OS-thread. Discovered live on Windows: the
+    // main thread must initialize COM before any DeviceCollection/IAudioClient
+    // call, or enumeration fails immediately with "CoInitialize has not been
+    // called" (0x800401F0). windows.rs doesn't need an equivalent call here
+    // because it runs inside a Node native addon whose host process already
+    // initializes COM; this standalone binary has no such host.
+    if let Err(e) = wasapi::initialize_mta().ok() {
+        eprintln!("FATAL: failed to initialize COM (MTA) on main thread: {e}");
+        std::process::exit(2);
+    }
+
     let devices = match enumerate_render_devices() {
         Ok(devices) if !devices.is_empty() => devices,
         Ok(_) => {
