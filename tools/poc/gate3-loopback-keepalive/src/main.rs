@@ -129,7 +129,9 @@ fn run_loopback_capture(
     // that spawned this one. Discovered live on Windows: omitting this call
     // makes every WASAPI call on this thread fail with
     // "CoInitialize has not been called" (0x800401F0).
-    wasapi::initialize_mta().ok()?;
+    wasapi::initialize_mta()
+        .ok()
+        .ok_or("failed to initialize COM (MTA) on capture thread")?;
     let device = find_device_by_id(&Direction::Render, device_id)
         .ok_or("could not re-resolve device on capture thread")?;
     let mut audio_client = device.get_iaudioclient()?;
@@ -218,7 +220,9 @@ fn run_keepalive_render(
 ) -> Result<(), Box<dyn Error>> {
     // See matching comment in run_loopback_capture: COM apartment state is
     // per-OS-thread and must be initialized on this thread independently.
-    wasapi::initialize_mta().ok()?;
+    wasapi::initialize_mta()
+        .ok()
+        .ok_or("failed to initialize COM (MTA) on keepalive thread")?;
     let device = find_device_by_id(&Direction::Render, device_id)
         .ok_or("could not re-resolve device on keepalive thread")?;
     let mut audio_client = device.get_iaudioclient()?;
@@ -277,8 +281,8 @@ fn main() {
     // called" (0x800401F0). windows.rs doesn't need an equivalent call here
     // because it runs inside a Node native addon whose host process already
     // initializes COM; this standalone binary has no such host.
-    if let Err(e) = wasapi::initialize_mta().ok() {
-        eprintln!("FATAL: failed to initialize COM (MTA) on main thread: {e}");
+    if wasapi::initialize_mta().ok().is_none() {
+        eprintln!("FATAL: failed to initialize COM (MTA) on main thread");
         std::process::exit(2);
     }
 
