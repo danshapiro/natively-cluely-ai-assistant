@@ -250,3 +250,28 @@ test('non-consecutive frames do not accumulate streak', () => {
   assert.equal(r2.state.phase, 'ARMED');
   assert.equal(r2.state.perDevice['mic-usb'].streak, 1);
 });
+
+test('candidate set is capped at maxCandidates with OS default first', () => {
+  const capCfg = { ...cfg, maxCandidates: 2, osDefaultId: 'd' };
+  const side = initSide({ candidateIds: ['a', 'b', 'd', 'e'] });
+  const { effects } = reduceSide(side, { type: 'start' }, capCfg);
+  const open = effects.find((e) => e.type === 'openCandidates');
+  assert.ok(open, 'expected an openCandidates effect');
+  assert.equal(open.candidateIds.length, 2, 'capped to maxCandidates=2');
+  assert.equal(open.candidateIds[0], 'd', 'OS default should be first');
+});
+
+test('mic and speaker sides are independent state objects', () => {
+  const mic = initSide({ candidateIds: ['mic-a', 'mic-b'] });
+  const spk = initSide({ candidateIds: ['spk-a', 'spk-b'] });
+
+  // Two initSide() states share nothing.
+  assert.notEqual(mic, spk, 'mic and spk must be different objects');
+  assert.notEqual(mic.candidateIds, spk.candidateIds, 'candidateIds arrays must not be shared');
+
+  // Reducing the mic side leaves spk phase ARMED unaffected.
+  const micNext = reduceSide(mic, { type: 'energy', deviceId: 'mic-a', level: 500, frame: 1 }, cfg).state;
+  assert.equal(micNext.phase, 'ARMED');
+  assert.equal(spk.phase, 'ARMED', 'spk phase must still be ARMED after mic reduce');
+  assert.notEqual(micNext, spk, 'reduced mic state must not be the spk object');
+});
