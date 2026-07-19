@@ -1,0 +1,132 @@
+// Pure decision core for per-side audio device discovery.
+//
+// This module is a dependency-free reducer (mirrors the precedent of
+// systemAudioHealthClassifier.mjs): no Electron/native handles. Side effects
+// are returned as an array of intents for the host to execute.
+//
+// State machine (per side — mic and speaker are independent):
+//   ARMED      -> candidates open, rolling buffers, listening for sustained energy
+//   CONFIRMING -> a candidate passed the sustained-energy gate; awaiting latch
+//   HANDOFF    -> winner latched; STT stream opening with pre-roll
+//   LIVE       -> normal streaming; discovery machinery torn down
+//
+// This file implements the ARMED -> CONFIRMING transition only (Task 2.6).
+
+const DEFAULT_CONFIG = Object.freeze({
+  energyFloor: 100,
+  sustainFrames: 3,
+  tieBreakMs: 250,
+  maxCandidates: 4,
+  osDefaultId: undefined,
+});
+
+/**
+ * Initialize per-side discovery state.
+ * @param {{candidateIds?: string[], pinnedId?: string}} [opts]
+ * @returns {object}
+ */
+export function initSide(opts = {}) {
+  const candidateIds = Array.isArray(opts.candidateIds) ? [...opts.candidateIds] : [];
+  return {
+    phase: 'ARMED',
+    candidateIds,
+    pinnedId: opts.pinnedId,
+    candidate: undefined,
+    winner: undefined,
+    perDevice: {},
+    proven: false,
+    persistedValue: undefined,
+  };
+}
+
+/**
+ * Prioritized cap on the candidate set: OS default first, then the rest,
+ * sliced to maxCandidates (design Section 2).
+ * @param {string[]} candidateIds
+ * @param {object} cfg
+ * @returns {string[]}
+ */
+function capCandidates(candidateIds, cfg) {
+  const cap = cfg.maxCandidates ?? DEFAULT_CONFIG.maxCandidates;
+  const osDefaultId = cfg.osDefaultId;
+  if (!osDefaultId || !candidateIds.includes(osDefaultId)) {
+    return candidateIds.slice(0, cap);
+  }
+  const rest = candidateIds.filter((id) => id !== osDefaultId);
+  return [osDefaultId, ...rest].slice(0, cap);
+}
+
+/**
+ * Pure reducer. Returns { state, effects } where effects is an array of intents:
+ *   { type: 'openCandidates', candidateIds }
+ *   { type: 'emitState', phase, candidate?, winner? }
+ *   (future: openStt, teardownLosers, persist)
+ *
+ * @param {object} state
+ * @param {{type: string}} event
+ * @param {object} cfg
+ * @returns {{state: object, effects: object[]}}
+ */
+export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
+  switch (event.type) {
+    case 'start':
+      return handleStart(state, cfg);
+    case 'energy':
+      return handleEnergy(state, event, cfg);
+    default:
+      return { state, effects: [] };
+  }
+}
+
+function handleStart(state, cfg) {
+  if (state.phase !== 'ARMED') {
+    return { state, effects: [] };
+  }
+  const candidateIds = capCandidates(state.candidateIds, cfg);
+  return {
+    state: { ...state, phase: 'ARMED' },
+    effects: [
+      { type: 'openCandidates', candidateIds },
+      { type: 'emitState', phase: 'ARMED' },
+    ],
+  };
+}
+
+function handleEnergy(state, event, cfg) {
+  if (state.phase !== 'ARMED') {
+    return { state, effects: [] };
+  }
+  const { deviceId, level, frame } = event;
+  const floor = cfg.energyFloor ?? DEFAULT_CONFIG.energyFloor;
+  const sustainFrames = cfg.sustainFrames ?? DEFAULT_CONFIG.sustainFrames;
+
+  const prev = state.perDevice[deviceId] || { streak: 0, lastFrame: undefined };
+
+  let streak;
+  if (level >= floor && prev.lastFrame != null && frame === prev.lastFrame + 1) {
+    streak = prev.streak + 1;
+  } else if (level >= floor) {
+    streak = 1;
+  } else {
+    streak = 0;
+  }
+
+  const perDevice = {
+    ...state.perDevice,
+    [deviceId]: { streak, lastFrame: frame },
+  };
+
+  if (streak >= sustainFrames) {
+    return {
+      state: { ...state, phase: 'CONFIRMING', candidate: deviceId, perDevice },
+      effects: [{ type: 'emitState', phase: 'CONFIRMING', candidate: deviceId }],
+    };
+  }
+
+  return {
+    state: { ...state, phase: 'ARMED', perDevice },
+    effects: [],
+  };
+}
+
+export { DEFAULT_CONFIG, capCandidates };

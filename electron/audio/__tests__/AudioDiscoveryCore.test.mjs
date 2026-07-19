@@ -1,0 +1,55 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { initSide, reduceSide, DEFAULT_CONFIG } from '../audioDiscoveryCore.mjs';
+
+const cfg = {
+  ...DEFAULT_CONFIG,
+  energyFloor: 100,
+  sustainFrames: 3,
+  tieBreakMs: 250,
+  osDefaultId: 'mic-default',
+};
+
+test('ARMED opens candidates on init', () => {
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  assert.equal(side.phase, 'ARMED');
+  assert.deepEqual(side.candidateIds, ['mic-usb', 'mic-default']);
+  assert.equal(side.candidate, undefined);
+  assert.equal(side.winner, undefined);
+  assert.equal(side.proven, false);
+
+  const { state, effects } = reduceSide(side, { type: 'start' }, cfg);
+
+  assert.equal(state.phase, 'ARMED');
+  const open = effects.find((e) => e.type === 'openCandidates');
+  assert.ok(open, 'expected an openCandidates effect');
+  // OS default is prioritized first, then the rest, capped to maxCandidates.
+  assert.deepEqual(open.candidateIds, ['mic-default', 'mic-usb']);
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect');
+  assert.equal(emit.phase, 'ARMED');
+});
+
+test('sustained energy above floor for sustainFrames -> CONFIRMING', () => {
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  const started = reduceSide(side, { type: 'start' }, cfg).state;
+
+  // Frame 1: level 500 on mic-usb -> streak becomes 1, still ARMED.
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1 }, cfg);
+  assert.equal(r1.state.phase, 'ARMED');
+  assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
+
+  // Frame 2: level 500 again -> streak becomes 2, still ARMED.
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 2 }, cfg);
+  assert.equal(r2.state.phase, 'ARMED');
+  assert.equal(r2.state.perDevice['mic-usb'].streak, 2);
+
+  // Frame 3: level 500 again -> streak reaches sustainFrames (3) -> CONFIRMING,
+  // candidate set to mic-usb.
+  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 3 }, cfg);
+  assert.equal(r3.state.phase, 'CONFIRMING');
+  assert.equal(r3.state.candidate, 'mic-usb');
+  const emit = r3.effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect on CONFIRMING');
+  assert.equal(emit.phase, 'CONFIRMING');
+});
