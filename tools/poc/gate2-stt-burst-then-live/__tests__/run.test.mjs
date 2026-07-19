@@ -15,11 +15,17 @@ import { fileURLToPath } from 'node:url';
 import {
   parseArgs,
   readWavPcm,
+  parseWavHeader,
+  readWav,
+  bytesPerSecFor,
   splitBurstLive,
   chunkBuffer,
   createTranscriptCollector,
   feedFast,
   feedRealtime,
+  loadExpectedUtterance,
+  checkEnv,
+  BACKEND_REGISTRY,
 } from '../run.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -146,6 +152,87 @@ test('run.mjs exits with code 2 when --wav is missing entirely', () => {
     },
     (err) => {
       assert.equal(err.status, 2);
+      return true;
+    }
+  );
+});
+
+test('parseWavHeader reads sampleRate/bitsPerSample/numChannels from the real fmt chunk', () => {
+  const buf = fs.readFileSync(FIXTURE_WAV);
+  const header = parseWavHeader(buf);
+  assert.equal(header.sampleRate, 16000);
+  assert.equal(header.bitsPerSample, 16);
+  assert.equal(header.numChannels, 1);
+  assert.equal(header.dataOffset, 44);
+  assert.equal(header.dataOffset + header.dataLength, buf.length);
+});
+
+test('parseWavHeader throws on a non-RIFF buffer', () => {
+  assert.throws(() => parseWavHeader(Buffer.from('not a wav file at all here')));
+});
+
+test('readWav returns pcm plus header metadata consistently with readWavPcm/parseWavHeader', () => {
+  const { pcm, sampleRate, bitsPerSample, numChannels } = readWav(FIXTURE_WAV);
+  assert.equal(sampleRate, 16000);
+  assert.equal(bitsPerSample, 16);
+  assert.equal(numChannels, 1);
+  assert.equal(pcm.length, readWavPcm(FIXTURE_WAV).length);
+});
+
+test('bytesPerSecFor computes sampleRate * channels * (bitsPerSample/8)', () => {
+  assert.equal(bytesPerSecFor({ sampleRate: 16000, numChannels: 1, bitsPerSample: 16 }), 32000);
+  assert.equal(bytesPerSecFor({ sampleRate: 48000, numChannels: 2, bitsPerSample: 16 }), 192000);
+});
+
+test('loadExpectedUtterance concatenates the fixture timeline turns for the mic channel in order', () => {
+  const expected = loadExpectedUtterance(FIXTURE_WAV);
+  assert.ok(expected.includes('You see a rusted iron door'));
+  assert.ok(expected.includes('Sure. Roll a d20 and add your stealth.'));
+  // Only "mic"-channel turns should be included, not the "speaker" (them) turns.
+  assert.ok(!expected.includes('What do I see?'));
+});
+
+test('loadExpectedUtterance returns null when the wav path has no matching timeline sidecar', () => {
+  assert.equal(loadExpectedUtterance('/tmp/not-a-real-fixture.mic.wav'), null);
+});
+
+test('checkEnv flags unset and placeholder-valued env vars, accepts real-looking values', () => {
+  const prevMissing = process.env.GATE2_TEST_MISSING;
+  const prevPlaceholder = process.env.GATE2_TEST_PLACEHOLDER;
+  const prevSet = process.env.GATE2_TEST_SET;
+  delete process.env.GATE2_TEST_MISSING;
+  process.env.GATE2_TEST_PLACEHOLDER = 'your_deepgram_key_here';
+  process.env.GATE2_TEST_SET = 'sk-realistic-looking-value-123';
+  try {
+    const missing = checkEnv(['GATE2_TEST_MISSING', 'GATE2_TEST_PLACEHOLDER', 'GATE2_TEST_SET']);
+    assert.deepEqual(missing, ['GATE2_TEST_MISSING', 'GATE2_TEST_PLACEHOLDER']);
+  } finally {
+    if (prevMissing === undefined) delete process.env.GATE2_TEST_MISSING;
+    else process.env.GATE2_TEST_MISSING = prevMissing;
+    if (prevPlaceholder === undefined) delete process.env.GATE2_TEST_PLACEHOLDER;
+    else process.env.GATE2_TEST_PLACEHOLDER = prevPlaceholder;
+    if (prevSet === undefined) delete process.env.GATE2_TEST_SET;
+    else process.env.GATE2_TEST_SET = prevSet;
+  }
+});
+
+test('BACKEND_REGISTRY exposes deepgram, google, and local-whisper with their required env keys', () => {
+  assert.deepEqual(Object.keys(BACKEND_REGISTRY).sort(), ['deepgram', 'google', 'local-whisper']);
+  assert.deepEqual(BACKEND_REGISTRY.deepgram.requiredEnv, ['DEEPGRAM_API_KEY']);
+  assert.deepEqual(BACKEND_REGISTRY.google.requiredEnv, ['GOOGLE_APPLICATION_CREDENTIALS']);
+  assert.deepEqual(BACKEND_REGISTRY['local-whisper'].requiredEnv, []);
+});
+
+test('run.mjs exits with code 3 (BLOCKED) when the backend credential env var is missing', () => {
+  assert.throws(
+    () => {
+      execFileSync('node', [RUN_MJS, '--backend', 'deepgram', '--wav', FIXTURE_WAV], {
+        stdio: 'pipe',
+        env: { ...process.env, DEEPGRAM_API_KEY: '' },
+      });
+    },
+    (err) => {
+      assert.equal(err.status, 3);
       return true;
     }
   );
