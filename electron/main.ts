@@ -3621,6 +3621,90 @@ export class AppState {
   }
 
   /**
+   * Default-input-device watcher -- mic mirror of DefaultOutputWatcher
+   * above. cpal's default input device is resolved only at construction
+   * time. If the user changes their default input mid-meeting (unplugs a
+   * USB mic, swaps a Bluetooth headset), MicrophoneCapture stays bound to
+   * whatever was the default at meeting start, and the transcript silently
+   * stops picking up the user's voice.
+   *
+   * Production-grade fix: poll cpal's default input device name every few
+   * seconds while a meeting is active. When it changes, rebind
+   * MicrophoneCapture via rebindMicrophoneCapture so it follows the new
+   * route -- but only when the mic is in follow-default mode (no explicit
+   * device pinned via `_lastRequestedInputDeviceId`); if the user (or the
+   * discovery latch, docs/designs/audio-device-auto-selection.md Section 5)
+   * pinned a specific device, we honor that choice and stay inert. See
+   * startDefaultOutputWatcher's doc comment above for the full rationale
+   * this mirrors.
+   */
+  private _defaultInputWatcherInterval: NodeJS.Timeout | null = null;
+  private _lastObservedDefaultInputId: string | null = null;
+
+  private startDefaultInputWatcher(): void {
+    if (this._defaultInputWatcherInterval) return; // already running
+    const NativeModule: any = loadNativeModule();
+    if (!NativeModule || typeof NativeModule.getDefaultInputDeviceId !== 'function') {
+      // Older binary without the export — silently skip; the rest of the
+      // pipeline still works, just without auto-recovery on route changes.
+      console.log('[DefaultInputWatcher] Native getDefaultInputDeviceId unavailable — skipping route-change watcher.');
+      return;
+    }
+    try {
+      this._lastObservedDefaultInputId = NativeModule.getDefaultInputDeviceId() || '';
+    } catch {
+      this._lastObservedDefaultInputId = '';
+    }
+    console.log(`[DefaultInputWatcher] Started. Initial default input: ${this._lastObservedDefaultInputId || '(none)'}`);
+
+    this._defaultInputWatcherInterval = setInterval(() => {
+      if (this._isQuitting) return;
+      if (!this.isMeetingActive) return;
+      // Only watch when we're on the default/follow route. If the user (or
+      // discovery) pinned a specific input device, respect that choice and
+      // stay inert -- mirrors the output watcher's
+      // `_lastRequestedOutputDeviceId` guard.
+      if (this._lastRequestedInputDeviceId) return;
+      if (this._defaultInputSwitchInProgress) return;
+      if (!this.microphoneCapture) return;
+
+      let currentId = '';
+      try {
+        currentId = NativeModule.getDefaultInputDeviceId() || '';
+      } catch (err) {
+        // Native module momentarily unavailable during route change — skip this tick.
+        return;
+      }
+      if (!currentId) return;
+      if (currentId === this._lastObservedDefaultInputId) return;
+
+      console.warn(`[DefaultInputWatcher] Default input changed: ${this._lastObservedDefaultInputId} → ${currentId}. Rebinding microphone.`);
+      this._lastObservedDefaultInputId = currentId;
+      this.rebindMicrophoneCapture(undefined, {
+        logPrefix: '[DefaultInputWatcher]',
+      }).catch(err => {
+        console.error('[DefaultInputWatcher] Failed to rebind mic:', err);
+      });
+    }, 4000);
+  }
+
+  private stopDefaultInputWatcher(): void {
+    if (this._defaultInputWatcherInterval) {
+      clearInterval(this._defaultInputWatcherInterval);
+      this._defaultInputWatcherInterval = null;
+    }
+    this._lastObservedDefaultInputId = null;
+  }
+
+  // Public wrapper for the before-quit hook, mirroring
+  // stopDefaultOutputWatcherForShutdown -- so the before-quit handler
+  // (BeforeQuitShutdownRace) can cancel this interval before native-module
+  // teardown begins.
+  public stopDefaultInputWatcherForShutdown(): void {
+    this.stopDefaultInputWatcher();
+  }
+
+  /**
    * Shared device-swap core used by BOTH the default-output watcher's
    * automatic rebind (OS route changed, follow the new default) and the
    * explicit mid-meeting output-device change requested via Settings
@@ -4458,6 +4542,11 @@ export class AppState {
         // output or if the native binary lacks the getDefaultOutputDeviceId
         // export.
         this.startDefaultOutputWatcher();
+        // Mic mirror: watch for default-input route changes so the mic
+        // follows the user when they swap input devices mid-meeting. No-op
+        // if the user (or discovery) pinned a specific input or if the
+        // native binary lacks the getDefaultInputDeviceId export.
+        this.startDefaultInputWatcher();
 
         if (this._verboseLogging) {
           const requestedInput = metadata?.audio?.inputDeviceId || 'default';
@@ -4638,6 +4727,8 @@ export class AppState {
     // Stop the default-output watcher — no point polling CoreAudio while
     // there's no active capture to rebind.
     this.stopDefaultOutputWatcher();
+    // Mic mirror: no point polling for default-input route changes either.
+    this.stopDefaultInputWatcher();
 
     // Tell STT to mark the audio stream as ended; trailing finals will arrive
     // over the next ~150ms while we're already returning to the renderer.
@@ -6586,6 +6677,13 @@ if (process.env.THINKING_MATRIX === '1') {
       appState.stopDefaultOutputWatcherForShutdown?.();
     } catch (e) {
       console.error('[main] Failed to stop DefaultOutputWatcher during shutdown:', e);
+    }
+
+    // Mic mirror: same rationale as above, for the DefaultInputWatcher interval.
+    try {
+      appState.stopDefaultInputWatcherForShutdown?.();
+    } catch (e) {
+      console.error('[main] Failed to stop DefaultInputWatcher during shutdown:', e);
     }
 
     // ROUND 2 FIX (#9): synchronously stop the CGEventTap worker thread

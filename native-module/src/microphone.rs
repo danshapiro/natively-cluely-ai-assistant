@@ -123,6 +123,29 @@ fn resolve_input_device(host: &cpal::Host, device_id: Option<&str>) -> Result<cp
         .ok_or_else(|| anyhow::anyhow!("No input device found"))
 }
 
+/// Returns cpal's name for the current default input (microphone) device, or
+/// empty string on error. Unlike get_default_output_device_id (which returns
+/// a platform-native persistent UID/endpoint id via the speaker module's raw
+/// CoreAudio/WASAPI calls -- speaker.rs bypasses cpal specifically to get
+/// stable ids), the mic side already identifies devices by cpal's device
+/// name: list_input_devices() above pushes (name, name) pairs, and
+/// resolve_input_device() above matches candidates by name (with fuzzy
+/// normalization for a few known name-drift cases). Reusing that same
+/// "name is the id" convention here keeps the polled value directly
+/// comparable to the ids resolve_input_device already knows how to match.
+///
+/// JS polls this every few seconds during an active meeting via the new
+/// DefaultInputWatcher (mic mirror of the existing DefaultOutputWatcher);
+/// when the value changes, main.ts calls rebindMicrophoneCapture so capture
+/// follows the new default input route instead of continuing to read from a
+/// now-stale default device (e.g. after a Bluetooth headset swap).
+pub fn default_input_device_uid() -> String {
+    match cpal::default_host().default_input_device() {
+        Some(device) => device.name().unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
 /// Lock-free microphone stream
 ///
 /// Callback pushes raw f32 samples to ring buffer.

@@ -932,3 +932,20 @@ pub fn get_output_devices() -> Vec<AudioDeviceInfo> {
 pub fn get_default_output_device_id() -> String {
     speaker::default_output_device_uid()
 }
+
+/// Returns cpal's name for the current default input (microphone) device.
+/// Empty string on error. Mic devices are identified by cpal device name
+/// throughout this crate (see microphone::list_input_devices /
+/// resolve_input_device), unlike the output side's platform-native
+/// CoreAudio/WASAPI UID -- see default_input_device_uid()'s doc comment for
+/// why.
+///
+/// JS polls this every few seconds during an active meeting (the new
+/// DefaultInputWatcher, mic mirror of DefaultOutputWatcher above); when the
+/// value changes, main.ts calls rebindMicrophoneCapture so capture follows
+/// the new default input route instead of continuing to read from a
+/// now-stale default device.
+#[napi]
+pub fn get_default_input_device_id() -> String {
+    microphone::default_input_device_uid()
+}
