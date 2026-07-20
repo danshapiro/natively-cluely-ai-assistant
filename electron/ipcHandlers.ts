@@ -4107,6 +4107,15 @@ export function initializeIpcHandlers(appState: AppState): void {
     return { success: true };
   });
 
+  // Live mic rebind -- mirror of set-output-device. Used by the discovery
+  // latch and the manual pill override. deviceId 'auto' re-arms discovery;
+  // 'default'/null follows the OS default; a concrete id pins. See
+  // docs/designs/audio-device-auto-selection.md Section 6.
+  safeHandle('set-input-device', async (_, deviceId?: string | null) => {
+    await appState.setInputDevice(deviceId);
+    return { success: true };
+  });
+
   safeHandle('start-audio-test', async (event, deviceId?: string) => {
     await appState.startAudioTest(deviceId);
     return { success: true };
