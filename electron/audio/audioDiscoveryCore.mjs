@@ -19,7 +19,21 @@
 // resolves HANDOFF -> LIVE (persist + proven).
 
 const DEFAULT_CONFIG = Object.freeze({
-  energyFloor: 100,
+  // Energy scale (Task "energy-polling loop", design Open Questions): this
+  // MUST match the scale native-module's probe.energyRecent(frames) actually
+  // returns -- RMS over the probe ring's f32 samples, which are normalized to
+  // roughly [-1.0, 1.0] (raw i16 sample / 32768.0 -- see
+  // native-module/src/microphone.rs's capture callback and its `rms()` unit
+  // tests, mirrored in speaker/windows.rs). 0.02 is a conservative starting
+  // floor (real speech typically RMS's well above this; true silence/noise
+  // floor typically well below it) -- NOT yet tuned against real hardware.
+  // POC-TUNABLE: adjust once Windows POC gates 1/3 exercise real mic/loopback
+  // hardware (design Section 7 / Open Questions). The prior value (100) was
+  // on the WRONG scale entirely (raw int16 amplitude, ~0..32767) and could
+  // never be reached by an RMS of samples in [-1,1] -- no candidate would
+  // ever confirm, so Auto mode would hang in ARMED forever regardless of how
+  // the polling loop dispatching 'energy' events was wired.
+  energyFloor: 0.02,
   sustainFrames: 3,
   // ~250ms tie-break -> OS default (design Section 2).
   tieBreakMs: 250,

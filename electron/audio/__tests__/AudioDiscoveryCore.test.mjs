@@ -2,6 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initSide, reduceSide, DEFAULT_CONFIG } from '../audioDiscoveryCore.mjs';
 
+// --- Energy scale (Task "energy-polling loop"): DEFAULT_CONFIG.energyFloor
+// must be on the SAME scale native-module/src/microphone.rs's/speaker/
+// windows.rs's `energy_recent()` actually returns: RMS over the ring's f32
+// samples, which are normalized to roughly [-1.0, 1.0] (raw i16 sample /
+// 32768.0 -- see microphone.rs line ~406/818/824 and the rms() unit tests
+// alongside energy_recent). A floor of literal 100 (the PRE-fix value) is
+// unreachable on that scale -- real audio would never confirm and Auto mode
+// would hang in ARMED forever even with a correct polling loop wired up.
+test('DEFAULT_CONFIG.energyFloor is on the RMS [0,1] scale returned by probe.energyRecent(), not a raw int16 amplitude', () => {
+  assert.ok(
+    DEFAULT_CONFIG.energyFloor > 0 && DEFAULT_CONFIG.energyFloor < 1,
+    `BUG: DEFAULT_CONFIG.energyFloor (${DEFAULT_CONFIG.energyFloor}) is not on the [0,1] RMS scale ` +
+    `native-module's energy_recent() returns (f32 samples normalized to roughly [-1,1] via sample/32768.0, ` +
+    `then RMS'd) -- a floor >= 1 can never be reached by real audio, so no candidate would ever confirm.`,
+  );
+});
+
 const cfg = {
   ...DEFAULT_CONFIG,
   energyFloor: 100,

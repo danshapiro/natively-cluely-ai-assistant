@@ -512,6 +512,17 @@ import { OllamaManager } from './services/OllamaManager'
 import { decideToggle, decideDockTransition } from './services/toggleStateReducer'
 import { AudioDiscoveryCoordinator } from './audio/AudioDiscoveryCoordinator'
 import type { Side, DiscoveryDeps, DiscoveryEffect } from './audio/AudioDiscoveryCoordinator'
+import { DEFAULT_CONFIG as DISCOVERY_DEFAULT_CONFIG } from './audio/audioDiscoveryCore.mjs'
+import {
+  initPollPlannerState,
+  resetSide as resetPollPlannerSide,
+  dropCandidate as dropPollPlannerCandidate,
+  tick as tickPollPlanner,
+  confirmTimeoutDelayMs,
+  POLL_INTERVAL_MS as DISCOVERY_POLL_INTERVAL_MS,
+  ENERGY_WINDOW_SAMPLES as DISCOVERY_ENERGY_WINDOW_SAMPLES,
+} from './audio/discoveryPollPlanner.mjs'
+import type { PollPlannerState } from './audio/discoveryPollPlanner.mjs'
 
 /**
  * Optional flags for armAudioDiscovery (Task 3.10, design Section 5: stale
@@ -1699,6 +1710,40 @@ export class AppState {
   };
 
   /**
+   * Energy-polling loop (docs/designs/audio-device-auto-selection.md
+   * Sections 2/3 -- "energy-polling loop" task). Closes the last main-process
+   * gap in Phase 3: nothing previously dispatched 'energy' or
+   * 'confirmTimeout' events into the coordinator, so Auto mode's ARMED phase
+   * never advanced (no candidate could ever confirm, no confirmTimeout could
+   * ever resolve a tie-break) -- discovery hung forever.
+   *
+   * While a side is ARMED or CONFIRMING, _discoveryPollTimers[side] polls
+   * every open native probe's energyRecent(DISCOVERY_ENERGY_WINDOW_SAMPLES)
+   * on a DISCOVERY_POLL_INTERVAL_MS cadence (see startDiscoveryPolling) and
+   * dispatches one {type:'energy', deviceId, level, frame, nowMs} event per
+   * open candidate. Frame counters live in _discoveryPollState (the pure
+   * discoveryPollPlanner.mjs helper) -- this class only owns the timers and
+   * the native probe I/O, mirroring the audioDiscoveryCore.mjs /
+   * AudioDiscoveryCoordinator split.
+   *
+   * _discoveryConfirmTimers[side] is a one-shot timer scheduled the moment a
+   * side's emitState effect reports phase 'CONFIRMING' (see
+   * emitDiscoveryState -> handleDiscoveryPhaseTransition), firing
+   * {type:'confirmTimeout', nowMs} after confirmTimeoutDelayMs(cfg) -- the
+   * design's ~250ms tie-break window (config.tieBreakMs) plus a small
+   * epsilon. Cancelled whenever the side leaves CONFIRMING by any other
+   * means (reaching HANDOFF, or a re-arm back to ARMED via winnerFailed/
+   * pinnedMissing/stopDiscoveryProbes).
+   *
+   * Both timer maps are `.unref()`'d so a lingering discovery side (e.g. an
+   * indefinitely-armed meeting where nobody has spoken yet) never keeps the
+   * Node event loop alive / blocks process exit.
+   */
+  private readonly _discoveryPollTimers: Record<Side, NodeJS.Timeout | null> = { mic: null, speaker: null };
+  private readonly _discoveryConfirmTimers: Record<Side, NodeJS.Timeout | null> = { mic: null, speaker: null };
+  private _discoveryPollState: PollPlannerState = initPollPlannerState();
+
+  /**
    * Arm discovery for a side (design Section 2/3): reset the coordinator's
    * per-side state machine to the live candidate set and dispatch 'start',
    * which triggers the openCandidates + emitState('ARMED') effects.
@@ -1822,6 +1867,110 @@ export class AppState {
     if (!openedAny && deviceIds.length > 0) {
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'allCandidatesFailedToOpen' });
     }
+
+    // Energy-polling loop (design Sections 2/3): (re-)arm a FRESH poll cycle
+    // for exactly the probes that actually opened -- `probes.keys()`, not the
+    // originally-requested `deviceIds` (some may have failed to open above).
+    // resetPollPlannerSide always replaces the side's frame counters wholesale
+    // (see discoveryPollPlanner.mjs's doc comment), so a re-arm never resumes
+    // stale per-candidate streaks from a prior arm.
+    this._discoveryPollState = resetPollPlannerSide(this._discoveryPollState, side, [...probes.keys()]);
+    this.startDiscoveryPolling(side);
+  }
+
+  /**
+   * Start (or restart, fresh) the energy-polling loop for `side`: every
+   * DISCOVERY_POLL_INTERVAL_MS, poll each currently-open native probe's
+   * energyRecent(DISCOVERY_ENERGY_WINDOW_SAMPLES) and dispatch one 'energy'
+   * event per candidate into the coordinator (see pollDiscoveryEnergy).
+   * Always stops any existing timer for `side` first -- a re-arm (winnerFailed
+   * / pinnedMissing calling discoveryOpenCandidates again) must get a FRESH
+   * loop, never two overlapping intervals ticking the same side.
+   */
+  private startDiscoveryPolling(side: Side): void {
+    this.stopDiscoveryPolling(side);
+    const timer = setInterval(() => this.pollDiscoveryEnergy(side), DISCOVERY_POLL_INTERVAL_MS);
+    // Never keep the process alive just to poll an indefinitely-armed side
+    // (design Section 1: "Armed indefinitely: no timeout... ARMED costs
+    // nothing over time"). Node-only API; guarded for non-Node timer shapes.
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this._discoveryPollTimers[side] = timer;
+  }
+
+  /** Stop `side`'s energy-polling timer, if running. Idempotent. */
+  private stopDiscoveryPolling(side: Side): void {
+    const timer = this._discoveryPollTimers[side];
+    if (timer) {
+      clearInterval(timer);
+      this._discoveryPollTimers[side] = null;
+    }
+  }
+
+  /**
+   * One energy-polling tick for `side` (design Sections 2/3): read every
+   * currently-open probe's energyRecent(DISCOVERY_ENERGY_WINDOW_SAMPLES),
+   * advance _discoveryPollState's per-candidate frame counters via the pure
+   * discoveryPollPlanner.mjs helper, and dispatch the resulting 'energy'
+   * events into the coordinator. A probe call that throws (device
+   * unplugged / stream error mid-discovery) drops that candidate from BOTH
+   * the native probe map and the planner's frame counters -- design Section
+   * 3: "a candidate fails -> dropped silently" -- without disturbing the
+   * rest of the race or crashing the poll tick.
+   */
+  private pollDiscoveryEnergy(side: Side): void {
+    const probes = this._discoveryProbes[side];
+    const levels = new Map<string, number>();
+    for (const [deviceId, probe] of probes) {
+      try {
+        levels.set(deviceId, probe.energyRecent(DISCOVERY_ENERGY_WINDOW_SAMPLES));
+      } catch (err) {
+        console.warn(`[AudioDiscovery] energyRecent failed for ${side} candidate ${deviceId} -- dropping:`, err);
+        probes.delete(deviceId);
+        this._discoveryPollState = dropPollPlannerCandidate(this._discoveryPollState, side, deviceId);
+      }
+    }
+    const nowMs = Date.now();
+    const { state, events } = tickPollPlanner(this._discoveryPollState, side, levels, nowMs);
+    this._discoveryPollState = state;
+    for (const event of events) {
+      this.audioDiscoveryCoordinator.dispatch(side, event);
+    }
+  }
+
+  /**
+   * Schedule (if not already scheduled) the one-shot confirmTimeout dispatch
+   * for `side`, DISCOVERY_DEFAULT_CONFIG.tieBreakMs (+ epsilon) after it
+   * entered CONFIRMING (design Section 2's ~250ms tie-break window). tieBreakMs
+   * never varies per side (only osDefaultId does -- see
+   * AudioDiscoveryCoordinator's `configs` field doc), so the shared
+   * DEFAULT_CONFIG value is authoritative here without needing a per-side
+   * getter on the coordinator. Idempotent: a side already CONFIRMING (e.g. a
+   * SECOND candidate confirming while the first's timer is still pending)
+   * must not reschedule/reset the window.
+   */
+  private scheduleDiscoveryConfirmTimeout(side: Side): void {
+    if (this._discoveryConfirmTimers[side]) return;
+    const delayMs = confirmTimeoutDelayMs(DISCOVERY_DEFAULT_CONFIG);
+    const timer = setTimeout(() => {
+      this._discoveryConfirmTimers[side] = null;
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'confirmTimeout', nowMs: Date.now() });
+    }, delayMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this._discoveryConfirmTimers[side] = timer;
+  }
+
+  /**
+   * Cancel `side`'s pending confirmTimeout timer, if any. Called whenever the
+   * side is observed to leave (or never be in) CONFIRMING -- reaching
+   * HANDOFF/LIVE, or re-arming back to ARMED (winnerFailed / pinnedMissing /
+   * stopDiscoveryProbes teardown). Idempotent.
+   */
+  private cancelDiscoveryConfirmTimeout(side: Side): void {
+    const timer = this._discoveryConfirmTimers[side];
+    if (timer) {
+      clearTimeout(timer);
+      this._discoveryConfirmTimers[side] = null;
+    }
   }
 
   /**
@@ -1884,6 +2033,16 @@ export class AppState {
       // later meeting's first chunk.
       this.discoveryPendingPreroll[s] = null;
       this.audioDiscoveryCoordinator.resetSide(s, []);
+      // Energy-polling loop teardown (same place probes are torn down, per
+      // the task's no-timer-leak requirement): stop this side's poll
+      // interval and cancel any pending confirmTimeout timer. This path
+      // (unlike a normal ARMED->CONFIRMING->HANDOFF->LIVE phase transition,
+      // which stops polling via emitDiscoveryState's phase handling) resets
+      // the coordinator directly without dispatching, so no emitState effect
+      // fires to trigger that cleanup -- it must happen explicitly here too.
+      this.stopDiscoveryPolling(s);
+      this.cancelDiscoveryConfirmTimeout(s);
+      this._discoveryPollState = resetPollPlannerSide(this._discoveryPollState, s, []);
     }
   }
 
@@ -2243,6 +2402,35 @@ export class AppState {
       deviceId,
       resolvedName: this.resolveDiscoveryDeviceName(side, deviceId),
     });
+    this.handleDiscoveryPhaseForEnergyPolling(side, raw.phase as string);
+  }
+
+  /**
+   * Energy-polling loop lifecycle, driven by the coordinator's own emitState
+   * effect (the cleanest observable phase-transition point -- see the task's
+   * "detect via the coordinator's emitState effect or state inspection" note):
+   *   - CONFIRMING: schedule the confirmTimeout tie-break timer (idempotent --
+   *     a later confirmer during the same CONFIRMING window must not reset it).
+   *   - anything else (HANDOFF / LIVE / ARMED): cancel any pending confirmTimeout
+   *     timer -- the side left CONFIRMING (latched, or re-armed).
+   *   - HANDOFF / LIVE specifically: stop the energy-polling loop too -- design
+   *     Section 3's "poll while ARMED or CONFIRMING" no longer applies once a
+   *     winner has latched (teardownLosers/openStt have already claimed/closed
+   *     the probes this side would otherwise keep polling).
+   * ARMED does not need to (re)start polling here -- discoveryOpenCandidates
+   * (the 'openCandidates' effect, which fires in the SAME effects batch as
+   * this 'emitState' effect for 'start'/'pinnedMissing'/'winnerFailed') already
+   * did that.
+   */
+  private handleDiscoveryPhaseForEnergyPolling(side: Side, phase: string): void {
+    if (phase === 'CONFIRMING') {
+      this.scheduleDiscoveryConfirmTimeout(side);
+      return;
+    }
+    this.cancelDiscoveryConfirmTimeout(side);
+    if (phase === 'HANDOFF' || phase === 'LIVE') {
+      this.stopDiscoveryPolling(side);
+    }
   }
 
   /**
