@@ -3835,6 +3835,113 @@ export class AppState {
     });
   }
 
+  // Default-input-device switch-in-progress mutex flag. Declared alongside
+  // rebindMicrophoneCapture (ahead of DefaultInputWatcher itself, added in a
+  // follow-up task) because rebindMicrophoneCapture must guard against
+  // racing an in-flight default-input rebind the same way
+  // rebindSystemAudioCapture guards on _defaultOutputSwitchInProgress.
+  private _defaultInputSwitchInProgress = false;
+
+  /**
+   * Shared device-swap core for the microphone, mirroring
+   * rebindSystemAudioCapture (the output/system-audio equivalent). Used by
+   * BOTH DefaultInputWatcher's automatic rebind (OS default-input route
+   * changed, follow it) and the explicit mid-meeting input-device change
+   * requested via Settings/the pill (setInputDevice below). Destroys the
+   * current MicrophoneCapture and recreates it bound to `targetDeviceId`
+   * (undefined = follow system default).
+   *
+   * Pre-fix, a mid-meeting input-device change only updated localStorage and
+   * took effect on the NEXT meeting -- output already live-rebinds via
+   * rebindSystemAudioCapture; the mic side had no equivalent (the missing
+   * live mic-rebind path -- see docs/designs/audio-device-auto-selection.md
+   * Section 6).
+   */
+  private async rebindMicrophoneCapture(
+    targetDeviceId: string | undefined,
+    opts: { logPrefix: string },
+  ): Promise<void> {
+    const meetingGeneration = this._meetingGeneration;
+    const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
+    if (this._isQuitting) return;
+    if (!isCurrentMeeting()) return;
+    if (this._defaultInputSwitchInProgress) return;
+    // Cross-flow mutex, mirroring rebindSystemAudioCapture's guard on
+    // _systemAudioRecoveryInProgress: bail if the mic recovery handler is
+    // mid-rebuild (_micRecoveryInProgress) -- both flows destroy + recreate
+    // this.microphoneCapture, and letting the two `await`s interleave can
+    // orphan one of the instances (still running, emitting chunks, holding
+    // an open device handle, double-writing to STT). Also defer if system-
+    // audio recovery is mid-flight (_systemAudioRecoveryInProgress), per the
+    // design doc's requirement that new teardown actors participate in the
+    // existing mutex flags -- dropping this cycle is safe: the caller
+    // (watcher poll or user re-picking the device) will re-fire.
+    if (this._micRecoveryInProgress) {
+      console.log(opts.logPrefix + ' Mic recovery in progress \u2014 deferring rebind.');
+      return;
+    }
+    if (this._systemAudioRecoveryInProgress) {
+      console.log(opts.logPrefix + ' System-audio recovery in progress \u2014 deferring rebind.');
+      return;
+    }
+    this._defaultInputSwitchInProgress = true;
+    try {
+      // Same destroy+recreate pattern as rebindSystemAudioCapture -- never
+      // stop+start, since the deferred native teardown races the synchronous
+      // start. Reset the recovery counter so a subsequent unrelated failure
+      // gets its full 3-attempt budget.
+      const oldMicrophoneCapture = this.microphoneCapture;
+      oldMicrophoneCapture?.destroy();
+      this.microphoneCapture = null;
+      this._micSttRateApplied = false;
+      this._micRecoveryAttempts = 0;
+
+      if (this._isQuitting || !isCurrentMeeting()) return;
+
+      this._lastRequestedInputDeviceId = targetDeviceId;
+      try {
+        this.microphoneCapture = createMicrophoneCapture(targetDeviceId);
+      } catch (err) {
+        console.warn(opts.logPrefix + ' Failed to initialize target device, falling back to default.', err);
+        this.microphoneCapture = createMicrophoneCapture();
+      }
+      this.wireMicCapture(this.microphoneCapture, opts.logPrefix);
+      this.microphoneCapture.start();
+      this.broadcastDeviceSelection({
+        kind: 'input',
+        requested: targetDeviceId || null,
+        actual: targetDeviceId || 'default',
+        fellBack: false,
+      });
+      console.log(`${opts.logPrefix} MicrophoneCapture rebound (target=${targetDeviceId || 'default'}).`);
+    } finally {
+      this._defaultInputSwitchInProgress = false;
+    }
+  }
+
+  /**
+   * Live-apply an input-device change made in Settings/the pill while a
+   * meeting is in progress. Mirrors setOutputDevice. If no meeting is
+   * active, this just records the preference for the next
+   * reconfigureAudio/startMeeting call (mirroring what localStorage already
+   * does, but keeping `_lastRequestedInputDeviceId` in sync immediately
+   * rather than only at meeting start).
+   *
+   * `deviceId` of null/undefined/''/'default' means "follow system default"
+   * (see normalizeDeviceId's doc comment for why that keeps
+   * DefaultInputWatcher active instead of pinning forever).
+   */
+  public async setInputDevice(deviceId: string | null | undefined): Promise<void> {
+    const wantedInput = this.normalizeDeviceId(deviceId);
+    this._lastRequestedInputDeviceId = wantedInput;
+    if (!this.isMeetingActive) {
+      console.log(`[Main] set-input-device: no meeting active \u2014 remembered for next start (target=${wantedInput || 'default'}).`);
+      return;
+    }
+    await this.rebindMicrophoneCapture(wantedInput, {
+      logPrefix: '[SetInputDevice]',
+    });
+  }
 
   public async startAudioTest(deviceId?: string): Promise<void> {
     // P2-12: guard against two concurrent calls both passing the async permission check
