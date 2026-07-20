@@ -975,11 +975,21 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     answerPanelPinnedRef.current = answerPanelPinned;
   }, [answerPanelPinned]);
 
-  const [rollingTranscript, setRollingTranscript] = useState(''); // For interviewer rolling text bar
+  // Two-line rolling transcript (design doc Section 4): independent buffers for
+  // the user's own mic speech and the interviewer/system-audio speech, each
+  // merged via its own instance of the rollingTranscriptState helpers so the
+  // two lines never cross-contaminate (locked in by
+  // TwoLineTranscriptState.test.mjs).
+  const [userRollingTranscript, setUserRollingTranscript] = useState(''); // User mic rolling text row
+  const [speakerRollingTranscript, setSpeakerRollingTranscript] = useState(''); // Interviewer rolling text row
   const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   // Debounce partial STT ticks so answer/solution rows are not drowned in re-renders.
-  const rollingPartialDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRollingPartialRef = useRef<string | null>(null);
+  // Separate debounce state per line so a burst of user-mic partials cannot
+  // clobber or delay an in-flight interviewer partial (or vice versa).
+  const speakerRollingPartialDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSpeakerRollingPartialRef = useRef<string | null>(null);
+  const userRollingPartialDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingUserRollingPartialRef = useRef<string | null>(null);
   const interviewerSpeakingRef = useRef(false);
   const pinAnswerPanelRef = useRef<() => void>(() => {});
   const [voiceInput, setVoiceInput] = useState(''); // Accumulated user voice input
@@ -2311,11 +2321,16 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
         cancelAnimationFrame(streamingCodeRafRef.current);
         streamingCodeRafRef.current = null;
       }
-      if (rollingPartialDebounceRef.current !== null) {
-        clearTimeout(rollingPartialDebounceRef.current);
-        rollingPartialDebounceRef.current = null;
+      if (speakerRollingPartialDebounceRef.current !== null) {
+        clearTimeout(speakerRollingPartialDebounceRef.current);
+        speakerRollingPartialDebounceRef.current = null;
       }
-      pendingRollingPartialRef.current = null;
+      pendingSpeakerRollingPartialRef.current = null;
+      if (userRollingPartialDebounceRef.current !== null) {
+        clearTimeout(userRollingPartialDebounceRef.current);
+        userRollingPartialDebounceRef.current = null;
+      }
+      pendingUserRollingPartialRef.current = null;
     };
   }, []);
   // ────────────────────────────────────────────────────────────────────────
@@ -2436,12 +2451,18 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
       setManualTranscript('');
       setVoiceInput('');
       setIsProcessing(false);
-      if (rollingPartialDebounceRef.current !== null) {
-        clearTimeout(rollingPartialDebounceRef.current);
-        rollingPartialDebounceRef.current = null;
+      if (speakerRollingPartialDebounceRef.current !== null) {
+        clearTimeout(speakerRollingPartialDebounceRef.current);
+        speakerRollingPartialDebounceRef.current = null;
       }
-      pendingRollingPartialRef.current = null;
-      setRollingTranscript('');
+      pendingSpeakerRollingPartialRef.current = null;
+      if (userRollingPartialDebounceRef.current !== null) {
+        clearTimeout(userRollingPartialDebounceRef.current);
+        userRollingPartialDebounceRef.current = null;
+      }
+      pendingUserRollingPartialRef.current = null;
+      setUserRollingTranscript('');
+      setSpeakerRollingTranscript('');
       setIsInterviewerSpeaking(false);
       interviewerSpeakingRef.current = false;
       // Reset STT status to 'awaiting-audio' on session reset. The previous
@@ -2966,29 +2987,55 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   );
   // ──────────────────────────────────────────────────────────────────────────
 
-  const applyRollingPartialPreview = useCallback((partialText: string) => {
-    pendingRollingPartialRef.current = partialText;
-    if (rollingPartialDebounceRef.current !== null) {
-      clearTimeout(rollingPartialDebounceRef.current);
+  const applySpeakerRollingPartialPreview = useCallback((partialText: string) => {
+    pendingSpeakerRollingPartialRef.current = partialText;
+    if (speakerRollingPartialDebounceRef.current !== null) {
+      clearTimeout(speakerRollingPartialDebounceRef.current);
     }
-    rollingPartialDebounceRef.current = setTimeout(() => {
-      rollingPartialDebounceRef.current = null;
-      const text = pendingRollingPartialRef.current;
-      pendingRollingPartialRef.current = null;
+    speakerRollingPartialDebounceRef.current = setTimeout(() => {
+      speakerRollingPartialDebounceRef.current = null;
+      const text = pendingSpeakerRollingPartialRef.current;
+      pendingSpeakerRollingPartialRef.current = null;
       if (text == null) return;
-      setRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
+      setSpeakerRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
     }, 80);
   }, []);
 
-  const flushRollingPartialPreview = useCallback(() => {
-    if (rollingPartialDebounceRef.current !== null) {
-      clearTimeout(rollingPartialDebounceRef.current);
-      rollingPartialDebounceRef.current = null;
+  const flushSpeakerRollingPartialPreview = useCallback(() => {
+    if (speakerRollingPartialDebounceRef.current !== null) {
+      clearTimeout(speakerRollingPartialDebounceRef.current);
+      speakerRollingPartialDebounceRef.current = null;
     }
-    const text = pendingRollingPartialRef.current;
-    pendingRollingPartialRef.current = null;
+    const text = pendingSpeakerRollingPartialRef.current;
+    pendingSpeakerRollingPartialRef.current = null;
     if (text != null) {
-      setRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
+      setSpeakerRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
+    }
+  }, []);
+
+  const applyUserRollingPartialPreview = useCallback((partialText: string) => {
+    pendingUserRollingPartialRef.current = partialText;
+    if (userRollingPartialDebounceRef.current !== null) {
+      clearTimeout(userRollingPartialDebounceRef.current);
+    }
+    userRollingPartialDebounceRef.current = setTimeout(() => {
+      userRollingPartialDebounceRef.current = null;
+      const text = pendingUserRollingPartialRef.current;
+      pendingUserRollingPartialRef.current = null;
+      if (text == null) return;
+      setUserRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
+    }, 80);
+  }, []);
+
+  const flushUserRollingPartialPreview = useCallback(() => {
+    if (userRollingPartialDebounceRef.current !== null) {
+      clearTimeout(userRollingPartialDebounceRef.current);
+      userRollingPartialDebounceRef.current = null;
+    }
+    const text = pendingUserRollingPartialRef.current;
+    pendingUserRollingPartialRef.current = null;
+    if (text != null) {
+      setUserRollingTranscript((prev) => mergeRollingTranscriptPartial(prev, text));
     }
   }, []);
 
@@ -3039,8 +3086,9 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
         }
 
         // User mic transcripts (outside the manual-recording flow above): feed the
-        // same rolling-transcript path as interviewer speech when the user has
-        // opted in via the "My Transcript" setting; otherwise drop, as before.
+        // user rolling-transcript line when the user has opted in via the
+        // "My Transcript" setting; otherwise drop, as before. Interviewer
+        // speech always feeds the speaker rolling-transcript line.
         if (transcript.speaker === 'user' && !showUserTranscriptRef.current) {
           return; // Skip user mic input - only relevant when Answer button is active
         }
@@ -3051,20 +3099,33 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
           return; // Safety check for any other speaker types
         }
 
-        // Route to rolling transcript bar — partials debounced; finals commit immediately.
+        const isUserLine = transcript.speaker === 'user';
+
+        // Route to the two-line rolling transcript bar — partials debounced
+        // per line; finals commit immediately. Two independent buffers
+        // (design doc Section 4) so user and speaker speech never merge.
         if (!transcript.final) {
           if (!interviewerSpeakingRef.current) {
             interviewerSpeakingRef.current = true;
             setIsInterviewerSpeaking(true);
           }
-          applyRollingPartialPreview(transcript.text);
+          if (isUserLine) {
+            applyUserRollingPartialPreview(transcript.text);
+          } else {
+            applySpeakerRollingPartialPreview(transcript.text);
+          }
           return;
         }
 
-        flushRollingPartialPreview();
+        if (isUserLine) {
+          flushUserRollingPartialPreview();
+          setUserRollingTranscript((prev) => mergeRollingTranscriptFinal(prev, transcript.text));
+        } else {
+          flushSpeakerRollingPartialPreview();
+          setSpeakerRollingTranscript((prev) => mergeRollingTranscriptFinal(prev, transcript.text));
+        }
         interviewerSpeakingRef.current = false;
         setIsInterviewerSpeaking(false);
-        setRollingTranscript((prev) => mergeRollingTranscriptFinal(prev, transcript.text));
 
         setTimeout(() => {
           setIsInterviewerSpeaking(false);
@@ -3373,13 +3434,17 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
       }),
     );
     return () => {
-      if (rollingPartialDebounceRef.current !== null) {
-        clearTimeout(rollingPartialDebounceRef.current);
-        rollingPartialDebounceRef.current = null;
+      if (speakerRollingPartialDebounceRef.current !== null) {
+        clearTimeout(speakerRollingPartialDebounceRef.current);
+        speakerRollingPartialDebounceRef.current = null;
+      }
+      if (userRollingPartialDebounceRef.current !== null) {
+        clearTimeout(userRollingPartialDebounceRef.current);
+        userRollingPartialDebounceRef.current = null;
       }
       cleanups.forEach((fn) => fn());
     };
-  }, [queueToken, flushToken, applyRollingPartialPreview, flushRollingPartialPreview, pinAnswerPanel, finalizeStreamingByIntent, prepareIntelligenceStreamPlaceholder]);
+  }, [queueToken, flushToken, applySpeakerRollingPartialPreview, flushSpeakerRollingPartialPreview, applyUserRollingPartialPreview, flushUserRollingPartialPreview, pinAnswerPanel, finalizeStreamingByIntent, prepareIntelligenceStreamPlaceholder]);
 
   // Stable mount-only effect for screenshot listeners.
   // These MUST NOT be inside the [isExpanded] effect — when a screenshot is
@@ -5963,13 +6028,19 @@ Provide only the answer, nothing else.`;
                 }}
               />
 
-              {/* Rolling Transcript Bar — live transcript + on-demand diagnostics
-                  for hard failures. Reconnecting/awaiting-audio status is owned by
-                  the top status pill, so the bar no longer mounts for those (which
-                  also avoids an empty bar / duplicated status text). */}
-              {showTranscript && rollingTranscript ? (
+              {/* Rolling Transcript Bar — two independent lines (design doc Section 4):
+                  user line above, speaker line below. "Show my transcript"
+                  (showUserTranscript) gates the user line only; the speaker line
+                  keeps the pre-existing showTranscript visibility behavior.
+                  Reconnecting/awaiting-audio status is owned by the top status
+                  pill, so the bar no longer mounts for those (which also avoids
+                  an empty bar / duplicated status text). The block renders when
+                  EITHER visible line has content. */}
+              {(showUserTranscript && userRollingTranscript) ||
+              (showTranscript && speakerRollingTranscript) ? (
                 <RollingTranscript
-                  text={rollingTranscript}
+                  userText={showUserTranscript ? userRollingTranscript : ''}
+                  speakerText={showTranscript ? speakerRollingTranscript : ''}
                   isActive={isInterviewerSpeaking}
                   surfaceStyle={appearance.transcriptStyle}
                   interviewerChannel={{
@@ -6095,7 +6166,7 @@ Provide only the answer, nothing else.`;
 
               {/* Quick Actions - Minimal & Clean */}
               <div
-                className={`flex flex-nowrap justify-center items-center gap-1.5 px-4 pb-3 overflow-x-hidden ${rollingTranscript && showTranscript ? 'pt-1' : 'pt-3'}`}
+                className={`flex flex-nowrap justify-center items-center gap-1.5 px-4 pb-3 overflow-x-hidden ${(speakerRollingTranscript && showTranscript) || (userRollingTranscript && showUserTranscript) ? 'pt-1' : 'pt-3'}`}
               >
                 <button
                   onClick={handleWhatToSay}
