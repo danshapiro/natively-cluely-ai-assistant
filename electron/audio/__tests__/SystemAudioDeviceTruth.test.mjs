@@ -47,6 +47,44 @@ function readSource(relPath) {
     return fs.readFileSync(resolved, 'utf8');
 }
 
+// Brace-matched extraction, mirroring the sibling pattern established in
+// AutoSentinelReconfigure.test.mjs / StalePinnedRevert.test.mjs -- anchors on
+// the real method body (correctly skipping the parameter list's own parens)
+// rather than a fixed char-offset window that can silently go stale as the
+// method grows (fix iteration 1: this replaced a 900-char fixed window that
+// no longer reached the assertion target after a comment block grew).
+function extractMethodBody(source, marker) {
+    const i = source.indexOf(marker);
+    if (i === -1) return null;
+    const parenStart = source.indexOf('(', i);
+    let parenDepth = 0;
+    let parenEnd = parenStart;
+    for (let idx = parenStart; idx < source.length; idx++) {
+        if (source[idx] === '(') parenDepth++;
+        else if (source[idx] === ')') {
+            parenDepth--;
+            if (parenDepth === 0) {
+                parenEnd = idx;
+                break;
+            }
+        }
+    }
+    const bodyStart = source.indexOf('{', parenEnd);
+    let depth = 0;
+    let end = bodyStart;
+    for (let idx = bodyStart; idx < source.length; idx++) {
+        if (source[idx] === '{') depth++;
+        else if (source[idx] === '}') {
+            depth--;
+            if (depth === 0) {
+                end = idx;
+                break;
+            }
+        }
+    }
+    return source.slice(i, end + 1);
+}
+
 describe('native-module/src/speaker/windows.rs: CaptureInit truth payload (static source check)', () => {
     const src = readSource('../../../native-module/src/speaker/windows.rs');
 
@@ -228,10 +266,25 @@ describe('main.ts: VALIDATE -- stale persisted output device id is caught before
     // broadcast asserted here previously is exactly the fallback banner the
     // design says NOT to show for this case -- updated deliberately (not
     // incidentally) to encode the new pinnedMissing/revert-to-auto semantics.
+    //
+    // Fix iteration 1: the previous version of this test anchored on the
+    // `liveOutputDevices.some(...)` clause and sliced a fixed 900-char
+    // window looking for the armAudioDiscovery call. An explanatory isDarwin
+    // comment block (Task 3.10, design Section 2/Issue 3) pushed that call
+    // to ~1028 chars from the anchor, so the window no longer reached it and
+    // the test failed against CORRECT production code. Fixed by extracting
+    // the whole reconfigureAudio method body via brace-matching (same
+    // pattern as StalePinnedRevert.test.mjs's extractMethodBody) instead of
+    // a char-offset slice, so comment growth anywhere in the method can
+    // never again shrink the searchable window out from under the anchor.
     test('the stale-id path re-arms discovery (pinnedMissing) and does NOT broadcast the fallback banner (Task 3.10, design Section 5 silent revert-to-Auto)', () => {
-        const staleIdx = body.indexOf('liveOutputDevices.some(d => d.id === wantedOutput))');
+        const methodBody = extractMethodBody(src, 'private async reconfigureAudio(');
+        assert.ok(methodBody, 'reconfigureAudio method not found');
+        const staleIdx = methodBody.indexOf('liveOutputDevices.some(d => d.id === wantedOutput))');
         assert.ok(staleIdx >= 0);
-        const staleBranch = body.slice(staleIdx, staleIdx + 900);
+        // The full remainder of the method body from the anchor onward --
+        // no fixed window to go stale again.
+        const staleBranch = methodBody.slice(staleIdx);
         assert.match(
             staleBranch,
             /armAudioDiscovery\(\s*'speaker'\s*,\s*\{\s*pinnedMissingId/,
