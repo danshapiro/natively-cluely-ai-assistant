@@ -108,11 +108,17 @@ test('buildArgs: IGNORES caller-supplied sandboxMode and always forces read-only
   }
 });
 
-test('buildArgs: always emits --ask-for-approval never', () => {
+// codex-cli 0.144.x removed the `--ask-for-approval` flag from `codex exec`
+// (rejected at argv parse: "unexpected argument '--ask-for-approval'"). The
+// config-layer equivalent, `-c approval_policy="never"`, is still accepted.
+// See CodexCliService.buildArgs comment.
+test('buildArgs: always emits -c approval_policy="never" and never emits --ask-for-approval', () => {
   const args = CodexCliService.buildArgs('gpt-5.4');
-  const idx = args.indexOf('--ask-for-approval');
-  assert.notEqual(idx, -1);
-  assert.equal(args[idx + 1], 'never');
+  assert.ok(args.includes('approval_policy="never"'));
+  const idx = args.indexOf('approval_policy="never"');
+  assert.equal(args[idx - 1], '-c');
+  assert.equal(args.indexOf('--ask-for-approval'), -1, 'removed flag must never be emitted (codex-cli 0.144.x rejects it)');
+  assert.equal(args.indexOf('--dangerously-bypass-approvals-and-sandbox'), -1);
 });
 
 test('buildArgs: always disables shell_tool and unified_exec features', () => {

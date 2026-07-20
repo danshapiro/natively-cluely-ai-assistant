@@ -8,9 +8,10 @@
 // Freshell-managed terminals.
 //
 // Five hardening changes are covered here:
-//   1. buildArgs() always forces --sandbox read-only, --ask-for-approval
-//      never, and disables features.shell_tool/unified_exec regardless of
-//      caller/config input.
+//   1. buildArgs() always forces --sandbox read-only, -c approval_policy=
+//      "never" (codex-cli 0.144.x removed the --ask-for-approval flag from
+//      `codex exec` -- see the 2026-07-20 regression fix), and disables
+//      features.shell_tool/unified_exec regardless of caller/config input.
 //   2. Every spawn gets a fresh, empty temp cwd (never inherits the Electron
 //      process's cwd) and a filtered environment.
 //   3. The --json event stream is scanned for tool/exec/command/patch events;
@@ -135,7 +136,7 @@ async function withCapturedLogs(fn) {
 // behavioral pin, intentionally literal (Task F1/G1): 'gpt-5.4' below is an
 // arbitrary valid model ID used to exercise the incident-2026-07-16 hardening
 // flags -- not a modelRegistry.ts config-default assertion.
-test('buildArgs: --sandbox read-only, --ask-for-approval never, and both -c features flags are present regardless of requested sandboxMode', () => {
+test('buildArgs: --sandbox read-only, -c approval_policy="never", and both -c features flags are present regardless of requested sandboxMode; --ask-for-approval is never emitted', () => {
   for (const requested of ['read-only', 'workspace-write', 'danger-full-access', undefined]) {
     const args = CodexCliService.buildArgs('gpt-5.4', [], requested);
 
@@ -143,9 +144,13 @@ test('buildArgs: --sandbox read-only, --ask-for-approval never, and both -c feat
     assert.notEqual(sandboxIdx, -1, `--sandbox missing for requested="${requested}"`);
     assert.equal(args[sandboxIdx + 1], 'read-only', `--sandbox should be read-only for requested="${requested}"`);
 
-    const approvalIdx = args.indexOf('--ask-for-approval');
-    assert.notEqual(approvalIdx, -1, `--ask-for-approval missing for requested="${requested}"`);
-    assert.equal(args[approvalIdx + 1], 'never');
+    // codex-cli 0.144.x removed --ask-for-approval from `codex exec` (argv
+    // parse error). The config-layer equivalent is still accepted.
+    assert.ok(args.includes('approval_policy="never"'), `approval_policy="never" missing for requested="${requested}"`);
+    const approvalIdx = args.indexOf('approval_policy="never"');
+    assert.equal(args[approvalIdx - 1], '-c', `approval_policy="never" must be passed via -c for requested="${requested}"`);
+    assert.equal(args.indexOf('--ask-for-approval'), -1, `removed flag --ask-for-approval must never be emitted for requested="${requested}"`);
+    assert.equal(args.indexOf('--dangerously-bypass-approvals-and-sandbox'), -1, `must never emit --dangerously-bypass-approvals-and-sandbox for requested="${requested}"`);
 
     assert.ok(args.includes('features.shell_tool=false'), `features.shell_tool=false missing for requested="${requested}"`);
     assert.ok(args.includes('features.unified_exec=false'), `features.unified_exec=false missing for requested="${requested}"`);

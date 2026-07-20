@@ -17,7 +17,7 @@ export const CODEX_SERVICE_TIERS: readonly CodexServiceTier[] = ['default', 'fas
 export const CODEX_MODEL_REASONING_EFFORTS: readonly CodexModelReasoningEffort[] = ['low', 'medium', 'high', 'xhigh'] as const;
 
 // Thrown when the Codex CLI's --json event stream reveals a tool/exec/patch
-// event despite --sandbox read-only, --ask-for-approval never, and both
+// event despite --sandbox read-only, -c approval_policy="never", and both
 // features.shell_tool/unified_exec=false flags being forced on every spawn.
 // This should be unreachable given those flags, but the 2026-07-16 incident
 // (see buildArgs below) showed that trusting a single enforcement layer isn't
@@ -119,9 +119,12 @@ export class CodexCliService {
       // ignored here. See class-level comment above.
       '--sandbox',
       'read-only',
-      // Explicit, no longer relying on codex's implicit default for this flag.
-      '--ask-for-approval',
-      'never',
+      // codex-cli 0.144.x removed the `--ask-for-approval` flag from `codex
+      // exec` (argv parse error: "unexpected argument '--ask-for-approval'").
+      // The config-layer equivalent is still accepted and forces the same
+      // never-prompt behavior.
+      '-c',
+      'approval_policy="never"',
       // Belt-and-suspenders: even if sandbox/approval enforcement has a gap,
       // these disable the tool surfaces that could execute anything at all.
       '-c',
@@ -322,7 +325,7 @@ export class CodexCliService {
   private static toolUseViolation(value: any): CodexToolUseViolation {
     return new CodexToolUseViolation(
       `Codex CLI attempted to use a tool (event type "${value?.item?.type ?? value?.type}") ` +
-      'despite --sandbox read-only, --ask-for-approval never, and features.shell_tool/unified_exec disabled. ' +
+      'despite --sandbox read-only, -c approval_policy="never", and features.shell_tool/unified_exec disabled. ' +
       'Aborting the run and discarding any output.'
     );
   }
