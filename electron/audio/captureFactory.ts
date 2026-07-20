@@ -50,10 +50,47 @@ export function getLastFixtureCaptures(): { mic: FixtureCapture | null; system: 
     return { mic: lastMicFixture, system: lastSystemFixture };
 }
 
+// Discovery HANDOFF continuation bridge (Task 4.6, design Section 3): when
+// electron/main.ts's discoveryOpenStt claims a fixture discovery winner, it
+// knows the exact sample index the winning FixtureAudioProbe was latched at
+// -- the SAME point its takeBuffered() pre-roll ends. The subsequent live
+// capture this factory constructs (via rebindMicrophoneCapture/
+// rebindSystemAudioCapture) must resume from that byte offset, not replay
+// its WAV from 0, so pre-roll + live form one contiguous, non-duplicated
+// timeline. These setters are the ONLY coupling point to the discovery path;
+// captureFactory itself has no discovery-awareness or import of it, avoiding
+// any circular dependency. Values are consumed (read + cleared) by the very
+// next construction for that channel, so a normal (non-discovery) meeting
+// start is completely unaffected -- the map is empty unless main.ts
+// deliberately calls these first.
+const pendingStartOffsetBytes: Partial<Record<'mic' | 'system', number>> = {};
+const pendingResolvedDeviceId: Partial<Record<'mic' | 'system', string>> = {};
+
+export function setPendingFixtureStartOffsetBytes(channel: 'mic' | 'system', offsetBytes: number): void {
+    pendingStartOffsetBytes[channel] = offsetBytes;
+}
+
+/**
+ * Speaker/system channel only in practice (see FixtureCaptureOptions.resolvedDeviceId's
+ * doc comment) -- the mic side's discoveryOpenStt branch never awaits a
+ * resolved_device truth event, so it never calls this setter.
+ */
+export function setPendingFixtureResolvedDeviceId(channel: 'mic' | 'system', deviceId: string): void {
+    pendingResolvedDeviceId[channel] = deviceId;
+}
+
+function takePendingFixtureOptions(channel: 'mic' | 'system'): { startOffsetBytes?: number; resolvedDeviceId?: string } {
+    const startOffsetBytes = pendingStartOffsetBytes[channel];
+    const resolvedDeviceId = pendingResolvedDeviceId[channel];
+    delete pendingStartOffsetBytes[channel];
+    delete pendingResolvedDeviceId[channel];
+    return { startOffsetBytes, resolvedDeviceId };
+}
+
 export function createMicrophoneCapture(deviceId?: string | null): MicrophoneCapture {
     if (isFixtureMode()) {
         const wavPath = process.env.IAGO_FIXTURE_MIC as string;
-        const fixture = new FixtureCapture(wavPath, 'mic');
+        const fixture = new FixtureCapture(wavPath, 'mic', 1, takePendingFixtureOptions('mic'));
         lastMicFixture = fixture;
         // FixtureCapture duck-types the MicrophoneCapture surface main.ts uses;
         // cast at the boundary keeps every call site in main.ts untyped-clean.
@@ -65,7 +102,7 @@ export function createMicrophoneCapture(deviceId?: string | null): MicrophoneCap
 export function createSystemAudioCapture(deviceId?: string | null): SystemAudioCapture {
     if (isFixtureMode()) {
         const wavPath = process.env.IAGO_FIXTURE_SPEAKER as string;
-        const fixture = new FixtureCapture(wavPath, 'system');
+        const fixture = new FixtureCapture(wavPath, 'system', 1, takePendingFixtureOptions('system'));
         lastSystemFixture = fixture;
         return fixture as unknown as SystemAudioCapture;
     }

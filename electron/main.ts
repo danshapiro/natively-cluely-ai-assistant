@@ -523,6 +523,15 @@ import {
   ENERGY_WINDOW_SAMPLES as DISCOVERY_ENERGY_WINDOW_SAMPLES,
 } from './audio/discoveryPollPlanner.mjs'
 import type { PollPlannerState } from './audio/discoveryPollPlanner.mjs'
+import {
+  isDiscoveryFixtureMode,
+  getDiscoveryFixtureCandidateIds,
+  openDiscoveryFixtureProbe,
+} from './audio/discoveryFixtureProbes'
+import {
+  setPendingFixtureStartOffsetBytes,
+  setPendingFixtureResolvedDeviceId,
+} from './audio/captureFactory'
 
 /**
  * Optional flags for armAudioDiscovery (Task 3.10, design Section 5: stale
@@ -1800,10 +1809,18 @@ export class AppState {
    * the plain arm path for what is actually a stale-pin recovery.
    */
   private armAudioDiscovery(side: Side, opts?: ArmAudioDiscoveryOptions): void {
-    const candidateIds = (side === 'mic'
-      ? AudioDevices.getInputDevices()
-      : AudioDevices.getOutputDevices()
-    ).map(d => d.id);
+    // Task 4.6 (design Section 8, fixture harness -- N racing candidates):
+    // in discovery-fixture mode, the candidate set comes from the
+    // IAGO_FIXTURE_DISCOVERY_CANDIDATES manifest instead of real device
+    // enumeration -- AudioDevices.getInputDevices()/getOutputDevices() query
+    // the native module directly and have no notion of scripted fixture
+    // candidates.
+    const candidateIds = isDiscoveryFixtureMode()
+      ? getDiscoveryFixtureCandidateIds(side)
+      : (side === 'mic'
+        ? AudioDevices.getInputDevices()
+        : AudioDevices.getOutputDevices()
+      ).map(d => d.id);
 
     const NativeModule: any = loadNativeModule();
     let osDefaultId: string | undefined;
@@ -1856,8 +1873,13 @@ export class AppState {
    * the rest of the pipeline still works, just without auto-discovery.
    */
   private discoveryOpenCandidates(side: Side, deviceIds: string[]): void {
-    const NativeModule: any = loadNativeModule();
-    if (!NativeModule || typeof NativeModule.openAudioProbe !== 'function') {
+    // Task 4.6 (design Section 8): in discovery-fixture mode, candidates are
+    // FixtureAudioProbe instances scripted from IAGO_FIXTURE_DISCOVERY_CANDIDATES,
+    // never real native probes -- so the native-module availability check
+    // below is skipped entirely for this path.
+    const fixtureMode = isDiscoveryFixtureMode();
+    const NativeModule: any = fixtureMode ? null : loadNativeModule();
+    if (!fixtureMode && (!NativeModule || typeof NativeModule.openAudioProbe !== 'function')) {
       console.warn(`[AudioDiscovery] Native openAudioProbe unavailable -- skipping ${side} candidate probes (${deviceIds.length} requested).`);
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'allCandidatesFailedToOpen' });
       return;
@@ -1887,7 +1909,9 @@ export class AppState {
         // 'default' is the renderer/localStorage sentinel, not a real cpal/
         // CoreAudio device id -- pass undefined so the native side opens the
         // actual OS-default route (mirrors normalizeDeviceId's convention).
-        const probe = NativeModule.openAudioProbe(kind, deviceId === 'default' ? undefined : deviceId);
+        const probe = fixtureMode
+          ? openDiscoveryFixtureProbe(side, deviceId)
+          : NativeModule.openAudioProbe(kind, deviceId === 'default' ? undefined : deviceId);
         probe.play();
         probes.set(deviceId, probe);
         openedAny = true;
@@ -2186,6 +2210,31 @@ export class AppState {
         if (typeof winningProbe.getResolvedDeviceId === 'function') {
           const nativeResolvedId = winningProbe.getResolvedDeviceId();
           if (nativeResolvedId) resolvedId = nativeResolvedId;
+        }
+        // Task 4.6 (design Section 3, discovery HANDOFF continuation): in
+        // discovery-fixture mode, the pre-roll above is a slice of the SAME
+        // scripted WAV the post-HANDOFF live FixtureCapture will stream (see
+        // captureFactory's IAGO_FIXTURE_MIC/IAGO_FIXTURE_SPEAKER substitution)
+        // -- so the live capture must resume from latchIndex, not replay from
+        // byte 0, or the opening words captured in the pre-roll above would
+        // be duplicated by the live capture re-streaming them from scratch.
+        // int16 PCM is 2 bytes/sample; both FixtureAudioProbe and
+        // FixtureCapture operate at the SAME 16kHz canonical rate (see
+        // FixtureAudioProbe.ts's doc comment), so no resampling is needed.
+        if (isDiscoveryFixtureMode()) {
+          const channel = side === 'mic' ? 'mic' : 'system';
+          setPendingFixtureStartOffsetBytes(channel, latchIndex * 2);
+          if (side === 'speaker') {
+            // Speaker/system HANDOFF only advances once a resolved_device
+            // truth event fires (waitForResolvedDeviceTruth, below) --
+            // FixtureCapture never emits one on its own (see
+            // FixtureCaptureOptions.resolvedDeviceId's doc comment), so
+            // discovery-fixture mode would otherwise hang 10s and re-arm
+            // forever every time. resolvedId here is the fixture manifest's
+            // own device id (from getResolvedDeviceId() above), so this is
+            // never a real hardware id crossing into the fixture path.
+            setPendingFixtureResolvedDeviceId('system', resolvedId);
+          }
         }
       } catch (err) {
         console.warn(`[AudioDiscovery] takeBuffered failed for ${side} winner ${winner}:`, err);

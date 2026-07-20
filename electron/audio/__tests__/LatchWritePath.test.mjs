@@ -35,7 +35,11 @@ test('discoveryOpenStt dispatches the resolved event with the truth id (never th
   // Fix iteration 3 widened this window (was 3000): the leak-1/2/3 fix added
   // substantial doc comments and per-side named status handlers ahead of the
   // dispatchResolved definition, pushing it further from the method start.
-  const slice = src.slice(i, i + 6000);
+  // Task 4.6 widened it again (was 6000): discovery-fixture mode's HANDOFF
+  // continuation bridge (setPendingFixtureStartOffsetBytes/
+  // setPendingFixtureResolvedDeviceId, doc-commented in place) added more
+  // text ahead of dispatchResolved too.
+  const slice = src.slice(i, i + 7500);
   assert.match(slice, /getResolvedDeviceId/);
   assert.match(slice, /type:\s*'resolved'/);
 });

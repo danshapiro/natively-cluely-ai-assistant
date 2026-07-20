@@ -123,6 +123,84 @@ variables and is completely inert unless `IAGO_FIXTURE_MIC` AND
 | `IAGO_FIXTURE_QUIESCENCE_MS` | no | Transcript quiescence window: after playback, keep draining until NO transcript event (interim or final) has arrived for this long — local-whisper lags real time, so a fixed drain can discard its backlog. Default `12000`. |
 | `IAGO_FIXTURE_DRAIN_MAX_MS` | no | Overall cap on the post-playback drain, regardless of quiescence. Default `90000`. A `drain_complete` JSONL line records which bound ended the drain (`floor`/`quiescence`/`cap`). |
 | `IAGO_FIXTURE_TIMEOUT_MS` | no | Hard timeout for the whole autorun. Default: longer fixture's duration + `120000`. |
+| `IAGO_FIXTURE_DISCOVERY_CANDIDATES` | no | JSON manifest activating **discovery-fixture mode** (Task 4.6) -- see below. Requires `IAGO_FIXTURE_MIC`/`IAGO_FIXTURE_SPEAKER` too (fixture mode's base gate). |
+
+### Discovery-fixture mode (N racing candidates)
+
+Auto-mode discovery (`docs/designs/audio-device-auto-selection.md`) drives
+native `AudioProbe` objects (`openAudioProbe`), NOT the `FixtureCapture`
+class the table above substitutes for `MicrophoneCapture`/
+`SystemAudioCapture` -- so exercising the ARMED -> CONFIRMING -> HANDOFF ->
+LIVE race under fixtures needed its own seam: `FixtureAudioProbe`
+(`electron/audio/FixtureAudioProbe.ts`) duck-types the probe surface
+(`play`/`pause`/`energyRecent`/`getSampleIndex`/`takeBuffered`/
+`getResolvedDeviceId`) main.ts's discovery path calls, fed by scripted PCM
+per candidate.
+
+Set `IAGO_FIXTURE_DISCOVERY_CANDIDATES` to a JSON manifest, one entry per
+side (`mic`/`speaker`), each with a candidate list -- exactly one candidate
+should carry real (non-silent) audio (the "winner"); the rest are silent
+("losers"), exercising loser teardown:
+
+```json
+{
+  "mic": {
+    "winner": "fixture-mic-winner",
+    "candidates": [
+      { "deviceId": "fixture-mic-winner", "wav": "C:\\repo\\test\\fixtures\\audio\\dnd-smoke.mic.wav" },
+      { "deviceId": "fixture-mic-loser-1", "silentMs": 20000 },
+      { "deviceId": "fixture-mic-loser-2", "silentMs": 20000 }
+    ]
+  },
+  "speaker": {
+    "winner": "fixture-speaker-winner",
+    "candidates": [
+      { "deviceId": "fixture-speaker-winner", "wav": "C:\\repo\\test\\fixtures\\audio\\dnd-smoke.speaker.wav" },
+      { "deviceId": "fixture-speaker-loser-1", "silentMs": 20000 },
+      { "deviceId": "fixture-speaker-loser-2", "silentMs": 20000 }
+    ]
+  }
+}
+```
+
+- `wav` (absolute path) -- a 16kHz mono PCM16 WAV, loaded via the same
+  `parseWavFile` FixtureCapture uses, normalized to `[-1, 1]` float32.
+- `silentMs` (default `20000`) -- generates that many milliseconds of
+  zero-filled PCM instead of loading a file.
+- `winner` is informational only -- the real winner is whichever candidate's
+  script actually sustains energy above `audioDiscoveryCore.mjs`'s
+  `energyFloor` (0.02 RMS) for `sustainFrames` (3) consecutive poll ticks;
+  silent candidates structurally cannot.
+
+When active, `armAudioDiscovery`'s candidate enumeration is replaced by this
+manifest's candidate ids (instead of real `AudioDevices.getInputDevices()`/
+`getOutputDevices()`), and `discoveryOpenCandidates` opens a
+`FixtureAudioProbe` per candidate instead of a native probe.
+
+**HANDOFF continuation (pre-roll, no duplication):** the winner's WAV is
+scripted at both layers -- as the probe's ARMED-phase script AND (once
+latched) as the `IAGO_FIXTURE_MIC`/`IAGO_FIXTURE_SPEAKER` path for the live
+post-HANDOFF capture. To make the pre-roll mechanism a REAL, provable
+seam (not vacuously true), the live `FixtureCapture` resumes streaming from
+the exact byte offset the winning probe was latched at (`FixtureCapture`'s
+new `startOffsetBytes` option, threaded through
+`captureFactory.setPendingFixtureStartOffsetBytes`) instead of replaying the
+WAV from byte 0 -- so the pre-roll (the probe's `takeBuffered()` output) and
+the live continuation are complementary, non-overlapping slices of ONE
+timeline, exactly like real hardware. If pre-roll were broken, the opening
+words would be genuinely missing from the transcript, not merely duplicated.
+
+**Speaker-side resolution:** `discoveryOpenStt`'s speaker branch only
+advances HANDOFF -> LIVE after a `resolved_device` truth event
+(`SystemAudioCapture`'s truth-reporting convention) -- `FixtureCapture` does
+not normally emit one. Discovery-fixture mode threads the winner's resolved
+id through `captureFactory.setPendingFixtureResolvedDeviceId`, and
+`FixtureCapture` emits a synthetic `resolved_device` event
+(`{ id, usedFallback: false }`) shortly after `start()` ONLY when that id was
+explicitly set -- never in a normal (non-discovery) fixture run.
+
+See the "Discovery scenario" section under Smoke test below for the
+end-to-end fixture-smoke scenario built on this manifest.
 
 Example (PowerShell, from the Windows build checkout):
 

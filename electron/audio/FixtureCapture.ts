@@ -85,11 +85,42 @@ export function parseWavFile(filePath: string): ParsedWav {
     return { ...fmt, data };
 }
 
+export interface FixtureCaptureOptions {
+    /**
+     * Byte offset into the WAV's PCM data to begin streaming from, instead of
+     * byte 0. Supports the discovery HANDOFF continuation (design Section 3):
+     * the winning candidate's FixtureAudioProbe hands off a pre-roll through
+     * its latch sample index via takeBuffered(), then the REAL live capture
+     * this class backs must resume from that SAME point -- not replay the
+     * WAV from the start -- so the pre-roll + live audio form one contiguous,
+     * non-duplicated timeline (the guarantee real hardware gets "for free"
+     * because a freshly-opened live capture only ever sees audio happening
+     * NOW, never history). Clamped to [0, pcm.length]. Default 0 (existing
+     * behavior, unaffected for every non-discovery fixture run).
+     */
+    startOffsetBytes?: number;
+    /**
+     * When set (system/speaker label only), a synthetic 'resolved_device'
+     * event ({ id, usedFallback: false }) is emitted shortly after start() --
+     * mirrors the native SystemAudioDeviceTruth truth event that
+     * electron/main.ts's discoveryOpenStt speaker branch awaits
+     * (waitForResolvedDeviceTruth) before it will ever dispatch 'resolved'
+     * and advance HANDOFF -> LIVE. FixtureCapture never emitted this event
+     * before; without it, a fixture-mode discovery run's speaker side would
+     * time out (10s) and re-arm forever, since nothing would ever satisfy
+     * that awaited truth event. Never set -> never emitted (no behavior
+     * change to the existing non-discovery fixture flow).
+     */
+    resolvedDeviceId?: string;
+}
+
 export class FixtureCapture extends EventEmitter {
     private readonly wavPath: string;
     private readonly label: 'mic' | 'system';
     /** Test-only playback speed multiplier (>1 = faster than real time). Never set in production paths. */
     private readonly speedMultiplier: number;
+    private readonly startOffsetBytes: number;
+    private readonly resolvedDeviceId: string | undefined;
 
     private pcm: Buffer;
     /** Total duration of the fixture in milliseconds, at 1x (real-time) speed. */
@@ -101,7 +132,7 @@ export class FixtureCapture extends EventEmitter {
     private startedAtMs = 0;
     private timer: NodeJS.Timeout | null = null;
 
-    constructor(wavPath: string, label: 'mic' | 'system', speedMultiplier: number = 1) {
+    constructor(wavPath: string, label: 'mic' | 'system', speedMultiplier: number = 1, opts: FixtureCaptureOptions = {}) {
         super();
         this.wavPath = wavPath;
         this.label = label;
@@ -110,6 +141,8 @@ export class FixtureCapture extends EventEmitter {
         const parsed = parseWavFile(wavPath);
         this.pcm = parsed.data;
         this.durationMs = (this.pcm.length / BYTES_PER_SAMPLE / CANONICAL_SAMPLE_RATE) * 1000;
+        this.startOffsetBytes = Math.max(0, Math.min(opts.startOffsetBytes ?? 0, this.pcm.length));
+        this.resolvedDeviceId = opts.resolvedDeviceId;
         console.log(`[FixtureCapture:${this.label}] Loaded "${wavPath}" — ${this.durationMs.toFixed(0)}ms of 16kHz PCM.`);
     }
 
@@ -129,10 +162,25 @@ export class FixtureCapture extends EventEmitter {
     public start(): void {
         if (this.isRunning) return;
         this.isRunning = true;
-        this.cursorBytes = 0;
+        this.cursorBytes = this.startOffsetBytes;
         this.chunksEmitted = 0;
         this.startedAtMs = Date.now();
         this.emit('start');
+        if (this.label === 'system' && this.resolvedDeviceId) {
+            // Async on purpose (see FixtureCaptureOptions.resolvedDeviceId's doc
+            // comment): the caller (captureFactory/discoveryOpenStt's speaker
+            // branch) attaches its 'resolved_device' listener via a promise
+            // continuation AFTER this constructor call returns, so emitting
+            // synchronously here would fire before anything is listening.
+            // setTimeout(0) reliably lands after that microtask-queued listener
+            // attachment, mirroring the real (small but nonzero) async delay
+            // before native SystemAudioDeviceTruth reports its first poll.
+            const resolvedDeviceId = this.resolvedDeviceId;
+            setTimeout(() => {
+                if (!this.isRunning) return;
+                this.emit('resolved_device', { id: resolvedDeviceId, usedFallback: false });
+            }, 0);
+        }
         this.scheduleNext();
     }
 
