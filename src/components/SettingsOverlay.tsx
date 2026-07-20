@@ -1367,6 +1367,23 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         return unsubscribe;
     }, []);
 
+    // Persist the per-side proven flag (Task 3.9, design Section 5): main
+    // marks a side proven the moment it has heard real sound -- a discovery
+    // latch (proven by definition), or the first real chunk on a
+    // manually-picked/follow-default device -- and broadcasts device-proven.
+    // Persisting inputProven/outputProven here means a pinned/latched device
+    // that already proved itself doesn't re-enter the pre-first-sound
+    // silence-monitoring window on the NEXT launch (App.tsx's
+    // handleStartMeeting reads these back and passes them through
+    // startMeeting's metadata.audio, which main seeds into the classifier).
+    useEffect(() => {
+        if (!window.electronAPI?.onDeviceProven) return;
+        const unsubscribe = window.electronAPI.onDeviceProven(({ side, proven }) => {
+            localStorage.setItem(side === 'mic' ? 'inputProven' : 'outputProven', String(proven));
+        });
+        return unsubscribe;
+    }, []);
+
     // Use the native mic test path so device IDs stay consistent with the meeting runtime.
     // Guard: only start when selectedInput is populated (loadDevices sets it after device enum).
     // No else branch: cleanup in the return function handles stopAudioTest when this effect
@@ -2756,6 +2773,12 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 options={inputDevices}
                                                 onChange={(id) => {
                                                     setSelectedInput(id);
+                                                    // Preference-coupling (Task 3.9, design Section 5): a manual
+                                                    // pick of a DIFFERENT device is unproven until it produces
+                                                    // sound -- don't carry over the previous device's proven flag.
+                                                    if (localStorage.getItem('preferredInputDeviceId') !== id) {
+                                                        localStorage.setItem('inputProven', 'false');
+                                                    }
                                                     localStorage.setItem('preferredInputDeviceId', id);
                                                 }}
                                                 placeholder="Default Microphone"
@@ -2782,6 +2805,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 options={outputDevices}
                                                 onChange={(id) => {
                                                     setSelectedOutput(id);
+                                                    if (localStorage.getItem('preferredOutputDeviceId') !== id) localStorage.setItem('outputProven', 'false');
                                                     localStorage.setItem('preferredOutputDeviceId', id);
                                                     // Live-apply mid-meeting: pre-fix, changing the output
                                                     // device in Settings only updated localStorage, which

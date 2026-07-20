@@ -569,6 +569,21 @@ export class AppState {
   // Tracks remembered output device so reconfigureAudio can no-op when nothing changed.
   // Mirrors the existing _lastRequestedInputDeviceId for the input side.
   private _lastRequestedOutputDeviceId: string | undefined = undefined;
+  // Per-side proven state (Task 3.9, design docs/designs/audio-device-auto-selection.md
+  // Section 5): tracks whether each side has produced real (non-zero) sound --
+  // either earlier THIS session, or seeded from the cross-session persisted flag
+  // the renderer supplies at meeting start (metadata.audio.inputProven/
+  // outputProven, itself round-tripped from localStorage inputProven/
+  // outputProven -- see App.tsx's handleStartMeeting and SettingsOverlay.tsx's
+  // onDeviceProven subscription). Held here on AppState -- NOT on any one
+  // SystemAudioHealthClassifier instance -- so it survives classifier
+  // RECREATION within the same meeting: reconfigure/resume/recovery/
+  // default-follow all construct a fresh classifier via wireSystemCapture,
+  // which would otherwise silently reset proven to false on every rebuild
+  // (validation-review gap (B) on Task 3.8). "For a follow-default side,
+  // proven tracks the side, not a single device ID" (design Section 5) is
+  // exactly what this per-side (not per-device-id) field models.
+  private provenState: { mic: boolean; speaker: boolean } = { mic: false, speaker: false };
   // Promise representing in-flight endMeeting background teardown (STT.stop +
   // intelligenceManager.stopMeeting + RAG cleanup). startMeeting() awaits this
   // before booting a new session so the shared STT instances are not torn down
@@ -2091,6 +2106,28 @@ export class AppState {
   }
 
   /**
+   * Marks a side proven (idempotent) and broadcasts device-proven to the
+   * renderer so it can persist inputProven/outputProven in localStorage
+   * (Task 3.9, design Section 5). Called from three sites:
+   *   - persistDiscoveryLatch: a discovery latch is proven by definition --
+   *     it heard sound during CONFIRMING, before the production capture is
+   *     even rewired.
+   *   - wireSystemCapture: the moment systemAudioHealth.proven flips true on
+   *     first meaningful chunk.
+   *   - wireMicCapture: the moment the zero-fill detector observes its first
+   *     non-zero chunk -- tracked here for cross-session persistence parity
+   *     even though wireMicCapture does not yet CONSUME a pre-armed proven
+   *     seed to gate its own warnings (see the doc comment at that call
+   *     site; parity is deliberately deferred, matching Section 5's
+   *     mic-side TODO).
+   */
+  private markSideProven(side: Side): void {
+    if (this.provenState[side]) return;
+    this.provenState[side] = true;
+    this.sendToSettingsSurfaces('device-proven', { side, proven: true });
+  }
+
+  /**
    * DiscoveryDeps.persist (Task 3.5 -- design Section 5's two-branch latch
    * write path). By the time this fires, the pure core has already computed
    * `value`/`follow` from the RESOLVED (truth) id dispatched in
@@ -2110,6 +2147,12 @@ export class AppState {
    */
   private persistDiscoveryLatch(side: Side, value: string, follow: boolean): void {
     console.log(`[AudioDiscovery] Discovery latched ${side} -> '${value}' (follow=${follow}).`);
+    // Task 3.9 (design Section 5): a discovery latch is proven BY DEFINITION
+    // -- it heard real sound during CONFIRMING, before the production
+    // capture is even rewired to the winner. Mark it now rather than
+    // waiting for the production classifier's own first-chunk transition.
+    this.provenState[side] = true;
+    this.sendToSettingsSurfaces('device-proven', { side, proven: true });
     this.sendToSettingsSurfaces('discovery-latched', { side, value, follow });
     this.broadcastDeviceSelection({
       kind: side === 'mic' ? 'input' : 'output',
@@ -2612,7 +2655,7 @@ export class AppState {
     // and produced false-positive "0 chunks in 8s" banners during legitimate
     // SCK cold-start.
     const STUCK_WATCHDOG_MS = 12000;
-    const systemAudioHealth = new SystemAudioHealthClassifier({ watchdogMs: STUCK_WATCHDOG_MS });
+    const systemAudioHealth = new SystemAudioHealthClassifier({ watchdogMs: STUCK_WATCHDOG_MS, proven: this.provenState.speaker });
     const handleSystemAudioHealthDecision = (decision: any) => {
       if (!decision || decision.type === 'none') return;
       if (decision.type === 'log') {
@@ -2790,6 +2833,13 @@ export class AppState {
     capture.on('data', (chunk: Buffer) => {
       const now = Date.now();
       handleSystemAudioHealthDecision(systemAudioHealth.handle({ kind: 'chunk', nowMs: now, chunk }));
+      // Task 3.9: the classifier flips its OWN `.proven` true the instant it
+      // sees real (non-zero) signal (systemAudioHealthClassifier.mjs's
+      // handleChunk). Mirror that transition into the AppState-held
+      // provenState so it (a) survives this classifier instance being torn
+      // down and recreated later in the SAME session, and (b) gets
+      // broadcast to the renderer for cross-session persistence.
+      if (systemAudioHealth.proven) this.markSideProven('speaker');
       chunkCount++;
       // Feed the mid-session stall heartbeat: any 'data' event (regardless of
       // amplitude) proves the capture is still alive, so reset both the clock
@@ -2887,6 +2937,17 @@ export class AppState {
     // Same shape as the system tap zero-fill: chunks arrive on cadence but every
     // sample is 0. Without this, the user just sees an empty user transcript
     // and assumes the meeting itself is broken.
+    //
+    // Proven-gating parity DEFERRED (Task 3.9, design Section 5): unlike
+    // wireSystemCapture's SystemAudioHealthClassifier, this detector does
+    // NOT yet accept a pre-armed `proven` seed to skip the initial
+    // ZEROFILL_OBSERVATION_MS window on a mic that already proved itself in
+    // a previous session (or earlier this one). `zerofillTriggered` still
+    // marks the mic side proven below (provenState.mic) for cross-session
+    // PERSISTENCE parity, but this detector does not yet CONSUME that seed
+    // to gate its own pre-first-sound timings the way the system-audio side
+    // does. Mic-side gating parity is explicitly out of scope for this task
+    // per the Phase 3 plan -- future work.
     const ZEROFILL_OBSERVATION_MS = 12000;
     let firstChunkAt = 0;
     let zerofillLatched = false;
@@ -3000,6 +3061,9 @@ export class AppState {
         const peakToPeak = maxS - minS;
         if (peakToPeak > 100) {
           zerofillLatched = true;
+          // Cross-session PERSISTENCE parity only (Task 3.9) -- see the
+          // "Proven-gating parity DEFERRED" comment above ZEROFILL_OBSERVATION_MS.
+          this.markSideProven('mic');
         } else if (now - firstChunkAt >= ZEROFILL_OBSERVATION_MS) {
           zerofillTriggered = true;
           console.warn(`${prefix}Mic chunks all zero-filled (peak-to-peak < 100) for ${ZEROFILL_OBSERVATION_MS / 1000}s — TCC denial or device-mute suspected.`);
@@ -4478,6 +4542,10 @@ export class AppState {
    */
   public async setOutputDevice(deviceId: string | null | undefined): Promise<void> {
     const wantedOutput = this.normalizeDeviceId(deviceId);
+    // Preference-coupling (Task 3.9, Section 5): a new concrete device is unproven.
+    if (wantedOutput && wantedOutput !== this._lastRequestedOutputDeviceId) {
+      this.provenState.speaker = false;
+    }
     this._lastRequestedOutputDeviceId = wantedOutput;
     if (!this.isMeetingActive) {
       console.log(`[Main] set-output-device: no meeting active — remembered for next start (target=${wantedOutput || 'default'}).`);
@@ -4732,6 +4800,11 @@ export class AppState {
    */
   public async setInputDevice(deviceId: string | null | undefined): Promise<void> {
     const wantedInput = this.normalizeDeviceId(deviceId);
+    // Preference-coupling (Task 3.9, design Section 5) -- mirrors
+    // setOutputDevice's matching comment.
+    if (wantedInput && wantedInput !== this._lastRequestedInputDeviceId) {
+      this.provenState.mic = false;
+    }
     this._lastRequestedInputDeviceId = wantedInput;
     if (!this.isMeetingActive) {
       console.log(`[Main] set-input-device: no meeting active \u2014 remembered for next start (target=${wantedInput || 'default'}).`);
@@ -5206,6 +5279,15 @@ export class AppState {
       try {
         // Check for audio configuration preference
         if (metadata?.audio) {
+          // Task 3.9 (design Section 5, cross-session persistence): seed the
+          // AppState-held proven state from what the renderer carried
+          // through from localStorage inputProven/outputProven BEFORE
+          // reconfigureAudio constructs this meeting's captures -- so the
+          // very first wireSystemCapture classifier construction already
+          // picks it up via `proven: this.provenState.speaker`, instead of
+          // every meeting starting unproven regardless of history.
+          if (typeof metadata.audio.inputProven === 'boolean') this.provenState.mic = metadata.audio.inputProven;
+          if (typeof metadata.audio.outputProven === 'boolean') this.provenState.speaker = metadata.audio.outputProven;
           await this.reconfigureAudio(metadata.audio.inputDeviceId, metadata.audio.outputDeviceId);
           if (!isCurrentMeeting()) {
             abortStaleAudioInit();

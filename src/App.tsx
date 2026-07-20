@@ -336,6 +336,15 @@ const App: React.FC = () => {
       localStorage.setItem('iago_last_meeting_start', Date.now().toString());
       const inputDeviceId = localStorage.getItem('preferredInputDeviceId');
       let outputDeviceId = localStorage.getItem('preferredOutputDeviceId');
+      // Task 3.9 (design Section 5, cross-session persistence): round-trip
+      // the per-side proven flag back to main so wireSystemCapture can seed
+      // the health classifier with it -- otherwise every meeting start
+      // begins unproven regardless of history, and an ordinary quiet first
+      // 12s on an already-proven pinned/latched device pops the "Audio
+      // capture issue" banner. Persisted by SettingsOverlay.tsx's
+      // onDeviceProven subscription.
+      const inputProven = localStorage.getItem('inputProven') === 'true';
+      const outputProven = localStorage.getItem('outputProven') === 'true';
       // SCK is a macOS-only backend (ScreenCaptureKit + CoreAudio Process Tap
       // live in the Rust speaker module under #[cfg(target_os = "macos")]).
       // F-003 hid the toggle UI on Windows, but the localStorage key can be
@@ -356,7 +365,7 @@ const App: React.FC = () => {
 
       const meetingRetention = await window.electronAPI.getMeetingRetention?.().catch(() => 'forever');
       const result = await window.electronAPI.startMeeting({
-        audio: { inputDeviceId, outputDeviceId },
+        audio: { inputDeviceId, outputDeviceId, inputProven, outputProven },
         doNotPersist: meetingRetention === 'never'
       });
       if (result.success) {

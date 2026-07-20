@@ -1326,6 +1326,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('discovery-latched', subscription);
     };
   },
+  // Per-side proven flag (Task 3.9, design Section 5): main marks a side
+  // proven the moment it has heard real sound -- a discovery latch (proven
+  // by definition), or the first real chunk on a manually-picked/
+  // follow-default device -- and broadcasts device-proven. The renderer
+  // persists it into inputProven/outputProven so a pinned/latched device
+  // that already proved itself doesn't re-enter the pre-first-sound
+  // silence-monitoring window on the NEXT launch.
+  onDeviceProven: (
+    callback: (payload: { side: 'mic' | 'speaker'; proven: boolean }) => void,
+  ) => {
+    const subscription = (_: any, payload: any) => callback(payload);
+    ipcRenderer.on('device-proven', subscription);
+    return () => {
+      ipcRenderer.removeListener('device-proven', subscription);
+    };
+  },
   onAudioCaptureFailed: (
     callback: (payload: {
       channel: 'system' | 'mic';
