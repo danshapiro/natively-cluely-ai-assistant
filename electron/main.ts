@@ -1710,6 +1710,30 @@ export class AppState {
   };
 
   /**
+   * Fix iteration 1 (Issue 2): per-side discovery-cycle generation counter,
+   * mirroring the existing _meetingGeneration precedent. discoveryOpenStt's
+   * speaker branch awaits waitForResolvedDeviceTruth for up to 10s with NO
+   * cycle identity -- unlike the rest of main.ts, which guards every async
+   * meeting-lifecycle continuation with _meetingGeneration/isCurrentMeeting().
+   * A meeting end or re-arm during that 10s window would otherwise land a
+   * stale async dispatch (resolved/winnerFailed) on whatever the CURRENT
+   * side state happens to be, because the pure core's reducer only gates on
+   * phase, not on WHICH discovery cycle produced the event.
+   *
+   * Incremented on every event that starts a NEW cycle or definitively ends
+   * the current one for a side:
+   *   - armAudioDiscovery: the single re-arm entry point (covers both the
+   *     'start' and 'pinnedMissing' dispatch paths -- see that method).
+   *   - stopDiscoveryProbes: meeting-end / app-quit teardown for the side(s)
+   *     being torn down.
+   * discoveryOpenStt captures the generation at entry; every async
+   * continuation dispatch (mic .then/.catch, speaker .then/.catch/await)
+   * routes through dispatchResolved/dispatchWinnerFailed, which bail if the
+   * side's generation has since moved on.
+   */
+  private readonly _discoveryGeneration: Record<Side, number> = { mic: 0, speaker: 0 };
+
+  /**
    * Energy-polling loop (docs/designs/audio-device-auto-selection.md
    * Sections 2/3 -- "energy-polling loop" task). Closes the last main-process
    * gap in Phase 3: nothing previously dispatched 'energy' or
@@ -1798,6 +1822,13 @@ export class AppState {
     // re-arm entry point (meeting start AND winnerFailed re-arm), so clearing
     // it here covers both.
     this.discoveryPendingPreroll[side] = null;
+    // Fix iteration 1 (Issue 2): bump this side's discovery generation on
+    // every (re-)arm -- armAudioDiscovery is the single re-arm entry point
+    // for BOTH the 'start' and 'pinnedMissing' dispatch paths below, so one
+    // increment here covers both. Any async continuation captured by a
+    // discoveryOpenStt call from the PREVIOUS cycle (still in flight) will
+    // see this new generation and bail rather than acting on stale state.
+    this._discoveryGeneration[side]++;
     this.audioDiscoveryCoordinator.resetSide(side, candidateIds, opts?.pinnedMissingId, osDefaultId);
     if (opts?.pinnedMissingId) {
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'pinnedMissing', pinnedId: opts.pinnedMissingId });
@@ -1927,6 +1958,17 @@ export class AppState {
         console.warn(`[AudioDiscovery] energyRecent failed for ${side} candidate ${deviceId} -- dropping:`, err);
         probes.delete(deviceId);
         this._discoveryPollState = dropPollPlannerCandidate(this._discoveryPollState, side, deviceId);
+        // Fix iteration 1 (Issue 1): removing the failed candidate from the
+        // NATIVE probe map / poll planner is not enough -- the pure core
+        // (audioDiscoveryCore.mjs) has its own perDevice[deviceId] record
+        // (including a recorded firstConfirmMs if it had already confirmed)
+        // that survives unless explicitly purged. Without this dispatch, a
+        // candidate that confirmed and then died before confirmTimeout fires
+        // could still WIN the tie-break, leaving discoveryOpenStt to find no
+        // probe for the "winner" and burn a full winnerFailed self-heal
+        // cycle -- contrary to design Section 3's "a candidate fails ->
+        // dropped silently".
+        this.audioDiscoveryCoordinator.dispatch(side, { type: 'candidateDropped', deviceId });
       }
     }
     const nowMs = Date.now();
@@ -2032,6 +2074,14 @@ export class AppState {
       // rebind ever resolved) -- clear it so it cannot leak forward into a
       // later meeting's first chunk.
       this.discoveryPendingPreroll[s] = null;
+      // Fix iteration 1 (Issue 2): bump this side's discovery generation on
+      // teardown too (not just on re-arm) -- a discoveryOpenStt call from
+      // the cycle that just got torn down (meeting end / app quit) may still
+      // have an async continuation in flight (e.g. the speaker branch's
+      // waitForResolvedDeviceTruth, bounded up to 10s); this ensures it is
+      // recognized as stale even if armAudioDiscovery is never called again
+      // for this side (e.g. app quit, no next meeting).
+      this._discoveryGeneration[s]++;
       this.audioDiscoveryCoordinator.resetSide(s, []);
       // Energy-polling loop teardown (same place probes are torn down, per
       // the task's no-timer-leak requirement): stop this side's poll
@@ -2113,6 +2163,15 @@ export class AppState {
    * SystemAudioCapture.ts:90 already establishes for manual selection.
    */
   private discoveryOpenStt(side: Side, winner: string | undefined): void {
+    // Fix iteration 1 (Issue 2): snapshot this side's discovery generation
+    // NOW, before any async work starts. armAudioDiscovery/stopDiscoveryProbes
+    // bump this._discoveryGeneration[side] on the next (re-)arm or teardown;
+    // every async continuation below (mic .then/.catch, speaker
+    // .then/.catch/await) compares against this captured value via
+    // dispatchResolved/dispatchWinnerFailed before dispatching into the
+    // coordinator, so a stale in-flight continuation from THIS call cannot
+    // land on a later, unrelated discovery cycle.
+    const generation = this._discoveryGeneration[side];
     const probes = this._discoveryProbes[side];
     const winningProbe = winner ? probes.get(winner) : undefined;
     let resolvedId = winner ?? '';
@@ -2180,9 +2239,27 @@ export class AppState {
     // Either way, 'resolved' never fires for a bail, so no wrong preference
     // is ever persisted.
     const dispatchResolved = () => {
+      // Fix iteration 1 (Issue 2): bail if this side's discovery cycle has
+      // moved on since `generation` was captured at the top of this method
+      // (a meeting end / re-arm during the async wait above bumped
+      // _discoveryGeneration[side]). The pure core's reducer only gates on
+      // phase, not on WHICH cycle produced the event -- without this guard a
+      // stale resolution could wrongly persist/latch a LATER, unrelated
+      // discovery cycle's side.
+      if (this._discoveryGeneration[side] !== generation) {
+        console.warn(`[AudioDiscovery] Stale ${side} discovery generation -- dropping late 'resolved' dispatch for winner '${winner}' (expected gen ${generation}, current ${this._discoveryGeneration[side]}).`);
+        return;
+      }
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'resolved', resolvedId });
     };
     const dispatchWinnerFailed = (err: unknown) => {
+      // Fix iteration 1 (Issue 2): same stale-generation bail as
+      // dispatchResolved above -- a stale winnerFailed must not re-arm/unwind
+      // a LATER, unrelated discovery cycle that has already started.
+      if (this._discoveryGeneration[side] !== generation) {
+        console.warn(`[AudioDiscovery] Stale ${side} discovery generation -- dropping late 'winnerFailed' dispatch for winner '${winner}' (expected gen ${generation}, current ${this._discoveryGeneration[side]}):`, err);
+        return;
+      }
       console.error(`[AudioDiscovery] Rebind failed for ${side} discovery winner ${winner} -- re-arming discovery from scratch:`, err);
       // Fix iteration 2 (Issue 3): the pre-roll buffer captured above (for
       // the winner that just failed to open) must not survive into the

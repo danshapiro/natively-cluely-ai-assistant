@@ -83,6 +83,21 @@ test('pollDiscoveryEnergy drops a candidate whose energyRecent() call throws, wi
   assert.match(body, /dropPollPlannerCandidate\(/, 'a failed candidate must also be dropped from the planner\'s frame counters');
 });
 
+// Fix iteration 1 (Issue 1): pollDiscoveryEnergy's catch block used to remove
+// a failed candidate from the NATIVE probe map and the poll planner but
+// dispatched NOTHING into AudioDiscoveryCoordinator -- the pure core's
+// perDevice[deviceId] (including a recorded firstConfirmMs) survived, so a
+// dead candidate could still win handleConfirmTimeout's tie-break.
+test('pollDiscoveryEnergy dispatches candidateDropped into the coordinator for a candidate whose energyRecent() call throws', () => {
+  const body = extractMethodBody(src, 'pollDiscoveryEnergy');
+  assert.match(
+    body,
+    /catch\s*\(err\)\s*\{[\s\S]*this\.audioDiscoveryCoordinator\.dispatch\(side,\s*\{\s*type:\s*'candidateDropped',\s*deviceId\s*\}\)/,
+    'a candidate dropped due to a failed energyRecent() call must be purged from the pure core via a candidateDropped dispatch, ' +
+    'not just removed from the native probe map / poll planner -- otherwise it can survive in perDevice and still win confirmTimeout',
+  );
+});
+
 test('scheduleDiscoveryConfirmTimeout is idempotent, uses confirmTimeoutDelayMs, dispatches confirmTimeout with nowMs, and unrefs', () => {
   const body = extractMethodBody(src, 'scheduleDiscoveryConfirmTimeout');
   assert.match(body, /if\s*\(\s*this\._discoveryConfirmTimers\[side\]\s*\)\s*return/, 'must be a no-op if already scheduled -- a later confirmer during the same CONFIRMING window must not reset the tie-break window');

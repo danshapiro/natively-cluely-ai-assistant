@@ -199,6 +199,17 @@ export class AudioDiscoveryCoordinator {
    * reached HANDOFF).
    */
   private flushPendingDeferred(side: Side): void {
+    // INVARIANT (energy-polling-loop fix iteration 1 review note): `queue`
+    // caches the array reference at loop start. dispatchOne() below can run
+    // arbitrary effect handlers (deps.emitState -> host code), and if any of
+    // those ever re-entrantly call resetSide() for THIS side, resetSide
+    // replaces this.pendingDeferred[side] with a brand-new empty array --
+    // but this loop would keep draining the STALE `queue` object instead of
+    // observing the fresh (empty) one, silently bypassing resetSide's intent
+    // to discard stale deferred events. Not currently reachable (no known
+    // effect handler calls resetSide synchronously), but re-read
+    // `this.pendingDeferred[side]` fresh per iteration instead of caching it
+    // in a local if that ever changes.
     const queue = this.pendingDeferred[side];
     while (queue.length > 0) {
       if (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress()) return;
