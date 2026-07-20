@@ -1087,6 +1087,20 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     speakerSourceStateRef.current = speakerSourceState;
   }, [speakerSourceState]);
 
+  // Raw discovery phase per side, independent of the pill's mode/armed
+  // display state. Code review fix (commits 80eedcf/9d0c20f, issue 2): the
+  // pill now pins to the resolved name as soon as HANDOFF latches (see the
+  // discovery subscription below), but capture-issue-banner suppression
+  // must stay keyed to "discovery is still in progress" (ARMED/CONFIRMING/
+  // HANDOFF) -- a HANDOFF winner can still fail to open and silently
+  // re-arm, so the banner must not fire during HANDOFF even though the
+  // pill is already showing a device name. Overloading `armed` for both
+  // "show the pulsing dot" and "suppress the banner" broke the moment
+  // HANDOFF stopped setting armed:false-with-a-name -- hence a separate
+  // phase ref for the onAudioCaptureFailed gate to read.
+  const micDiscoveryPhaseRef = useRef<string | null>(null);
+  const speakerDiscoveryPhaseRef = useRef<string | null>(null);
+
   const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   // Debounce partial STT ticks so answer/solution rows are not drowned in re-renders.
   // Separate debounce state per line so a burst of user-mic partials cannot
@@ -1817,20 +1831,34 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
 
   // Drive the pills from discovery-state-changed (design doc Section 4/6):
   // main emits this as each side moves through its ARMED -> CONFIRMING ->
-  // HANDOFF -> LIVE state machine. ARMED/CONFIRMING/HANDOFF (and any
-  // stale-pinned-revert-to-ARMED event) all read as "still discovering" --
-  // Auto + the pulsing armed dot, per Section 1's "pulsing dot is the only
-  // signal". LIVE with a resolvedName pins the pill to the concrete device
-  // name (whether discovery latched a concrete id or the follow-default
-  // rule -- either way the pill shows what's actually in effect).
+  // HANDOFF -> LIVE state machine. ARMED/CONFIRMING (and a HANDOFF without a
+  // resolvedName, if reachable) read as "still discovering" -- Auto + the
+  // pulsing armed dot, per Section 1's "pulsing dot is the only signal".
+  //
+  // Code review fix (commits 80eedcf/9d0c20f, issue 2): the latch itself
+  // happens at HANDOFF entry (winner fixed after the tie-break), and main's
+  // emitDiscoveryState computes resolvedName for every phase including
+  // HANDOFF -- not just LIVE (electron/main.ts emitDiscoveryState). Waiting
+  // for LIVE to pin the pill made it visibly lag the real latch by the
+  // whole handoff window (unbounded under STT retry); LIVE is merely "STT
+  // caught up", not the latch. So LIVE and HANDOFF are treated identically
+  // here: either phase with a resolvedName pins the pill to the concrete
+  // device name (whether discovery latched a concrete id or the
+  // follow-default rule -- either way the pill shows what's actually in
+  // effect).
   useEffect(() => {
     const unsub = window.electronAPI?.onDiscoveryStateChanged?.((payload) => {
       const setState = payload.side === 'mic' ? setMicSourceState : setSpeakerSourceState;
-      if (payload.phase === 'LIVE') {
+      const phaseRef = payload.side === 'mic' ? micDiscoveryPhaseRef : speakerDiscoveryPhaseRef;
+      // Recorded regardless of phase/resolvedName so onAudioCaptureFailed's
+      // suppression gate below always sees the current raw phase, even
+      // during a HANDOFF that already pinned the pill's display state.
+      phaseRef.current = payload.phase;
+      if (payload.phase === 'LIVE' || payload.phase === 'HANDOFF') {
         setState(
           payload.resolvedName
             ? { mode: 'pinned', armed: false, resolvedName: payload.resolvedName }
-            : { mode: 'auto', armed: false },
+            : { mode: 'auto', armed: true },
         );
       } else {
         setState({ mode: 'auto', armed: true });
@@ -1857,12 +1885,21 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
       // ARMED suppression (design doc Section 1/5): while the affected side
       // is still ARMED/CONFIRMING/HANDOFF, silence/failure-to-open is not
       // an error to the user -- discovery is still searching, and the
-      // pill's pulsing dot is the only "still searching" signal. Read the
-      // ref (not the state directly) so this stable ([] deps) effect always
-      // sees the current armed value without re-subscribing.
-      const armedSide =
-        payload.channel === 'mic' ? micSourceStateRef.current.armed : speakerSourceStateRef.current.armed;
-      if ((payload.terminal || payload.stuck) && !armedSide) {
+      // pill's pulsing dot is the only "still searching" signal. Gated on
+      // the raw discovery phase ref (not the pill's armed/pinned display
+      // state) so this stable ([] deps) effect always sees the current
+      // phase without re-subscribing.
+      //
+      // Code review fix (commits 80eedcf/9d0c20f, issue 2): HANDOFF now
+      // pins the pill to a resolved name (see the discovery subscription
+      // above), but suppression must stay HANDOFF-inclusive regardless --
+      // a HANDOFF winner can still fail to open and silently re-arm, and
+      // that is still not an error to surface. Only the visual pill state
+      // changed at HANDOFF; the banner-suppression semantics did not.
+      const phaseSide =
+        payload.channel === 'mic' ? micDiscoveryPhaseRef.current : speakerDiscoveryPhaseRef.current;
+      const discoveryInProgress = phaseSide === 'ARMED' || phaseSide === 'CONFIRMING' || phaseSide === 'HANDOFF';
+      if ((payload.terminal || payload.stuck) && !discoveryInProgress) {
         setSystemAudioWarning({
           kind: 'audio-capture-failure',
           message: payload.message,
@@ -6217,11 +6254,22 @@ Provide only the answer, nothing else.`;
                   picker dropdown (opened via a pill click) temporarily
                   overlays the transcript slot, reusing the tab-picker's
                   overlay-dropdown-surface idiom, instead of stacking on top
-                  of it. */}
-              {((showUserTranscript && userRollingTranscript) ||
+                  of it.
+
+                  Code review fix (commits 80eedcf/9d0c20f, issue 1): gating
+                  the whole row on transcript TEXT already existing hid the
+                  pills -- and their pulsing "still searching" dot -- during
+                  exactly the state the feature exists for: armed but nobody
+                  has spoken yet (design Section 1: "Armed indefinitely...
+                  the pill's pulsing dot is the only 'still searching'
+                  signal"). The row must also mount whenever either side is
+                  still armed, independent of transcript content. */}
+              {(micSourceState.armed ||
+                speakerSourceState.armed ||
+                (showUserTranscript && userRollingTranscript) ||
                 (showTranscript && speakerRollingTranscript) ||
                 sourcePicker) && (
-                <div className="flex items-stretch gap-2 px-1">
+                <div className="flex items-stretch gap-2 px-1 py-1 min-h-[34px]">
                   <AudioSourcePills
                     micState={micSourceState}
                     speakerState={speakerSourceState}

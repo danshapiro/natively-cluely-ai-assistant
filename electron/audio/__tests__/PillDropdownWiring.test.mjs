@@ -95,4 +95,29 @@ describe('IagoInterface.tsx: pill device picker wiring (static source check)', (
     assert.match(fnBody, /getInputDevices/);
     assert.match(fnBody, /getOutputDevices/);
   });
+
+  // Code review fix (commits 80eedcf/9d0c20f, issue 1): the pills row was
+  // gated on transcript TEXT already existing, so during the
+  // armed-but-nobody-has-spoken state -- design Section 1's "Armed
+  // indefinitely... the pill's pulsing dot is the only 'still searching'
+  // signal" -- the row (and its pulsing dot) never mounted at all. The gate
+  // must also mount the row whenever either side is still armed, regardless
+  // of transcript content.
+  test('pills row mounts whenever either side is armed, not only when transcript text already exists', () => {
+    const pillsIdx = s.indexOf('<AudioSourcePills');
+    assert.ok(pillsIdx >= 0, 'could not find the <AudioSourcePills mount site');
+    const gateIdx = s.lastIndexOf('{(', pillsIdx);
+    assert.ok(gateIdx >= 0, 'could not find the enclosing conditional-render gate for the pills row');
+    const gateExpr = s.slice(gateIdx, pillsIdx);
+    assert.match(
+      gateExpr,
+      /micSourceState\.armed/,
+      'gate must mount the row while micSourceState.armed is true, even with no transcript text yet',
+    );
+    assert.match(
+      gateExpr,
+      /speakerSourceState\.armed/,
+      'gate must mount the row while speakerSourceState.armed is true, even with no transcript text yet',
+    );
+  });
 });

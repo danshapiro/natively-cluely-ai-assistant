@@ -86,12 +86,70 @@ describe('IagoInterface.tsx: pills driven by discovery-state-changed (static sou
     assert.match(s, /preferredOutputDeviceId/);
   });
 
-  test('LIVE phase with a resolved name pins the pill; ARMED/CONFIRMING/HANDOFF keep it Auto + armed', () => {
+  test('LIVE phase with a resolved name pins the pill; ARMED/CONFIRMING keep it Auto + armed', () => {
     const subIdx = s.indexOf('onDiscoveryStateChanged?.(');
     assert.ok(subIdx >= 0);
     const openIdx = s.lastIndexOf('useEffect(() => {', subIdx);
     const effectBody = extractBraceBlock(s, s.indexOf('{', openIdx));
     assert.match(effectBody, /LIVE/);
     assert.match(effectBody, /resolvedName/);
+  });
+
+  // Code review fix (commits 80eedcf/9d0c20f, issue 2): latch happens at
+  // HANDOFF entry (winner fixed after the tie-break), and main's
+  // emitDiscoveryState computes resolvedName for every phase including
+  // HANDOFF -- not just LIVE. Bucketing HANDOFF with ARMED/CONFIRMING made
+  // the pill visibly lag the real latch by the whole handoff window
+  // (unbounded under STT retry). Design Section 1: "that side latches: the
+  // pill changes to the concrete device name" -- the latch is what pins the
+  // pill, and the latch is HANDOFF, not LIVE (LIVE is merely "STT caught
+  // up").
+  test('HANDOFF phase with a resolvedName pins the pill immediately -- it does not wait for LIVE', () => {
+    const subIdx = s.indexOf('onDiscoveryStateChanged?.(');
+    assert.ok(subIdx >= 0);
+    const openIdx = s.lastIndexOf('useEffect(() => {', subIdx);
+    const effectBody = extractBraceBlock(s, s.indexOf('{', openIdx));
+    assert.match(
+      effectBody,
+      /\(\s*payload\.phase === 'LIVE'\s*\|\|\s*payload\.phase === 'HANDOFF'\s*\)|\(\s*payload\.phase === 'HANDOFF'\s*\|\|\s*payload\.phase === 'LIVE'\s*\)/,
+      "the pin branch must trigger on phase === 'LIVE' OR phase === 'HANDOFF' together, not on LIVE alone",
+    );
+  });
+
+  // Suppression of the capture-issue banner must stay keyed to
+  // discovery-in-progress (ARMED/CONFIRMING/HANDOFF) even though the pill
+  // itself now pins at HANDOFF -- the review explicitly confirmed
+  // suppressing through HANDOFF is correct (a winner can still fail to open
+  // after latch and silently re-arm). Overloading the pill's `armed` field
+  // for this would break suppression the moment HANDOFF pins the pill, so
+  // the phase itself must be tracked separately (e.g. in a ref) for the
+  // onAudioCaptureFailed gate to read.
+  test('discovery subscription records the raw phase in a ref, independent of the pill armed/pinned state, for the suppression gate to read', () => {
+    const subIdx = s.indexOf('onDiscoveryStateChanged?.(');
+    assert.ok(subIdx >= 0);
+    const openIdx = s.lastIndexOf('useEffect(() => {', subIdx);
+    const effectBody = extractBraceBlock(s, s.indexOf('{', openIdx));
+    assert.match(
+      effectBody,
+      /phaseRef\.current\s*=\s*payload\.phase/i,
+      'expected the subscription to record payload.phase into a dedicated ref (not just derive armed/pinned pill state)',
+    );
+  });
+
+  test('onAudioCaptureFailed suppression gates on ARMED/CONFIRMING/HANDOFF (discovery-in-progress), not on the pill\'s armed field alone', () => {
+    const handlerIdx = s.indexOf('onAudioCaptureFailed?.(');
+    assert.ok(handlerIdx >= 0);
+    const openIdx = s.lastIndexOf('useEffect(() => {', handlerIdx);
+    const effectBody = extractBraceBlock(s, s.indexOf('{', openIdx));
+    assert.match(
+      effectBody,
+      /phaseRef\.current/i,
+      'expected onAudioCaptureFailed to read the phase ref (not just the pill armed flag) to decide suppression',
+    );
+    assert.match(
+      effectBody,
+      /HANDOFF/,
+      'suppression must explicitly still include HANDOFF, since a HANDOFF winner can fail to open and silently re-arm',
+    );
   });
 });
