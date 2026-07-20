@@ -31,6 +31,7 @@ export class SystemAudioHealthClassifier {
     'chunk',
     'watchdog-tick',
     'same-device-route-detected',
+    'open-failed',
   ]);
 
   constructor(options = {}) {
@@ -39,6 +40,12 @@ export class SystemAudioHealthClassifier {
     this.meaningfulPeakToPeak = options.meaningfulPeakToPeak ?? DEFAULT_MEANINGFUL_PEAK_TO_PEAK;
     this.interChunkGapLogMs = options.interChunkGapLogMs ?? DEFAULT_INTER_CHUNK_GAP_LOG_MS;
     this.stuckEscalationMs = options.stuckEscalationMs ?? DEFAULT_STUCK_ESCALATION_MS;
+    // Design docs/designs/audio-device-auto-selection.md Section 5 "Warning
+    // semantics": a side that has already produced real (proven) sound may
+    // start life already proven -- e.g. a pinned device that was proven in a
+    // PREVIOUS session (Task 3.9 persists this per side). Pre-proven skips
+    // straight past all pre-first-sound silence monitoring.
+    this.initiallyProven = options.proven ?? false;
     this.reset();
   }
 
@@ -49,9 +56,15 @@ export class SystemAudioHealthClassifier {
     this.firstChunkAtMs = null;
     this.lastChunkAtMs = null;
     this.hasMeaningfulSignal = false;
+    // Design Section 5 truth table: a side is PROVEN once it has heard real
+    // sound (this session, or a previously-persisted proven flag). Once
+    // proven, silence of any kind is never monitored again -- "people mute
+    // themselves and meetings go quiet all the time."
+    this.proven = this.initiallyProven;
     this.sameDeviceWarningEmitted = false;
     this.noChunkLogEmitted = false;
     this.zeroValuedLogEmitted = false;
+    this.zeroValuedWarnEmitted = false;
     this.stuckEscalationEmitted = false;
   }
 
@@ -66,6 +79,8 @@ export class SystemAudioHealthClassifier {
         return { type: 'none' };
       case 'same-device-route-detected':
         return this.handleSameDeviceRoute(event);
+      case 'open-failed':
+        return this.handleOpenFailed(event);
       case 'watchdog-tick':
         return this.handleWatchdogTick(event);
       case 'chunk':
@@ -73,6 +88,21 @@ export class SystemAudioHealthClassifier {
       default:
         return { type: 'none' };
     }
+  }
+
+  // Failure to OPEN always warns, proven or not (design Section 5: "Failure
+  // to open always warns" -- this covers both the "discovery exhausted"
+  // case, where every candidate failed to open, and a pinned/latched device
+  // that fails to open). Unlike silence, an open failure is hard evidence,
+  // not amplitude-based inference, so proven status is irrelevant here.
+  handleOpenFailed(event) {
+    return {
+      type: 'warn-user',
+      reason: 'failed-to-open',
+      terminal: true,
+      stuck: false,
+      message: event.message ?? 'The selected audio device failed to open.',
+    };
   }
 
   handleSameDeviceRoute(event) {
@@ -135,16 +165,33 @@ export class SystemAudioHealthClassifier {
     const peakToPeak = peakToPeakInt16LE(event.chunk);
     if (peakToPeak > this.meaningfulPeakToPeak) {
       this.hasMeaningfulSignal = true;
+      // Design Section 5: first real sound PROVES this side. From this
+      // point on, silence of any kind is never monitored again.
+      this.proven = true;
+      return this.maybeInterChunkGapLog(previousChunkAtMs, event.nowMs);
+    }
+
+    // Everything below only ever runs pre-first-sound (never-proven). Once
+    // proven, this branch is skipped entirely -- no log, no warn -- because
+    // a proven device going silent is explicitly not monitored (design
+    // Section 5 residual risk: "people mute themselves and meetings go
+    // quiet all the time").
+    if (this.proven) {
       return this.maybeInterChunkGapLog(previousChunkAtMs, event.nowMs);
     }
 
     const zeroObservationStartMs = this.firstChunkAtMs ?? event.nowMs;
-    if (!this.hasMeaningfulSignal && !this.zeroValuedLogEmitted && event.nowMs - zeroObservationStartMs >= this.zeroObservationMs) {
+    if (!this.zeroValuedWarnEmitted && event.nowMs - zeroObservationStartMs >= this.zeroObservationMs) {
+      this.zeroValuedWarnEmitted = true;
       this.zeroValuedLogEmitted = true;
+      // A device that has NEVER produced real sound must warn -- the
+      // "never-proven" hard signal (design Section 5 truth table), distinct
+      // from a PROVEN device going quiet, which never warns.
       return {
-        type: 'log',
-        level: 'warn',
+        type: 'warn-user',
         reason: 'sustained-zero-valued-silence',
+        terminal: false,
+        stuck: true,
         message: `SystemAudio chunks stayed zero-valued (peak-to-peak <= ${this.meaningfulPeakToPeak}) for ${Math.round(this.zeroObservationMs / 1000)}s — treating as silence unless another capture health signal fails.`,
       };
     }

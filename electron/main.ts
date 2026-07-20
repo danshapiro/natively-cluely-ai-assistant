@@ -2517,6 +2517,34 @@ export class AppState {
           stuck: decision.stuck,
         });
       }
+      // Design Section 5 warning semantics (Task 3.8): a device that has
+      // NEVER produced real sound warns on sustained zero-valued chunks --
+      // the classifier only ever emits this reason pre-proven (see
+      // SystemAudioHealthClassifier.handleChunk's `if (this.proven) return`
+      // guard), so no additional proven check is needed here.
+      if (decision.type === 'warn-user' && decision.reason === 'sustained-zero-valued-silence') {
+        console.warn(`${prefix}${decision.message}`);
+        this.sendAudioCaptureFailed( {
+          channel: 'system',
+          message: decision.message,
+          attempt: 0,
+          maxAttempts: 3,
+          terminal: decision.terminal,
+          stuck: decision.stuck,
+        });
+      }
+      // Failure to OPEN always warns, proven or not (design Section 5).
+      if (decision.type === 'warn-user' && decision.reason === 'failed-to-open') {
+        console.warn(`${prefix}${decision.message}`);
+        this.sendAudioCaptureFailed( {
+          channel: 'system',
+          message: decision.message,
+          attempt: 0,
+          maxAttempts: 3,
+          terminal: decision.terminal,
+          stuck: decision.stuck,
+        });
+      }
       // Zero-chunk escalation: the classifier re-arms after its 12s soft log
       // (initial-silence-no-chunks) and, if STILL zero chunks at 45s, escalates
       // to warn-user instead of logging forever. This mirrors the mid-session
@@ -2582,6 +2610,12 @@ export class AppState {
       if (!this.isMeetingActive) return;
       if (chunkCount === 0) return; // startup case owned by armStuckWatchdog below
       if (midSessionStallEmitted) return;
+      // Design Section 5 residual risk (Task 3.8): once a side is PROVEN
+      // (has heard real sound), silence -- including total event cessation
+      // -- is never monitored again. "A device that genuinely dies quietly
+      // after having worked won't raise the capture-issue banner" is an
+      // explicit, accepted trade-off, not an oversight.
+      if (systemAudioHealth.proven) return;
       const idleMs = Date.now() - lastDataAtMs;
       if (idleMs < MID_SESSION_STALL_MS) return;
       midSessionStallEmitted = true;
