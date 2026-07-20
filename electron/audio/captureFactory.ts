@@ -79,12 +79,33 @@ export function setPendingFixtureResolvedDeviceId(channel: 'mic' | 'system', dev
     pendingResolvedDeviceId[channel] = deviceId;
 }
 
-function takePendingFixtureOptions(channel: 'mic' | 'system'): { startOffsetBytes?: number; resolvedDeviceId?: string } {
+export function takePendingFixtureOptions(channel: 'mic' | 'system'): { startOffsetBytes?: number; resolvedDeviceId?: string } {
     const startOffsetBytes = pendingStartOffsetBytes[channel];
     const resolvedDeviceId = pendingResolvedDeviceId[channel];
     delete pendingStartOffsetBytes[channel];
     delete pendingResolvedDeviceId[channel];
     return { startOffsetBytes, resolvedDeviceId };
+}
+
+/**
+ * Discard any pending fixture start-offset/resolvedDeviceId queued for
+ * `channel` WITHOUT constructing a capture. Mirrors the
+ * discoveryPendingPreroll[side] = null precedent in electron/main.ts's
+ * dispatchWinnerFailed and stopDiscoveryProbes: setPendingFixtureStartOffsetBytes/
+ * setPendingFixtureResolvedDeviceId are populated synchronously at the top of
+ * discoveryOpenStt's fixture branch, BEFORE the async rebind call -- which
+ * can bail (_isQuitting, stale generation, mutex flags) without ever
+ * constructing the next FixtureCapture for this channel. Without this call,
+ * a bailed cycle leaves stale offset/deviceId sitting in the module-level
+ * maps above, silently applying to whatever fixture capture is constructed
+ * for this channel NEXT (a different discovery cycle or even a different
+ * meeting). Exposed here (rather than main.ts reaching into
+ * pendingStartOffsetBytes/pendingResolvedDeviceId directly) so this module
+ * remains the sole owner of that state, per the existing setter pattern.
+ */
+export function clearPendingFixtureOptions(channel: 'mic' | 'system'): void {
+    delete pendingStartOffsetBytes[channel];
+    delete pendingResolvedDeviceId[channel];
 }
 
 export function createMicrophoneCapture(deviceId?: string | null): MicrophoneCapture {

@@ -531,6 +531,7 @@ import {
 import {
   setPendingFixtureStartOffsetBytes,
   setPendingFixtureResolvedDeviceId,
+  clearPendingFixtureOptions,
 } from './audio/captureFactory'
 
 /**
@@ -2106,6 +2107,15 @@ export class AppState {
       // rebind ever resolved) -- clear it so it cannot leak forward into a
       // later meeting's first chunk.
       this.discoveryPendingPreroll[s] = null;
+      // Part C review fix (asymmetric stale-state cleanup, fixture-mode
+      // only): mirror the discoveryPendingPreroll[s] clear above for
+      // captureFactory's fixture-only pending offset/deviceId maps -- a side
+      // torn down here may have had setPendingFixtureStartOffsetBytes/
+      // setPendingFixtureResolvedDeviceId populated (discoveryOpenStt's
+      // fixture branch) for a rebind that never got to construct a capture
+      // before teardown (meeting end / app quit). Same side->channel
+      // mapping as discoveryOpenStt's fixture branch.
+      clearPendingFixtureOptions(s === 'mic' ? 'mic' : 'system');
       // Fix iteration 1 (Issue 2): bump this side's discovery generation on
       // teardown too (not just on re-arm) -- a discoveryOpenStt call from
       // the cycle that just got torn down (meeting end / app quit) may still
@@ -2324,6 +2334,15 @@ export class AppState {
       // prepended to a LATER, unrelated capture's first chunk (even a
       // different meeting, if no chunk ever arrives before this fires).
       this.discoveryPendingPreroll[side] = null;
+      // Part C review fix (asymmetric stale-state cleanup, fixture-mode
+      // only): setPendingFixtureStartOffsetBytes/setPendingFixtureResolvedDeviceId
+      // above (this method's fixture branch) populate captureFactory's
+      // module-level pending maps synchronously, BEFORE the async rebind
+      // that just failed -- so a bailed rebind (this call site) must clear
+      // them here too, exactly like discoveryPendingPreroll[side] above, or
+      // they leak forward into the next fixture capture built for this
+      // channel. Same side->channel mapping as this method's fixture branch.
+      clearPendingFixtureOptions(side === 'mic' ? 'mic' : 'system');
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'winnerFailed' });
     };
 
