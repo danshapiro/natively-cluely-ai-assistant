@@ -505,6 +505,8 @@ import { setVerboseLoggingFlag } from "./verboseLog"
 import { ReleaseNotesManager } from "./update/ReleaseNotesManager"
 import { OllamaManager } from './services/OllamaManager'
 import { decideToggle, decideDockTransition } from './services/toggleStateReducer'
+import { AudioDiscoveryCoordinator } from './audio/AudioDiscoveryCoordinator'
+import type { Side, DiscoveryDeps, DiscoveryEffect } from './audio/AudioDiscoveryCoordinator'
 
 export class AppState {
   private static instance: AppState | null = null
@@ -1633,6 +1635,309 @@ export class AppState {
   private googleSTT_User: STTProvider | null = null; // User
 
   /**
+   * Audio auto-selection (docs/designs/audio-device-auto-selection.md
+   * Section 6). The coordinator owns the pure per-side (mic/speaker)
+   * ARMED -> CONFIRMING -> HANDOFF -> LIVE state machines; every side effect
+   * it decides on (open/teardown/persist/emit/warn) is executed here via the
+   * injected DiscoveryDeps, so the decision core stays free of Electron/
+   * native imports. isRecoveryInProgress / isDefaultSwitchInProgress surface
+   * the existing teardown mutex flags so loser teardown / winner latch never
+   * races setupAudioRecoveryHandler / rebindSystemAudioCapture /
+   * rebindMicrophoneCapture (design's "teardown must compose with existing
+   * concurrency discipline" requirement).
+   */
+  private audioDiscoveryCoordinator: AudioDiscoveryCoordinator = new AudioDiscoveryCoordinator({
+    openCandidates: (side, deviceIds) => this.discoveryOpenCandidates(side, deviceIds),
+    teardownLosers: (side, keep) => this.discoveryTeardownLosers(side, keep),
+    openStt: (side, winner) => this.discoveryOpenStt(side, winner),
+    persist: (side, value, follow) => this.persistDiscoveryLatch(side, value, follow),
+    emitState: (side, payload) => this.emitDiscoveryState(side, payload),
+    warn: (side) => this.discoveryWarn(side),
+    isRecoveryInProgress: () => this._systemAudioRecoveryInProgress,
+    isDefaultSwitchInProgress: () => this._defaultOutputSwitchInProgress || this._defaultInputSwitchInProgress,
+  } satisfies DiscoveryDeps);
+
+  /** Open native probes per side, keyed by candidate device id, for teardown. */
+  private readonly _discoveryProbes: Record<Side, Map<string, any>> = {
+    mic: new Map(),
+    speaker: new Map(),
+  };
+
+  /**
+   * Arm discovery for a side (design Section 2/3): reset the coordinator's
+   * per-side state machine to the live candidate set and dispatch 'start',
+   * which triggers the openCandidates + emitState('ARMED') effects.
+   *
+   * TODO(Task 3.5/3.6): osDefaultId is not yet threaded into the shared
+   * DiscoveryConfig here, so the ~250ms tie-break-to-OS-default (design
+   * Section 2) and the follow-default persist rule (Section 5) fall back to
+   * "earliest confirmer" / "always concrete" until that wiring lands. A
+   * pinned-but-missing id (design's "stale pinned device reverts to Auto")
+   * is also not yet threaded through resetSide's pinnedId param.
+   */
+  private armAudioDiscovery(side: Side): void {
+    const candidateIds = (side === 'mic'
+      ? AudioDevices.getInputDevices()
+      : AudioDevices.getOutputDevices()
+    ).map(d => d.id);
+    this.audioDiscoveryCoordinator.resetSide(side, candidateIds);
+    this.audioDiscoveryCoordinator.dispatch(side, { type: 'start' });
+  }
+
+  /**
+   * Pre-roll PCM pending injection into the live STT stream, keyed by side.
+   * Populated by discoveryOpenStt (the winner's take_buffered() output,
+   * converted to the Int16LE PCM format wireMicCapture/wireSystemCapture
+   * already write to STT) and consumed by wireMicCapture/wireSystemCapture's
+   * first 'data' chunk after the discovery-driven rebind -- see the doc
+   * comment on discoveryOpenStt for why this is the minimal seam rather than
+   * a deeper pipeline change.
+   */
+  private discoveryPendingPreroll: Record<Side, Buffer | null> = { mic: null, speaker: null };
+
+  /**
+   * DiscoveryDeps.openCandidates: open one native probe per candidate device
+   * id for `side`. Guarded exactly like DefaultInputWatcher's
+   * getDefaultInputDeviceId check -- an older native binary without
+   * openAudioProbe silently no-ops (with a warn log) instead of throwing, so
+   * the rest of the pipeline still works, just without auto-discovery.
+   */
+  private discoveryOpenCandidates(side: Side, deviceIds: string[]): void {
+    const NativeModule: any = loadNativeModule();
+    if (!NativeModule || typeof NativeModule.openAudioProbe !== 'function') {
+      console.warn(`[AudioDiscovery] Native openAudioProbe unavailable -- skipping ${side} candidate probes (${deviceIds.length} requested).`);
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'allCandidatesFailedToOpen' });
+      return;
+    }
+    // AudioProbe's kind argument is 'mic' | 'speaker' (native-module/src/lib.rs
+    // open_audio_probe) -- NOT the 'input'/'output' vocabulary the rest of this
+    // file uses for device kind.
+    const kind = side === 'mic' ? 'mic' : 'speaker';
+    const probes = this._discoveryProbes[side];
+    let openedAny = false;
+    for (const deviceId of deviceIds) {
+      if (probes.has(deviceId)) continue;
+      try {
+        // 'default' is the renderer/localStorage sentinel, not a real cpal/
+        // CoreAudio device id -- pass undefined so the native side opens the
+        // actual OS-default route (mirrors normalizeDeviceId's convention).
+        const probe = NativeModule.openAudioProbe(kind, deviceId === 'default' ? undefined : deviceId);
+        probe.play();
+        probes.set(deviceId, probe);
+        openedAny = true;
+      } catch (err) {
+        console.warn(`[AudioDiscovery] Failed to open probe for ${side} candidate ${deviceId}:`, err);
+      }
+    }
+    if (!openedAny && deviceIds.length > 0) {
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'allCandidatesFailedToOpen' });
+    }
+  }
+
+  /**
+   * DiscoveryDeps.teardownLosers: pause + release every open probe for
+   * `side` except `keep` (design Section 3: losers are torn down immediately
+   * at latch). AudioProbe's napi surface (lib.rs) exposes play/pause, not
+   * close/stop/destroy -- pausing and dropping the JS reference is the
+   * correct teardown here; the Rust struct is freed when napi garbage-
+   * collects the wrapper, the same lifecycle every other probe reference
+   * (e.g. the winner, released in discoveryOpenStt) already follows.
+   */
+  private discoveryTeardownLosers(side: Side, keep: string | undefined): void {
+    const probes = this._discoveryProbes[side];
+    for (const [deviceId, probe] of probes) {
+      if (deviceId === keep) continue;
+      try {
+        probe?.pause?.();
+      } catch (err) {
+        console.warn(`[AudioDiscovery] Failed to pause losing ${side} probe ${deviceId}:`, err);
+      }
+      probes.delete(deviceId);
+    }
+  }
+
+  /**
+   * Convert AudioProbe's take_buffered() PCM (f32 LE bytes, normalized to
+   * [-1, 1] -- see native-module/src/microphone.rs's `sample / 32768.0`
+   * normalization) into the Int16LE PCM Buffer format the rest of the
+   * pipeline writes to STT (wireMicCapture/wireSystemCapture's
+   * `chunk.readInt16LE`). Both sides of the seam are 16-bit PCM at the
+   * probe's native sample rate; the STT provider's setSampleRate() call
+   * (already fired from the real capture's first chunk) is what the pre-roll
+   * rides in on.
+   */
+  private convertProbeSamplesToPcm16(samples: Buffer): Buffer {
+    const sampleCount = Math.floor(samples.length / 4);
+    const out = Buffer.alloc(sampleCount * 2);
+    for (let i = 0; i < sampleCount; i++) {
+      let v = Math.round(samples.readFloatLE(i * 4) * 32768);
+      if (v > 32767) v = 32767;
+      else if (v < -32768) v = -32768;
+      out.writeInt16LE(v, i * 2);
+    }
+    return out;
+  }
+
+  /**
+   * DiscoveryDeps.openStt: the winning candidate hands off to the real
+   * capture + STT pipeline (design Section 3 HANDOFF).
+   *
+   * Claims the winning probe, pulls its retained pre-roll via
+   * take_buffered(), converts it to the pipeline's Int16LE PCM format, and
+   * queues it in discoveryPendingPreroll so wireMicCapture/wireSystemCapture
+   * writes it to STT ahead of the first live chunk (see that field's doc
+   * comment) -- then hands the resolved device to the existing live-rebind
+   * capture-start path (rebindMicrophoneCapture / rebindSystemAudioCapture),
+   * the same production path manual device selection already uses.
+   *
+   * PRAGMATIC DEVIATION from the design's exact HANDOFF diagram (documented,
+   * not hidden): the pure core's `openStt` effect does not carry the exact
+   * monotonic sample index at which the winner was confirmed (audioDiscoveryCore.mjs
+   * only tracks nowMs/streak per device, not a sample counter). This method
+   * therefore takes the probe's CURRENT sample index (getSampleIndex(), the
+   * instant openStt actually runs) as the latch point rather than the exact
+   * confirmation-time index the design diagram describes. Confirmation and
+   * hand-off happen back-to-back on the same tick, so in practice this is a
+   * few milliseconds later than ideal -- close enough that the pre-roll still
+   * covers the onset, but not the exact atomic cutover Section 3 specifies.
+   * Closing that gap precisely is Phase 4 fixture-harness territory (it
+   * requires wiring a real sample-indexed latch event through the pure core).
+   *
+   * Also uses the AudioProbe's own get_resolved_device_id() (non-empty only
+   * for the Windows SpeakerProbe backend; the MicProbe backend has no
+   * separate resolution step, so `winner` IS already the resolved id there)
+   * to dispatch the pure core's 'resolved' event with the TRUTH id, driving
+   * Task 3.5's two-branch persist rule off the same ground truth
+   * SystemAudioCapture.ts:90 already establishes for manual selection.
+   */
+  private discoveryOpenStt(side: Side, winner: string | undefined): void {
+    const probes = this._discoveryProbes[side];
+    const winningProbe = winner ? probes.get(winner) : undefined;
+    let resolvedId = winner ?? '';
+
+    if (winningProbe) {
+      try {
+        const latchIndex = winningProbe.getSampleIndex();
+        const probeBuffer = winningProbe.takeBuffered(latchIndex);
+        if (probeBuffer?.samples?.length) {
+          this.discoveryPendingPreroll[side] = this.convertProbeSamplesToPcm16(probeBuffer.samples);
+        }
+        if (typeof winningProbe.getResolvedDeviceId === 'function') {
+          const nativeResolvedId = winningProbe.getResolvedDeviceId();
+          if (nativeResolvedId) resolvedId = nativeResolvedId;
+        }
+      } catch (err) {
+        console.warn(`[AudioDiscovery] takeBuffered failed for ${side} winner ${winner}:`, err);
+      } finally {
+        // The winner's probe job is done -- the real capture takes over from
+        // here. Pause + release it the same way teardownLosers does.
+        try { winningProbe.pause?.(); } catch { /* best-effort */ }
+        if (winner) probes.delete(winner);
+      }
+    }
+
+    const rebindTarget = winner === 'default' ? undefined : winner;
+    if (side === 'mic') {
+      void this.rebindMicrophoneCapture(rebindTarget, { logPrefix: '[AudioDiscovery]' }).catch(err => {
+        console.error('[AudioDiscovery] Failed to open microphone capture for discovery winner:', err);
+      });
+    } else {
+      void this.rebindSystemAudioCapture(rebindTarget, {
+        logPrefix: '[AudioDiscovery]',
+        broadcastReason: 'discovery-latch',
+      }).catch(err => {
+        console.error('[AudioDiscovery] Failed to open system-audio capture for discovery winner:', err);
+      });
+    }
+
+    // Drive HANDOFF -> LIVE with the TRUTH id (never the requested one) so
+    // the pure core's two-branch persist rule (Task 3.5) fires correctly.
+    this.audioDiscoveryCoordinator.dispatch(side, { type: 'resolved', resolvedId });
+  }
+
+  /**
+   * DiscoveryDeps.persist (Task 3.5 -- design Section 5's two-branch latch
+   * write path). By the time this fires, the pure core has already computed
+   * `value`/`follow` from the RESOLVED (truth) id dispatched in
+   * discoveryOpenStt's 'resolved' event -- never the requested id (design:
+   * "Discovery consults the resolved device from the existing resolved_device
+   * truth events, never the requested ID -- SystemAudioCapture.ts:90"):
+   *   - follow branch: value === 'default', follow === true (winner IS the
+   *     OS default -- the existing DefaultOutputWatcher / DefaultInputWatcher
+   *     stays in charge of this side).
+   *   - concrete branch: value === the resolved device id, follow === false.
+   * Main does not own localStorage (that's the renderer -- Task 3.7); it
+   * broadcasts a discovery-latched event carrying { side, value, follow } for
+   * the renderer to write into preferredInputDeviceId/preferredOutputDeviceId,
+   * and re-broadcasts device-selection-applied so the widget pills / Settings
+   * selectors immediately reflect the latch via the same sync path manual
+   * selection already uses.
+   */
+  private persistDiscoveryLatch(side: Side, value: string, follow: boolean): void {
+    console.log(`[AudioDiscovery] Discovery latched ${side} -> '${value}' (follow=${follow}).`);
+    this.sendToSettingsSurfaces('discovery-latched', { side, value, follow });
+    this.broadcastDeviceSelection({
+      kind: side === 'mic' ? 'input' : 'output',
+      requested: value,
+      actual: value,
+      fellBack: false,
+    });
+  }
+
+  /**
+   * Best-effort friendly-name lookup for a device id, for the
+   * discovery-state-changed payload's `resolvedName` (design Section 4: the
+   * pill shows the truncated device name, e.g. "Yeti X").
+   */
+  private resolveDiscoveryDeviceName(side: Side, deviceId: string | undefined): string | undefined {
+    if (!deviceId) return undefined;
+    try {
+      const devices = side === 'mic' ? AudioDevices.getInputDevices() : AudioDevices.getOutputDevices();
+      return devices.find(d => d.id === deviceId)?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * DiscoveryDeps.emitState (Task 3.6): broadcast discovery-state-changed to
+   * the widget (meeting surfaces -- launcher + overlay, the same targeting
+   * stt-status/audio-capture-failed already use; see
+   * AudioStatusBroadcastTargeting.test.mjs) so the pills can render
+   * Auto ●, CONFIRMING, or the resolved device name (design Section 4/6).
+   * The pure core's effect shape names the device id differently per phase
+   * (`candidate` while CONFIRMING, `winner` at HANDOFF, `resolvedId` at
+   * LIVE) -- normalized here to one `deviceId` key so the renderer doesn't
+   * need to know the state machine's internal vocabulary.
+   */
+  private emitDiscoveryState(side: Side, payload: DiscoveryEffect): void {
+    const raw = payload as unknown as Record<string, unknown>;
+    const deviceId = (raw.candidate ?? raw.winner ?? raw.resolvedId) as string | undefined;
+    this.sendToMeetingSurfaces('discovery-state-changed', {
+      side,
+      phase: raw.phase as string,
+      deviceId,
+      resolvedName: this.resolveDiscoveryDeviceName(side, deviceId),
+    });
+  }
+
+  /**
+   * DiscoveryDeps.warn: the existing capture-issue warning broadcast path
+   * (design Section 5's "discovery exhausted -- all candidates fail to
+   * OPEN" case, the only warn path reachable pre-latch).
+   */
+  private discoveryWarn(side: Side): void {
+    this.sendAudioCaptureFailed({
+      channel: side === 'mic' ? 'mic' : 'system',
+      message: `Audio discovery could not find a working ${side === 'mic' ? 'microphone' : 'speaker'} device.`,
+      attempt: 0,
+      maxAttempts: 0,
+      terminal: false,
+      stuck: false,
+    });
+  }
+
+  /**
    * Fixture autorun lifecycle hook: aggregate unsettled final-transcribe work
    * across both STT channels. Cloud providers do not expose this optional
    * capability and therefore contribute zero.
@@ -2237,6 +2542,17 @@ export class AppState {
         console.log(`${prefix}SystemAudio->STT: chunk #${chunkCount}, ${chunk.length}B, googleSTT=${this.googleSTT ? 'active' : 'NULL'}`);
       }
 
+      // Discovery pre-roll seam (design Section 3 "no lost words" -- see
+      // discoveryOpenStt's doc comment): on the FIRST chunk of a capture that
+      // just won discovery, prepend the winner's buffered pre-onset audio to
+      // the same STT stream, ahead of this live chunk, so the words that
+      // triggered detection aren't lost.
+      if (chunkCount === 1 && this.discoveryPendingPreroll.speaker) {
+        const preroll = this.discoveryPendingPreroll.speaker;
+        this.discoveryPendingPreroll.speaker = null;
+        console.log(`${prefix}Prepending discovery pre-roll (${preroll.length}B) to Interviewer STT stream.`);
+        this.googleSTT?.write(preroll);
+      }
 
       this.googleSTT?.write(chunk);
     });
@@ -2321,6 +2637,14 @@ export class AppState {
       if (chunkCount === 1 && stuckTimer) {
         clearTimeout(stuckTimer);
         stuckTimer = null;
+      }
+      // Discovery pre-roll seam -- mirror of wireSystemCapture's (see that
+      // handler's matching comment for the full rationale).
+      if (chunkCount === 1 && this.discoveryPendingPreroll.mic) {
+        const preroll = this.discoveryPendingPreroll.mic;
+        this.discoveryPendingPreroll.mic = null;
+        console.log(`${prefix}Prepending discovery pre-roll (${preroll.length}B) to User STT stream.`);
+        this.googleSTT_User?.write(preroll);
       }
       if (!this._micSttRateApplied && this.googleSTT_User && this.microphoneCapture === capture) {
         const rate = capture.getSampleRate();
@@ -2995,6 +3319,12 @@ export class AppState {
   private async reconfigureAudio(inputDeviceId?: string | null, outputDeviceId?: string | null): Promise<void> {
     console.log(`[Main] Reconfiguring Audio: Input=${inputDeviceId}, Output=${outputDeviceId}`);
 
+    // 'auto' sentinel (design Section 5): arm discovery, not a pinned device.
+    const inputWantsAuto = typeof inputDeviceId === 'string' && inputDeviceId.trim().toLowerCase() === 'auto';
+    const outputWantsAuto = typeof outputDeviceId === 'string' && outputDeviceId.trim().toLowerCase() === 'auto';
+    if (inputWantsAuto) this.armAudioDiscovery('mic');
+    if (outputWantsAuto) this.armAudioDiscovery('speaker');
+
     // PERF: skip the entire destroy+recreate cycle when neither device changed
     // since the last reconfigure AND both captures already exist. Each
     // destroy()+new() costs 50–200ms (macOS CoreAudio Tap re-init, Windows
@@ -3002,6 +3332,9 @@ export class AppState {
     // starts a second meeting with the same mic/speakers — hits this path.
     let wantedInput = this.normalizeDeviceId(inputDeviceId);
     let wantedOutput = this.normalizeDeviceId(outputDeviceId);
+    // 'auto' passes through normalizeDeviceId unchanged; override it here.
+    if (inputWantsAuto) wantedInput = undefined;
+    if (outputWantsAuto) wantedOutput = undefined;
 
     // FORENSICS: log the full live output-device enumeration once at
     // meeting start. Root-cause incident: a persisted WASAPI endpoint GUID
@@ -3147,6 +3480,11 @@ export class AppState {
     this._micRecoveryAttempts = 0;
 
     // 1. System Audio (Output Capture)
+    // 'auto' (design Section 2/3): discovery owns this side now (armed
+    // above) -- it opens its own probe candidates and hands off to
+    // rebindSystemAudioCapture via discoveryOpenStt once a winner latches.
+    // Do NOT also open a pinned/default production capture here.
+    if (!outputWantsAuto) {
     if (this.systemAudioCapture) {
       // destroy() calls stop() AND removeAllListeners(), preventing EventEmitter listener leaks.
       // Using stop()+null would orphan all 'data', 'speech_ended', 'sample_rate_changed'
@@ -3205,8 +3543,12 @@ export class AppState {
         }
       }
     }
+    } // !outputWantsAuto
 
     // 2. Microphone (Input Capture)
+    // 'auto' (design Section 2/3): discovery owns this side now (armed
+    // above) -- see the matching comment on the System Audio block.
+    if (!inputWantsAuto) {
     if (this.microphoneCapture) {
       // destroy() calls stop() AND removeAllListeners(), preventing EventEmitter listener leaks.
       const oldMicrophoneCapture = this.microphoneCapture;
@@ -3298,6 +3640,7 @@ export class AppState {
         }
       }
     }
+    } // !inputWantsAuto
 
     if (this.isMeetingActive) {
       this.systemAudioCapture?.start();
