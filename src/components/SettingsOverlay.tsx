@@ -2776,6 +2776,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     // Preference-coupling (Task 3.9, design Section 5): a manual
                                                     // pick of a DIFFERENT device is unproven until it produces
                                                     // sound -- don't carry over the previous device's proven flag.
+                                                    // Fix iteration 1 (Issue 1) end-state reasoning: same shape as
+                                                    // the Output Device handler below -- see its matching comment.
                                                     if (localStorage.getItem('preferredInputDeviceId') !== id) {
                                                         localStorage.setItem('inputProven', 'false');
                                                     }
@@ -2807,6 +2809,19 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     setSelectedOutput(id);
                                                     if (localStorage.getItem('preferredOutputDeviceId') !== id) localStorage.setItem('outputProven', 'false');
                                                     localStorage.setItem('preferredOutputDeviceId', id);
+                                                    // Fix iteration 1 (Issue 1, review of commit 5ab56d3) end-state
+                                                    // check: this optimistic `false` write happens immediately,
+                                                    // synchronously, before main's setOutputDevice below even
+                                                    // starts. main's own provenState.speaker reset is now gated
+                                                    // behind rebindSystemAudioCapture actually reaching 'rebound'
+                                                    // (see that method's doc comment) -- so if the live rebind
+                                                    // bails, main never re-broadcasts device-proven for this side
+                                                    // at all, and this `false` correctly stands untouched until
+                                                    // the NEW device genuinely proves itself. If the rebind DOES
+                                                    // succeed, the fresh classifier is seeded unproven too (same
+                                                    // gate), so no divergence window exists between renderer and
+                                                    // main in either outcome.
+                                                    //
                                                     // Live-apply mid-meeting: pre-fix, changing the output
                                                     // device in Settings only updated localStorage, which
                                                     // took effect on the NEXT meeting -- silently ignoring

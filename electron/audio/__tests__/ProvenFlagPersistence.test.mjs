@@ -106,12 +106,22 @@ test('main broadcasts a device-proven transition event via sendToSettingsSurface
   );
 });
 
-test('discovery latch marks that side proven immediately (proven by definition -- it heard sound)', () => {
+test('discovery latch marks that side proven immediately (proven by definition -- it heard sound), via the shared markSideProven helper', () => {
   const persistBody = extractMethodBody(mainSource, 'persistDiscoveryLatch');
+  // Fix iteration 1 (Issue 2, review of commit 5ab56d3): this used to inline
+  // `this.provenState[side] = true;` + its own sendToSettingsSurfaces call,
+  // duplicating markSideProven's body and bypassing its idempotency guard
+  // (a redundant device-proven broadcast on re-latch). Require the shared
+  // helper call only -- no more inline reimplementation.
   assert.match(
     persistBody,
-    /provenState\[side\]\s*=\s*true|markSideProven\(\s*side\s*\)/,
-    'BUG: persistDiscoveryLatch should mark the latched side proven -- design Section 5: "a side is proven when it was latched by discovery ... by definition heard sound."',
+    /markSideProven\(\s*side\s*\)/,
+    'BUG: persistDiscoveryLatch should mark the latched side proven by calling this.markSideProven(side) -- design Section 5: "a side is proven when it was latched by discovery ... by definition heard sound." Do not reimplement markSideProven\'s body inline.',
+  );
+  assert.doesNotMatch(
+    persistBody,
+    /provenState\[side\]\s*=\s*true/,
+    'BUG: persistDiscoveryLatch should delegate to markSideProven(side) instead of inlining `this.provenState[side] = true` -- the inline form bypasses markSideProven\'s idempotency guard and duplicates its broadcast.',
   );
 });
 
@@ -162,6 +172,141 @@ test('main seeds provenState from metadata.audio at meeting start, before reconf
   assert.ok(
     provenMicIndex >= 0 && provenMicIndex < reconfigureIndex,
     'BUG: provenState must be seeded BEFORE reconfigureAudio runs, so the freshly-constructed classifier picks it up.',
+  );
+});
+
+// --- Fix iteration 1 (review of commit 5ab56d3) ---
+//
+// ISSUE 1: setOutputDevice's proven-reset could silently self-undo when the
+// live rebind bails: it reset provenState.speaker=false unconditionally
+// *before* attempting rebindSystemAudioCapture, which can bail (mutex
+// in-flight, quitting, stale generation) WITHOUT touching the running
+// capture. wireSystemCapture's data handler re-checked
+// systemAudioHealth.proven on EVERY chunk with no one-shot guard, so the
+// OLD (still-running, already-proven) classifier would immediately
+// re-latch provenState.speaker back to true and re-broadcast
+// device-proven -- persisted by the renderer against the NEWLY-selected,
+// never-actually-opened device. Fixed two ways (defense in depth):
+//   (a) a one-shot false->true transition guard in wireSystemCapture's data
+//       handler, mirroring wireMicCapture's zerofillLatched pattern;
+//   (b) setOutputDevice/setInputDevice no longer commit the provenState
+//       reset themselves before the rebind -- they pass the intent through,
+//       and rebindSystemAudioCapture/rebindMicrophoneCapture commit it only
+//       once past their last bail point (so a bailed rebind never touches
+//       provenState.speaker/mic, and the reset still lands before the fresh
+//       capture/classifier is constructed, so genuine new devices are
+//       correctly seeded unproven).
+
+test('wireSystemCapture guards markSideProven(\'speaker\') with a one-shot false->true transition flag, mirroring wireMicCapture\'s zerofillLatched pattern', () => {
+  const wireSystemBody = extractMethodBody(mainSource, 'wireSystemCapture');
+  const dataListenerIndex = wireSystemBody.indexOf("capture.on('data'");
+  assert.ok(dataListenerIndex >= 0, 'could not locate the data listener in wireSystemCapture');
+  const dataListenerSlice = wireSystemBody.slice(dataListenerIndex, dataListenerIndex + 1500);
+
+  // A one-shot flag must be declared once per wireSystemCapture invocation
+  // (outside/before the data listener), not re-initialized every chunk.
+  const flagDeclMatch = wireSystemBody.slice(0, dataListenerIndex).match(/let\s+(\w*[Pp]roven\w*)\s*=\s*false;/);
+  assert.ok(
+    flagDeclMatch,
+    'BUG: expected a one-shot proven-transition flag declared before the data listener (e.g. `let speakerProvenMarked = false;`), so it survives across chunks for this capture instance -- mirrors wireMicCapture\'s zerofillLatched.',
+  );
+  const flagName = flagDeclMatch[1];
+
+  // The markSideProven('speaker') call must be gated on BOTH the flag being
+  // false AND systemAudioHealth.proven being true (the transition), and must
+  // set the flag before/along with marking -- never fire unconditionally
+  // just because systemAudioHealth.proven is already (still) true.
+  assert.match(
+    dataListenerSlice,
+    new RegExp(`if\\s*\\(\\s*!${flagName}\\s*&&\\s*systemAudioHealth\\.proven\\s*\\)\\s*\\{[\\s\\S]{0,200}${flagName}\\s*=\\s*true;[\\s\\S]{0,200}markSideProven\\(\\s*['"]speaker['"]\\s*\\)`),
+    'BUG: markSideProven(\'speaker\') must only fire on the false->true TRANSITION (one-shot guard) -- otherwise a bailed rebind that reset provenState.speaker=false gets immediately re-latched true by the OLD (still-running) capture/classifier on its very next chunk.',
+  );
+  assert.doesNotMatch(
+    dataListenerSlice,
+    /if\s*\(\s*systemAudioHealth\.proven\s*\)\s*this\.markSideProven\(\s*['"]speaker['"]\s*\)/,
+    'BUG: found the unguarded pre-fix form `if (systemAudioHealth.proven) this.markSideProven(\'speaker\')` -- this re-fires on every chunk once proven, with no one-shot transition guard.',
+  );
+});
+
+test("rebindSystemAudioCapture (not setOutputDevice) commits the provenState.speaker reset, only once past its last bail point, and before the fresh capture/classifier is constructed", () => {
+  const rebindBody = extractMethodBody(mainSource, 'rebindSystemAudioCapture');
+  const freshIndex = rebindBody.indexOf('createSystemAudioCapture(targetDeviceId)');
+  assert.ok(freshIndex >= 0, 'could not locate fresh SystemAudioCapture construction in rebindSystemAudioCapture');
+
+  const resetIndex = rebindBody.search(/provenState\.speaker\s*=\s*false/);
+  assert.ok(
+    resetIndex >= 0,
+    "BUG: rebindSystemAudioCapture should own committing the provenState.speaker reset (gated on an opts flag), so a bailed rebind never applies it and leaves the old, still-proven capture's state intact.",
+  );
+  assert.ok(
+    resetIndex < freshIndex,
+    'BUG: the provenState.speaker reset must happen BEFORE the fresh capture is created -- wireSystemCapture (called right after) seeds the new classifier from this.provenState.speaker, so resetting any later would wrongly seed a genuinely new device as already-proven.',
+  );
+
+  const between = rebindBody.slice(resetIndex, freshIndex);
+  assert.doesNotMatch(
+    between,
+    /return\s*['"]bailed['"]/,
+    "BUG: a 'bailed' return path exists between the provenState.speaker reset and fresh capture creation -- the reset would commit even on a bailed rebind.",
+  );
+
+  const setOutputBody = extractMethodBody(mainSource, 'setOutputDevice');
+  const rebindCallIndex = setOutputBody.indexOf('this.rebindSystemAudioCapture(');
+  assert.ok(rebindCallIndex >= 0, 'could not locate the rebindSystemAudioCapture call in setOutputDevice');
+  assert.match(
+    setOutputBody.slice(rebindCallIndex, rebindCallIndex + 250),
+    /resetProvenOnRebind\s*:/,
+    'BUG: setOutputDevice should pass the new-device intent through to rebindSystemAudioCapture (e.g. resetProvenOnRebind), instead of committing provenState.speaker=false itself before the rebind.',
+  );
+  // The OLD (buggy) shape committed the reset unconditionally right before
+  // recording the requested device id -- assert that shape is gone from
+  // the code that precedes the live-rebind call (an early reset in the
+  // "no meeting active" early-return branch, which has no capture to bail
+  // from, is fine and intentionally left out of this slice).
+  const earlyReturnEnd = setOutputBody.indexOf('return;');
+  assert.ok(earlyReturnEnd >= 0, 'could not locate the no-meeting-active early return in setOutputDevice');
+  const liveMeetingBranch = setOutputBody.slice(earlyReturnEnd, rebindCallIndex);
+  assert.doesNotMatch(
+    liveMeetingBranch,
+    /provenState\.speaker\s*=\s*false/,
+    'BUG: setOutputDevice must not unconditionally commit provenState.speaker=false on the live-meeting path before attempting the rebind -- pass the intent through to rebindSystemAudioCapture instead, which only commits it once the rebind is guaranteed to proceed.',
+  );
+});
+
+test("rebindMicrophoneCapture (not setInputDevice) commits the provenState.mic reset, only once past its last bail point", () => {
+  const rebindBody = extractMethodBody(mainSource, 'rebindMicrophoneCapture');
+  const lastBailIndex = rebindBody.lastIndexOf("return 'bailed'");
+  assert.ok(lastBailIndex >= 0, 'could not locate a bailed return in rebindMicrophoneCapture');
+
+  const resetIndex = rebindBody.search(/provenState\.mic\s*=\s*false/);
+  assert.ok(
+    resetIndex >= 0,
+    "BUG: rebindMicrophoneCapture should own committing the provenState.mic reset (gated on an opts flag), mirroring rebindSystemAudioCapture.",
+  );
+  assert.ok(
+    resetIndex > lastBailIndex,
+    'BUG: the provenState.mic reset must happen AFTER the last possible bailed return, so a bailed rebind never applies it.',
+  );
+
+  const setInputBody = extractMethodBody(mainSource, 'setInputDevice');
+  const rebindCallIndex = setInputBody.indexOf('this.rebindMicrophoneCapture(');
+  assert.ok(rebindCallIndex >= 0, 'could not locate the rebindMicrophoneCapture call in setInputDevice');
+  assert.match(
+    setInputBody.slice(rebindCallIndex, rebindCallIndex + 250),
+    /resetProvenOnRebind\s*:/,
+    'BUG: setInputDevice should pass the new-device intent through to rebindMicrophoneCapture (e.g. resetProvenOnRebind), instead of committing provenState.mic=false itself before the rebind.',
+  );
+  // Mirror of the setOutputDevice check above: the no-meeting-active
+  // early-return branch legitimately resets immediately (no capture to bail
+  // from) -- only the code between that branch and the live rebind call
+  // must NOT contain the unconditional reset.
+  const earlyReturnEnd = setInputBody.indexOf('return;');
+  assert.ok(earlyReturnEnd >= 0, 'could not locate the no-meeting-active early return in setInputDevice');
+  const liveMeetingBranch = setInputBody.slice(earlyReturnEnd, rebindCallIndex);
+  assert.doesNotMatch(
+    liveMeetingBranch,
+    /provenState\.mic\s*=\s*false/,
+    'BUG: setInputDevice must not unconditionally commit provenState.mic=false on the live-meeting path before attempting the rebind -- pass the intent through to rebindMicrophoneCapture instead.',
   );
 });
 

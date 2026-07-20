@@ -74,9 +74,14 @@ describe('main.ts: rebindSystemAudioCapture shared device-swap core (static sour
     const mainSource = readSource('../../main.ts');
 
     test('rebindSystemAudioCapture exists and accepts a target device id plus broadcast options', () => {
+        // Fix iteration 1 (Task 3.9 review of commit 5ab56d3, Issue 1): opts
+        // grew an optional resetProvenOnRebind flag so setOutputDevice can pass
+        // its proven-reset intent through instead of committing it itself
+        // before the rebind is known to succeed (see ProvenFlagPersistence.
+        // test.mjs's matching assertions).
         assert.match(
             mainSource,
-            /private async rebindSystemAudioCapture\(\s*targetDeviceId: string \| undefined,\s*opts: \{ logPrefix: string; broadcastReason: string \},\s*\): Promise<'rebound' \| 'bailed'>/,
+            /private async rebindSystemAudioCapture\(\s*targetDeviceId: string \| undefined,\s*opts: \{ logPrefix: string; broadcastReason: string; resetProvenOnRebind\?: boolean \},\s*\): Promise<'rebound' \| 'bailed'>/,
         );
     });
 
@@ -91,12 +96,18 @@ describe('main.ts: rebindSystemAudioCapture shared device-swap core (static sour
         const setOutputDeviceIdx = mainSource.indexOf('public async setOutputDevice(');
         assert.ok(setOutputDeviceIdx >= 0, 'setOutputDevice must be a public method (called from ipcHandlers.ts)');
 
-        const body = mainSource.slice(setOutputDeviceIdx, setOutputDeviceIdx + 800);
+        const body = mainSource.slice(setOutputDeviceIdx, setOutputDeviceIdx + 2000);
         assert.match(body, /this\._lastRequestedOutputDeviceId = wantedOutput;/);
         assert.match(body, /if \(!this\.isMeetingActive\) \{/, 'must handle the no-meeting-active case (remember for next start)');
+        // Fix iteration 1 (Task 3.9 review of commit 5ab56d3, Issue 1): the
+        // proven-reset intent is now passed through as resetProvenOnRebind
+        // (computed from isNewOutputDevice) rather than setOutputDevice
+        // committing provenState.speaker itself before the rebind -- see
+        // rebindSystemAudioCapture's matching comment and
+        // ProvenFlagPersistence.test.mjs for why.
         assert.match(
             body,
-            /await this\.rebindSystemAudioCapture\(wantedOutput, \{\s*logPrefix: '\[SetOutputDevice\]',\s*broadcastReason: 'output-device-changed',\s*\}\);/,
+            /await this\.rebindSystemAudioCapture\(wantedOutput, \{\s*logPrefix: '\[SetOutputDevice\]',\s*broadcastReason: 'output-device-changed',\s*resetProvenOnRebind: isNewOutputDevice,\s*\}\);/,
             'must live-rebind through the same shared core the route-change watcher uses',
         );
     });
@@ -104,7 +115,7 @@ describe('main.ts: rebindSystemAudioCapture shared device-swap core (static sour
     test('createSystemAudioCapture is invoked with the caller-supplied targetDeviceId, not a hardcoded value', () => {
         const helperIdx = mainSource.indexOf('private async rebindSystemAudioCapture(');
         assert.ok(helperIdx >= 0);
-        const helperBody = mainSource.slice(helperIdx, helperIdx + 3500);
+        const helperBody = mainSource.slice(helperIdx, helperIdx + 4500);
         assert.match(helperBody, /const fresh = createSystemAudioCapture\(targetDeviceId\);/);
     });
 });
@@ -183,7 +194,11 @@ describe('SettingsOverlay.tsx: output-device kind fix and stale-pin migration (s
     test('output device onChange live-applies the change via electronAPI.setOutputDevice in addition to localStorage', () => {
         const outputSelectIdx = settingsSource.indexOf('label="Output Device"');
         assert.ok(outputSelectIdx >= 0);
-        const onChangeBlock = settingsSource.slice(outputSelectIdx, outputSelectIdx + 1200);
+        // Fix iteration 1 (Task 3.9 review of commit 5ab56d3, Issue 1) added a
+        // doc comment explaining renderer/main proven-state end-state
+        // consistency between the optimistic localStorage write here and
+        // main's setOutputDevice below -- widen the window accordingly.
+        const onChangeBlock = settingsSource.slice(outputSelectIdx, outputSelectIdx + 2800);
         assert.match(onChangeBlock, /localStorage\.setItem\('preferredOutputDeviceId', id\);/);
         assert.match(onChangeBlock, /window\.electronAPI\?\.setOutputDevice\?\.\(id\)/);
     });

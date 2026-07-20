@@ -2151,8 +2151,13 @@ export class AppState {
     // -- it heard real sound during CONFIRMING, before the production
     // capture is even rewired to the winner. Mark it now rather than
     // waiting for the production classifier's own first-chunk transition.
-    this.provenState[side] = true;
-    this.sendToSettingsSurfaces('device-proven', { side, proven: true });
+    // Fix iteration 1 (Issue 2, review of commit 5ab56d3): delegate to
+    // markSideProven instead of inlining its body -- the previous inline
+    // form duplicated both the direct state assignment and its own
+    // sendToSettingsSurfaces call, bypassing markSideProven's idempotency
+    // guard, so re-latching an already-proven side re-broadcast a
+    // redundant device-proven event.
+    this.markSideProven(side);
     this.sendToSettingsSurfaces('discovery-latched', { side, value, follow });
     this.broadcastDeviceSelection({
       kind: side === 'mic' ? 'input' : 'output',
@@ -2656,6 +2661,22 @@ export class AppState {
     // SCK cold-start.
     const STUCK_WATCHDOG_MS = 12000;
     const systemAudioHealth = new SystemAudioHealthClassifier({ watchdogMs: STUCK_WATCHDOG_MS, proven: this.provenState.speaker });
+    // Fix iteration 1 (Issue 1, review of commit 5ab56d3): one-shot guard for
+    // the proven-transition mark below, mirroring wireMicCapture's
+    // zerofillLatched. Without this, the data handler re-checked
+    // systemAudioHealth.proven on EVERY chunk with no latch, so once a
+    // capture proved itself, every subsequent chunk called markSideProven
+    // again. That's harmless on its own (markSideProven is idempotent) --
+    // UNTIL something else resets provenState.speaker=false out from under a
+    // still-running, already-proven capture (e.g. setOutputDevice's reset
+    // racing a rebindSystemAudioCapture that bails and leaves the OLD
+    // capture in place): the very next chunk would immediately re-latch
+    // provenState.speaker back to true and re-broadcast device-proven,
+    // silently undoing the reset and persisting `proven` against a device
+    // that was never actually rebound to. Latching per-capture-instance
+    // (like zerofillLatched) means a torn-down/bailed-around capture can
+    // never re-fire once it has already reported its own transition.
+    let speakerProvenMarked = false;
     const handleSystemAudioHealthDecision = (decision: any) => {
       if (!decision || decision.type === 'none') return;
       if (decision.type === 'log') {
@@ -2839,7 +2860,10 @@ export class AppState {
       // provenState so it (a) survives this classifier instance being torn
       // down and recreated later in the SAME session, and (b) gets
       // broadcast to the renderer for cross-session persistence.
-      if (systemAudioHealth.proven) this.markSideProven('speaker');
+      if (!speakerProvenMarked && systemAudioHealth.proven) {
+        speakerProvenMarked = true;
+        this.markSideProven('speaker');
+      }
       chunkCount++;
       // Feed the mid-session stall heartbeat: any 'data' event (regardless of
       // amplitude) proves the capture is still alive, so reset both the clock
@@ -4444,7 +4468,7 @@ export class AppState {
    */
   private async rebindSystemAudioCapture(
     targetDeviceId: string | undefined,
-    opts: { logPrefix: string; broadcastReason: string },
+    opts: { logPrefix: string; broadcastReason: string; resetProvenOnRebind?: boolean },
   ): Promise<'rebound' | 'bailed'> {
     const meetingGeneration = this._meetingGeneration;
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
@@ -4493,6 +4517,18 @@ export class AppState {
         });
         return 'bailed';
       }
+
+      // Fix iteration 1 (Issue 1, review of commit 5ab56d3): commit the
+      // caller's requested provenState.speaker reset HERE -- this is the
+      // last bail point in this method; every path below unconditionally
+      // reaches 'rebound'. Committing it here (instead of in setOutputDevice
+      // before this await) fixes two things: (1) a bailed rebind above never
+      // touches provenState.speaker at all, leaving the OLD, still-running
+      // capture's genuinely-proven status intact; (2) wireSystemCapture just
+      // below reads this.provenState.speaker to seed the fresh classifier,
+      // so resetting it here (rather than only after this function returns)
+      // still correctly seeds a genuinely new device as unproven.
+      if (opts.resetProvenOnRebind) this.provenState.speaker = false;
 
       // Pass targetDeviceId straight through: undefined means "follow the
       // system default" (CoreAudio/WASAPI resolve it at construction time —
@@ -4543,17 +4579,31 @@ export class AppState {
   public async setOutputDevice(deviceId: string | null | undefined): Promise<void> {
     const wantedOutput = this.normalizeDeviceId(deviceId);
     // Preference-coupling (Task 3.9, Section 5): a new concrete device is unproven.
-    if (wantedOutput && wantedOutput !== this._lastRequestedOutputDeviceId) {
-      this.provenState.speaker = false;
-    }
+    const isNewOutputDevice = !!wantedOutput && wantedOutput !== this._lastRequestedOutputDeviceId;
     this._lastRequestedOutputDeviceId = wantedOutput;
     if (!this.isMeetingActive) {
+      // No live capture exists yet to bail out from, so it's safe to commit
+      // the reset immediately here -- it just seeds whichever classifier
+      // reconfigureAudio/startMeeting constructs next.
+      if (isNewOutputDevice) this.provenState.speaker = false;
       console.log(`[Main] set-output-device: no meeting active — remembered for next start (target=${wantedOutput || 'default'}).`);
       return;
     }
+    // Fix iteration 1 (Issue 1, review of commit 5ab56d3): do NOT reset the
+    // speaker side of provenState here unconditionally. rebindSystemAudioCapture
+    // can legitimately bail (switch/recovery mutex in flight, quitting, stale
+    // meeting generation) WITHOUT touching the running capture -- the OLD
+    // (still genuinely proven) device keeps capturing. Resetting here
+    // regardless would falsely mark a still-good device unproven, and (pre
+    // one-shot-guard fix) that reset used to get silently undone by the old
+    // capture's very next chunk re-latching it back to proven and re-persisting
+    // that against the NEW, never-opened device. Pass the intent through and
+    // let rebindSystemAudioCapture commit it only once it's actually past
+    // every bail point (see that method's matching comment).
     await this.rebindSystemAudioCapture(wantedOutput, {
       logPrefix: '[SetOutputDevice]',
       broadcastReason: 'output-device-changed',
+      resetProvenOnRebind: isNewOutputDevice,
     });
   }
 
@@ -4719,7 +4769,7 @@ export class AppState {
    */
   private async rebindMicrophoneCapture(
     targetDeviceId: string | undefined,
-    opts: { logPrefix: string },
+    opts: { logPrefix: string; resetProvenOnRebind?: boolean },
   ): Promise<'rebound' | 'bailed' | 'fell-back'> {
     const meetingGeneration = this._meetingGeneration;
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
@@ -4757,6 +4807,16 @@ export class AppState {
       this._micRecoveryAttempts = 0;
 
       if (this._isQuitting || !isCurrentMeeting()) return 'bailed';
+
+      // Fix iteration 1 (Issue 1, review of commit 5ab56d3): mirrors
+      // rebindSystemAudioCapture's matching comment. This is the last bail
+      // point in this method -- every path below returns 'rebound' or
+      // 'fell-back', both of which really did tear down and recreate the
+      // capture. Committing the caller's requested provenState.mic reset
+      // here (rather than unconditionally in setInputDevice before this
+      // await) means a bailed rebind never touches it, leaving the OLD,
+      // still-running capture's genuinely-proven status intact.
+      if (opts.resetProvenOnRebind) this.provenState.mic = false;
 
       this._lastRequestedInputDeviceId = targetDeviceId;
       let usedFallback = false;
@@ -4802,16 +4862,22 @@ export class AppState {
     const wantedInput = this.normalizeDeviceId(deviceId);
     // Preference-coupling (Task 3.9, design Section 5) -- mirrors
     // setOutputDevice's matching comment.
-    if (wantedInput && wantedInput !== this._lastRequestedInputDeviceId) {
-      this.provenState.mic = false;
-    }
+    const isNewInputDevice = !!wantedInput && wantedInput !== this._lastRequestedInputDeviceId;
     this._lastRequestedInputDeviceId = wantedInput;
     if (!this.isMeetingActive) {
+      // No live capture exists yet to bail out from -- safe to commit now.
+      if (isNewInputDevice) this.provenState.mic = false;
       console.log(`[Main] set-input-device: no meeting active \u2014 remembered for next start (target=${wantedInput || 'default'}).`);
       return;
     }
+    // Fix iteration 1 (Issue 1, review of commit 5ab56d3) -- mirrors
+    // setOutputDevice's matching comment: pass the intent through rather
+    // than resetting the mic side of provenState unconditionally before the
+    // rebind, which can legitimately bail and leave the OLD, still-proven
+    // mic capture running untouched.
     await this.rebindMicrophoneCapture(wantedInput, {
       logPrefix: '[SetInputDevice]',
+      resetProvenOnRebind: isNewInputDevice,
     });
   }
 
