@@ -1705,6 +1705,13 @@ export class AppState {
       }
     }
 
+    // Fix iteration 2 (Issue 3): a stale pre-roll buffer from a PREVIOUS
+    // latch/meeting must not survive into this (re-)arm -- otherwise it gets
+    // prepended to this arm's eventual first chunk even though it captured
+    // audio from a different device/meeting. armAudioDiscovery is the sole
+    // re-arm entry point (meeting start AND winnerFailed re-arm), so clearing
+    // it here covers both.
+    this.discoveryPendingPreroll[side] = null;
     this.audioDiscoveryCoordinator.resetSide(side, candidateIds, undefined, osDefaultId);
     this.audioDiscoveryCoordinator.dispatch(side, { type: 'start' });
   }
@@ -1741,7 +1748,20 @@ export class AppState {
     const probes = this._discoveryProbes[side];
     let openedAny = false;
     for (const deviceId of deviceIds) {
-      if (probes.has(deviceId)) continue;
+      // Fix iteration 1 (Issue 2): a stale/leaked probe entry (e.g. left over
+      // from a side that was still ARMED/CONFIRMING when the previous
+      // meeting ended, before stopAllDiscoveryProbes existed to clean it up)
+      // must NOT be treated as "already open and fine" -- close + replace it
+      // with a fresh probe instead of silently skipping the re-open.
+      const stale = probes.get(deviceId);
+      if (stale) {
+        try {
+          stale.pause?.();
+        } catch (err) {
+          console.warn(`[AudioDiscovery] Failed to pause stale ${side} probe ${deviceId} before replacing it:`, err);
+        }
+        probes.delete(deviceId);
+      }
       try {
         // 'default' is the renderer/localStorage sentinel, not a real cpal/
         // CoreAudio device id -- pass undefined so the native side opens the
@@ -1779,6 +1799,59 @@ export class AppState {
       }
       probes.delete(deviceId);
     }
+  }
+
+  /**
+   * Fix iteration 1 (Issue 2, CRITICAL): close + drop every open discovery
+   * probe for `side` (or every side, when omitted). Unlike discoveryTeardownLosers
+   * (called mid-discovery, at latch, to drop everything except the winner),
+   * this is the meeting-end / app-quit teardown path -- it must handle a side
+   * that is STILL ARMED/CONFIRMING (all candidates open, no winner yet) or
+   * stuck in HANDOFF (winner's probe already claimed by discoveryOpenStt, but
+   * a rebind failure could theoretically leave other bookkeeping around).
+   * Without this, a side that never reached LIVE by the time the meeting
+   * stops (or the app quits) leaves its native CPAL/WASAPI probe handles
+   * open indefinitely -- and discoveryOpenCandidates' re-arm on the NEXT
+   * meeting would have silently skipped reopening them (fixed above) were it
+   * not for this teardown draining the map first.
+   *
+   * Also resets the coordinator's own per-side state (no dispatch -- resetSide
+   * just reinitializes internal state, it does not broadcast/emit anything)
+   * so the coordinator does not keep claiming ARMED/CONFIRMING/HANDOFF for a
+   * side whose probes were just forcibly closed out from under it.
+   */
+  private stopDiscoveryProbes(side?: Side): void {
+    const sides: Side[] = side ? [side] : ['mic', 'speaker'];
+    for (const s of sides) {
+      const probes = this._discoveryProbes[s];
+      for (const [deviceId, probe] of probes) {
+        try {
+          probe?.pause?.();
+        } catch (err) {
+          console.warn(`[AudioDiscovery] Failed to pause ${s} probe ${deviceId} during teardown:`, err);
+        }
+      }
+      probes.clear();
+      // Fix iteration 2 (Issue 3): a side torn down here may still be
+      // holding a pre-roll buffer (e.g. HANDOFF claimed a winner's
+      // take_buffered() output but the meeting ended / app quit before the
+      // rebind ever resolved) -- clear it so it cannot leak forward into a
+      // later meeting's first chunk.
+      this.discoveryPendingPreroll[s] = null;
+      this.audioDiscoveryCoordinator.resetSide(s, []);
+    }
+  }
+
+  /** Convenience: stop every discovery probe on both sides. */
+  private stopAllDiscoveryProbes(): void {
+    this.stopDiscoveryProbes();
+  }
+
+  // Public wrapper for the before-quit hook, mirroring
+  // stopDefaultOutputWatcherForShutdown/stopDefaultInputWatcherForShutdown --
+  // shutdown does not hold a `this` reference inside the AppState class.
+  public stopAllDiscoveryProbesForShutdown(): void {
+    this.stopAllDiscoveryProbes();
   }
 
   /**
@@ -1861,23 +1934,45 @@ export class AppState {
       }
     }
 
+    // Fix iteration 1 (Issue 1, CRITICAL): 'resolved' must NOT dispatch until
+    // the rebind has actually SUCCEEDED. Dispatching it synchronously here
+    // (as before) fired persist+broadcast for a device that might never
+    // open, and a real rebind failure was only console.error'd -- the
+    // coordinator stayed stuck in LIVE with a wrong persisted preference and
+    // never re-armed. Design Section 3: "persisted preference is not written
+    // until a winner survives to LIVE" and "if the winner then fails right
+    // after latch ... re-arms from scratch." So: dispatch 'resolved' (TRUTH
+    // id, never the requested one -- Task 3.5's two-branch persist rule)
+    // ONLY from the rebind's success continuation, and dispatch
+    // 'winnerFailed' (re-arms from scratch, no persist -- audioDiscoveryCore.mjs
+    // handleWinnerFailed) from its failure continuation.
+    const dispatchResolved = () => {
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'resolved', resolvedId });
+    };
+    const dispatchWinnerFailed = (err: unknown) => {
+      console.error(`[AudioDiscovery] Rebind failed for ${side} discovery winner ${winner} -- re-arming discovery from scratch:`, err);
+      // Fix iteration 2 (Issue 3): the pre-roll buffer captured above (for
+      // the winner that just failed to open) must not survive into the
+      // re-armed discovery cycle -- otherwise it leaks forward and gets
+      // prepended to a LATER, unrelated capture's first chunk (even a
+      // different meeting, if no chunk ever arrives before this fires).
+      this.discoveryPendingPreroll[side] = null;
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'winnerFailed' });
+    };
+
     const rebindTarget = winner === 'default' ? undefined : winner;
     if (side === 'mic') {
-      void this.rebindMicrophoneCapture(rebindTarget, { logPrefix: '[AudioDiscovery]' }).catch(err => {
-        console.error('[AudioDiscovery] Failed to open microphone capture for discovery winner:', err);
-      });
+      void this.rebindMicrophoneCapture(rebindTarget, { logPrefix: '[AudioDiscovery]' })
+        .then(dispatchResolved)
+        .catch(dispatchWinnerFailed);
     } else {
       void this.rebindSystemAudioCapture(rebindTarget, {
         logPrefix: '[AudioDiscovery]',
         broadcastReason: 'discovery-latch',
-      }).catch(err => {
-        console.error('[AudioDiscovery] Failed to open system-audio capture for discovery winner:', err);
-      });
+      })
+        .then(dispatchResolved)
+        .catch(dispatchWinnerFailed);
     }
-
-    // Drive HANDOFF -> LIVE with the TRUTH id (never the requested one) so
-    // the pure core's two-branch persist rule (Task 3.5) fires correctly.
-    this.audioDiscoveryCoordinator.dispatch(side, { type: 'resolved', resolvedId });
   }
 
   /**
@@ -3347,8 +3442,27 @@ export class AppState {
     // 'auto' sentinel (design Section 5): arm discovery, not a pinned device.
     const inputWantsAuto = typeof inputDeviceId === 'string' && inputDeviceId.trim().toLowerCase() === 'auto';
     const outputWantsAuto = typeof outputDeviceId === 'string' && outputDeviceId.trim().toLowerCase() === 'auto';
+    // Fix iteration 1 (Issue 3, IMPORTANT): native open_audio_probe only
+    // implements kind 'speaker' under #[cfg(target_os = "windows")]
+    // (native-module/src/lib.rs) -- on macOS EVERY speaker candidate throws,
+    // so arming probe-based discovery for the speaker side on darwin would
+    // hit allCandidatesFailedToOpen on every single meeting start and warn
+    // the user for no reason. Design Section 2 is explicit: macOS speaker
+    // Auto = follow the OS default output route (the existing
+    // DefaultOutputWatcher / SCK behavior) and latch the resolved device on
+    // first sound -- NOT probe-based racing. So on darwin, speaker Auto
+    // skips discovery entirely and falls through to the ordinary
+    // follow-default production-capture path below (wantedOutput stays
+    // undefined -- see !speakerAutoUsesDiscovery guard further down).
+    // TODO(Task 3.x / macOS): this only implements the "follow default, no
+    // probing, no warning" half of Section 2 -- the "latch the resolved
+    // device on first sound" half (turning a proven default-follow into a
+    // concrete persisted id once real audio is heard) is NOT yet
+    // implemented for macOS and remains future work.
+    const isDarwin = process.platform === 'darwin';
+    const speakerAutoUsesDiscovery = outputWantsAuto && !isDarwin;
     if (inputWantsAuto) this.armAudioDiscovery('mic');
-    if (outputWantsAuto) this.armAudioDiscovery('speaker');
+    if (speakerAutoUsesDiscovery) this.armAudioDiscovery('speaker');
 
     // PERF: skip the entire destroy+recreate cycle when neither device changed
     // since the last reconfigure AND both captures already exist. Each
@@ -3509,7 +3623,12 @@ export class AppState {
     // above) -- it opens its own probe candidates and hands off to
     // rebindSystemAudioCapture via discoveryOpenStt once a winner latches.
     // Do NOT also open a pinned/default production capture here.
-    if (!outputWantsAuto) {
+    // Fix iteration 1 (Issue 3): on macOS, speaker Auto skips discovery
+    // entirely (speakerAutoUsesDiscovery is false there), so it must fall
+    // through to this normal production-capture path instead -- wantedOutput
+    // is already undefined (follow-default), matching the existing
+    // DefaultOutputWatcher behavior design Section 2 specifies for macOS.
+    if (!speakerAutoUsesDiscovery) {
     if (this.systemAudioCapture) {
       // destroy() calls stop() AND removeAllListeners(), preventing EventEmitter listener leaks.
       // Using stop()+null would orphan all 'data', 'speech_ended', 'sample_rate_changed'
@@ -3901,6 +4020,13 @@ export class AppState {
         }
       } finally {
         this._systemAudioRecoveryInProgress = false;
+        // Fix iteration 1 (Issue 1): isRecoveryInProgress() is a GLOBAL gate
+        // (not per-side) on the discovery coordinator's mutex-deferred events
+        // (confirmTimeout/winnerFailed) -- clearing this flag can unblock a
+        // deferred event on EITHER side, so replay both here in the same
+        // finally block that clears the flag, rather than leaving a deferred
+        // event stranded until some unrelated dispatch() happens to arrive.
+        this.audioDiscoveryCoordinator.retryAllDeferred();
       }
     });
   }
@@ -4154,6 +4280,10 @@ export class AppState {
       console.log(`${opts.logPrefix} SystemAudioCapture rebound (target=${targetDeviceId || 'default'}).`);
     } finally {
       this._defaultOutputSwitchInProgress = false;
+      // Fix iteration 1 (Issue 1): see the matching comment in
+      // setupAudioRecoveryHandler's finally -- isDefaultSwitchInProgress()
+      // is a global (not per-side) gate, so replay both sides here.
+      this.audioDiscoveryCoordinator.retryAllDeferred();
     }
   }
 
@@ -4298,6 +4428,15 @@ export class AppState {
         }
       } finally {
         this._micRecoveryInProgress = false;
+        // Fix iteration 2 (Issue 5 remainder): isDefaultSwitchInProgress() is
+        // a GLOBAL (not per-side) gate on the discovery coordinator's
+        // mutex-deferred events -- see the matching comment in
+        // setupAudioRecoveryHandler's / rebindSystemAudioCapture's finally
+        // blocks. This site was missing the replay call, so a
+        // confirmTimeout/winnerFailed deferred while mic recovery was
+        // in-flight could be stranded until some unrelated dispatch()
+        // happened to arrive for that side.
+        this.audioDiscoveryCoordinator.retryAllDeferred();
       }
     });
   }
@@ -4385,6 +4524,10 @@ export class AppState {
       console.log(`${opts.logPrefix} MicrophoneCapture rebound (target=${targetDeviceId || 'default'}).`);
     } finally {
       this._defaultInputSwitchInProgress = false;
+      // Fix iteration 1 (Issue 1): see the matching comment in
+      // setupAudioRecoveryHandler's finally -- isDefaultSwitchInProgress()
+      // is a global (not per-side) gate, so replay both sides here.
+      this.audioDiscoveryCoordinator.retryAllDeferred();
     }
   }
 
@@ -5114,6 +5257,12 @@ export class AppState {
     this.stopDefaultOutputWatcher();
     // Mic mirror: no point polling for default-input route changes either.
     this.stopDefaultInputWatcher();
+    // Fix iteration 1 (Issue 2): close any discovery probes still open for a
+    // side that never reached LIVE (still ARMED/CONFIRMING/HANDOFF) by the
+    // time the meeting stopped -- otherwise those native CPAL/WASAPI handles
+    // leak indefinitely and the next meeting's re-arm would (pre-fix)
+    // silently skip reopening them.
+    this.stopAllDiscoveryProbes();
 
     // Tell STT to mark the audio stream as ended; trailing finals will arrive
     // over the next ~150ms while we're already returning to the renderer.
@@ -7069,6 +7218,16 @@ if (process.env.THINKING_MATRIX === '1') {
       appState.stopDefaultInputWatcherForShutdown?.();
     } catch (e) {
       console.error('[main] Failed to stop DefaultInputWatcher during shutdown:', e);
+    }
+
+    // Fix iteration 1 (Issue 2): close any discovery probes still open (a
+    // side stuck ARMED/CONFIRMING/HANDOFF at quit) before V8 tears down --
+    // same rationale as the watcher stops above: stray native probe handles
+    // must not keep calling into the native module mid-teardown.
+    try {
+      appState.stopAllDiscoveryProbesForShutdown?.();
+    } catch (e) {
+      console.error('[main] Failed to stop discovery probes during shutdown:', e);
     }
 
     // ROUND 2 FIX (#9): synchronously stop the CGEventTap worker thread

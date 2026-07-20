@@ -201,7 +201,13 @@ describe('main.ts: TRUTH -- wireSystemCapture broadcasts the Rust-resolved devic
 describe('main.ts: VALIDATE -- stale persisted output device id is caught before use (static source check)', () => {
     const src = readSource('../../main.ts');
     const reconfigureIdx = src.indexOf('private async reconfigureAudio(');
-    const body = src.slice(reconfigureIdx, reconfigureIdx + 4000);
+    // Fix iteration 1: widened from a brittle fixed 4000-char window -- the
+    // 'auto' sentinel / discovery-arming additions near the top of
+    // reconfigureAudio (docs/designs/audio-device-auto-selection.md) pushed
+    // the VALIDATE content this test checks for well past 4000 chars from
+    // the method start. 20000 comfortably covers the whole method body with
+    // headroom for future additions, without needing full brace-matching.
+    const body = src.slice(reconfigureIdx, reconfigureIdx + 20000);
 
     test('reconfigureAudio fetches the live output device list before resolving the wanted device', () => {
         assert.match(body, /liveOutputDevices = AudioDevices\.getOutputDevices\(\);/);
@@ -231,7 +237,9 @@ describe('main.ts: VALIDATE -- stale persisted output device id is caught before
 describe('main.ts: FORENSICS -- output device enumeration logged at meeting start (static source check)', () => {
     const src = readSource('../../main.ts');
     const reconfigureIdx = src.indexOf('private async reconfigureAudio(');
-    const body = src.slice(reconfigureIdx, reconfigureIdx + 2000);
+    // Fix iteration 1: widened from a brittle fixed 2000-char window -- see
+    // the matching comment on the VALIDATE describe block above.
+    const body = src.slice(reconfigureIdx, reconfigureIdx + 20000);
 
     test('the full output-device enumeration is logged once, id + name per line', () => {
         assert.match(body, /Output device enumeration at meeting start/);
