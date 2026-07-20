@@ -17,61 +17,22 @@
 // is held; the caller re-dispatches after the mutex clears.
 
 import { initSide, reduceSide, DEFAULT_CONFIG } from './audioDiscoveryCore.mjs';
+import type {
+  PerDeviceState,
+  SideState,
+  DiscoveryConfig,
+  DiscoveryEvent,
+  DiscoveryEffect,
+} from './audioDiscoveryCore.mjs';
 
 /** A discovery side: mic and speaker are independent state machines. */
 export type Side = 'mic' | 'speaker';
 
-/**
- * Per-device sustained-energy tracking, as produced by the pure core's
- * reducer (audioDiscoveryCore.mjs perDevice entries).
- */
-export interface PerDeviceState {
-  streak: number;
-  lastFrame: number | undefined;
-  firstConfirmMs: number | undefined;
-}
-
-/** Per-side state, as produced/consumed by initSide/reduceSide. */
-export interface SideState {
-  phase: 'ARMED' | 'CONFIRMING' | 'HANDOFF' | 'LIVE';
-  candidateIds: string[];
-  pinnedId: string | undefined;
-  candidate: string | undefined;
-  winner: string | undefined;
-  perDevice: Record<string, PerDeviceState>;
-  proven: boolean;
-  persistedValue: string | undefined;
-}
-
-/** Decision-core thresholds. The coordinator holds none of these as literals. */
-export interface DiscoveryConfig {
-  energyFloor: number;
-  sustainFrames: number;
-  tieBreakMs: number;
-  maxCandidates: number;
-  osDefaultId: string | undefined;
-}
-
-/** Events accepted by reduceSide (audioDiscoveryCore.mjs). */
-export type DiscoveryEvent =
-  | { type: 'start' }
-  | { type: 'energy'; deviceId: string; level: number; frame: number; nowMs?: number }
-  | { type: 'confirmTimeout'; nowMs?: number }
-  | { type: 'resolved'; resolvedId: string }
-  | { type: 'winnerFailed' }
-  | { type: 'pinnedMissing'; pinnedId?: string }
-  | { type: 'silence' }
-  | { type: 'allCandidatesFailedToOpen' }
-  | { type: 'neverProvenTimeout' };
-
-/** Effect intents emitted by reduceSide (audioDiscoveryCore.mjs). */
-export type DiscoveryEffect =
-  | { type: 'openCandidates'; candidateIds: string[] }
-  | { type: 'teardownLosers'; keep: string | undefined }
-  | { type: 'openStt'; deviceId?: string }
-  | { type: 'persist'; value: string; follow: boolean }
-  | { type: 'emitState'; phase: string; [key: string]: unknown }
-  | { type: 'warn'; reason?: string };
+// PerDeviceState, SideState, DiscoveryConfig, DiscoveryEvent, and
+// DiscoveryEffect are defined in audioDiscoveryCore.d.mts (the ONE source of
+// truth for the .mjs reducer's shapes) and re-exported here so existing
+// importers of this module are unaffected.
+export type { PerDeviceState, SideState, DiscoveryConfig, DiscoveryEvent, DiscoveryEffect };
 
 /**
  * Injected side-effect surface. The host (main.ts / AppState capture plumbing)
@@ -99,12 +60,12 @@ export class AudioDiscoveryCoordinator {
   private readonly config: DiscoveryConfig;
   private sides: Record<Side, SideState>;
 
-  constructor(deps: DiscoveryDeps, config: DiscoveryConfig = DEFAULT_CONFIG as DiscoveryConfig) {
+  constructor(deps: DiscoveryDeps, config: DiscoveryConfig = DEFAULT_CONFIG) {
     this.deps = deps;
     this.config = config;
     this.sides = {
-      mic: initSide({ candidateIds: [] }) as SideState,
-      speaker: initSide({ candidateIds: [] }) as SideState,
+      mic: initSide({ candidateIds: [] }),
+      speaker: initSide({ candidateIds: [] }),
     };
   }
 

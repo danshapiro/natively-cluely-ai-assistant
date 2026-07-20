@@ -129,6 +129,15 @@ function handleEnergy(state, event, cfg) {
     return { state, effects: [] };
   }
   const { deviceId, level, frame, nowMs } = event;
+  if (typeof nowMs !== 'number') {
+    // firstConfirmMs (below) feeds the earliest-confirmer tie-break in
+    // handleConfirmTimeout. Silently defaulting a missing nowMs to 0 would
+    // always win that race, bypassing the tie-break entirely. Fail loudly
+    // instead of corrupting winner selection.
+    throw new Error(
+      `energy event requires a numeric nowMs (deviceId=${deviceId}, got ${JSON.stringify(nowMs)})`,
+    );
+  }
   const floor = cfg.energyFloor ?? DEFAULT_CONFIG.energyFloor;
   const sustainFrames = cfg.sustainFrames ?? DEFAULT_CONFIG.sustainFrames;
 
@@ -145,7 +154,7 @@ function handleEnergy(state, event, cfg) {
 
   const alreadyConfirmed = prev.firstConfirmMs !== undefined;
   const justConfirmed = streak >= sustainFrames && !alreadyConfirmed;
-  const firstConfirmMs = alreadyConfirmed ? prev.firstConfirmMs : justConfirmed ? (nowMs ?? 0) : undefined;
+  const firstConfirmMs = alreadyConfirmed ? prev.firstConfirmMs : justConfirmed ? nowMs : undefined;
 
   const perDevice = {
     ...state.perDevice,
@@ -182,7 +191,7 @@ function handleEnergy(state, event, cfg) {
  * immediately at latch) + emitState. No persist here — persistence only
  * happens once the winner survives to LIVE via the resolved event.
  */
-function handleConfirmTimeout(state, event, cfg) {
+function handleConfirmTimeout(state, _event, cfg) {
   if (state.phase !== 'CONFIRMING') {
     return { state, effects: [] };
   }
@@ -194,6 +203,9 @@ function handleConfirmTimeout(state, event, cfg) {
     .map(([id, v]) => ({ id, firstConfirmMs: v.firstConfirmMs }))
     .sort((a, b) => a.firstConfirmMs - b.firstConfirmMs);
 
+  // Defensive fallback: no device has confirmed yet (confirmTimeout fired
+  // before any sustained energy was seen). Fall back to state.candidate
+  // (may itself be undefined) rather than leaving winner unset.
   let winner = state.candidate;
   if (confirmed.length > 0) {
     const first = confirmed[0];

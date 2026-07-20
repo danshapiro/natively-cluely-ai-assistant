@@ -35,18 +35,18 @@ test('sustained energy above floor for sustainFrames -> CONFIRMING', () => {
   const started = reduceSide(side, { type: 'start' }, cfg).state;
 
   // Frame 1: level 500 on mic-usb -> streak becomes 1, still ARMED.
-  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1 }, cfg);
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1, nowMs: 1000 }, cfg);
   assert.equal(r1.state.phase, 'ARMED');
   assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
 
   // Frame 2: level 500 again -> streak becomes 2, still ARMED.
-  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 2 }, cfg);
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 2, nowMs: 1010 }, cfg);
   assert.equal(r2.state.phase, 'ARMED');
   assert.equal(r2.state.perDevice['mic-usb'].streak, 2);
 
   // Frame 3: level 500 again -> streak reaches sustainFrames (3) -> CONFIRMING,
   // candidate set to mic-usb.
-  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 3 }, cfg);
+  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 3, nowMs: 1020 }, cfg);
   assert.equal(r3.state.phase, 'CONFIRMING');
   assert.equal(r3.state.candidate, 'mic-usb');
   const emit = r3.effects.find((e) => e.type === 'emitState');
@@ -59,17 +59,17 @@ test('single loud frame (transient) does not confirm', () => {
   const started = reduceSide(side, { type: 'start' }, cfg).state;
 
   // Frame 1: very loud transient (level 5000) -> streak becomes 1, ARMED.
-  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 1 }, cfg);
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 1, nowMs: 1000 }, cfg);
   assert.equal(r1.state.phase, 'ARMED');
   assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
 
   // Frame 2: silence (level 0) -> streak resets to 0.
-  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 0, frame: 2 }, cfg);
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 0, frame: 2, nowMs: 1010 }, cfg);
   assert.equal(r2.state.phase, 'ARMED');
   assert.equal(r2.state.perDevice['mic-usb'].streak, 0);
 
   // Frame 3: another loud frame -> streak only reaches 1 (0+1), not sustainFrames.
-  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 3 }, cfg);
+  const r3 = reduceSide(r2.state, { type: 'energy', deviceId: 'mic-usb', level: 5000, frame: 3, nowMs: 1020 }, cfg);
   assert.equal(r3.state.phase, 'ARMED');
   assert.equal(r3.state.perDevice['mic-usb'].streak, 1);
 });
@@ -241,12 +241,12 @@ test('non-consecutive frames do not accumulate streak', () => {
   const started = reduceSide(side, { type: 'start' }, cfg).state;
 
   // Frame 1: level 500 -> streak becomes 1.
-  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1 }, cfg);
+  const r1 = reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1, nowMs: 1000 }, cfg);
   assert.equal(r1.state.phase, 'ARMED');
   assert.equal(r1.state.perDevice['mic-usb'].streak, 1);
 
   // Frame 5: level 500 again, but gap (frames 2-4 missing) -> streak resets to 1, not 2.
-  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 5 }, cfg);
+  const r2 = reduceSide(r1.state, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 5, nowMs: 1040 }, cfg);
   assert.equal(r2.state.phase, 'ARMED');
   assert.equal(r2.state.perDevice['mic-usb'].streak, 1);
 });
@@ -270,10 +270,47 @@ test('mic and speaker sides are independent state objects', () => {
   assert.notEqual(mic.candidateIds, spk.candidateIds, 'candidateIds arrays must not be shared');
 
   // Reducing the mic side leaves spk phase ARMED unaffected.
-  const micNext = reduceSide(mic, { type: 'energy', deviceId: 'mic-a', level: 500, frame: 1 }, cfg).state;
+  const micNext = reduceSide(mic, { type: 'energy', deviceId: 'mic-a', level: 500, frame: 1, nowMs: 1000 }, cfg).state;
   assert.equal(micNext.phase, 'ARMED');
   assert.equal(spk.phase, 'ARMED', 'spk phase must still be ARMED after mic reduce');
   assert.notEqual(micNext, spk, 'reduced mic state must not be the spk object');
+});
+
+test('energy event without numeric nowMs throws (prevents silent tie-break corruption)', () => {
+  // nowMs is required on every energy event: firstConfirmMs feeds the
+  // earliest-confirmer tie-break in handleConfirmTimeout, so silently
+  // defaulting a missing nowMs to 0 would always win that race.
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  const started = reduceSide(side, { type: 'start' }, cfg).state;
+  assert.throws(
+    () => reduceSide(started, { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1 }, cfg),
+    /nowMs/,
+    'energy event missing numeric nowMs must throw, not silently default'
+  );
+});
+
+test('confirmTimeout while not CONFIRMING is a no-op', () => {
+  const side = initSide({ candidateIds: ['mic-usb', 'mic-default'], pinnedId: undefined });
+  const started = reduceSide(side, { type: 'start' }, cfg).state;
+  assert.equal(started.phase, 'ARMED');
+  const { state, effects } = reduceSide(started, { type: 'confirmTimeout', nowMs: 1000 }, cfg);
+  assert.equal(state, started, 'state must be returned unchanged (same reference)');
+  assert.deepEqual(effects, []);
+});
+
+test('energy event after HANDOFF is a no-op', () => {
+  const side = {
+    ...initSide({ candidateIds: ['mic-usb', 'mic-default'] }),
+    phase: 'HANDOFF',
+    winner: 'mic-usb',
+  };
+  const { state, effects } = reduceSide(
+    side,
+    { type: 'energy', deviceId: 'mic-usb', level: 500, frame: 1, nowMs: 1000 },
+    cfg,
+  );
+  assert.equal(state, side, 'state must be returned unchanged (same reference)');
+  assert.deepEqual(effects, []);
 });
 
 // --- Task 2.8: Winner selection + ~250ms tie-break -> OS default ---
@@ -281,7 +318,7 @@ test('mic and speaker sides are independent state objects', () => {
 test('first candidate to confirm becomes winner (no tie)', () => {
   let s = initSide({ candidateIds: ['mic-default', 'mic-usb'] });
   s = reduceSide(s, { type: 'start' }, cfg).state;
-  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'mic-usb', level: 400, frame: f }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'mic-usb', level: 400, frame: f, nowMs: 900 }, cfg).state;
   const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 1000 }, cfg);
   assert.equal(r.state.phase, 'HANDOFF');
   assert.equal(r.state.winner, 'mic-usb');
