@@ -38,6 +38,37 @@ function readSource(relPath) {
     return fs.readFileSync(resolved, 'utf8');
 }
 
+// Brace-matched extraction, mirroring the pattern SystemAudioDeviceTruth.
+// test.mjs established (Task 3.10 fix iteration 1, commit 5166935) for
+// exactly this fragility class: a fixed-size char slice from an anchor
+// silently goes stale as soon as an unrelated comment grows between the
+// anchor and the assertion target. Fix iteration 1 (Task 3.11 review of
+// commit 723bfb7) hit this again -- the onChange block's fixed 2800-char
+// window no longer reached window.electronAPI?.setOutputDevice?.(id) once
+// the id==='auto' guard and its explanatory comment were added (actual
+// distance from the `label="Output Device"` anchor grew to ~3215 chars).
+// `fromIdx` should point at (or before) the block's own opening brace --
+// depth-matching runs from the first `{` at/after fromIdx to its balanced
+// close, so the returned slice can never be truncated by content growth
+// inside the block, only by content growth *before* fromIdx (which the
+// caller controls by anchoring on a marker immediately preceding the brace).
+function extractBraceBlock(source, fromIdx) {
+    const braceStart = source.indexOf('{', fromIdx);
+    let depth = 0;
+    let end = braceStart;
+    for (let idx = braceStart; idx < source.length; idx++) {
+        if (source[idx] === '{') depth++;
+        else if (source[idx] === '}') {
+            depth--;
+            if (depth === 0) {
+                end = idx;
+                break;
+            }
+        }
+    }
+    return source.slice(fromIdx, end + 1);
+}
+
 describe('main.ts: DefaultOutputWatcher default-following gate (static source check)', () => {
     const mainSource = readSource('../../main.ts');
 
@@ -191,16 +222,39 @@ describe('SettingsOverlay.tsx: output-device kind fix and stale-pin migration (s
         assert.ok(migrationIdx < savedOutputReadIdx, 'migration must run before savedOutput is read');
     });
 
-    test('output device onChange live-applies the change via electronAPI.setOutputDevice in addition to localStorage', () => {
+    test('output device onChange live-applies the change via electronAPI.setOutputDevice for concrete picks, but returns before it for \'auto\'', () => {
         const outputSelectIdx = settingsSource.indexOf('label="Output Device"');
         assert.ok(outputSelectIdx >= 0);
-        // Fix iteration 1 (Task 3.9 review of commit 5ab56d3, Issue 1) added a
-        // doc comment explaining renderer/main proven-state end-state
-        // consistency between the optimistic localStorage write here and
-        // main's setOutputDevice below -- widen the window accordingly.
-        const onChangeBlock = settingsSource.slice(outputSelectIdx, outputSelectIdx + 2800);
+        // Fix iteration 1 (Task 3.11 review of commit 723bfb7): this
+        // previously sliced a fixed 2800-char window from outputSelectIdx
+        // looking for the setOutputDevice call. The added id==='auto' guard
+        // and its explanatory comment pushed that call to ~3215 chars from
+        // the anchor -- past the window, so the test failed against CORRECT
+        // production code. Fixed the same way SystemAudioDeviceTruth.
+        // test.mjs's stale-id test was fixed in commit 5166935: anchor on
+        // the onChange handler's own opening brace and brace-match to its
+        // balanced close, instead of a fixed-size char slice, so comment
+        // growth anywhere inside the handler can never shrink the window
+        // out from under the assertion again.
+        const onChangeMarker = 'onChange={(id) => {';
+        const onChangeIdx = settingsSource.indexOf(onChangeMarker, outputSelectIdx);
+        assert.ok(onChangeIdx >= 0, 'onChange handler not found after the Output Device select');
+        const onChangeBlock = extractBraceBlock(settingsSource, onChangeIdx);
         assert.match(onChangeBlock, /localStorage\.setItem\('preferredOutputDeviceId', id\);/);
-        assert.match(onChangeBlock, /window\.electronAPI\?\.setOutputDevice\?\.\(id\)/);
+
+        // Task 3.11: setOutputDevice/rebindSystemAudioCapture have NO
+        // 'auto' special-case, so the live-apply call must be reachable for
+        // concrete device ids, and the id==='auto' guard must return BEFORE
+        // it is reached -- picking 'auto' persists to localStorage only and
+        // never attempts a live rebind.
+        const autoGuardIdx = onChangeBlock.indexOf("if (id === 'auto') return;");
+        assert.ok(autoGuardIdx >= 0, "the id === 'auto' early-return guard must exist in the onChange body");
+        const liveApplyIdx = onChangeBlock.indexOf('window.electronAPI?.setOutputDevice?.(id)');
+        assert.ok(liveApplyIdx >= 0, 'the live setOutputDevice call must exist in the onChange body');
+        assert.ok(
+            autoGuardIdx < liveApplyIdx,
+            "the 'auto' guard must precede the live setOutputDevice call so choosing Auto skips the live rebind",
+        );
     });
 });
 
