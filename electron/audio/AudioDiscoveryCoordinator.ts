@@ -65,6 +65,18 @@ export class AudioDiscoveryCoordinator {
   private readonly baseConfig: DiscoveryConfig;
   private configs: Record<Side, DiscoveryConfig>;
   private sides: Record<Side, SideState>;
+  // Events deferred by dispatch() while a mutex was held, queued per side so
+  // they are never silently dropped (fix iteration 1, Issue 1): a
+  // winnerFailed/confirmTimeout that arrives while _systemAudioRecoveryInProgress
+  // / _defaultOutputSwitchInProgress / _defaultInputSwitchInProgress happens
+  // to be true would otherwise leave that side stuck (e.g. HANDOFF with a
+  // dead winner, never re-arming) until some UNRELATED future dispatch()
+  // call happened to arrive for the same side. Hosts that own those mutex
+  // flags call retryDeferred(side) from the SAME `finally` block that clears
+  // their flag, so the deferred event resumes as soon as the mutex-holder is
+  // done; dispatch() also opportunistically flushes a pending event ahead of
+  // whatever it's currently processing, as a second safety net.
+  private pendingDeferred: Partial<Record<Side, DiscoveryEvent>> = {};
 
   constructor(deps: DiscoveryDeps, config: DiscoveryConfig = DEFAULT_CONFIG) {
     this.deps = deps;
@@ -82,16 +94,25 @@ export class AudioDiscoveryCoordinator {
   /**
    * Advance one side's state machine. Effects returned by the pure reducer are
    * executed via the injected deps. confirmTimeout / winnerFailed are deferred
-   * (returned without advancing) while the recovery or default-switch mutex is
-   * held; the caller re-dispatches once the mutex clears.
+   * -- QUEUED, not dropped (see `pendingDeferred`) -- while the recovery or
+   * default-switch mutex is held. Every dispatch() call first opportunistically
+   * flushes any already-pending deferred event for `side` once the mutex has
+   * cleared, ahead of processing `event` itself, as a safety net alongside
+   * the explicit retryDeferred() call hosts make from their mutex-clearing
+   * `finally` blocks.
    */
   dispatch(side: Side, event: DiscoveryEvent): void {
+    this.flushPendingDeferred(side);
+
     if (
       MUTEX_DEFERRED_EVENTS.has(event.type) &&
       (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress())
     ) {
-      // Defer: caller re-dispatches after _systemAudioRecoveryInProgress /
-      // _defaultOutputSwitchInProgress clear.
+      // Defer: queued in pendingDeferred, replayed via retryDeferred() (called
+      // by the host from the same finally block that clears its mutex flag)
+      // or the next dispatch() for this side once _systemAudioRecoveryInProgress
+      // / _defaultOutputSwitchInProgress / _defaultInputSwitchInProgress clear.
+      this.pendingDeferred[side] = event;
       return;
     }
 
@@ -103,6 +124,41 @@ export class AudioDiscoveryCoordinator {
     for (const effect of effects) {
       this.runEffect(side, effect);
     }
+  }
+
+  /**
+   * Replay a previously mutex-deferred event for `side`, if the mutex has
+   * since cleared. Hosts that own the flags backing isRecoveryInProgress() /
+   * isDefaultSwitchInProgress() (rebindSystemAudioCapture, rebindMicrophoneCapture,
+   * the system-audio recovery handler) call this from the SAME `finally` block
+   * that clears their flag, so a deferred winnerFailed/confirmTimeout is not
+   * stranded waiting for some unrelated future dispatch() to happen to arrive
+   * for this side. No-op if nothing is pending or the mutex is still held.
+   */
+  retryDeferred(side: Side): void {
+    this.flushPendingDeferred(side);
+  }
+
+  /**
+   * Convenience for hosts: isRecoveryInProgress()/isDefaultSwitchInProgress()
+   * are GLOBAL getters (backed by _systemAudioRecoveryInProgress /
+   * _defaultOutputSwitchInProgress / _defaultInputSwitchInProgress), not
+   * per-side -- clearing any one of them can unblock a deferred event on
+   * EITHER side, not just the side the clearing flow happened to be
+   * operating on. Hosts call this instead of retryDeferred('mic') +
+   * retryDeferred('speaker') by hand from every mutex-clearing finally block.
+   */
+  retryAllDeferred(): void {
+    this.retryDeferred('mic');
+    this.retryDeferred('speaker');
+  }
+
+  private flushPendingDeferred(side: Side): void {
+    const pending = this.pendingDeferred[side];
+    if (!pending) return;
+    if (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress()) return;
+    delete this.pendingDeferred[side];
+    this.dispatch(side, pending);
   }
 
   /**
@@ -150,6 +206,16 @@ export class AudioDiscoveryCoordinator {
    * previous arm (device defaults can change between meetings).
    */
   resetSide(side: Side, candidateIds: string[], pinnedId?: string, osDefaultId?: string): void {
+    // Fix iteration 2: discard any stale mutex-deferred event queued for this
+    // side BEFORE resetting. dispatch() opportunistically flushes
+    // pendingDeferred[side] against whatever the CURRENT state happens to be
+    // once the mutex clears -- a confirmTimeout/winnerFailed deferred during
+    // a PRIOR arm (or left over from teardown) must not be replayed against
+    // a LATER, unrelated arm's state (it could resolve a fresh CONFIRMING
+    // phase prematurely, skipping the real tie-break window entirely).
+    // resetSide is the only re-arm/teardown entry point, so it is the
+    // correct place to drop it.
+    delete this.pendingDeferred[side];
     this.configs[side] = { ...this.baseConfig, osDefaultId };
     this.sides[side] = initSide({ candidateIds, pinnedId }) as SideState;
   }

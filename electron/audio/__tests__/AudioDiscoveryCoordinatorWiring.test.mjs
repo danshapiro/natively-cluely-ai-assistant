@@ -156,6 +156,145 @@ test('resetSide refreshes osDefaultId at arm time (not a stale constructor-time 
   assert.equal(secondWinner, 'mic-b', 're-arm must use the FRESH osDefaultId, not the first arm\'s stale value');
 });
 
+// --- Mutex-deferred event is queued, not dropped (fix iteration 1, Issue 1) ---
+//
+// Bug: dispatch() deferred confirmTimeout/winnerFailed while a mutex getter
+// was true by simply `return`ing -- the event was gone forever unless some
+// UNRELATED future dispatch() call happened to arrive for that side. A
+// winnerFailed fired while e.g. _systemAudioRecoveryInProgress was
+// (unrelatedly) true would leave the side stuck in HANDOFF with a dead
+// winner and no re-armed candidates -- discovery silently hangs for that
+// side for the rest of the meeting. Fix: dispatch() queues the deferred
+// event per side; retryDeferred(side) (called by hosts from the SAME
+// `finally` block that clears their mutex flag) replays it once the mutex
+// has cleared.
+
+test('dispatch() queues a mutex-deferred winnerFailed instead of dropping it', () => {
+  const deps = makeDeps();
+  let recoveryInProgress = false;
+  deps.isRecoveryInProgress = () => recoveryInProgress;
+  const coordinator = new AudioDiscoveryCoordinator(deps);
+
+  coordinator.resetSide('mic', ['mic-a'], undefined, undefined);
+  coordinator.dispatch('mic', { type: 'start' });
+  for (let f = 1; f <= 3; f++) coordinator.dispatch('mic', { type: 'energy', deviceId: 'mic-a', level: 400, frame: f, nowMs: 100 });
+  // confirmTimeout must land normally (mutex clear) so the side actually
+  // reaches HANDOFF before the mutex-deferral scenario under test begins.
+  coordinator.dispatch('mic', { type: 'confirmTimeout', nowMs: 300 });
+  deps.effects.mic.length = 0;
+
+  // Mutex now engaged (e.g. an unrelated system-audio recovery kicked in).
+  recoveryInProgress = true;
+  // winnerFailed while the mutex is held: must NOT re-arm (openCandidates)
+  // immediately -- it is deferred, not dropped.
+  coordinator.dispatch('mic', { type: 'winnerFailed' });
+  assert.equal(
+    deps.effects.mic.find((e) => e.type === 'openCandidates'),
+    undefined,
+    'winnerFailed must be deferred (no immediate re-arm) while the mutex is held',
+  );
+
+  // Mutex clears; the host calls retryDeferred from its finally block.
+  recoveryInProgress = false;
+  coordinator.retryDeferred('mic');
+
+  const reopened = deps.effects.mic.find((e) => e.type === 'openCandidates');
+  assert.ok(reopened, 'BUG: a mutex-deferred winnerFailed must be replayed (queued, not dropped) once retryDeferred() runs after the mutex clears');
+});
+
+test('dispatch() opportunistically flushes a queued deferred event ahead of the next dispatch for that side', () => {
+  const deps = makeDeps();
+  let switchInProgress = false;
+  deps.isDefaultSwitchInProgress = () => switchInProgress;
+  const coordinator = new AudioDiscoveryCoordinator(deps);
+
+  coordinator.resetSide('speaker', ['spk-a'], undefined, undefined);
+  coordinator.dispatch('speaker', { type: 'start' });
+  for (let f = 1; f <= 3; f++) coordinator.dispatch('speaker', { type: 'energy', deviceId: 'spk-a', level: 400, frame: f, nowMs: 100 });
+  // confirmTimeout must land normally (mutex clear) so the side actually
+  // reaches HANDOFF before the mutex-deferral scenario under test begins.
+  coordinator.dispatch('speaker', { type: 'confirmTimeout', nowMs: 300 });
+  deps.effects.speaker.length = 0;
+
+  switchInProgress = true;
+  coordinator.dispatch('speaker', { type: 'winnerFailed' });
+  assert.equal(deps.effects.speaker.find((e) => e.type === 'openCandidates'), undefined);
+
+  // Mutex clears WITHOUT an explicit retryDeferred call -- the next arbitrary
+  // dispatch for the side must flush the pending event first.
+  switchInProgress = false;
+  coordinator.dispatch('speaker', { type: 'energy', deviceId: 'spk-a', level: 0, frame: 99, nowMs: 9999 });
+
+  const reopened = deps.effects.speaker.find((e) => e.type === 'openCandidates');
+  assert.ok(reopened, 'BUG: the next dispatch() for a side with a pending deferred event must flush it first once the mutex has cleared');
+});
+
+test('retryDeferred is a no-op when nothing is pending or the mutex is still held', () => {
+  const deps = makeDeps();
+  const coordinator = new AudioDiscoveryCoordinator(deps);
+  coordinator.resetSide('mic', ['mic-a']);
+  // Nothing pending -- must not throw or emit anything.
+  coordinator.retryDeferred('mic');
+  assert.equal(deps.effects.mic.length, 0);
+});
+
+// --- resetSide must clear a stale pendingDeferred entry (fix iteration 2,
+// Issues 3/4: stopDiscoveryProbes/armAudioDiscovery re-arm via resetSide) ---
+//
+// Bug: resetSide only replaced `configs`/`sides` -- it left any queued
+// pendingDeferred entry from a PRIOR arm untouched. Since dispatch()
+// opportunistically flushes pendingDeferred[side] at the top of EVERY call
+// once the mutex clears (using whatever the CURRENT state happens to be, not
+// the state the event was originally deferred against), a stale
+// confirmTimeout queued during one meeting/arm can resolve a LATER,
+// unrelated CONFIRMING phase prematurely -- skipping the real tie-break
+// window entirely. resetSide (the only re-arm/teardown entry point) must
+// discard any pending event for that side.
+test('resetSide clears a stale mutex-deferred event so it cannot resolve a LATER, unrelated CONFIRMING phase prematurely', () => {
+  const deps = makeDeps();
+  let recoveryInProgress = false;
+  deps.isRecoveryInProgress = () => recoveryInProgress;
+  const coordinator = new AudioDiscoveryCoordinator(deps);
+
+  // First arm: mic-a confirms; confirmTimeout arrives while a mutex is held,
+  // so it gets queued rather than dropped.
+  coordinator.resetSide('mic', ['mic-a']);
+  coordinator.dispatch('mic', { type: 'start' });
+  for (let f = 1; f <= 3; f++) {
+    coordinator.dispatch('mic', { type: 'energy', deviceId: 'mic-a', level: 400, frame: f, nowMs: 100 });
+  }
+  recoveryInProgress = true;
+  coordinator.dispatch('mic', { type: 'confirmTimeout', nowMs: 300 });
+
+  // Re-arm for a new candidate set WHILE the mutex is STILL held (e.g.
+  // stopDiscoveryProbes/armAudioDiscovery racing an in-flight rebind).
+  coordinator.resetSide('mic', ['mic-b']);
+  coordinator.dispatch('mic', { type: 'start' });
+  deps.effects.mic.length = 0;
+
+  // mic-b independently reaches CONFIRMING -- mutex is STILL held throughout.
+  for (let f = 1; f <= 3; f++) {
+    coordinator.dispatch('mic', { type: 'energy', deviceId: 'mic-b', level: 400, frame: f, nowMs: 1100 + f });
+  }
+  assert.equal(
+    deps.effects.mic.find((e) => e.type === 'openStt'),
+    undefined,
+    'sanity: mic-b must still be CONFIRMING, not already resolved to HANDOFF',
+  );
+
+  // Mutex clears. The very next dispatch is an ORDINARY, unrelated energy
+  // event -- it must not resolve mic-b's CONFIRMING via the stale mic-a
+  // confirmTimeout that (pre-fix) was still sitting in pendingDeferred.
+  recoveryInProgress = false;
+  coordinator.dispatch('mic', { type: 'energy', deviceId: 'mic-b', level: 0, frame: 99, nowMs: 9999 });
+
+  assert.equal(
+    deps.effects.mic.find((e) => e.type === 'openStt'),
+    undefined,
+    'BUG: a confirmTimeout deferred during a PRIOR arm must not resolve a later, unrelated CONFIRMING phase -- resetSide must clear pendingDeferred for the side',
+  );
+});
+
 test('coordinator holds no decision logic', () => {
   // No decision-logic literals may live in the wrapper. The energy floor and
   // sustained-frame count belong exclusively to the pure core's DEFAULT_CONFIG;
