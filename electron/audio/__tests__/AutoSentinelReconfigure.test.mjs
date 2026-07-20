@@ -377,8 +377,15 @@ test('Issue 3 (IMPORTANT): macOS speaker Auto does not arm probe-based discovery
   if (guardName === 'outputWantsAuto') {
     assert.fail("BUG: armAudioDiscovery('speaker') must not be guarded by outputWantsAuto alone -- it must also exclude darwin");
   }
-  const guardDefMatch = slice.match(new RegExp(`const\\s+${guardName}\\s*=\\s*([^;]+);`));
-  assert.ok(guardDefMatch, `BUG: expected a \`const ${guardName} = ...;\` definition for the speaker-arm guard`);
+  // Task 3.10 (design Section 5, stale-pinned-device revert to Auto) turned
+  // this guard mutable ('let' instead of 'const'): a stale pinned speaker id
+  // flips it to true further down so that revert path is treated exactly
+  // like a literal 'auto' selection. Either keyword is acceptable here --
+  // the invariant this test actually cares about is the guard's OWN
+  // definition combining outputWantsAuto with a darwin exclusion, not which
+  // declaration keyword it uses.
+  const guardDefMatch = slice.match(new RegExp(`(?:const|let)\\s+${guardName}\\s*=\\s*([^;]+);`));
+  assert.ok(guardDefMatch, `BUG: expected a \`const|let ${guardName} = ...;\` definition for the speaker-arm guard`);
   assert.match(guardDefMatch[1], /outputWantsAuto/, `BUG: ${guardName} must be derived from outputWantsAuto`);
   assert.match(guardDefMatch[1], /darwin/i, `BUG: ${guardName} must also exclude darwin (macOS) from probe-based discovery`);
 

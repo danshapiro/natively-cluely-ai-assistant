@@ -221,12 +221,27 @@ describe('main.ts: VALIDATE -- stale persisted output device id is caught before
         assert.match(body, /wantedOutput = undefined;/);
     });
 
-    test('the stale-id path broadcasts fellBack:true with reason device-not-found immediately (does not wait on async resolution)', () => {
+    // Task 3.10 (design Section 5) deliberately changed this branch's
+    // OUTCOME: "If a pinned device is missing at meeting start, that side
+    // silently reverts to Auto (re-arms discovery) instead of showing the
+    // fallback banner." The pre-3.10 fellBack:true / 'device-not-found'
+    // broadcast asserted here previously is exactly the fallback banner the
+    // design says NOT to show for this case -- updated deliberately (not
+    // incidentally) to encode the new pinnedMissing/revert-to-auto semantics.
+    test('the stale-id path re-arms discovery (pinnedMissing) and does NOT broadcast the fallback banner (Task 3.10, design Section 5 silent revert-to-Auto)', () => {
         const staleIdx = body.indexOf('liveOutputDevices.some(d => d.id === wantedOutput))');
         assert.ok(staleIdx >= 0);
-        const staleBranch = body.slice(staleIdx, staleIdx + 400);
-        assert.match(staleBranch, /fellBack: true,/);
-        assert.match(staleBranch, /reason: 'device-not-found',/);
+        const staleBranch = body.slice(staleIdx, staleIdx + 900);
+        assert.match(
+            staleBranch,
+            /armAudioDiscovery\(\s*'speaker'\s*,\s*\{\s*pinnedMissingId/,
+            "BUG: the stale-id path must re-arm discovery via armAudioDiscovery('speaker', { pinnedMissingId: ... }), not silently bind 'default'",
+        );
+        assert.doesNotMatch(
+            staleBranch,
+            /fellBack:\s*true,\s*\n\s*reason:\s*'device-not-found',/,
+            'BUG: design Section 5 says this revert must be silent -- the old fallback-banner broadcast (fellBack:true, device-not-found) must not fire here',
+        );
     });
 
     test('wantedOutput is declared with let (reassignable) so the validated value propagates through the rest of the function', () => {

@@ -513,6 +513,16 @@ import { decideToggle, decideDockTransition } from './services/toggleStateReduce
 import { AudioDiscoveryCoordinator } from './audio/AudioDiscoveryCoordinator'
 import type { Side, DiscoveryDeps, DiscoveryEffect } from './audio/AudioDiscoveryCoordinator'
 
+/**
+ * Optional flags for armAudioDiscovery (Task 3.10, design Section 5: stale
+ * pinned-device revert to Auto). Named type (not an inline object literal on
+ * the method signature) deliberately -- several sibling static-source tests
+ * (e.g. AutoSentinelReconfigure.test.mjs) locate a method's body via a naive
+ * "first '{' after the marker" scan, which would otherwise match an inline
+ * `{ ... }` parameter type instead of the real function body.
+ */
+type ArmAudioDiscoveryOptions = { pinnedMissingId?: string };
+
 export class AppState {
   private static instance: AppState | null = null
 
@@ -1711,10 +1721,16 @@ export class AppState {
    * (audioDiscoveryCore.mjs handleConfirmTimeout/handleResolved) is a real
    * comparison, not an accidental type coincidence.
    *
-   * TODO(Task 3.x): a pinned-but-missing id (design's "stale pinned device
-   * reverts to Auto") is not yet threaded through resetSide's pinnedId param.
+   * Task 3.10 (design Section 5 -- "stale pinned device reverts to Auto"):
+   * a pinned-but-missing id is threaded through resetSide's pinnedId param
+   * via the optional `opts.pinnedMissingId`. When present, this dispatches
+   * 'pinnedMissing' instead of 'start' -- the pure core's handlePinnedMissing
+   * (audioDiscoveryCore.mjs) re-arms exactly like 'start' (openCandidates +
+   * emitState ARMED, no warn) but also clears state.pinnedId explicitly and
+   * names the real cause in the event stream, rather than silently reusing
+   * the plain arm path for what is actually a stale-pin recovery.
    */
-  private armAudioDiscovery(side: Side): void {
+  private armAudioDiscovery(side: Side, opts?: ArmAudioDiscoveryOptions): void {
     const candidateIds = (side === 'mic'
       ? AudioDevices.getInputDevices()
       : AudioDevices.getOutputDevices()
@@ -1737,8 +1753,12 @@ export class AppState {
     // re-arm entry point (meeting start AND winnerFailed re-arm), so clearing
     // it here covers both.
     this.discoveryPendingPreroll[side] = null;
-    this.audioDiscoveryCoordinator.resetSide(side, candidateIds, undefined, osDefaultId);
-    this.audioDiscoveryCoordinator.dispatch(side, { type: 'start' });
+    this.audioDiscoveryCoordinator.resetSide(side, candidateIds, opts?.pinnedMissingId, osDefaultId);
+    if (opts?.pinnedMissingId) {
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'pinnedMissing', pinnedId: opts.pinnedMissingId });
+    } else {
+      this.audioDiscoveryCoordinator.dispatch(side, { type: 'start' });
+    }
   }
 
   /**
@@ -2165,6 +2185,27 @@ export class AppState {
       actual: value,
       fellBack: false,
     });
+  }
+
+  /**
+   * Task 3.10 (design Section 5): "If a pinned device is missing at meeting
+   * start, that side silently reverts to Auto (re-arms discovery) instead
+   * of showing the fallback banner." Persists the reverted 'auto'
+   * preference via the SAME discovery-latched channel persistDiscoveryLatch
+   * uses -- SettingsOverlay's onDiscoveryLatched handler writes `value`
+   * into preferredInputDeviceId/preferredOutputDeviceId exactly like a real
+   * discovery latch, so the revert survives restarts.
+   *
+   * Deliberately does NOT delegate to persistDiscoveryLatch itself: a stale
+   * pinned device going missing proves nothing about whether the newly
+   * (re-)armed Auto side will ever hear sound, so markSideProven must not
+   * fire here, and there is no resolved device to report via
+   * broadcastDeviceSelection -- that fallback-banner broadcast (fellBack:
+   * true) is exactly what design Section 5 says NOT to show for this case.
+   */
+  private revertStalePinnedDeviceToAuto(side: Side): void {
+    console.log(`[Main] Stale pinned ${side} device -- silently reverting preference to 'auto' (no fallback banner).`);
+    this.sendToSettingsSurfaces('discovery-latched', { side, value: 'auto', follow: false });
   }
 
   /**
@@ -3677,7 +3718,12 @@ export class AppState {
     console.log(`[Main] Reconfiguring Audio: Input=${inputDeviceId}, Output=${outputDeviceId}`);
 
     // 'auto' sentinel (design Section 5): arm discovery, not a pinned device.
-    const inputWantsAuto = typeof inputDeviceId === 'string' && inputDeviceId.trim().toLowerCase() === 'auto';
+    // 'let' (not 'const'): Task 3.10's stale-pinned-device revert (design
+    // Section 5) flips inputWantsAuto to true further down when a CONCRETE
+    // pinned mic id turns out to be stale, so the rest of this function
+    // treats that side exactly like a literal 'auto' selection (discovery
+    // owns it) -- see the stale-input validation block below.
+    let inputWantsAuto = typeof inputDeviceId === 'string' && inputDeviceId.trim().toLowerCase() === 'auto';
     const outputWantsAuto = typeof outputDeviceId === 'string' && outputDeviceId.trim().toLowerCase() === 'auto';
     // Fix iteration 1 (Issue 3, IMPORTANT): native open_audio_probe only
     // implements kind 'speaker' under #[cfg(target_os = "windows")]
@@ -3697,7 +3743,13 @@ export class AppState {
     // concrete persisted id once real audio is heard) is NOT yet
     // implemented for macOS and remains future work.
     const isDarwin = process.platform === 'darwin';
-    const speakerAutoUsesDiscovery = outputWantsAuto && !isDarwin;
+    // 'let' (not 'const'): Task 3.10's stale-pinned-device revert (design
+    // Section 5) flips this to true further down when a CONCRETE pinned
+    // output id turns out to be stale on a non-darwin platform, so the rest
+    // of this function treats the speaker side exactly like a literal
+    // 'auto' selection (discovery owns it) -- see the stale-output
+    // validation block below.
+    let speakerAutoUsesDiscovery = outputWantsAuto && !isDarwin;
     if (inputWantsAuto) this.armAudioDiscovery('mic');
     if (speakerAutoUsesDiscovery) this.armAudioDiscovery('speaker');
 
@@ -3728,27 +3780,80 @@ export class AppState {
       console.warn('[Main] Output device enumeration failed (non-fatal):', e);
     }
 
+    // Same forensic enumeration for the input side (Task 3.10, design
+    // Section 5 parity) -- a persisted mic id can go stale exactly like a
+    // persisted output id (device unplugged/renamed between sessions).
+    let liveInputDevices: Array<{ id: string; name: string }> = [];
+    try {
+      liveInputDevices = AudioDevices.getInputDevices();
+      console.log(
+        `[Main] Input device enumeration at meeting start (${liveInputDevices.length}):\n` +
+        liveInputDevices.map(d => `  - ${d.id} :: ${d.name}`).join('\n'),
+      );
+    } catch (e) {
+      console.warn('[Main] Input device enumeration failed (non-fatal):', e);
+    }
+
     // VALIDATE the persisted output id against the live enumeration before
     // using it. A concrete (non-"default") id that no longer appears live
     // means the persisted selection is stale -- device unplugged/renamed, or
     // the confirmed root cause: Windows regenerated the WASAPI endpoint GUID.
-    // Left unvalidated, the native backend's find_device_by_id would silently
-    // fall back to the system default with no signal to JS (windows.rs). Fail
-    // this forward explicitly instead: broadcast the fallback now (don't wait
-    // on the async resolved_device signal for a fact we already know), and
-    // bind 'default' so every downstream check in this function (HFP
-    // avoidance, same-device conflict, skip-if-unchanged) reasons about what
-    // will ACTUALLY be requested.
+    //
+    // Task 3.10 (design Section 5) changes the OUTCOME here from the
+    // pre-3.10 behavior (commit 51f6d09: fall back to 'default' + broadcast
+    // a fallback-notice banner) to a SILENT revert to Auto: re-arm discovery
+    // for this side (dispatching 'pinnedMissing', exactly as if the user had
+    // picked Auto) and persist the 'auto' preference via the same
+    // discovery-latched channel a real discovery latch uses -- design
+    // Section 5: "that side silently reverts to Auto (re-arms discovery)
+    // instead of showing the fallback banner. The pill visibly flips back to
+    // Auto \u25cf so the user can see why." This block only covers THIS
+    // meeting-start pinned-id check; the fallback-notice broadcast stays
+    // intact everywhere else output fallback can happen (e.g.
+    // wireSystemCapture's 'resolved_device' truth listener for a mid-meeting
+    // setOutputDevice failure) -- those are unrelated, unchanged paths.
     if (wantedOutput && liveOutputDevices.length > 0 && !liveOutputDevices.some(d => d.id === wantedOutput)) {
-      console.warn(`[Main] Persisted output device id '${wantedOutput}' not found in live enumeration -- treating as stale, binding to default instead.`);
-      this.broadcastDeviceSelection({
-        kind: 'output',
-        requested: wantedOutput,
-        actual: 'default',
-        fellBack: true,
-        reason: 'device-not-found',
-      });
+      const staleOutputId = wantedOutput;
+      console.warn(`[Main] Persisted output device id '${staleOutputId}' not found in live enumeration -- stale pinned device, silently reverting speaker to Auto instead of falling back to default.`);
+      if (isDarwin) {
+        // Design Section 2 / Issue 3 (above): macOS speaker Auto never arms
+        // probe-based discovery -- native openAudioProbe('speaker', ...) is
+        // Windows-only, so every candidate would throw and falsely warn. A
+        // stale speaker pin on darwin therefore reverts to plain
+        // follow-default: wantedOutput stays undefined below, which routes
+        // through the EXISTING production-capture path (normalizeDeviceId's
+        // "no preference" convention / !speakerAutoUsesDiscovery guard), not
+        // a discovery arm.
+        console.log('[Main] darwin: stale speaker pin reverts to follow-default (no probe discovery) per design Section 2.');
+      } else {
+        this.armAudioDiscovery('speaker', { pinnedMissingId: staleOutputId });
+        // Mirror outputWantsAuto's effect on the rest of this function:
+        // discovery now owns the speaker side exactly like a literal 'auto'
+        // selection would, so the normal production-capture block below
+        // must not ALSO open a competing capture for it.
+        speakerAutoUsesDiscovery = true;
+      }
+      this.revertStalePinnedDeviceToAuto('speaker');
       wantedOutput = undefined;
+    }
+
+    // VALIDATE the persisted input id against the live enumeration (Task
+    // 3.10, design Section 5 parity with the output validation above). A
+    // stale pinned mic id silently reverts to Auto (re-arms discovery) --
+    // mic-side probe discovery has no platform gate (unlike speaker, whose
+    // native probe is Windows-only), so this arms unconditionally on both
+    // platforms.
+    if (wantedInput && liveInputDevices.length > 0 && !liveInputDevices.some(d => d.id === wantedInput)) {
+      const staleInputId = wantedInput;
+      console.warn(`[Main] Persisted input device id '${staleInputId}' not found in live enumeration -- stale pinned device, silently reverting mic to Auto instead of falling back to default.`);
+      this.armAudioDiscovery('mic', { pinnedMissingId: staleInputId });
+      this.revertStalePinnedDeviceToAuto('mic');
+      wantedInput = undefined;
+      // Mirror inputWantsAuto's effect on the rest of this function:
+      // discovery now owns the mic side exactly like a literal 'auto'
+      // selection would -- most importantly the microphone construction
+      // block's `if (!inputWantsAuto)` guard further down must skip.
+      inputWantsAuto = true;
     }
 
     // Auto-fallback for the "same device on both sides" conflict (most common
