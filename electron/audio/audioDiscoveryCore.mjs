@@ -6,15 +6,22 @@
 //
 // State machine (per side — mic and speaker are independent):
 //   ARMED      -> candidates open, rolling buffers, listening for sustained energy
-//   CONFIRMING -> a candidate passed the sustained-energy gate; awaiting latch
-//   HANDOFF    -> winner latched; STT stream opening with pre-roll
+//   CONFIRMING -> one or more candidates passed the sustained-energy gate;
+//                 competing confirmations keep accumulating (each records its
+//                 own firstConfirmMs) until confirmTimeout picks a winner
+//   HANDOFF    -> winner latched; losers torn down; STT stream opening with pre-roll
 //   LIVE       -> normal streaming; discovery machinery torn down
 //
-// This file implements the ARMED -> CONFIRMING transition only (Task 2.6).
+// This file implements the full ARMED -> CONFIRMING -> HANDOFF -> LIVE path
+// (Tasks 2.6-2.10): sustained-energy confirmation, the confirmTimeout event
+// that resolves CONFIRMING -> HANDOFF (winner selection + ~250ms tie-break to
+// the OS default, per-side loser teardown), and the resolved event that
+// resolves HANDOFF -> LIVE (persist + proven).
 
 const DEFAULT_CONFIG = Object.freeze({
   energyFloor: 100,
   sustainFrames: 3,
+  // ~250ms tie-break -> OS default (design Section 2).
   tieBreakMs: 250,
   maxCandidates: 4,
   osDefaultId: undefined,
@@ -60,7 +67,9 @@ function capCandidates(candidateIds, cfg) {
  * Pure reducer. Returns { state, effects } where effects is an array of intents:
  *   { type: 'openCandidates', candidateIds }
  *   { type: 'emitState', phase, candidate?, winner? }
- *   (future: openStt, teardownLosers, persist)
+ *   { type: 'openStt' }
+ *   { type: 'teardownLosers', keep }
+ *   { type: 'persist', value, follow }
  *
  * @param {object} state
  * @param {{type: string}} event
@@ -73,6 +82,8 @@ export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
       return handleStart(state, cfg);
     case 'energy':
       return handleEnergy(state, event, cfg);
+    case 'confirmTimeout':
+      return handleConfirmTimeout(state, event, cfg);
     case 'resolved':
       return handleResolved(state, event, cfg);
     case 'winnerFailed':
@@ -104,15 +115,24 @@ function handleStart(state, cfg) {
   };
 }
 
+/**
+ * Energy event: accumulates a per-device sustained-energy streak. Runs in
+ * BOTH ARMED and CONFIRMING — once one candidate confirms (ARMED ->
+ * CONFIRMING), competing candidates keep accumulating their own streaks and
+ * may register their own firstConfirmMs while CONFIRMING is in progress, so
+ * confirmTimeout can later apply the ~250ms tie-break (design Section 2).
+ * The first-ever confirmer becomes `state.candidate`; later confirmers during
+ * CONFIRMING do not change it (they only add themselves to the confirm set).
+ */
 function handleEnergy(state, event, cfg) {
-  if (state.phase !== 'ARMED') {
+  if (state.phase !== 'ARMED' && state.phase !== 'CONFIRMING') {
     return { state, effects: [] };
   }
-  const { deviceId, level, frame } = event;
+  const { deviceId, level, frame, nowMs } = event;
   const floor = cfg.energyFloor ?? DEFAULT_CONFIG.energyFloor;
   const sustainFrames = cfg.sustainFrames ?? DEFAULT_CONFIG.sustainFrames;
 
-  const prev = state.perDevice[deviceId] || { streak: 0, lastFrame: undefined };
+  const prev = state.perDevice[deviceId] || { streak: 0, lastFrame: undefined, firstConfirmMs: undefined };
 
   let streak;
   if (level >= floor && prev.lastFrame != null && frame === prev.lastFrame + 1) {
@@ -123,21 +143,76 @@ function handleEnergy(state, event, cfg) {
     streak = 0;
   }
 
+  const alreadyConfirmed = prev.firstConfirmMs !== undefined;
+  const justConfirmed = streak >= sustainFrames && !alreadyConfirmed;
+  const firstConfirmMs = alreadyConfirmed ? prev.firstConfirmMs : justConfirmed ? (nowMs ?? 0) : undefined;
+
   const perDevice = {
     ...state.perDevice,
-    [deviceId]: { streak, lastFrame: frame },
+    [deviceId]: { streak, lastFrame: frame, firstConfirmMs },
   };
 
-  if (streak >= sustainFrames) {
+  if (justConfirmed && state.phase === 'ARMED') {
+    // First-ever confirmer: latch phase + candidate, emit the CONFIRMING transition.
     return {
       state: { ...state, phase: 'CONFIRMING', candidate: deviceId, perDevice },
       effects: [{ type: 'emitState', phase: 'CONFIRMING', candidate: deviceId }],
     };
   }
 
+  // Already CONFIRMING (or this device confirmed but wasn't first): keep
+  // accumulating state for confirmTimeout's tie-break, no phase/effect change.
   return {
-    state: { ...state, phase: 'ARMED', perDevice },
+    state: { ...state, perDevice },
     effects: [],
+  };
+}
+
+/**
+ * confirmTimeout event: resolves CONFIRMING -> HANDOFF (design Section 2/3).
+ *
+ * Winner selection: among all devices that reached firstConfirmMs, the
+ * earliest confirmer wins outright UNLESS a second device also confirmed
+ * within cfg.tieBreakMs (~250ms) of the earliest — in that tie case, the OS
+ * default device wins if it is among the tied confirmers, else the earliest
+ * confirmer stands. A single confirmer always resolves without a tie-break.
+ *
+ * Latches state.winner, transitions to HANDOFF, and emits openStt +
+ * teardownLosers { keep: winner } (design Section 3: losers torn down
+ * immediately at latch) + emitState. No persist here — persistence only
+ * happens once the winner survives to LIVE via the resolved event.
+ */
+function handleConfirmTimeout(state, event, cfg) {
+  if (state.phase !== 'CONFIRMING') {
+    return { state, effects: [] };
+  }
+  const tieBreakMs = cfg.tieBreakMs ?? DEFAULT_CONFIG.tieBreakMs;
+  const osDefaultId = cfg.osDefaultId ?? DEFAULT_CONFIG.osDefaultId;
+
+  const confirmed = Object.entries(state.perDevice)
+    .filter(([, v]) => v.firstConfirmMs !== undefined)
+    .map(([id, v]) => ({ id, firstConfirmMs: v.firstConfirmMs }))
+    .sort((a, b) => a.firstConfirmMs - b.firstConfirmMs);
+
+  let winner = state.candidate;
+  if (confirmed.length > 0) {
+    const first = confirmed[0];
+    const tied = confirmed.filter((c) => c.firstConfirmMs - first.firstConfirmMs <= tieBreakMs);
+    if (tied.length > 1) {
+      const defaultAmongTied = tied.find((c) => c.id === osDefaultId);
+      winner = defaultAmongTied ? defaultAmongTied.id : first.id;
+    } else {
+      winner = first.id;
+    }
+  }
+
+  return {
+    state: { ...state, phase: 'HANDOFF', winner },
+    effects: [
+      { type: 'openStt' },
+      { type: 'teardownLosers', keep: winner },
+      { type: 'emitState', phase: 'HANDOFF', winner },
+    ],
   };
 }
 

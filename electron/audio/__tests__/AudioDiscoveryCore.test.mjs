@@ -275,3 +275,89 @@ test('mic and speaker sides are independent state objects', () => {
   assert.equal(spk.phase, 'ARMED', 'spk phase must still be ARMED after mic reduce');
   assert.notEqual(micNext, spk, 'reduced mic state must not be the spk object');
 });
+
+// --- Task 2.8: Winner selection + ~250ms tie-break -> OS default ---
+
+test('first candidate to confirm becomes winner (no tie)', () => {
+  let s = initSide({ candidateIds: ['mic-default', 'mic-usb'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'mic-usb', level: 400, frame: f }, cfg).state;
+  const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 1000 }, cfg);
+  assert.equal(r.state.phase, 'HANDOFF');
+  assert.equal(r.state.winner, 'mic-usb');
+});
+
+test('two confirms within tieBreakMs -> OS default wins', () => {
+  let s = initSide({ candidateIds: ['mic-default', 'mic-usb'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'mic-usb', level: 400, frame: f, nowMs: 1000 }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'mic-default', level: 400, frame: f, nowMs: 1100 }, cfg).state;
+  const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 1300 }, cfg);
+  assert.equal(r.state.winner, 'mic-default'); // tie-break to OS default
+});
+
+// --- Task 2.10: Loser teardown at latch + persist only at LIVE ---
+
+test('teardownLosers fires at latch keeping only the winner', () => {
+  let s = initSide({ candidateIds: ['a', 'b', 'c'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'b', level: 400, frame: f, nowMs: 100 }, cfg).state;
+  const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 400 }, cfg);
+  const td = r.effects.find((e) => e.type === 'teardownLosers');
+  assert.deepEqual(td.keep, 'b');
+});
+
+test('no persist effect before LIVE', () => {
+  let s = initSide({ candidateIds: ['b'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  for (let f = 1; f <= 3; f++) s = reduceSide(s, { type: 'energy', deviceId: 'b', level: 400, frame: f, nowMs: 100 }, cfg).state;
+  const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 400 }, cfg);
+  assert.ok(!r.effects.some((e) => e.type === 'persist'), 'persist must wait until resolved/LIVE');
+});
+
+// --- End-to-end transition through the reducer only (no manual state construction) ---
+
+test('end-to-end: ARMED -> CONFIRMING -> HANDOFF -> LIVE via reducer only', () => {
+  let s = initSide({ candidateIds: ['mic-default', 'mic-usb'] });
+  let r;
+
+  // start -> ARMED with openCandidates + emitState.
+  r = reduceSide(s, { type: 'start' }, cfg);
+  s = r.state;
+  assert.equal(s.phase, 'ARMED');
+  assert.ok(r.effects.some((e) => e.type === 'openCandidates'));
+
+  // sustained energy on mic-usb -> CONFIRMING (no longer jumps past it).
+  for (let f = 1; f <= 3; f++) {
+    r = reduceSide(s, { type: 'energy', deviceId: 'mic-usb', level: 400, frame: f, nowMs: 1000 }, cfg);
+    s = r.state;
+  }
+  assert.equal(s.phase, 'CONFIRMING');
+  assert.equal(s.candidate, 'mic-usb');
+  // Still in CONFIRMING: no teardown/openStt/persist yet.
+  assert.ok(!r.effects.some((e) => e.type === 'teardownLosers'));
+  assert.ok(!r.effects.some((e) => e.type === 'openStt'));
+  assert.ok(!r.effects.some((e) => e.type === 'persist'));
+
+  // confirmTimeout (no competing confirm) -> HANDOFF, winner latched,
+  // openStt + teardownLosers emitted, NO persist (persist waits for LIVE).
+  r = reduceSide(s, { type: 'confirmTimeout', nowMs: 1500 }, cfg);
+  s = r.state;
+  assert.equal(s.phase, 'HANDOFF');
+  assert.equal(s.winner, 'mic-usb');
+  assert.ok(r.effects.some((e) => e.type === 'openStt'));
+  const td = r.effects.find((e) => e.type === 'teardownLosers');
+  assert.ok(td, 'expected teardownLosers at latch');
+  assert.equal(td.keep, 'mic-usb');
+  assert.ok(!r.effects.some((e) => e.type === 'persist'), 'persist must not fire at HANDOFF');
+
+  // resolved (truth id matches winner) -> LIVE, persist fires, proven=true.
+  r = reduceSide(s, { type: 'resolved', resolvedId: 'mic-usb-resolved' }, cfg);
+  s = r.state;
+  assert.equal(s.phase, 'LIVE');
+  assert.equal(s.proven, true);
+  const persist = r.effects.find((e) => e.type === 'persist');
+  assert.ok(persist, 'expected persist at LIVE');
+  assert.equal(persist.value, 'mic-usb-resolved');
+  assert.equal(persist.follow, false);
+});
