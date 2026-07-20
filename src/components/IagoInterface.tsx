@@ -224,6 +224,7 @@ import { getModifierSymbol, isMac } from '../utils/platformUtils';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
 import ResizeToggle from './ui/ResizeToggle';
 import RollingTranscript from './ui/RollingTranscript';
+import AudioSourcePills, { AudioSourcePillState, AudioSourceSide } from './ui/AudioSourcePills';
 import TopPill from './ui/TopPill';
 
 // PERF: hoisted plugin arrays. ReactMarkdown receives `remarkPlugins` and
@@ -982,6 +983,96 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   // TwoLineTranscriptState.test.mjs).
   const [userRollingTranscript, setUserRollingTranscript] = useState(''); // User mic rolling text row
   const [speakerRollingTranscript, setSpeakerRollingTranscript] = useState(''); // Interviewer rolling text row
+
+  // Audio source pills (design doc Section 4 -- Option C): per-side pill
+  // state driving AudioSourcePills, plus the device-picker dropdown that
+  // temporarily overlays the transcript when open. Discovery-driven updates
+  // (onDiscoveryStateChanged) are wired in a later effect (Section 4/6);
+  // these two states start in Auto/unarmed and get corrected once that
+  // subscription and the mount-time localStorage read run.
+  const [micSourceState, setMicSourceState] = useState<AudioSourcePillState>({
+    mode: 'auto',
+    armed: false,
+  });
+  const [speakerSourceState, setSpeakerSourceState] = useState<AudioSourcePillState>({
+    mode: 'auto',
+    armed: false,
+  });
+  const [sourcePicker, setSourcePicker] = useState<{
+    side: AudioSourceSide;
+    devices: Array<{ id: string; name: string }>;
+    loading: boolean;
+  } | null>(null);
+
+  // Enumerate devices for the clicked side and open the dropdown. Mirrors
+  // SettingsOverlay's device enumeration (getInputDevices/getOutputDevices).
+  const openSourcePicker = useCallback(async (side: AudioSourceSide) => {
+    setSourcePicker({ side, devices: [], loading: true });
+    try {
+      const devices =
+        side === 'mic'
+          ? await window.electronAPI?.getInputDevices?.()
+          : await window.electronAPI?.getOutputDevices?.();
+      setSourcePicker({ side, devices: devices ?? [], loading: false });
+    } catch (err) {
+      console.error('[IagoInterface] Failed to enumerate devices for source picker:', err);
+      setSourcePicker({ side, devices: [], loading: false });
+    }
+  }, []);
+
+  // Manual device pick from the pill dropdown (design doc Section 4/5).
+  // Mirrors SettingsOverlay's Input/Output Device onChange handlers exactly:
+  // - persist to preferredInputDeviceId/preferredOutputDeviceId
+  // - reset the side's proven flag ONLY when the id actually changes (same-
+  //   device no-reset guard) -- a manual pick of a DIFFERENT device is
+  //   unproven until it produces sound again.
+  // - 'auto' is NOT safe to pass live: main's normalizeDeviceId passes
+  //   'auto' through as a literal device id rather than re-arming discovery,
+  //   so (mirroring SettingsOverlay's output-device guard + TODO) an 'auto'
+  //   pick persists only and takes effect at the next meeting start.
+  const pickSourceDevice = useCallback(
+    (id: string) => {
+      if (!sourcePicker) return;
+      const { side, devices } = sourcePicker;
+      const prefKey = side === 'mic' ? 'preferredInputDeviceId' : 'preferredOutputDeviceId';
+      const provenKey = side === 'mic' ? 'inputProven' : 'outputProven';
+
+      if (localStorage.getItem(prefKey) !== id) {
+        localStorage.setItem(provenKey, 'false');
+      }
+      localStorage.setItem(prefKey, id);
+
+      const resolvedName = devices.find((d) => d.id === id)?.name;
+      const nextState: AudioSourcePillState =
+        id === 'auto'
+          ? { mode: 'auto', armed: false }
+          : { mode: 'pinned', armed: false, resolvedName: resolvedName ?? id };
+      if (side === 'mic') {
+        setMicSourceState(nextState);
+      } else {
+        setSpeakerSourceState(nextState);
+      }
+
+      // TODO(Phase 4 follow-up, mirrors SettingsOverlay's matching TODO):
+      // teach main to re-arm discovery live for an 'auto' pick made
+      // mid-meeting. For now an 'auto' pick persists only; it takes effect
+      // at the next meeting start.
+      if (id !== 'auto') {
+        if (side === 'mic') {
+          window.electronAPI?.setInputDevice(id)?.catch((err) => {
+            console.error('[IagoInterface] Failed to live-apply input device:', err);
+          });
+        } else {
+          window.electronAPI?.setOutputDevice(id)?.catch((err) => {
+            console.error('[IagoInterface] Failed to live-apply output device:', err);
+          });
+        }
+      }
+
+      setSourcePicker(null);
+    },
+    [sourcePicker],
+  );
   const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   // Debounce partial STT ticks so answer/solution rows are not drowned in re-renders.
   // Separate debounce state per line so a burst of user-mic partials cannot
@@ -6035,27 +6126,97 @@ Provide only the answer, nothing else.`;
                   Reconnecting/awaiting-audio status is owned by the top status
                   pill, so the bar no longer mounts for those (which also avoids
                   an empty bar / duplicated status text). The block renders when
-                  EITHER visible line has content. */}
-              {(showUserTranscript && userRollingTranscript) ||
-              (showTranscript && speakerRollingTranscript) ? (
-                <RollingTranscript
-                  userText={showUserTranscript ? userRollingTranscript : ''}
-                  speakerText={showTranscript ? speakerRollingTranscript : ''}
-                  isActive={isInterviewerSpeaking}
-                  surfaceStyle={appearance.transcriptStyle}
-                  interviewerChannel={{
-                    status: interviewerSttIndicatorStatus,
-                    error: interviewerSttIndicatorError,
-                    provider: sttInterviewerProvider,
-                  }}
-                  microphoneChannel={{
-                    status: sttUserStatus,
-                    error: sttUserError,
-                    provider: sttUserProvider,
-                  }}
-                />
-              ) : null}
+                  EITHER visible line has content.
 
+                  Option C layout: a narrow AudioSourcePills column sits to the
+                  left, row-aligned with the two transcript lines. The device
+                  picker dropdown (opened via a pill click) temporarily
+                  overlays the transcript slot, reusing the tab-picker's
+                  overlay-dropdown-surface idiom, instead of stacking on top
+                  of it. */}
+              {((showUserTranscript && userRollingTranscript) ||
+                (showTranscript && speakerRollingTranscript) ||
+                sourcePicker) && (
+                <div className="flex items-stretch gap-2 px-1">
+                  <AudioSourcePills
+                    micState={micSourceState}
+                    speakerState={speakerSourceState}
+                    onOpenPicker={(side) => {
+                      void openSourcePicker(side);
+                    }}
+                  />
+                  <div className="flex-1 min-w-0">
+                    {sourcePicker ? (
+                      <div className="relative no-drag rounded-[12px] border overlay-dropdown-surface backdrop-blur-xl p-2 shadow-sm">
+                        <div className="flex items-center justify-between px-1 pb-1.5">
+                          <span className="text-[11px] font-medium overlay-text-primary">
+                            {sourcePicker.loading
+                              ? 'Finding devices…'
+                              : `Pick a ${sourcePicker.side === 'mic' ? 'microphone' : 'speaker'}`}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Close device picker"
+                            className="rounded-full p-0.5 opacity-60 hover:opacity-100 hover:bg-white/10 transition-opacity"
+                            onClick={() => setSourcePicker(null)}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="flex flex-col gap-0.5 max-h-44 overflow-y-auto">
+                          {(() => {
+                            const prefKey =
+                              sourcePicker.side === 'mic'
+                                ? 'preferredInputDeviceId'
+                                : 'preferredOutputDeviceId';
+                            const currentId = localStorage.getItem(prefKey) ?? 'auto';
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => pickSourceDevice('auto')}
+                                  className="flex items-center justify-between text-left px-2 py-1.5 rounded-md text-[11px] overlay-text-primary hover:bg-white/10 transition-colors"
+                                >
+                                  <span className="italic">Auto</span>
+                                  {currentId === 'auto' && <Check className="h-3 w-3 shrink-0" />}
+                                </button>
+                                {sourcePicker.devices.map((d) => (
+                                  <button
+                                    key={d.id}
+                                    type="button"
+                                    onClick={() => pickSourceDevice(d.id)}
+                                    className="flex items-center justify-between text-left px-2 py-1.5 rounded-md text-[11px] overlay-text-primary hover:bg-white/10 transition-colors"
+                                  >
+                                    <span className="truncate">{d.name}</span>
+                                    {currentId === d.id && <Check className="h-3 w-3 shrink-0" />}
+                                  </button>
+                                ))}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    ) : (
+                      <RollingTranscript
+                        userText={showUserTranscript ? userRollingTranscript : ''}
+                        speakerText={showTranscript ? speakerRollingTranscript : ''}
+                        isActive={isInterviewerSpeaking}
+                        surfaceStyle={appearance.transcriptStyle}
+                        interviewerChannel={{
+                          status: interviewerSttIndicatorStatus,
+                          error: interviewerSttIndicatorError,
+                          provider: sttInterviewerProvider,
+                        }}
+                        microphoneChannel={{
+                          status: sttUserStatus,
+                          error: sttUserError,
+                          provider: sttUserProvider,
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
               {/* Chat History - Only show if there are messages OR active states */}
               {showAnswerPanel && (
                 <motion.div
