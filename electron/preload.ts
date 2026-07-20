@@ -1312,6 +1312,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('discovery-state-changed', subscription);
     };
   },
+  // Discovery latch write path (design Section 5, Task 3.5/3.7): main computes
+  // the two-branch latch value (follow-default 'default' sentinel vs. the
+  // concrete resolved device id) from the RESOLVED (truth) device -- but does
+  // not own localStorage itself. The renderer persists the carried
+  // { side, value } into preferredInputDeviceId/preferredOutputDeviceId.
+  onDiscoveryLatched: (
+    callback: (payload: { side: 'mic' | 'speaker'; value: string; follow: boolean }) => void,
+  ) => {
+    const subscription = (_: any, payload: any) => callback(payload);
+    ipcRenderer.on('discovery-latched', subscription);
+    return () => {
+      ipcRenderer.removeListener('discovery-latched', subscription);
+    };
+  },
   onAudioCaptureFailed: (
     callback: (payload: {
       channel: 'system' | 'mic';

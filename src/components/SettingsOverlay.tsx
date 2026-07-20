@@ -1253,6 +1253,26 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         localStorage.setItem('outputDeviceMigratedToDefault_v1', 'true');
                     }
 
+                    // One-time migration (design docs/designs/audio-device-auto-selection.md
+                    // Section 5): 'default' (follow-OS-default) predates the new 'auto'
+                    // (discovery) sentinel. Existing users on 'default' or with no saved
+                    // preference are migrated to 'auto' exactly once so they get the new
+                    // zero-config discovery behavior instead of silently staying on the old
+                    // bare follow-default semantics forever. Concrete pinned ids (a real
+                    // device id, latched or manually chosen) are untouched -- only missing
+                    // or 'default' values are migrated.
+                    if (!localStorage.getItem('deviceAutoMigrated_v1')) {
+                        const existingInputForAuto = localStorage.getItem('preferredInputDeviceId');
+                        if (!existingInputForAuto || existingInputForAuto === 'default') {
+                            localStorage.setItem('preferredInputDeviceId', 'auto');
+                        }
+                        const existingOutputForAuto = localStorage.getItem('preferredOutputDeviceId');
+                        if (!existingOutputForAuto || existingOutputForAuto === 'default') {
+                            localStorage.setItem('preferredOutputDeviceId', 'auto');
+                        }
+                        localStorage.setItem('deviceAutoMigrated_v1', 'true');
+                    }
+
                     // Load saved preferences
                     const savedInput = localStorage.getItem('preferredInputDeviceId');
                     const savedOutput = localStorage.getItem('preferredOutputDeviceId');
@@ -1323,6 +1343,25 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 setDeviceFallbackNotice(prev =>
                     prev && prev.kind === payload.kind ? null : prev
                 );
+            }
+        });
+        return unsubscribe;
+    }, []);
+
+    // Persist the discovery latch (design Section 5, Task 3.7): main computes
+    // the two-branch value (follow-default 'default' sentinel vs. concrete
+    // resolved device id) from the RESOLVED device truth but does not own
+    // localStorage -- the renderer writes the carried { side, value } into
+    // preferredInputDeviceId/preferredOutputDeviceId so the latch survives
+    // to the next launch, then reflects it in the open Settings selectors.
+    useEffect(() => {
+        if (!window.electronAPI?.onDiscoveryLatched) return;
+        const unsubscribe = window.electronAPI.onDiscoveryLatched(({ side, value }) => {
+            localStorage.setItem(side === 'mic' ? 'preferredInputDeviceId' : 'preferredOutputDeviceId', value);
+            if (side === 'mic') {
+                setSelectedInput(value);
+            } else {
+                setSelectedOutput(value);
             }
         });
         return unsubscribe;
@@ -2690,13 +2729,15 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 </div>
                                                 <button
                                                     onClick={() => {
-                                                        // Clear stale localStorage so the next meeting starts clean.
+                                                        // Write the 'auto' sentinel (design Section 5) so the next
+                                                        // meeting re-arms discovery instead of just following the
+                                                        // bare OS default -- this is the new zero-config state.
                                                         if (deviceFallbackNotice.kind === 'input') {
-                                                            localStorage.removeItem('preferredInputDeviceId');
-                                                            setSelectedInput('default');
+                                                            localStorage.setItem('preferredInputDeviceId', 'auto');
+                                                            setSelectedInput('auto');
                                                         } else {
-                                                            localStorage.removeItem('preferredOutputDeviceId');
-                                                            setSelectedOutput('default');
+                                                            localStorage.setItem('preferredOutputDeviceId', 'auto');
+                                                            setSelectedOutput('auto');
                                                         }
                                                         setDeviceFallbackNotice(null);
                                                     }}
