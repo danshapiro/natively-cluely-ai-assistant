@@ -41,7 +41,13 @@ const TranscriptRow: React.FC<{
     if (!showTranscriptText) return null;
 
     return (
-        <div className="w-[90%] mx-auto pt-2">
+        <div
+            className="w-[90%] mx-auto pt-2 overflow-hidden"
+            style={{
+                maskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
+            }}
+        >
             <div
                 ref={containerRef}
                 className="overflow-hidden whitespace-nowrap scroll-smooth overlay-transcript-surface transition-all duration-500 text-right"
@@ -76,13 +82,7 @@ const RollingTranscript: React.FC<RollingTranscriptProps> = ({
 
     return (
         <div className="relative w-full">
-            <div
-                className="relative w-full overflow-hidden"
-                style={{
-                    maskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
-                    WebkitMaskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
-                }}
-            >
+            <div className="relative w-full overflow-hidden">
                 <TranscriptRow
                     text={userText}
                     isActive={isActive}

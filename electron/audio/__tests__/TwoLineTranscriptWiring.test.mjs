@@ -69,3 +69,33 @@ test('show-my-transcript toggle gates only the user line', () => {
     `speakerText prop must NOT be conditioned on showUserTranscript (that gates the user line only), got: ${speakerTextMatch[1]}`,
   );
 });
+
+test('vertical fade mask is applied per-row, not on the shared two-row wrapper', () => {
+  // Regression guard: the outer wrapper in RollingTranscript stacks TWO
+  // TranscriptRow instances (user + speaker). A vertical fade mask tuned
+  // for a single row's height (e.g. "black 60%, transparent 100%") applied
+  // to that shared wrapper stretches across the doubled height, washing out
+  // the entire second row instead of just its trailing edge. The fade must
+  // live on each TranscriptRow's own container so both rows get the same
+  // per-row fade they had before the two-row layout existed.
+  const r = read('src/components/ui/RollingTranscript.tsx');
+
+  const transcriptRowStart = r.indexOf('const TranscriptRow');
+  const rollingTranscriptStart = r.indexOf('const RollingTranscript: React.FC');
+  assert.ok(transcriptRowStart >= 0, 'could not find TranscriptRow component');
+  assert.ok(rollingTranscriptStart > transcriptRowStart, 'could not find RollingTranscript component');
+
+  const transcriptRowSrc = r.slice(transcriptRowStart, rollingTranscriptStart);
+  const rollingTranscriptSrc = r.slice(rollingTranscriptStart);
+
+  assert.match(
+    transcriptRowSrc,
+    /linear-gradient\(to bottom/,
+    'the vertical fade mask should be applied inside TranscriptRow (per-row), but was not found there',
+  );
+  assert.doesNotMatch(
+    rollingTranscriptSrc,
+    /linear-gradient\(to bottom/,
+    'the vertical fade mask must NOT be on the shared RollingTranscript wrapper - it stacks two rows and would wash out the second row',
+  );
+});
