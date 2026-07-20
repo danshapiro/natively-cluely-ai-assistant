@@ -2755,6 +2755,9 @@ export class AppState {
       // (the nowMs of its FIRST fragment) so the persisted transcript row is
       // stamped with when the speaker actually started the utterance, not when
       // this (possibly seconds-later, post-coalescing) event happened to arrive.
+      // Below, the RAG feed and the throttled UI display payload deliberately
+      // keep Date.now() (receipt-time) instead -- only this durable transcript
+      // row uses the utterance's start time.
       this.intelligenceManager.handleTranscript({
         speaker: speaker,
         ...(segment.speakerId ? { speakerId: segment.speakerId } : {}),

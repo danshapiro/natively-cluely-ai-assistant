@@ -116,6 +116,20 @@ describe('UtteranceCoalescer', () => {
     assert.equal(next.utterance.speakerId, 'speaker_2');
   });
 
+  test('fragment with undefined speakerId preserves the buffer\'s last known speaker', () => {
+    // Bug: _appendFragment unconditionally did `this._pendingSpeakerId = speakerId`,
+    // including overwriting with undefined. In diarize mode, a fragment whose
+    // dominantSpeakerIndex comes back undefined (words present but no numeric
+    // speaker index) would silently wipe out the speaker attribution already
+    // established by an earlier fragment in the same pending utterance.
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'from speaker one', isFinal: true, confidence: 1, speakerId: 'speaker_1', nowMs: 0 });
+    c.handle({ type: 'result', text: 'still speaker one presumably', isFinal: true, confidence: 1, speakerId: undefined, nowMs: 1000 });
+    const out = c.handle({ type: 'utteranceEnd', nowMs: 1500 });
+    assert.equal(out.utterance.text, 'from speaker one still speaker one presumably');
+    assert.equal(out.utterance.speakerId, 'speaker_1', 'an undefined speakerId on a later fragment must not erase the buffer\'s last known speaker');
+  });
+
   test('flushHard() flushes whatever is pending (connection teardown path)', () => {
     const c = new UtteranceCoalescer();
     c.handle({ type: 'result', text: 'trailing utterance', isFinal: true, confidence: 1, nowMs: 0 });

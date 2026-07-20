@@ -120,7 +120,11 @@ export class UtteranceCoalescer {
   _appendFragment(text, confidence, speakerId, nowMs) {
     this._pendingTexts.push(text);
     this._pendingConfidences.push(confidence ?? 1.0);
-    this._pendingSpeakerId = speakerId;
+    // Only overwrite the pending speaker when this fragment actually carries
+    // one. A fragment with speakerId===undefined (e.g. dominantSpeakerIndex
+    // came back undefined for words present in diarize mode) must not erase
+    // the speaker already established by an earlier fragment in this buffer.
+    this._pendingSpeakerId = speakerId ?? this._pendingSpeakerId;
     if (this._pendingStartedAtMs === undefined) this._pendingStartedAtMs = nowMs;
     this._lastFragmentAtMs = nowMs;
   }
