@@ -9,6 +9,7 @@
 
 import { EventEmitter } from 'events';
 import { RECOGNITION_LANGUAGES } from '../config/languages';
+import { UtteranceCoalescer, DEFAULT_UTTERANCE_TIMEOUT_MS } from './utteranceCoalescer.mjs';
 
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
@@ -53,12 +54,26 @@ export class DeepgramStreamingSTT extends EventEmitter {
     // used to live in the (now-removed) managed relay provider so this, the
     // new default, has the same operator visibility.
     private chunksSent = 0;
+    // finalsCount now counts EMITTED (coalesced) utterances -- the actual
+    // transcript rows produced -- not raw is_final buffer-boundary fragments.
+    // rawFinalsCount preserves the old raw-fragment count for diagnosing the
+    // provider's own finalization cadence independent of our coalescing.
     private finalsCount = 0;
+    private rawFinalsCount = 0;
     private partialsCount = 0;
     private lastFinalAt = 0;
     private closeEventCount = 0;
     private summaryTimer: NodeJS.Timeout | null = null;
     private readonly SUMMARY_INTERVAL_MS = 30_000;
+
+    // Utterance coalescing (2026-07-20 transcript-quality fix): buffers
+    // is_final fragments (Deepgram's arbitrary ~3-5s buffer-boundary finals)
+    // until a REAL end-of-utterance signal arrives (speech_final on a
+    // result, the UtteranceEnd event, a speaker change, or -- as a last
+    // resort -- this safety timeout). See utteranceCoalescer.mjs for the
+    // full design rationale.
+    private coalescer: UtteranceCoalescer = new UtteranceCoalescer();
+    private utteranceTimeoutTimer: NodeJS.Timeout | null = null;
 
     constructor(apiKey: string, channel: string = 'unknown') {
         super();
@@ -68,7 +83,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
 
     private summaryLine(): string {
         const lastFinalAge = this.lastFinalAt ? `${Math.round((Date.now() - this.lastFinalAt) / 1000)}s ago` : 'never';
-        return `sent=${this.chunksSent} finals=${this.finalsCount} partials=${this.partialsCount} lastFinalAge=${lastFinalAge} closes=${this.closeEventCount}`;
+        return `sent=${this.chunksSent} finals=${this.finalsCount} rawFinals=${this.rawFinalsCount} partials=${this.partialsCount} lastFinalAge=${lastFinalAge} closes=${this.closeEventCount}`;
     }
 
     private startSummaryTimer(): void {
@@ -138,14 +153,24 @@ export class DeepgramStreamingSTT extends EventEmitter {
         this.reconnectAttempts = 0;
         this.chunksSent = 0;
         this.finalsCount = 0;
+        this.rawFinalsCount = 0;
         this.partialsCount = 0;
         this.lastFinalAt = 0;
         this.closeEventCount = 0;
+        // Fresh coalescer per session -- no residual pending buffer/speaker
+        // state should ever leak from a prior session into a new one.
+        this.coalescer = new UtteranceCoalescer();
+        this.clearUtteranceTimeout();
         this.startSummaryTimer();
         this.connect();
     }
 
     public stop(): void {
+        // Flush any trailing coalesced utterance BEFORE tearing anything else
+        // down, so the speaker's last sentence of the meeting is never lost
+        // just because no speech_final/UtteranceEnd arrived before Stop.
+        this.flushPendingUtterance();
+
         this.shouldReconnect = false;
         this.clearTimers();
         this.stopSummaryTimer();
@@ -232,16 +257,22 @@ export class DeepgramStreamingSTT extends EventEmitter {
                 this.live.on(LiveTranscriptionEvents.Transcript, (data: any) => {
                     try {
                         const alt = data.channel?.alternatives?.[0];
-                        const transcript = alt?.transcript;
+                        // Default to '' (not undefined) -- an empty-but-final fragment with
+                        // speech_final=true must still reach the coalescer so it can flush
+                        // whatever real content is already pending. The old `if (!transcript)
+                        // return;` guard here silently ate that flush signal.
+                        const transcript: string = alt?.transcript ?? '';
                         const isFinal = data.is_final ?? false;
-                        console.log(`[DeepgramStreaming] Transcript event`, { final: isFinal, length: transcript?.length ?? 0 });
+                        // The REAL end-of-utterance signal (vs is_final's arbitrary ~3-5s
+                        // buffer-boundary finalization). Deepgram populates this on results
+                        // once its endpointing logic detects a genuine pause.
+                        const speechFinal = data.speech_final ?? false;
+                        console.log(`[DeepgramStreaming] Transcript event`, { final: isFinal, speechFinal, length: transcript.length });
                         if (isFinal) {
-                            this.finalsCount++;
-                            this.lastFinalAt = Date.now();
+                            this.rawFinalsCount++;
                         } else {
                             this.partialsCount++;
                         }
-                        if (!transcript) return;
                         // Opt-in diarization: derive the dominant speaker index across the words
                         // in this result and surface it as a canonical id (speaker_<n+1>). Only
                         // emitted when diarize is on AND a numeric speaker index is present, so
@@ -251,14 +282,38 @@ export class DeepgramStreamingSTT extends EventEmitter {
                             const idx = dominantSpeakerIndex(alt?.words);
                             if (idx !== undefined) speakerId = `speaker_${idx + 1}`;
                         }
-                        this.emit('transcript', {
+
+                        const output = this.coalescer.handle({
+                            type: 'result',
                             text: transcript,
                             isFinal,
+                            speechFinal,
                             confidence: alt?.confidence ?? 1.0,
                             ...(speakerId ? { speakerId } : {}),
+                            nowMs: Date.now(),
                         });
+                        this.emitCoalescerOutput(output);
+
+                        if (isFinal && !output.utterance) {
+                            // Fragment buffered, waiting for a real end-of-utterance signal.
+                            // Arm the safety timeout so a speaker trailing off without a
+                            // speech_final/UtteranceEnd ever arriving doesn't strand it forever.
+                            this.armUtteranceTimeout();
+                        }
                     } catch (err) {
                         console.error('[DeepgramStreaming] Parse error:', err);
+                    }
+                });
+
+                // UtteranceEnd fires from Deepgram's endpointing/utterance_end_ms logic
+                // independent of is_final/speech_final on Transcript results -- the other
+                // half of the real end-of-utterance signal this fix wires up.
+                this.live.on(LiveTranscriptionEvents.UtteranceEnd, (_data: any) => {
+                    try {
+                        const output = this.coalescer.handle({ type: 'utteranceEnd', nowMs: Date.now() });
+                        this.emitCoalescerOutput(output);
+                    } catch (err) {
+                        console.error('[DeepgramStreaming] UtteranceEnd handling error:', err);
                     }
                 });
 
@@ -291,6 +346,10 @@ export class DeepgramStreamingSTT extends EventEmitter {
 
             this.live.on(LiveTranscriptionEvents.Error, (err: any) => {
                 console.error('[DeepgramStreaming] Error:', err);
+                // Connection is torn down here -- flush any trailing coalesced
+                // utterance before it becomes unreachable (no more Transcript/
+                // UtteranceEnd events will ever arrive on this dead connection).
+                this.flushPendingUtterance();
                 this.emit('error', err instanceof Error ? err : new Error(String(err)));
             });
 
@@ -299,6 +358,11 @@ export class DeepgramStreamingSTT extends EventEmitter {
                 const reason = event?.reason || '(empty)';
                 this.closeEventCount++;
                 console.log(`[DeepgramStreaming:${this.channel}] Closed (code=${code}, reason=${reason}). Session summary: ${this.summaryLine()}`);
+
+                // Same reasoning as the Error handler above: this connection can
+                // never deliver another speech_final/UtteranceEnd, so flush now
+                // rather than stranding a trailing fragment across a reconnect.
+                this.flushPendingUtterance();
 
                 this.isOpen = false;
                 this.isConnecting = false;
@@ -355,6 +419,73 @@ export class DeepgramStreamingSTT extends EventEmitter {
         if (this.keepAliveInterval) {
             clearInterval(this.keepAliveInterval);
             this.keepAliveInterval = null;
+        }
+        this.clearUtteranceTimeout();
+    }
+
+    // ─── Utterance coalescing helpers ──────────────────────────────────────
+
+    /** Cancel the pending-utterance safety timeout, if armed. */
+    private clearUtteranceTimeout(): void {
+        if (this.utteranceTimeoutTimer) {
+            clearTimeout(this.utteranceTimeoutTimer);
+            this.utteranceTimeoutTimer = null;
+        }
+    }
+
+    /**
+     * (Re-)arm the safety timeout: if no new is_final fragment resets this
+     * clock within DEFAULT_UTTERANCE_TIMEOUT_MS, whatever is buffered gets
+     * flushed as-is. Called after every is_final fragment that the coalescer
+     * buffered without emitting (i.e. no speech_final/speaker-change flush
+     * happened for it). unref()'d so this timer alone never keeps the
+     * process alive.
+     */
+    private armUtteranceTimeout(): void {
+        this.clearUtteranceTimeout();
+        this.utteranceTimeoutTimer = setTimeout(() => {
+            this.utteranceTimeoutTimer = null;
+            const output = this.coalescer.handle({ type: 'timeoutTick', nowMs: Date.now() });
+            this.emitCoalescerOutput(output);
+        }, DEFAULT_UTTERANCE_TIMEOUT_MS);
+        this.utteranceTimeoutTimer.unref?.();
+    }
+
+    /**
+     * Unconditionally flush whatever the coalescer has pending (safe no-op
+     * if nothing is buffered). Used on every path that tears down the
+     * connection (stop(), Error, Close) so a trailing utterance is never
+     * silently lost just because no speech_final/UtteranceEnd arrived first.
+     */
+    private flushPendingUtterance(): void {
+        const output = this.coalescer.handle({ type: 'flushHard' });
+        this.emitCoalescerOutput(output);
+    }
+
+    /** Emit whatever the coalescer decided to produce for this call, if anything. */
+    private emitCoalescerOutput(output: {
+        partial?: { text: string; confidence: number; speakerId?: string };
+        utterance?: { text: string; confidence: number; speakerId?: string; startedAtMs: number };
+    }): void {
+        if (output.partial) {
+            this.emit('transcript', {
+                text: output.partial.text,
+                isFinal: false,
+                confidence: output.partial.confidence,
+                ...(output.partial.speakerId ? { speakerId: output.partial.speakerId } : {}),
+            });
+        }
+        if (output.utterance) {
+            this.finalsCount++;
+            this.lastFinalAt = Date.now();
+            this.clearUtteranceTimeout();
+            this.emit('transcript', {
+                text: output.utterance.text,
+                isFinal: true,
+                confidence: output.utterance.confidence,
+                startedAtMs: output.utterance.startedAtMs,
+                ...(output.utterance.speakerId ? { speakerId: output.utterance.speakerId } : {}),
+            });
         }
     }
 }

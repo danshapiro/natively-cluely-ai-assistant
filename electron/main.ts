@@ -2734,7 +2734,7 @@ export class AppState {
     stt.setRecognitionLanguage(sttLanguage);
 
     // Wire Transcript Events
-    stt.on('transcript', (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string }) => {
+    stt.on('transcript', (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, startedAtMs?: number }) => {
       // Accept transcripts while a meeting is active OR while we're draining
       // trailing finals after Stop. `_isDraining` covers the ~250 ms grace
       // window between Stop click and STT socket close so the user's last
@@ -2751,11 +2751,15 @@ export class AppState {
         console.log(`[STTTRACE] t=${Date.now()} ch=${speaker} MAIN_GUARD accept isMeetingActive=${this.isMeetingActive} isDraining=${this._isDraining}`);
       }
 
+      // Utterance coalescing (2026-07-20): a coalesced final carries startedAtMs
+      // (the nowMs of its FIRST fragment) so the persisted transcript row is
+      // stamped with when the speaker actually started the utterance, not when
+      // this (possibly seconds-later, post-coalescing) event happened to arrive.
       this.intelligenceManager.handleTranscript({
         speaker: speaker,
         ...(segment.speakerId ? { speakerId: segment.speakerId } : {}),
         text: segment.text,
-        timestamp: Date.now(),
+        timestamp: segment.startedAtMs ?? Date.now(),
         final: segment.isFinal,
         confidence: segment.confidence
       });
