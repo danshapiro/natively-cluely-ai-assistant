@@ -3845,6 +3845,21 @@ export class AppState {
       const isMicRecoveryCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === micRecoveryMeetingGeneration;
       if (!isMicRecoveryCurrentMeeting()) return;
 
+      // Cross-flow mutex with rebindMicrophoneCapture (DefaultInputWatcher /
+      // setInputDevice). Both flows destroy+recreate this.microphoneCapture;
+      // without this guard, a device-switch racing with a recovery would
+      // leave one of the two `fresh` captures orphaned (still running,
+      // double-writing to STT). The switch flow will rebuild the capture on
+      // its own, so dropping the recovery attempt here is safe -- the new
+      // capture won't carry the original error condition. Bail BEFORE
+      // incrementing _micRecoveryAttempts so the counter only reflects
+      // errors we actually attempted to recover from. Mirrors
+      // setupAudioRecoveryHandler's guard on _defaultOutputSwitchInProgress.
+      if (this._defaultInputSwitchInProgress) {
+        console.warn('[MicRecovery] Device switch in progress \u2014 deferring recovery to that flow.');
+        return;
+      }
+
       if (this._micRecoveryInProgress || this._micRecoveryAttempts >= 3) {
         console.warn(
           `[MicRecovery] Skipping recovery — already in progress or max attempts (${this._micRecoveryAttempts}/3) reached.`,
@@ -3983,19 +3998,21 @@ export class AppState {
       if (this._isQuitting || !isCurrentMeeting()) return;
 
       this._lastRequestedInputDeviceId = targetDeviceId;
+      let usedFallback = false;
       try {
         this.microphoneCapture = createMicrophoneCapture(targetDeviceId);
       } catch (err) {
         console.warn(opts.logPrefix + ' Failed to initialize target device, falling back to default.', err);
         this.microphoneCapture = createMicrophoneCapture();
+        usedFallback = true;
       }
       this.wireMicCapture(this.microphoneCapture, opts.logPrefix);
       this.microphoneCapture.start();
       this.broadcastDeviceSelection({
         kind: 'input',
         requested: targetDeviceId || null,
-        actual: targetDeviceId || 'default',
-        fellBack: false,
+        actual: usedFallback ? 'default' : (targetDeviceId || 'default'),
+        fellBack: usedFallback,
       });
       console.log(`${opts.logPrefix} MicrophoneCapture rebound (target=${targetDeviceId || 'default'}).`);
     } finally {

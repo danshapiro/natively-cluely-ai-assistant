@@ -33,9 +33,16 @@ test('DefaultInputWatcher rebinds the mic on default-input route change', () => 
 });
 
 test('DefaultInputWatcher only follows when mic is in follow-default mode', () => {
+  // NOTE: a loose /default|follow/i match here is tautological -- the anchor
+  // string 'startDefaultInputWatcher' itself contains "Default", so the
+  // assertion would be satisfied at position 0 even if the pinned-device
+  // gate were deleted entirely. Assert on the actual gate line instead: the
+  // watcher's setInterval callback must bail out early when the user (or
+  // discovery) has pinned a specific input device, mirroring the output
+  // watcher's `if (this._lastRequestedOutputDeviceId) return;` guard.
   const i = src.indexOf('startDefaultInputWatcher');
   const slice = src.slice(i, i + 2000);
-  assert.match(slice, /default|follow/i); // guarded to follow-default (inert when pinned)
+  assert.match(slice, /if\s*\(\s*this\._lastRequestedInputDeviceId\s*\)\s*return;/);
 });
 
 test('stopDefaultInputWatcherForShutdown is wired into the before-quit handler, mirroring stopDefaultOutputWatcherForShutdown', () => {
