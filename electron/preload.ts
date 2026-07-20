@@ -1295,6 +1295,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('device-selection-applied', subscription);
     };
   },
+  // Audio device auto-selection (docs/designs/audio-device-auto-selection.md
+  // Section 4/6): main->renderer discovery state so the widget pills can
+  // render Auto ●, CONFIRMING, or the resolved device name.
+  onDiscoveryStateChanged: (
+    callback: (payload: {
+      side: 'mic' | 'speaker';
+      phase: string;
+      deviceId?: string;
+      resolvedName?: string;
+    }) => void,
+  ) => {
+    const subscription = (_: any, payload: any) => callback(payload);
+    ipcRenderer.on('discovery-state-changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('discovery-state-changed', subscription);
+    };
+  },
   onAudioCaptureFailed: (
     callback: (payload: {
       channel: 'system' | 'mic';
