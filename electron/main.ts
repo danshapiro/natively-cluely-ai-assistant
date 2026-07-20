@@ -1114,6 +1114,14 @@ export class AppState {
   // banner symmetrically with sendSystemAudioPermissionDenied. Other in-class
   // call sites are unaffected.
   public sendAudioCaptureFailed(payload: any): void {
+    // Task 4.7 (design Section 8, fixture-smoke discovery scenario): log
+    // every capture-issue warning to the fixture JSONL (fixtureLog no-ops
+    // outside fixture mode) so the discovery scenario can assert NONE fired
+    // while a side was ARMED (design Section 1: "No intrusive popups while
+    // armed"). This is the single broadcast point every capture-issue
+    // warning (discovery's own allCandidatesFailedToOpen warn, and every
+    // other production health-classifier warning) funnels through.
+    fixtureLog('capture_issue_warning', { channel: payload?.channel, message: payload?.message });
     this.sendToMeetingSurfaces('audio-capture-failed', payload);
   }
 
@@ -2452,6 +2460,11 @@ export class AppState {
    */
   private persistDiscoveryLatch(side: Side, value: string, follow: boolean): void {
     console.log(`[AudioDiscovery] Discovery latched ${side} -> '${value}' (follow=${follow}).`);
+    // Task 4.7 (design Section 8, fixture-smoke discovery scenario): the
+    // ONLY point this method's own value/follow computation (from the
+    // reducer's RESOLVED truth id) is observable from outside the process --
+    // logs it so the smoke scenario can assert the correct candidate latched.
+    fixtureLog('discovery_latched', { side, value, follow });
     // Task 3.9 (design Section 5): a discovery latch is proven BY DEFINITION
     // -- it heard real sound during CONFIRMING, before the production
     // capture is even rewired to the winner. Mark it now rather than
@@ -2522,6 +2535,12 @@ export class AppState {
   private emitDiscoveryState(side: Side, payload: DiscoveryEffect): void {
     const raw = payload as unknown as Record<string, unknown>;
     const deviceId = (raw.candidate ?? raw.winner ?? raw.resolvedId) as string | undefined;
+    // Task 4.7 (design Section 8, fixture-smoke discovery scenario): every
+    // ARMED/CONFIRMING/HANDOFF/LIVE transition, in file order -- lets the
+    // discovery scenario's verifier bound "no capture-issue warning during
+    // the ARMED window" using event ORDER (this side's first ARMED line
+    // through its LIVE line) rather than fragile wall-clock timestamps.
+    fixtureLog('discovery_state', { side, phase: raw.phase, deviceId });
     this.sendToMeetingSurfaces('discovery-state-changed', {
       side,
       phase: raw.phase as string,

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isFixtureMode, getLastFixtureCaptures } from './audio/captureFactory';
 import { parseWavFile } from './audio/FixtureCapture';
+import { isDiscoveryFixtureMode } from './audio/discoveryFixtureProbes';
 
 // Dev-only "fixture playback mode" autorun driver + JSONL logger.
 //
@@ -543,7 +544,18 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
         // (bounded by the hard timeout armed above).
         await ensureFixtureWhisperModels();
 
-        await appState.startMeeting();
+        // Task 4.7 (design Section 8, discovery-fixture smoke scenario):
+        // FixtureRun's autorun normally calls startMeeting() with no
+        // metadata, so reconfigureAudio() never sees the 'auto' sentinel and
+        // discovery is never armed at all -- every OTHER fixture scenario
+        // wants that (a pinned/default device, no discovery). Only when
+        // discovery-fixture mode is active (IAGO_FIXTURE_DISCOVERY_CANDIDATES
+        // set alongside the base fixture env vars) do we force both sides to
+        // 'auto', so the N-candidate race actually runs.
+        const meetingMetadata = isDiscoveryFixtureMode()
+          ? { audio: { inputDeviceId: 'auto', outputDeviceId: 'auto' } }
+          : undefined;
+        await appState.startMeeting(meetingMetadata);
         fixtureLog('meeting_started', {});
 
         await waitForFixtureCompletion();

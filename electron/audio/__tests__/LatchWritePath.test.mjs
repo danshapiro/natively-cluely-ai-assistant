@@ -47,7 +47,10 @@ test('discoveryOpenStt dispatches the resolved event with the truth id (never th
 test('persistDiscoveryLatch broadcasts a discovery-latched event carrying { side, value, follow }', () => {
   const i = src.indexOf('private persistDiscoveryLatch');
   assert.notEqual(i, -1, 'persistDiscoveryLatch method not found');
-  const slice = src.slice(i, i + 1200);
+  // Task 4.7 widened this window (was 1200): the fixtureLog('discovery_latched', ...)
+  // call (design Section 8's fixture-smoke discovery scenario) added a doc
+  // comment + line ahead of the sendToSettingsSurfaces('discovery-latched', ...) call.
+  const slice = src.slice(i, i + 1800);
   assert.match(slice, /discovery-latched/);
   assert.match(slice, /side,\s*value,\s*follow/);
 });

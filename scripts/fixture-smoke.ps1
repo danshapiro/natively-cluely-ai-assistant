@@ -15,7 +15,15 @@ param(
   [string]$Fixture = "dnd-smoke",
   [string]$Mode = "dnd-dm-helper",
   [string]$Stt = "local-whisper",
-  [int]$TimeoutMinutes = 8
+  [int]$TimeoutMinutes = 8,
+  # Task 4.7 (design Section 8): a second scenario, built on the Task 4.6
+  # N-candidate fixture harness, proving Auto-mode discovery end-to-end
+  # (correct candidate latches, opening words present via pre-roll, no
+  # capture-issue warning while ARMED). Runs by default alongside the
+  # existing scenario above (untouched); pass -SkipDiscovery to run only
+  # the original scenario.
+  [switch]$SkipDiscovery,
+  [int]$DiscoveryTimeoutMinutes = 8
 )
 
 $ErrorActionPreference = "Stop"
@@ -88,4 +96,108 @@ $verifyExit = $LASTEXITCODE
 Write-Output ""
 Write-Output "SMOKE: run log    : $log"
 Write-Output "SMOKE: dev console: $devOut"
-exit $verifyExit
+
+if ($SkipDiscovery) {
+  exit $verifyExit
+}
+
+# ─── Discovery scenario (Task 4.7, design Section 8) ────────────────────────
+#
+# Second, independent app invocation: 'auto' prefs (both sides) + the Task
+# 4.6 N-candidate fixture-discovery manifest, using the SAME dnd-smoke WAVs
+# as both the winning candidate's ARMED-phase script AND the post-HANDOFF
+# live IAGO_FIXTURE_MIC/SPEAKER continuation (see FixtureCapture's
+# startOffsetBytes option / tools/audio-fixtures/README.md's "HANDOFF
+# continuation" section for why this proves pre-roll prepend for real,
+# rather than vacuously). Silent losers exercise loser teardown. Asserts:
+#   (a) each side latches to its scripted winner device id
+#   (b) each channel's transcript contains its known opening words
+#       (dnd-smoke.timeline.json: speaker/"interviewer" opens with "Finally,
+#       we made it to the vault door"; mic/"user" opens with "You see a
+#       rusted iron door") -- pre-roll prepend proof
+#   (c) no capture-issue warning fired while any side was ARMED
+# The original scenario above is completely unaffected -- this is a
+# separate process invocation with its own env vars and log file.
+
+Write-Output ""
+Write-Output "SMOKE: discovery scenario starting (fixture=dnd-smoke, auto/auto prefs, N-candidate race)..."
+
+$discoveryLog = Join-Path $env:TEMP "iago-fixture-discovery.jsonl"
+$discoveryDevOut = Join-Path $env:TEMP "iago-dev-out-discovery.log"
+Remove-Item $discoveryLog -ErrorAction SilentlyContinue
+Remove-Item $discoveryDevOut -ErrorAction SilentlyContinue
+
+$discoveryMicWav = Join-Path $repoDir "test\fixtures\audio\dnd-smoke.mic.wav"
+$discoverySpeakerWav = Join-Path $repoDir "test\fixtures\audio\dnd-smoke.speaker.wav"
+
+$discoveryManifest = @{
+  mic = @{
+    winner = "fixture-mic-winner"
+    candidates = @(
+      @{ deviceId = "fixture-mic-winner"; wav = $discoveryMicWav }
+      @{ deviceId = "fixture-mic-loser-1"; silentMs = 20000 }
+      @{ deviceId = "fixture-mic-loser-2"; silentMs = 20000 }
+    )
+  }
+  speaker = @{
+    winner = "fixture-speaker-winner"
+    candidates = @(
+      @{ deviceId = "fixture-speaker-winner"; wav = $discoverySpeakerWav }
+      @{ deviceId = "fixture-speaker-loser-1"; silentMs = 20000 }
+      @{ deviceId = "fixture-speaker-loser-2"; silentMs = 20000 }
+    )
+  }
+} | ConvertTo-Json -Depth 5 -Compress
+
+# Fresh isolated userData for the discovery run -- a distinct process from
+# the scenario above, so it must not share (or corrupt) that run's DB/lock.
+$discoveryUserData = Join-Path $env:TEMP "iago-fixture-userdata-discovery"
+
+$env:IAGO_FIXTURE_MIC = $discoveryMicWav
+$env:IAGO_FIXTURE_SPEAKER = $discoverySpeakerWav
+$env:IAGO_FIXTURE_DISCOVERY_CANDIDATES = $discoveryManifest
+$env:IAGO_FIXTURE_MODE = "dnd-dm-helper"
+$env:IAGO_FIXTURE_STT = $Stt
+$env:IAGO_FIXTURE_AUTORUN = "1"
+$env:IAGO_FIXTURE_LOG = $discoveryLog
+$env:IAGO_FIXTURE_USER_DATA = $discoveryUserData
+$env:IAGO_FIXTURE_TIMEOUT_MS = [string]($DiscoveryTimeoutMinutes * 60 * 1000)
+
+$discoveryProc = Start-Process -FilePath "cmd.exe" `
+  -ArgumentList "/c", "npm start > `"$discoveryDevOut`" 2>&1" `
+  -WorkingDirectory $repoDir -PassThru -WindowStyle Hidden
+
+$discoveryDeadline = (Get-Date).AddMinutes($DiscoveryTimeoutMinutes)
+$discoveryResult = "timeout"
+while ((Get-Date) -lt $discoveryDeadline) {
+  Start-Sleep -Seconds 5
+  if ((Test-Path $discoveryLog) -and (Select-String -Path $discoveryLog -Pattern 'run_end' -Quiet)) { $discoveryResult = "run_end"; break }
+  if ($discoveryProc.HasExited) { $discoveryResult = "proc_exited"; break }
+}
+Write-Output "SMOKE: discovery run finished ($discoveryResult). Tearing down process tree..."
+
+Start-Sleep -Seconds 3
+& taskkill /PID $discoveryProc.Id /T /F *> $null
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe' or Name = 'electron.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -like "*$repoDir*" } |
+  ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null }
+
+if (-not (Test-Path $discoveryLog)) {
+  Write-Output "SMOKE: FAIL - no discovery run log was produced ($discoveryResult). See dev console: $discoveryDevOut"
+  exit 1
+}
+
+Write-Output ""
+& node (Join-Path $repoDir "tools\audio-fixtures\verify-discovery-run.mjs") $discoveryLog `
+  --expect-latch mic=fixture-mic-winner `
+  --expect-latch speaker=fixture-speaker-winner `
+  --expect-opening user="you see" `
+  --expect-opening interviewer="finally"
+$discoveryVerifyExit = $LASTEXITCODE
+
+Write-Output ""
+Write-Output "SMOKE: discovery run log    : $discoveryLog"
+Write-Output "SMOKE: discovery dev console: $discoveryDevOut"
+
+if ($verifyExit -ne 0) { exit $verifyExit }
+exit $discoveryVerifyExit

@@ -231,6 +231,49 @@ from "can I do that" / "ability check"), and no STT errors were logged — i.e.
 the full audio → capture → STT → transcript → mode/dynamic-action pipeline
 works end-to-end.
 
+### Discovery scenario (Task 4.7)
+
+By default, `npm run test:fixture-smoke` runs a SECOND, independent app
+invocation after the scenario above (pass `-SkipDiscovery` to run only the
+original scenario): both sides set to `'auto'` prefs, racing the Task 4.6
+N-candidate fixture-discovery manifest (one scripted winner + two silent
+losers per side), using the SAME `dnd-smoke.mic.wav`/`dnd-smoke.speaker.wav`
+as both the winning candidate's ARMED-phase script AND the post-HANDOFF live
+`IAGO_FIXTURE_MIC`/`IAGO_FIXTURE_SPEAKER` continuation (see the "Discovery-
+fixture mode" section above for why the live capture resumes from the exact
+latch offset instead of replaying from byte 0 -- what makes this a REAL
+pre-roll test, not a vacuous one). Its own isolated userData dir and JSONL
+log (`%TEMP%\iago-fixture-discovery.jsonl`) keep it independent of the first
+scenario's run.
+
+Verified via `tools/audio-fixtures/verify-discovery-run.mjs` (pure assertion
+logic in `discoveryAssertions.mjs`, unit-testable headlessly in WSL --
+`node --test tools/audio-fixtures/__tests__/discoveryAssertions.test.mjs`):
+
+```bash
+node tools/audio-fixtures/verify-discovery-run.mjs <run.jsonl> \
+  --expect-latch mic=fixture-mic-winner \
+  --expect-latch speaker=fixture-speaker-winner \
+  --expect-opening user="you see" \
+  --expect-opening interviewer="finally"
+```
+
+PASSes only if:
+
+- **(a) correct latch** -- each side's `discovery_latched` event (logged from
+  `persistDiscoveryLatch`) names its scripted winner device id, never a
+  loser.
+- **(b) opening words present** -- each channel's transcript contains its
+  known opening phrase from `dnd-smoke.timeline.json` (interviewer/speaker:
+  "Finally, we made it to the vault door..."; user/mic: "You see a rusted
+  iron door...") -- proving the pre-roll prepend actually carried the onset
+  audio into STT, not just that the live capture eventually said the words.
+- **(c) no ARMED-window warning** -- no `capture_issue_warning` event
+  (logged from `sendAudioCaptureFailed`, the same broadcast point every
+  capture-issue warning funnels through) falls between a side's first
+  `discovery_state` `ARMED` line and its first `LIVE` line, in JSONL file
+  order (design Section 1: "No intrusive popups while armed").
+
 Takes ~2-4 minutes (dominated by app startup + first-run whisper model
 download into the isolated fixture userData; subsequent runs reuse it). Both
 log paths (JSONL + dev console) are printed on completion. Parameters:
