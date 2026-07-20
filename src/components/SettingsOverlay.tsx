@@ -211,6 +211,24 @@ const CustomSelect: React.FC<CustomSelectProps> = ({ label, icon, value, options
     );
 };
 
+// Task 3.11 (design docs/designs/audio-device-auto-selection.md Section 5):
+// prepend a synthetic "Auto" entry to a raw device list so CustomSelect's
+// `options.find(o => o.deviceId === value)` display lookup (above) succeeds
+// when the stored preference is the 'auto' sentinel. Without this entry, no
+// option had deviceId 'auto', so a migrated/Reset/discovery-reverted 'auto'
+// value silently rendered as the PLACEHOLDER text instead of "Auto" -- the
+// gap flagged by Task 3.10's review.
+const withAutoOption = (devices: MediaDeviceInfo[], kind: MediaDeviceKind): MediaDeviceInfo[] => [
+    {
+        deviceId: 'auto',
+        label: 'Auto (recommended)',
+        kind,
+        groupId: '',
+        toJSON: () => ({ id: 'auto', name: 'Auto (recommended)' }),
+    } as MediaDeviceInfo,
+    ...devices,
+];
+
 interface ProviderOption {
     id: string;
     label: string;
@@ -1277,13 +1295,20 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     const savedInput = localStorage.getItem('preferredInputDeviceId');
                     const savedOutput = localStorage.getItem('preferredOutputDeviceId');
 
-                    if (savedInput && inputs.find((d: any) => d.id === savedInput)) {
+                    // Task 3.11: 'auto' is a valid selection in its own right (design
+                    // Section 5) -- it never appears in `inputs`/`outputs` (those are
+                    // real enumerated devices), so without this explicit check the
+                    // `else if` branch below would silently overwrite a freshly
+                    // migrated/Reset/discovery-reverted 'auto' preference with
+                    // devices[0].id on the very next render, defeating discovery
+                    // before the user ever saw the selector.
+                    if (savedInput === 'auto' || (savedInput && inputs.find((d: any) => d.id === savedInput))) {
                         setSelectedInput(savedInput);
                     } else if (inputs.length > 0 && !selectedInput) {
                         setSelectedInput(inputs[0].id);
                     }
 
-                    if (savedOutput && outputs.find((d: any) => d.id === savedOutput)) {
+                    if (savedOutput === 'auto' || (savedOutput && outputs.find((d: any) => d.id === savedOutput))) {
                         setSelectedOutput(savedOutput);
                     } else if (outputs.length > 0 && !selectedOutput) {
                         setSelectedOutput(outputs[0].id);
@@ -2770,7 +2795,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 label="Input Device"
                                                 icon={<Mic size={16} />}
                                                 value={selectedInput}
-                                                options={inputDevices}
+                                                options={withAutoOption(inputDevices, 'audioinput')}
                                                 onChange={(id) => {
                                                     setSelectedInput(id);
                                                     // Preference-coupling (Task 3.9, design Section 5): a manual
@@ -2804,7 +2829,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 label="Output Device"
                                                 icon={<Speaker size={16} />}
                                                 value={selectedOutput}
-                                                options={outputDevices}
+                                                options={withAutoOption(outputDevices, 'audiooutput')}
                                                 onChange={(id) => {
                                                     setSelectedOutput(id);
                                                     if (localStorage.getItem('preferredOutputDeviceId') !== id) localStorage.setItem('outputProven', 'false');
@@ -2826,6 +2851,13 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     // device in Settings only updated localStorage, which
                                                     // took effect on the NEXT meeting -- silently ignoring
                                                     // the choice for one already in progress.
+                                                    //
+                                                    // Task 3.11: setOutputDevice/rebindSystemAudioCapture have
+                                                    // NO 'auto' special-case -- a live 'auto' would fail-open
+                                                    // and broadcast a bogus fallback notice instead of
+                                                    // re-arming discovery. Persist only; TODO(Phase 4, pill
+                                                    // work): teach main to re-arm discovery live for 'auto'.
+                                                    if (id === 'auto') return;
                                                     window.electronAPI?.setOutputDevice?.(id).catch((err) => {
                                                         console.error('[Settings] Failed to live-apply output device:', err);
                                                     });
