@@ -1668,19 +1668,44 @@ export class AppState {
    * per-side state machine to the live candidate set and dispatch 'start',
    * which triggers the openCandidates + emitState('ARMED') effects.
    *
-   * TODO(Task 3.5/3.6): osDefaultId is not yet threaded into the shared
-   * DiscoveryConfig here, so the ~250ms tie-break-to-OS-default (design
-   * Section 2) and the follow-default persist rule (Section 5) fall back to
-   * "earliest confirmer" / "always concrete" until that wiring lands. A
-   * pinned-but-missing id (design's "stale pinned device reverts to Auto")
-   * is also not yet threaded through resetSide's pinnedId param.
+   * osDefaultId is resolved HERE, fresh, on every arm (not once at
+   * construction) -- device defaults change between meetings (e.g. a
+   * Bluetooth headset swap), so a stale snapshot would silently disable the
+   * follow-default rule. Mic and speaker have INDEPENDENT OS defaults, each
+   * looked up via its own native getter and threaded only into that side's
+   * config (resetSide's osDefaultId param -- see AudioDiscoveryCoordinator's
+   * per-side `configs`):
+   *   - mic:     getDefaultInputDeviceId()  -- cpal name namespace, same as
+   *              AudioDevices.getInputDevices() ids (native-module/src/
+   *              microphone.rs default_input_device_uid).
+   *   - speaker: getDefaultOutputDeviceId() -- platform-native UID namespace,
+   *              same as AudioDevices.getOutputDevices() ids
+   *              (native-module/src/speaker.rs default_output_device_uid).
+   * Both getters return ids in the SAME namespace as their side's candidate
+   * list, so the pure core's `resolvedId === osDefaultId` comparison
+   * (audioDiscoveryCore.mjs handleConfirmTimeout/handleResolved) is a real
+   * comparison, not an accidental type coincidence.
+   *
+   * TODO(Task 3.x): a pinned-but-missing id (design's "stale pinned device
+   * reverts to Auto") is not yet threaded through resetSide's pinnedId param.
    */
   private armAudioDiscovery(side: Side): void {
     const candidateIds = (side === 'mic'
       ? AudioDevices.getInputDevices()
       : AudioDevices.getOutputDevices()
     ).map(d => d.id);
-    this.audioDiscoveryCoordinator.resetSide(side, candidateIds);
+
+    const NativeModule: any = loadNativeModule();
+    let osDefaultId: string | undefined;
+    if (NativeModule) {
+      if (side === 'mic' && typeof NativeModule.getDefaultInputDeviceId === 'function') {
+        osDefaultId = NativeModule.getDefaultInputDeviceId() || undefined;
+      } else if (side === 'speaker' && typeof NativeModule.getDefaultOutputDeviceId === 'function') {
+        osDefaultId = NativeModule.getDefaultOutputDeviceId() || undefined;
+      }
+    }
+
+    this.audioDiscoveryCoordinator.resetSide(side, candidateIds, undefined, osDefaultId);
     this.audioDiscoveryCoordinator.dispatch(side, { type: 'start' });
   }
 

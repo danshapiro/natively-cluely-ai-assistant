@@ -57,12 +57,22 @@ const MUTEX_DEFERRED_EVENTS = new Set<DiscoveryEvent['type']>(['confirmTimeout',
 
 export class AudioDiscoveryCoordinator {
   private readonly deps: DiscoveryDeps;
-  private readonly config: DiscoveryConfig;
+  // Shared threshold template (energyFloor / sustainFrames / tieBreakMs /
+  // maxCandidates never vary per side). osDefaultId DOES vary per side (mic
+  // default != speaker default) and is resolved fresh on every resetSide
+  // call, so each side gets its own DiscoveryConfig derived from this base
+  // rather than one object aliased across both sides.
+  private readonly baseConfig: DiscoveryConfig;
+  private configs: Record<Side, DiscoveryConfig>;
   private sides: Record<Side, SideState>;
 
   constructor(deps: DiscoveryDeps, config: DiscoveryConfig = DEFAULT_CONFIG) {
     this.deps = deps;
-    this.config = config;
+    this.baseConfig = config;
+    this.configs = {
+      mic: { ...config },
+      speaker: { ...config },
+    };
     this.sides = {
       mic: initSide({ candidateIds: [] }),
       speaker: initSide({ candidateIds: [] }),
@@ -85,7 +95,7 @@ export class AudioDiscoveryCoordinator {
       return;
     }
 
-    const { state, effects } = reduceSide(this.sides[side], event, this.config) as {
+    const { state, effects } = reduceSide(this.sides[side], event, this.configs[side]) as {
       state: SideState;
       effects: DiscoveryEffect[];
     };
@@ -130,8 +140,17 @@ export class AudioDiscoveryCoordinator {
 
   /**
    * Re-initialize a side (e.g. on meeting start or after a hard reset).
+   *
+   * osDefaultId is the CURRENT OS-default device id for this side, resolved
+   * by the caller at arm time (mic and speaker have independent OS defaults,
+   * so this cannot be a single shared constructor-time value -- see the
+   * `configs` field doc). It is re-derived from `baseConfig` on every call
+   * rather than merged into the side's existing config, so a re-arm always
+   * reflects the FRESH default rather than leaking a stale value from a
+   * previous arm (device defaults can change between meetings).
    */
-  resetSide(side: Side, candidateIds: string[], pinnedId?: string): void {
+  resetSide(side: Side, candidateIds: string[], pinnedId?: string, osDefaultId?: string): void {
+    this.configs[side] = { ...this.baseConfig, osDefaultId };
     this.sides[side] = initSide({ candidateIds, pinnedId }) as SideState;
   }
 }
