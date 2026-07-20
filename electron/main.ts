@@ -513,6 +513,7 @@ import { decideToggle, decideDockTransition } from './services/toggleStateReduce
 import { AudioDiscoveryCoordinator } from './audio/AudioDiscoveryCoordinator'
 import type { Side, DiscoveryDeps, DiscoveryEffect } from './audio/AudioDiscoveryCoordinator'
 import { DEFAULT_CONFIG as DISCOVERY_DEFAULT_CONFIG } from './audio/audioDiscoveryCore.mjs'
+import { convertProbeSamplesToPcm16 } from './audio/probePcm.mjs'
 import {
   initPollPlannerState,
   resetSide as resetPollPlannerSide,
@@ -2161,28 +2162,6 @@ export class AppState {
   }
 
   /**
-   * Convert AudioProbe's take_buffered() PCM (f32 LE bytes, normalized to
-   * [-1, 1] -- see native-module/src/microphone.rs's `sample / 32768.0`
-   * normalization) into the Int16LE PCM Buffer format the rest of the
-   * pipeline writes to STT (wireMicCapture/wireSystemCapture's
-   * `chunk.readInt16LE`). Both sides of the seam are 16-bit PCM at the
-   * probe's native sample rate; the STT provider's setSampleRate() call
-   * (already fired from the real capture's first chunk) is what the pre-roll
-   * rides in on.
-   */
-  private convertProbeSamplesToPcm16(samples: Buffer): Buffer {
-    const sampleCount = Math.floor(samples.length / 4);
-    const out = Buffer.alloc(sampleCount * 2);
-    for (let i = 0; i < sampleCount; i++) {
-      let v = Math.round(samples.readFloatLE(i * 4) * 32768);
-      if (v > 32767) v = 32767;
-      else if (v < -32768) v = -32768;
-      out.writeInt16LE(v, i * 2);
-    }
-    return out;
-  }
-
-  /**
    * DiscoveryDeps.openStt: the winning candidate hands off to the real
    * capture + STT pipeline (design Section 3 HANDOFF).
    *
@@ -2233,7 +2212,7 @@ export class AppState {
         const latchIndex = winningProbe.getSampleIndex();
         const probeBuffer = winningProbe.takeBuffered(latchIndex);
         if (probeBuffer?.samples?.length) {
-          this.discoveryPendingPreroll[side] = this.convertProbeSamplesToPcm16(probeBuffer.samples);
+          this.discoveryPendingPreroll[side] = convertProbeSamplesToPcm16(probeBuffer.samples);
         }
         if (typeof winningProbe.getResolvedDeviceId === 'function') {
           const nativeResolvedId = winningProbe.getResolvedDeviceId();
