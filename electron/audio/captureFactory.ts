@@ -50,6 +50,85 @@ export function getLastFixtureCaptures(): { mic: FixtureCapture | null; system: 
     return { mic: lastMicFixture, system: lastSystemFixture };
 }
 
+export type FixtureChannel = 'mic' | 'system';
+type FixtureCaptureCreatedListener = (channel: FixtureChannel, capture: FixtureCapture) => void;
+
+// Discovery-fixture completion-tracking bridge: the normal dnd-smoke fixture
+// flow constructs exactly ONE FixtureCapture per channel for the whole
+// meeting, so FixtureRun's old "attach a listener to whatever
+// getLastFixtureCaptures() returns, once" was sufficient. discoveryOpenStt's
+// HANDOFF continuation (electron/main.ts) breaks that assumption: it destroys
+// the initial capture and constructs a NEW one per channel (via
+// rebindMicrophoneCapture/rebindSystemAudioCapture -> createMicrophoneCapture/
+// createSystemAudioCapture below) mid-run, carrying the resolved pre-roll
+// startOffsetBytes. The destroyed original's listeners are stripped by
+// destroy()'s removeAllListeners() WITHOUT ever emitting 'fixture_complete',
+// so a one-shot listener attached to it hangs forever even though the
+// replacement goes on to finish playback with nothing listening.
+//
+// onFixtureCaptureCreated notifies subscribers of EVERY FixtureCapture
+// construction for a channel (initial and any later replacement), letting a
+// consumer (waitForFixtureChannelCompletion below, and ultimately
+// FixtureRun.ts) always track the CURRENTLY ACTIVE capture rather than
+// whichever instance happened to exist when it first looked.
+const fixtureCaptureCreatedListeners = new Set<FixtureCaptureCreatedListener>();
+
+export function onFixtureCaptureCreated(listener: FixtureCaptureCreatedListener): () => void {
+    fixtureCaptureCreatedListeners.add(listener);
+    return () => {
+        fixtureCaptureCreatedListeners.delete(listener);
+    };
+}
+
+function notifyFixtureCaptureCreated(channel: FixtureChannel, capture: FixtureCapture): void {
+    for (const listener of fixtureCaptureCreatedListeners) {
+        try {
+            listener(channel, capture);
+        } catch (e) {
+            console.error('[captureFactory] onFixtureCaptureCreated listener threw:', e);
+        }
+    }
+}
+
+/**
+ * Resolves once the CURRENTLY ACTIVE FixtureCapture for `channel` finishes
+ * playback ('fixture_complete') -- where "currently active" always means the
+ * latest instance constructed for that channel, including one constructed
+ * AFTER this call (async pipeline-init race: startMeeting()'s audio setup
+ * hasn't built the capture yet) and including a replacement that supersedes
+ * an already-tracked instance (discovery HANDOFF rebind mid-playback). A
+ * superseded/destroyed capture's own 'fixture_complete' (which should never
+ * fire post-destroy(), but is guarded against explicitly) can never resolve
+ * this promise once a replacement has taken over tracking -- only the
+ * active one's completion does. Never resolves if no capture is EVER
+ * constructed for the channel; callers needing a hard bound (see
+ * FixtureRun.ts) must apply their own timeout/poll around that case.
+ */
+export function waitForFixtureChannelCompletion(channel: FixtureChannel): Promise<void> {
+    return new Promise<void>((resolve) => {
+        let active: FixtureCapture | null = null;
+        let settled = false;
+
+        const track = (capture: FixtureCapture): void => {
+            active = capture;
+            capture.once('fixture_complete', () => {
+                if (settled || active !== capture) return;
+                settled = true;
+                unsubscribe();
+                resolve();
+            });
+        };
+
+        const unsubscribe = onFixtureCaptureCreated((notifiedChannel, capture) => {
+            if (notifiedChannel !== channel) return;
+            track(capture);
+        });
+
+        const existing = channel === 'mic' ? lastMicFixture : lastSystemFixture;
+        if (existing) track(existing);
+    });
+}
+
 // Discovery HANDOFF continuation bridge (Task 4.6, design Section 3): when
 // electron/main.ts's discoveryOpenStt claims a fixture discovery winner, it
 // knows the exact sample index the winning FixtureAudioProbe was latched at
@@ -113,6 +192,7 @@ export function createMicrophoneCapture(deviceId?: string | null): MicrophoneCap
         const wavPath = process.env.IAGO_FIXTURE_MIC as string;
         const fixture = new FixtureCapture(wavPath, 'mic', 1, takePendingFixtureOptions('mic'));
         lastMicFixture = fixture;
+        notifyFixtureCaptureCreated('mic', fixture);
         // FixtureCapture duck-types the MicrophoneCapture surface main.ts uses;
         // cast at the boundary keeps every call site in main.ts untyped-clean.
         return fixture as unknown as MicrophoneCapture;
@@ -125,6 +205,7 @@ export function createSystemAudioCapture(deviceId?: string | null): SystemAudioC
         const wavPath = process.env.IAGO_FIXTURE_SPEAKER as string;
         const fixture = new FixtureCapture(wavPath, 'system', 1, takePendingFixtureOptions('system'));
         lastSystemFixture = fixture;
+        notifyFixtureCaptureCreated('system', fixture);
         return fixture as unknown as SystemAudioCapture;
     }
     return new SystemAudioCapture(deviceId);

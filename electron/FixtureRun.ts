@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { isFixtureMode, getLastFixtureCaptures } from './audio/captureFactory';
+import { isFixtureMode, getLastFixtureCaptures, waitForFixtureChannelCompletion } from './audio/captureFactory';
 import { parseWavFile } from './audio/FixtureCapture';
 import { isDiscoveryFixtureMode } from './audio/discoveryFixtureProbes';
 
@@ -234,31 +234,32 @@ export function recordDynamicAction(action: {
     });
 }
 
+/**
+ * Waits for BOTH fixture channels to finish playback. Built on
+ * captureFactory's waitForFixtureChannelCompletion, which always tracks the
+ * CURRENTLY ACTIVE FixtureCapture per channel -- not just whichever instance
+ * exists at the moment this function is called. This matters because the
+ * discovery-fixture scenario's HANDOFF continuation (discoveryOpenStt's
+ * rebindMicrophoneCapture/rebindSystemAudioCapture, electron/main.ts)
+ * destroys the initial per-channel capture built at meeting start and
+ * constructs a REPLACEMENT mid-run (carrying the resolved pre-roll
+ * startOffsetBytes). The old one-shot "attach a listener to whatever
+ * getLastFixtureCaptures() returns, once" approach hung forever in that case:
+ * the destroyed original's listener is stripped by destroy() without ever
+ * firing 'fixture_complete', while the replacement's own completion had
+ * nothing listening to it. The normal (non-discovery) dnd-smoke flow builds
+ * exactly one capture per channel for the whole meeting, so this is a
+ * strict superset of the old behavior -- no change there.
+ */
 function waitForFixtureCompletion(): Promise<void> {
     const { mic, system } = getLastFixtureCaptures();
-    const pending: Array<Promise<void>> = [];
 
-    if (mic) {
-        pending.push(new Promise<void>((resolve) => {
-            mic.once('fixture_complete', () => {
-                fixtureLog('capture_complete', { channel: 'mic' });
-                resolve();
-            });
-        }));
-    }
-    if (system) {
-        pending.push(new Promise<void>((resolve) => {
-            system.once('fixture_complete', () => {
-                fixtureLog('capture_complete', { channel: 'system' });
-                resolve();
-            });
-        }));
-    }
-
-    if (pending.length === 0) {
-        // Captures haven't been constructed yet (startMeeting's audio init is
-        // async — see main.ts). Poll briefly until captureFactory records them,
-        // then attach the real listeners above.
+    if (!mic && !system) {
+        // Neither channel's capture has been constructed yet (startMeeting's
+        // audio init is async — see main.ts). Poll briefly until
+        // captureFactory records at least one, then fall through to the real
+        // per-channel wait below (itself robust to whichever channel appears
+        // first, and to later replacement).
         return new Promise<void>((resolve, reject) => {
             const start = Date.now();
             const poll = () => {
@@ -277,7 +278,14 @@ function waitForFixtureCompletion(): Promise<void> {
         });
     }
 
-    return Promise.all(pending).then(() => {});
+    return Promise.all([
+        waitForFixtureChannelCompletion('mic').then(() => {
+            fixtureLog('capture_complete', { channel: 'mic' });
+        }),
+        waitForFixtureChannelCompletion('system').then(() => {
+            fixtureLog('capture_complete', { channel: 'system' });
+        }),
+    ]).then(() => {});
 }
 
 function computeHardTimeoutMs(micPath: string, speakerPath: string): number {
