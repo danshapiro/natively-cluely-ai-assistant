@@ -371,6 +371,110 @@ test('no persist effect before LIVE', () => {
 
 // --- End-to-end transition through the reducer only (no manual state construction) ---
 
+// --- Fix iteration 1 (Issue 1): 'candidateDropped' purges a failed
+// candidate from perDevice/candidateIds so it cannot survive to win
+// confirmTimeout after its probe has already died mid-race. ---
+
+test('candidateDropped removes the device from candidateIds and perDevice (ARMED, non-candidate)', () => {
+  let s = initSide({ candidateIds: ['a', 'b'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  // 'b' accumulates a streak but never confirms.
+  s = reduceSide(s, { type: 'energy', deviceId: 'b', level: 400, frame: 1, nowMs: 100 }, cfg).state;
+  assert.ok(s.perDevice['b'], 'perDevice should have an entry for b before drop');
+
+  const { state, effects } = reduceSide(s, { type: 'candidateDropped', deviceId: 'b' }, cfg);
+
+  assert.equal(state.phase, 'ARMED', 'phase unaffected when the dropped device was not the candidate');
+  assert.deepEqual(state.candidateIds, ['a'], 'dropped device removed from candidateIds');
+  assert.equal(state.perDevice['b'], undefined, 'perDevice entry for the dropped device must be purged');
+  assert.ok(!effects.some((e) => e.type === 'warn'), 'no warn: another candidate (a) remains');
+});
+
+test('candidateDropped is a no-op outside ARMED/CONFIRMING (e.g. HANDOFF)', () => {
+  const side = {
+    ...initSide({ candidateIds: ['a', 'b'] }),
+    phase: 'HANDOFF',
+    winner: 'a',
+  };
+  const { state, effects } = reduceSide(side, { type: 'candidateDropped', deviceId: 'b' }, cfg);
+  assert.equal(state, side, 'state must be returned unchanged (same reference)');
+  assert.deepEqual(effects, []);
+});
+
+test('THE BUG: a dropped confirmer is purged from perDevice and cannot win confirmTimeout', () => {
+  // Reproduces the reported failure mode: candidate 'a' confirms first
+  // (becomes state.candidate), candidate 'b' also confirms within the
+  // tie-break window, then 'a's probe dies (candidateDropped) BEFORE
+  // confirmTimeout fires. Without the fix, 'a' survives in perDevice with
+  // its recorded firstConfirmMs and can still win the tie-break/earliest-
+  // confirmer race even though its probe is gone.
+  let s = initSide({ candidateIds: ['a', 'b'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+
+  // 'a' confirms first -> becomes state.candidate, phase CONFIRMING.
+  for (let f = 1; f <= 3; f++) {
+    s = reduceSide(s, { type: 'energy', deviceId: 'a', level: 400, frame: f, nowMs: 1000 }, cfg).state;
+  }
+  assert.equal(s.phase, 'CONFIRMING');
+  assert.equal(s.candidate, 'a');
+
+  // 'b' also confirms, within the tie-break window.
+  for (let f = 1; f <= 3; f++) {
+    s = reduceSide(s, { type: 'energy', deviceId: 'b', level: 400, frame: f, nowMs: 1050 }, cfg).state;
+  }
+  assert.ok(s.perDevice['b'].firstConfirmMs !== undefined, 'b should have confirmed too');
+
+  // 'a's probe dies mid-race -- dropped BEFORE confirmTimeout fires.
+  const dropped = reduceSide(s, { type: 'candidateDropped', deviceId: 'a' }, cfg);
+  s = dropped.state;
+
+  assert.equal(s.perDevice['a'], undefined, 'dropped candidate a must be purged from perDevice');
+  assert.equal(s.candidateIds.includes('a'), false, 'dropped candidate a must be purged from candidateIds');
+  // Re-evaluation: another confirmer (b) exists, so we stay CONFIRMING with
+  // b as the new candidate rather than falling back to ARMED.
+  assert.equal(s.phase, 'CONFIRMING', 'a remaining confirmer (b) keeps the side in CONFIRMING');
+  assert.equal(s.candidate, 'b', 'b becomes the new candidate after a is dropped');
+
+  // Now confirmTimeout fires: the winner must be 'b', NEVER the dropped 'a'.
+  const r = reduceSide(s, { type: 'confirmTimeout', nowMs: 1400 }, cfg);
+  assert.equal(r.state.phase, 'HANDOFF');
+  assert.notEqual(r.state.winner, 'a', 'BUG: a dead/dropped candidate must never win confirmTimeout');
+  assert.equal(r.state.winner, 'b');
+});
+
+test('candidateDropped: dropped candidate was the ONLY confirmer -> reverts to ARMED, clears candidate', () => {
+  let s = initSide({ candidateIds: ['a', 'b'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  for (let f = 1; f <= 3; f++) {
+    s = reduceSide(s, { type: 'energy', deviceId: 'a', level: 400, frame: f, nowMs: 1000 }, cfg).state;
+  }
+  assert.equal(s.phase, 'CONFIRMING');
+  assert.equal(s.candidate, 'a');
+
+  const { state, effects } = reduceSide(s, { type: 'candidateDropped', deviceId: 'a' }, cfg);
+
+  assert.equal(state.phase, 'ARMED', 'no other confirmer exists -> revert to ARMED');
+  assert.equal(state.candidate, undefined, 'candidate must be cleared');
+  const emit = effects.find((e) => e.type === 'emitState');
+  assert.ok(emit, 'expected an emitState effect signalling the phase change back to ARMED');
+  assert.equal(emit.phase, 'ARMED');
+  // Still one other (non-confirming) candidate left ('b'), so no exhaustion warn.
+  assert.ok(!effects.some((e) => e.type === 'warn'), 'b is still a live candidate -- not exhausted');
+});
+
+test('candidateDropped: last remaining candidate dropped mid-race -> warn (discovery exhausted), stays ARMED', () => {
+  let s = initSide({ candidateIds: ['a'] });
+  s = reduceSide(s, { type: 'start' }, cfg).state;
+  assert.deepEqual(s.candidateIds, ['a']);
+
+  const { state, effects } = reduceSide(s, { type: 'candidateDropped', deviceId: 'a' }, cfg);
+
+  assert.deepEqual(state.candidateIds, [], 'candidateIds must be empty -- the only candidate was dropped');
+  assert.equal(state.phase, 'ARMED', 'ARMED with zero candidates rather than any other terminal phase');
+  const warn = effects.find((e) => e.type === 'warn');
+  assert.ok(warn, 'expected a warn effect -- discovery is exhausted mid-race, polling nothing forever otherwise');
+});
+
 test('end-to-end: ARMED -> CONFIRMING -> HANDOFF -> LIVE via reducer only', () => {
   let s = initSide({ candidateIds: ['mic-default', 'mic-usb'] });
   let r;

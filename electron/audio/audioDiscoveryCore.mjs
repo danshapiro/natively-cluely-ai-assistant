@@ -34,6 +34,11 @@ const DEFAULT_CONFIG = Object.freeze({
   // ever confirm, so Auto mode would hang in ARMED forever regardless of how
   // the polling loop dispatching 'energy' events was wired.
   energyFloor: 0.02,
+  // sustainFrames * the ~100ms poll cadence (discoveryPollPlanner.mjs's
+  // POLL_INTERVAL_MS) = ~300ms minimum sustained energy before a candidate
+  // confirms -- long enough to reject a single click/keyboard transient/pop
+  // (design Section 2: "sustained, not clicks"), short enough not to delay
+  // real speech noticeably.
   sustainFrames: 3,
   // ~250ms tie-break -> OS default (design Section 2).
   tieBreakMs: 250,
@@ -104,6 +109,8 @@ export function reduceSide(state, event, cfg = DEFAULT_CONFIG) {
       return handleWinnerFailed(state, cfg);
     case 'pinnedMissing':
       return handlePinnedMissing(state, cfg);
+    case 'candidateDropped':
+      return handleCandidateDropped(state, event, cfg);
     case 'silence':
       return handleSilence(state, cfg);
     case 'allCandidatesFailedToOpen':
@@ -312,6 +319,93 @@ function handleWinnerFailed(state, cfg) {
       { type: 'openCandidates', candidateIds },
       { type: 'emitState', phase: 'ARMED' },
     ],
+  };
+}
+
+/**
+ * candidateDropped event (fix iteration 1, Issue 1): a candidate's native
+ * probe died mid-race (pollDiscoveryEnergy's catch block -- energyRecent()
+ * threw). Valid in ARMED and CONFIRMING only -- once HANDOFF/LIVE has
+ * claimed a winner, the losing probes are already torn down via
+ * teardownLosers, so a late-arriving drop for an already-decided race is a
+ * no-op (falls through to the default `return { state, effects: [] }` in
+ * reduceSide).
+ *
+ * Without this event, a candidate that had already confirmed (recorded a
+ * firstConfirmMs in perDevice) but whose probe then died BEFORE
+ * confirmTimeout fires would survive in perDevice and could still WIN the
+ * earliest-confirmer/tie-break race in handleConfirmTimeout, even though
+ * nothing is left to hand off to (discoveryOpenStt would then find no probe
+ * for the "winner" and have to burn a full winnerFailed self-heal cycle) --
+ * contrary to the design's "a candidate fails -> dropped silently".
+ *
+ * Always purges the dropped device from BOTH candidateIds and perDevice.
+ * Two additional re-evaluations layer on top of that baseline purge:
+ *
+ * 1. If the dropped device was CONFIRMING's `state.candidate` (the
+ *    first-ever confirmer), re-evaluate who should hold that role: if
+ *    another device has ALSO confirmed (has a firstConfirmMs in the
+ *    post-purge perDevice), the earliest remaining confirmer becomes the
+ *    new candidate and the side stays in CONFIRMING (emitState signals the
+ *    pill update to the renderer). If no other confirmer exists, the race
+ *    has nothing left to confirm on, so the side reverts to ARMED (clearing
+ *    `candidate`) -- emitState's phase:'ARMED' effect is what drives
+ *    handleDiscoveryPhaseForEnergyPolling's cancelDiscoveryConfirmTimeout()
+ *    in main.ts, so the pending confirmTimeout timer for the now-abandoned
+ *    CONFIRMING window is correctly cancelled rather than firing later
+ *    against a state that has already moved on.
+ * 2. If purging emptied candidateIds entirely (the dropped device was the
+ *    LAST candidate left, mid-race, before anything else could even be
+ *    opened/confirmed), that is a genuine "discovery exhausted" condition --
+ *    NOT a normal single-candidate drop. Leaving the side ARMED with zero
+ *    candidates would otherwise poll nothing, forever, with no visible
+ *    signal. This reuses the same warn effect handleAllCandidatesFailedToOpen
+ *    emits (design Section 5's "Discovery exhausted -- all candidates fail
+ *    to OPEN -> Yes" row) rather than inventing a second warn reason for
+ *    what is, from the user's perspective, the identical failure mode.
+ *    Deliberately scoped to "candidateIds became empty", not "any drop
+ *    during ARMED/CONFIRMING" -- a drop that still leaves other live
+ *    candidates is the NORMAL, silent case design Section 3 describes.
+ */
+function handleCandidateDropped(state, event, cfg) {
+  if (state.phase !== 'ARMED' && state.phase !== 'CONFIRMING') {
+    return { state, effects: [] };
+  }
+  const { deviceId } = event;
+
+  const candidateIds = state.candidateIds.filter((id) => id !== deviceId);
+  const perDevice = { ...state.perDevice };
+  delete perDevice[deviceId];
+
+  let phase = state.phase;
+  let candidate = state.candidate;
+  const effects = [];
+
+  if (state.phase === 'CONFIRMING' && state.candidate === deviceId) {
+    const remainingConfirmers = Object.entries(perDevice)
+      .filter(([, v]) => v.firstConfirmMs !== undefined)
+      .map(([id, v]) => ({ id, firstConfirmMs: v.firstConfirmMs }))
+      .sort((a, b) => a.firstConfirmMs - b.firstConfirmMs);
+
+    if (remainingConfirmers.length > 0) {
+      candidate = remainingConfirmers[0].id;
+      effects.push({ type: 'emitState', phase: 'CONFIRMING', candidate });
+    } else {
+      phase = 'ARMED';
+      candidate = undefined;
+      effects.push({ type: 'emitState', phase: 'ARMED' });
+    }
+  }
+
+  if (candidateIds.length === 0) {
+    // Discovery exhausted mid-race (see doc comment above) -- warn rather
+    // than silently polling nothing forever.
+    effects.push({ type: 'warn', reason: 'allCandidatesFailedToOpen' });
+  }
+
+  return {
+    state: { ...state, phase, candidate, candidateIds, perDevice },
+    effects,
   };
 }
 

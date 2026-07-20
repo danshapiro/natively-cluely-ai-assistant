@@ -54,6 +54,7 @@ export type DiscoveryEvent =
   | { type: 'resolved'; resolvedId: string }
   | { type: 'winnerFailed' }
   | { type: 'pinnedMissing'; pinnedId?: string }
+  | { type: 'candidateDropped'; deviceId: string }
   | { type: 'silence' }
   | { type: 'allCandidatesFailedToOpen' }
   | { type: 'neverProvenTimeout' };
