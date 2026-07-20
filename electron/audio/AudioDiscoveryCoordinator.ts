@@ -76,7 +76,17 @@ export class AudioDiscoveryCoordinator {
   // their flag, so the deferred event resumes as soon as the mutex-holder is
   // done; dispatch() also opportunistically flushes a pending event ahead of
   // whatever it's currently processing, as a second safety net.
-  private pendingDeferred: Partial<Record<Side, DiscoveryEvent>> = {};
+  //
+  // FIFO ARRAY, not a single slot (fix: energy-polling-loop task, review
+  // advisory made load-bearing): a single-slot store meant a SECOND
+  // mutex-deferred event arriving for the same side before the first had
+  // flushed silently OVERWROTE it -- e.g. a queued confirmTimeout clobbered
+  // by a subsequently-queued winnerFailed, or vice versa. Now that the
+  // energy-polling loop actually dispatches confirmTimeout (previously
+  // nothing did, so CONFIRMING hung forever), this collision is reachable in
+  // practice. Every side always has an array (possibly empty) so callers
+  // never need an existence check.
+  private pendingDeferred: Record<Side, DiscoveryEvent[]> = { mic: [], speaker: [] };
 
   constructor(deps: DiscoveryDeps, config: DiscoveryConfig = DEFAULT_CONFIG) {
     this.deps = deps;
@@ -103,16 +113,33 @@ export class AudioDiscoveryCoordinator {
    */
   dispatch(side: Side, event: DiscoveryEvent): void {
     this.flushPendingDeferred(side);
+    this.dispatchOne(side, event);
+  }
 
+  /**
+   * Apply a single event to `side`'s state machine -- or queue it (FIFO,
+   * appended to the back) if it is mutex-deferred and the mutex is held.
+   * Split out from dispatch() so flushPendingDeferred() can apply each
+   * queued event in turn WITHOUT re-triggering dispatch()'s own
+   * flushPendingDeferred() call at the top (which would recurse into the
+   * rest of the queue depth-first and apply events out of order -- the
+   * queue must drain strictly FIFO, oldest first, each one fully applied
+   * before the next is even looked at).
+   */
+  private dispatchOne(side: Side, event: DiscoveryEvent): void {
     if (
       MUTEX_DEFERRED_EVENTS.has(event.type) &&
       (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress())
     ) {
-      // Defer: queued in pendingDeferred, replayed via retryDeferred() (called
-      // by the host from the same finally block that clears its mutex flag)
-      // or the next dispatch() for this side once _systemAudioRecoveryInProgress
-      // / _defaultOutputSwitchInProgress / _defaultInputSwitchInProgress clear.
-      this.pendingDeferred[side] = event;
+      // Defer: appended to the back of pendingDeferred[side] (FIFO), replayed
+      // via retryDeferred() (called by the host from the same finally block
+      // that clears its mutex flag) or the next dispatch() for this side once
+      // _systemAudioRecoveryInProgress / _defaultOutputSwitchInProgress /
+      // _defaultInputSwitchInProgress clear. A depth-1 slot here would let a
+      // second deferred event silently overwrite an earlier one still
+      // waiting to be replayed -- see the FIFO-array doc comment on the
+      // `pendingDeferred` field.
+      this.pendingDeferred[side].push(event);
       return;
     }
 
@@ -153,12 +180,31 @@ export class AudioDiscoveryCoordinator {
     this.retryDeferred('speaker');
   }
 
+  /**
+   * Drain `side`'s pendingDeferred queue in strict FIFO order: shift the
+   * oldest queued event off the front and fully apply it (dispatchOne, which
+   * runs the pure reducer + effects) BEFORE looking at the next one. Stops
+   * as soon as the mutex is (re-)held or the queue empties.
+   *
+   * Deliberately does NOT call dispatch()/dispatchOne() recursively into
+   * "process the rest of the queue" -- an earlier version called
+   * `this.dispatch(side, pending)` for the single deferred item, and
+   * dispatch() itself calls flushPendingDeferred() at its own top. With a
+   * multi-item queue that recursion pattern processes the REST of the queue
+   * depth-first before the outer call's own item is applied -- i.e. LIFO,
+   * not FIFO. The while-loop here shifts and applies one item at a time,
+   * oldest first, which is the only order that composes correctly with the
+   * reducer (e.g. a queued confirmTimeout must be applied before a
+   * later-queued winnerFailed that only makes sense once the side has
+   * reached HANDOFF).
+   */
   private flushPendingDeferred(side: Side): void {
-    const pending = this.pendingDeferred[side];
-    if (!pending) return;
-    if (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress()) return;
-    delete this.pendingDeferred[side];
-    this.dispatch(side, pending);
+    const queue = this.pendingDeferred[side];
+    while (queue.length > 0) {
+      if (this.deps.isRecoveryInProgress() || this.deps.isDefaultSwitchInProgress()) return;
+      const next = queue.shift() as DiscoveryEvent;
+      this.dispatchOne(side, next);
+    }
   }
 
   /**
@@ -214,8 +260,10 @@ export class AudioDiscoveryCoordinator {
     // a LATER, unrelated arm's state (it could resolve a fresh CONFIRMING
     // phase prematurely, skipping the real tie-break window entirely).
     // resetSide is the only re-arm/teardown entry point, so it is the
-    // correct place to drop it.
-    delete this.pendingDeferred[side];
+    // correct place to drop it. Replace with a fresh empty array rather than
+    // deleting the key -- pendingDeferred always holds an array per side
+    // (see the field's FIFO-array doc comment), never absent/undefined.
+    this.pendingDeferred[side] = [];
     this.configs[side] = { ...this.baseConfig, osDefaultId };
     this.sides[side] = initSide({ candidateIds, pinnedId }) as SideState;
   }

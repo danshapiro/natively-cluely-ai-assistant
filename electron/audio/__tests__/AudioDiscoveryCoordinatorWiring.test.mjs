@@ -295,6 +295,55 @@ test('resetSide clears a stale mutex-deferred event so it cannot resolve a LATER
   );
 });
 
+// --- FIFO deferred queue (review advisory, now load-bearing: Task "energy
+// polling loop"). pendingDeferred used to be a depth-1 slot per side -- a
+// SECOND mutex-deferred event (confirmTimeout / winnerFailed) arriving for
+// the same side before the first flushed would silently OVERWRITE it, losing
+// the first event forever. Now that the energy-polling loop actually
+// dispatches confirmTimeout (previously nothing did, so CONFIRMING hung
+// forever), this collision is reachable in practice. Fix: pendingDeferred is
+// a FIFO array per side; ALL queued events are replayed in order once the
+// mutex clears.
+
+test('dispatch() queues multiple deferred events per side and replays ALL of them in FIFO order', () => {
+  const deps = makeDeps();
+  let mutexHeld = false;
+  deps.isRecoveryInProgress = () => mutexHeld;
+  const coordinator = new AudioDiscoveryCoordinator(deps);
+
+  coordinator.resetSide('mic', ['mic-a'], undefined, undefined);
+  coordinator.dispatch('mic', { type: 'start' });
+  for (let f = 1; f <= 3; f++) {
+    coordinator.dispatch('mic', { type: 'energy', deviceId: 'mic-a', level: 400, frame: f, nowMs: 100 });
+  }
+  // Side is now CONFIRMING (mic-a). Engage the mutex BEFORE either deferred
+  // event arrives, and keep it held while BOTH are dispatched back to back --
+  // a depth-1 pendingDeferred slot would let the second silently overwrite
+  // the first.
+  mutexHeld = true;
+  coordinator.dispatch('mic', { type: 'confirmTimeout', nowMs: 400 }); // queued #1: CONFIRMING -> HANDOFF
+  coordinator.dispatch('mic', { type: 'winnerFailed' });               // queued #2: HANDOFF -> ARMED (only meaningful once #1 has applied)
+  deps.effects.mic.length = 0;
+
+  // Mutex clears; a single retryDeferred() call must replay BOTH, in order.
+  mutexHeld = false;
+  coordinator.retryDeferred('mic');
+
+  const openStt = deps.effects.mic.find((e) => e.type === 'openStt');
+  assert.ok(
+    openStt,
+    'BUG: confirmTimeout (queued #1) was dropped -- depth-1 pendingDeferred slot overwritten by winnerFailed',
+  );
+  assert.equal(openStt.winner, 'mic-a');
+
+  const reopened = deps.effects.mic.find((e) => e.type === 'openCandidates');
+  assert.ok(
+    reopened,
+    'BUG: winnerFailed (queued #2) was dropped -- it only becomes meaningful AFTER confirmTimeout ' +
+    'transitions the side to HANDOFF, so it must be replayed SECOND, not lost to the overwrite',
+  );
+});
+
 test('coordinator holds no decision logic', () => {
   // No decision-logic literals may live in the wrapper. The energy floor and
   // sustained-frame count belong exclusively to the pure core's DEFAULT_CONFIG;
