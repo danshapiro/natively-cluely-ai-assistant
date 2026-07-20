@@ -1053,6 +1053,16 @@ export class AppState {
     };
     sendOnce(this.settingsWindowHelper.getSettingsWindow());
     sendOnce(this.windowHelper.getLauncherWindow());
+    // The widget's audio source pills render in the Overlay window
+    // (IagoInterface.tsx, via src/App.tsx's `isOverlayWindow` branch) -- NOT
+    // the Settings or Launcher window. device-proven / discovery-latched /
+    // device-selection-applied all route through this helper, and design
+    // Section 5 ("one source of truth, two views") requires all of them to
+    // reach the pills too. Pre-fix, this method never reached the Overlay
+    // window at all, so no source-change broadcast -- however correct --
+    // could ever update the pills; only the full Settings window (a
+    // separate BrowserWindow) ever saw them.
+    sendOnce(this.windowHelper.getOverlayWindow());
   }
 
   /** Push a transcript payload to the launcher + overlay rolling-transcript bar. */
@@ -5131,11 +5141,13 @@ export class AppState {
         }
         this._micSttRateApplied = false;
 
+        let usedFallback = false;
         try {
           this.microphoneCapture = createMicrophoneCapture(this._lastRequestedInputDeviceId);
         } catch (createErr) {
           console.warn('[MicRecovery] Saved device unavailable on recovery, falling back to default.', createErr);
           this.microphoneCapture = createMicrophoneCapture();
+          usedFallback = true;
         }
 
         // Use the canonical wiring path (wireMicCapture) instead of hand-rolling
@@ -5148,6 +5160,21 @@ export class AppState {
         // call here either. Mirrors the system-audio recovery pattern at L2413.
         this.wireMicCapture(this.microphoneCapture, '(Recovery)');
         this.microphoneCapture.start();
+        // Unlike the output/system-audio side (wireSystemCapture's
+        // 'resolved_device' listener broadcasts for free on every capture it
+        // wires, including its own recovery path), MicrophoneCapture has no
+        // equivalent truth event -- so this success path must broadcast
+        // directly, mirroring rebindMicrophoneCapture's pattern exactly
+        // (never echo the requested id as actual when a fallback occurred --
+        // repo incident 51f6d09). Pre-fix, a mic recovery that silently fell
+        // back to the default device left both the widget pill and Settings
+        // showing the stale requested device.
+        this.broadcastDeviceSelection({
+          kind: 'input',
+          requested: this._lastRequestedInputDeviceId || null,
+          actual: usedFallback ? 'default' : (this._lastRequestedInputDeviceId || 'default'),
+          fellBack: usedFallback,
+        });
 
         this._micRecoveryAttempts = 0;
         console.log('[MicRecovery] MicrophoneCapture restarted successfully.');

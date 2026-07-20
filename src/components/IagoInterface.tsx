@@ -1867,6 +1867,89 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     return () => unsub?.();
   }, []);
 
+  // Keep the pills in sync with EVERY source-change path, not just discovery
+  // (explicit requirement: "if the input or output source changes, it
+  // updates the visual selector"). Prior to this fix, IagoInterface
+  // subscribed ONLY to onDiscoveryStateChanged -- so DefaultInputWatcher/
+  // DefaultOutputWatcher auto-follow rebinds and recovery-handler success
+  // recreates (both of which broadcast device-selection-applied, design
+  // Section 5) never touched the pill, even though the full Settings
+  // window's selectors already listened for exactly this broadcast.
+  //
+  // Priority rule: while a side is actively discovering (ARMED/CONFIRMING/
+  // HANDOFF), the onDiscoveryStateChanged subscription above remains the
+  // sole source of truth for that side's pill -- a device-selection-applied
+  // arriving mid-discovery (e.g. a stray recovery event racing the
+  // coordinator) must not clobber the pulsing "Auto" dot. Outside
+  // discovery, device-selection-applied wins and pins the pill to the
+  // resolved device.
+  useEffect(() => {
+    // Resolve a broadcast 'actual' device id/sentinel to a display name,
+    // reusing the same device-enumeration APIs the pill's own dropdown uses
+    // (openSourcePicker above) so pinned pills always show a friendly name
+    // rather than a raw cpal/CoreAudio id.
+    const resolveActualDeviceName = async (side: AudioSourceSide, actual: string): Promise<string> => {
+      try {
+        const devices =
+          side === 'mic'
+            ? await window.electronAPI?.getInputDevices?.()
+            : await window.electronAPI?.getOutputDevices?.();
+        if (actual === 'default') {
+          const match = devices?.find((d) => d.id === 'default');
+          return match?.name ?? 'Default';
+        }
+        const match = devices?.find((d) => d.id === actual);
+        return match?.name ?? actual;
+      } catch (err) {
+        console.error(`[IagoInterface] Failed to resolve ${side} device name for source pill:`, err);
+        return actual === 'default' ? 'Default' : actual;
+      }
+    };
+
+    const unsub = window.electronAPI?.onDeviceSelectionApplied?.((payload) => {
+      const side: AudioSourceSide = payload.kind === 'input' ? 'mic' : 'speaker';
+      const phaseRef = side === 'mic' ? micDiscoveryPhaseRef : speakerDiscoveryPhaseRef;
+      const discoveryInProgress =
+        phaseRef.current === 'ARMED' || phaseRef.current === 'CONFIRMING' || phaseRef.current === 'HANDOFF';
+      // See "Priority rule" above: discovery-state-changed stays authoritative.
+      if (discoveryInProgress) return;
+
+      const setState = side === 'mic' ? setMicSourceState : setSpeakerSourceState;
+      if (!payload.actual) {
+        // e.g. screen-recording-permission-denied: nothing is actually
+        // capturing, so there is no device to pin the pill to.
+        setState({ mode: 'auto', armed: false });
+        return;
+      }
+      // fellBack:true still shows the ACTUAL device now in use, per design
+      // Section 5 -- never the stale requested id (repo incident 51f6d09).
+      void resolveActualDeviceName(side, payload.actual).then((resolvedName) => {
+        setState({ mode: 'pinned', armed: false, resolvedName });
+      });
+    });
+    return () => unsub?.();
+  }, []);
+
+  // discovery-latched carries the persisted PREFERENCE (design Section 5,
+  // Task 3.7), not necessarily "what's currently open" -- a concrete latch
+  // is already reflected via the onDiscoveryStateChanged HANDOFF pin above.
+  // The one case that needs this separate channel: revertStalePinnedDeviceToAuto
+  // deliberately broadcasts discovery-latched with value:'auto' but NO
+  // matching device-selection-applied (see that method's own doc comment),
+  // so this is the pill's only direct signal for that revert.
+  useEffect(() => {
+    const unsub = window.electronAPI?.onDiscoveryLatched?.((payload) => {
+      if (payload.value !== 'auto' && payload.value !== 'default') return;
+      const phaseRef = payload.side === 'mic' ? micDiscoveryPhaseRef : speakerDiscoveryPhaseRef;
+      const discoveryInProgress =
+        phaseRef.current === 'ARMED' || phaseRef.current === 'CONFIRMING' || phaseRef.current === 'HANDOFF';
+      if (discoveryInProgress) return;
+      const setState = payload.side === 'mic' ? setMicSourceState : setSpeakerSourceState;
+      setState({ mode: 'auto', armed: false });
+    });
+    return () => unsub?.();
+  }, []);
+
   useEffect(() => {
     const unsub = window.electronAPI?.onAudioCaptureFailed?.((payload) => {
       // Surface both 'system' and 'mic' failures. Earlier code dropped the
