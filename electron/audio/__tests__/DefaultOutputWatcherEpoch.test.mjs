@@ -42,7 +42,7 @@ test('default-output route-change rebuild (rebindSystemAudioCapture) aborts when
     'BUG: rebindSystemAudioCapture must verify both isMeetingActive and captured generation.',
   );
   assert.ok(
-    /await\s+resolveMacScreenCaptureCapability[\s\S]*if\s*\(\s*!isCurrentMeeting\s*\(\s*\)\s*\)\s*\{[\s\S]*return;/.test(body),
+    /await\s+resolveMacScreenCaptureCapability[\s\S]*if\s*\(\s*!isCurrentMeeting\s*\(\s*\)\s*\)\s*\{[\s\S]*return(\s+'bailed')?;/.test(body),
     'BUG: rebindSystemAudioCapture must re-check the generation after awaiting resolveMacScreenCaptureCapability before mutating systemAudioCapture.',
   );
 });

@@ -54,7 +54,7 @@ function extractFunctionBody(src, defStart, bodyOpenMarker) {
 
 test('rebindMicrophoneCapture defers to the mic-recovery mutex (_micRecoveryInProgress), mirroring rebindSystemAudioCapture\'s _systemAudioRecoveryInProgress guard', () => {
   const defStart = mainSource.indexOf('private async rebindMicrophoneCapture');
-  const body = extractFunctionBody(mainSource, defStart, '): Promise<void> {');
+  const body = extractFunctionBody(mainSource, defStart, "): Promise<'rebound' | 'bailed' | 'fell-back'> {");
   assert.match(body, /_micRecoveryInProgress/);
 });
 
@@ -77,7 +77,7 @@ test('rebindMicrophoneCapture reports fellBack accurately when the target device
   // reconfigureAudio's correct per-branch broadcast (success: fellBack:false;
   // catch: fellBack:true, actual:'default').
   const defStart = mainSource.indexOf('private async rebindMicrophoneCapture');
-  const body = extractFunctionBody(mainSource, defStart, '): Promise<void> {');
+  const body = extractFunctionBody(mainSource, defStart, "): Promise<'rebound' | 'bailed' | 'fell-back'> {");
 
   const catchMatch = /createMicrophoneCapture\(targetDeviceId\);\s*\}\s*catch\s*\(\s*err\s*\)\s*\{([\s\S]*?)\n(\s*)\}/.exec(body);
   assert.ok(catchMatch, 'expected a catch block around createMicrophoneCapture(targetDeviceId)');

@@ -76,7 +76,7 @@ describe('main.ts: rebindSystemAudioCapture shared device-swap core (static sour
     test('rebindSystemAudioCapture exists and accepts a target device id plus broadcast options', () => {
         assert.match(
             mainSource,
-            /private async rebindSystemAudioCapture\(\s*targetDeviceId: string \| undefined,\s*opts: \{ logPrefix: string; broadcastReason: string \},\s*\): Promise<void>/,
+            /private async rebindSystemAudioCapture\(\s*targetDeviceId: string \| undefined,\s*opts: \{ logPrefix: string; broadcastReason: string \},\s*\): Promise<'rebound' \| 'bailed'>/,
         );
     });
 

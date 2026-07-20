@@ -417,6 +417,11 @@ import { ProcessingHelper } from "./ProcessingHelper"
 
 import { IntelligenceManager } from "./IntelligenceManager"
 import { SystemAudioCapture } from "./audio/SystemAudioCapture"
+// Shape of the SystemAudioDeviceTruth 'resolved_device' event payload
+// (SystemAudioCapture.ts's pollResolvedDevice) -- named here (rather than an
+// inline object-literal return type) so waitForResolvedDeviceTruth's Promise
+// generic has no embedded '{' for source-scanning tools to trip over.
+type ResolvedDeviceTruth = { id: string; usedFallback: boolean };
 import { MicrophoneCapture } from "./audio/MicrophoneCapture"
 import { createMicrophoneCapture, createSystemAudioCapture } from "./audio/captureFactory"
 import { AudioDevices } from "./audio/AudioDevices"
@@ -1653,7 +1658,12 @@ export class AppState {
     persist: (side, value, follow) => this.persistDiscoveryLatch(side, value, follow),
     emitState: (side, payload) => this.emitDiscoveryState(side, payload),
     warn: (side) => this.discoveryWarn(side),
-    isRecoveryInProgress: () => this._systemAudioRecoveryInProgress,
+    // Fix iteration 3 (requirement 4): _micRecoveryInProgress was missing
+    // from this OR chain, so a confirmTimeout/winnerFailed dispatch was
+    // never deferred while mic recovery (setupMicRecoveryHandler) was
+    // mid-flight -- only system-audio recovery and the two default-switch
+    // flags gated MUTEX_DEFERRED_EVENTS.
+    isRecoveryInProgress: () => this._systemAudioRecoveryInProgress || this._micRecoveryInProgress,
     isDefaultSwitchInProgress: () => this._defaultOutputSwitchInProgress || this._defaultInputSwitchInProgress,
   } satisfies DiscoveryDeps);
 
@@ -1934,18 +1944,47 @@ export class AppState {
       }
     }
 
-    // Fix iteration 1 (Issue 1, CRITICAL): 'resolved' must NOT dispatch until
-    // the rebind has actually SUCCEEDED. Dispatching it synchronously here
-    // (as before) fired persist+broadcast for a device that might never
-    // open, and a real rebind failure was only console.error'd -- the
-    // coordinator stayed stuck in LIVE with a wrong persisted preference and
-    // never re-armed. Design Section 3: "persisted preference is not written
-    // until a winner survives to LIVE" and "if the winner then fails right
-    // after latch ... re-arms from scratch." So: dispatch 'resolved' (TRUTH
-    // id, never the requested one -- Task 3.5's two-branch persist rule)
-    // ONLY from the rebind's success continuation, and dispatch
-    // 'winnerFailed' (re-arms from scratch, no persist -- audioDiscoveryCore.mjs
-    // handleWinnerFailed) from its failure continuation.
+    // Fix iteration 3 (review of commits through cc76cd4): promise
+    // RESOLUTION of rebindMicrophoneCapture/rebindSystemAudioCapture does
+    // NOT mean the winner actually survived to a live, truthful capture --
+    // three concrete leaks fixed here:
+    //   Leak 1 (mic fallback masks failure): rebindMicrophoneCapture used to
+    //     silently fall back to the default device and RESOLVE when the
+    //     winner failed to open, so 'resolved' fired (LIVE + persist) for a
+    //     device that was never actually opened.
+    //   Leak 2 (silent-bail early returns): rebindMicrophoneCapture/
+    //     rebindSystemAudioCapture bail (return early) on _isQuitting,
+    //     !isCurrentMeeting(), and various in-flight mutex flags -- these
+    //     used to RESOLVE too, firing 'resolved' with NO capture opened.
+    //   Leak 3 (speaker promise is meaningless): createSystemAudioCapture is
+    //     LAZY -- Rust resolves/falls back to a device ASYNCHRONOUSLY after
+    //     start() (SystemAudioDeviceTruth's 'resolved_device' event); the
+    //     promise essentially never rejects for a dead winner.
+    //
+    // Fix: both rebinds now return a status -- 'rebound' | 'bailed' |
+    // 'fell-back' (rebindSystemAudioCapture never knows 'fell-back'
+    // synchronously, so it only returns 'rebound' | 'bailed'; the speaker
+    // branch below derives the fallback case from the TRUTH event instead,
+    // per Leak 3). dispatchResolved fires ONLY once real success is proven
+    // (mic: status === 'rebound'; speaker: a resolved_device event with
+    // usedFallback === false). Every other outcome dispatches winnerFailed
+    // (re-arms discovery from scratch, no persist -- design Section 3).
+    //
+    // 'bailed' handling (Leak 2 resolution): rather than a silent no-op that
+    // could strand the side in HANDOFF forever, 'bailed' dispatches
+    // winnerFailed too. This is safe and cannot strand or mis-persist:
+    //   - A bail caused by an in-flight mutex (_micRecoveryInProgress /
+    //     _systemAudioRecoveryInProgress / _defaultInputSwitchInProgress /
+    //     _defaultOutputSwitchInProgress) dispatches 'winnerFailed', which
+    //     AudioDiscoveryCoordinator.dispatch() ALREADY defers (queues, does
+    //     not drop -- see MUTEX_DEFERRED_EVENTS) while that same mutex is
+    //     held, and replays via retryAllDeferred() from the SAME finally
+    //     block that clears it. It cannot be dropped.
+    //   - A bail caused by quit/meeting-end is a safe no-op in effect --
+    //     stopDiscoveryProbes/resetSide already tear down or reset this side
+    //     by the time it would matter (meeting-end/quit convergence).
+    // Either way, 'resolved' never fires for a bail, so no wrong preference
+    // is ever persisted.
     const dispatchResolved = () => {
       this.audioDiscoveryCoordinator.dispatch(side, { type: 'resolved', resolvedId });
     };
@@ -1962,17 +2001,93 @@ export class AppState {
 
     const rebindTarget = winner === 'default' ? undefined : winner;
     if (side === 'mic') {
+      // Mic side (design: "mic capture has no resolved_device event") -- the
+      // rebind's own status IS the truth; no separate truth event to await.
+      const handleMicRebindStatus = (status: 'rebound' | 'bailed' | 'fell-back') => {
+        if (status === 'rebound') {
+          dispatchResolved();
+          return;
+        }
+        if (status === 'fell-back') {
+          dispatchWinnerFailed(new Error(`mic rebind fell back to the default device instead of winner '${winner}'`));
+          return;
+        }
+        dispatchWinnerFailed(new Error(`mic rebind bailed for winner '${winner}' (quit/meeting-end/mutex in flight)`));
+      };
       void this.rebindMicrophoneCapture(rebindTarget, { logPrefix: '[AudioDiscovery]' })
-        .then(dispatchResolved)
+        .then(handleMicRebindStatus)
         .catch(dispatchWinnerFailed);
     } else {
+      // Speaker side (Leak 3): gate dispatchResolved on the FIRST
+      // resolved_device TRUTH event from the freshly-created capture, not on
+      // the rebind promise settling. Use the truth event's id (never the
+      // requested winner) -- see this method's top-of-function doc comment /
+      // Task 3.5's two-branch persist rule.
+      const handleSpeakerRebindStatus = async (status: 'rebound' | 'bailed') => {
+        if (status === 'bailed') {
+          dispatchWinnerFailed(new Error(`speaker rebind bailed for winner '${winner}' (quit/meeting-end/mutex in flight)`));
+          return;
+        }
+        const capture = this.systemAudioCapture;
+        if (!capture) {
+          dispatchWinnerFailed(new Error('speaker rebind reported rebound but produced no capture instance'));
+          return;
+        }
+        const truth = await this.waitForResolvedDeviceTruth(capture);
+        if (!truth) {
+          dispatchWinnerFailed(new Error(`speaker rebind: no resolved_device truth event within bound for winner '${winner}'`));
+          return;
+        }
+        if (truth.usedFallback) {
+          dispatchWinnerFailed(new Error(`speaker rebind fell back to the default device instead of winner '${winner}'`));
+          return;
+        }
+        resolvedId = truth.id;
+        dispatchResolved();
+      };
       void this.rebindSystemAudioCapture(rebindTarget, {
         logPrefix: '[AudioDiscovery]',
         broadcastReason: 'discovery-latch',
       })
-        .then(dispatchResolved)
+        .then(handleSpeakerRebindStatus)
         .catch(dispatchWinnerFailed);
     }
+  }
+
+  /**
+   * Leak 3 (Fix iteration 3): createSystemAudioCapture is LAZY -- Rust
+   * resolves (or falls back) to a device ASYNCHRONOUSLY after start() and
+   * reports the ground truth via the SystemAudioDeviceTruth 'resolved_device'
+   * event (SystemAudioCapture.ts's pollResolvedDevice, polled at 1s/8s post-
+   * start -- see wireSystemCapture's matching listener). A settled
+   * rebindSystemAudioCapture PROMISE proves only that construction was
+   * attempted and did not bail; it is NOT proof the winner actually opened.
+   * discoveryOpenStt's speaker branch awaits this helper instead of trusting
+   * promise settlement, per design's "persisted preference is not written
+   * until a winner survives to LIVE." Bounded to `timeoutMs` (default 10s,
+   * comfortably past the 8s poll) -- no event within the bound resolves null,
+   * which the caller treats as a failure (dispatchWinnerFailed).
+   */
+  private waitForResolvedDeviceTruth(
+    capture: SystemAudioCapture,
+    timeoutMs: number = 10000,
+  ): Promise<ResolvedDeviceTruth | null> {
+    return new Promise(resolve => {
+      let settled = false;
+      const onResolved = (payload: ResolvedDeviceTruth) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(payload);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        capture.off('resolved_device', onResolved);
+        resolve(null);
+      }, timeoutMs);
+      capture.once('resolved_device', onResolved);
+    });
   }
 
   /**
@@ -4245,15 +4360,33 @@ export class AppState {
    * live-rebind behavior instead of requiring a full meeting restart to
    * pick up the change (see setOutputDevice).
    */
+  /**
+   * Fix iteration 3 (review of discoveryOpenStt's promise-based dispatch,
+   * task 3.4, Leak 2): a SETTLED promise from this method does NOT mean the
+   * winner actually survived -- the quit/meeting-end/mutex-in-flight guards
+   * below used to `return;` (resolve) with NO capture rebound at all, so a
+   * caller trusting the promise alone would wrongly treat this as success.
+   * 'bailed' distinguishes that outcome from real success ('rebound').
+   * Note this method can never know synchronously whether the native layer
+   * fell back to a different device than requested (createSystemAudioCapture
+   * is LAZY -- see discoveryOpenStt's waitForResolvedDeviceTruth doc comment
+   * / Leak 3), so unlike rebindMicrophoneCapture there is no 'fell-back'
+   * status here; callers that need that truth must consult the
+   * 'resolved_device' event on the capture this method assigns to
+   * `this.systemAudioCapture`.
+   * Non-discovery callers (DefaultOutputWatcher, setOutputDevice) are
+   * unaffected -- they already ignore/await the resolved value without
+   * inspecting it.
+   */
   private async rebindSystemAudioCapture(
     targetDeviceId: string | undefined,
     opts: { logPrefix: string; broadcastReason: string },
-  ): Promise<void> {
+  ): Promise<'rebound' | 'bailed'> {
     const meetingGeneration = this._meetingGeneration;
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
-    if (this._isQuitting) return;
-    if (!isCurrentMeeting()) return;
-    if (this._defaultOutputSwitchInProgress) return;
+    if (this._isQuitting) return 'bailed';
+    if (!isCurrentMeeting()) return 'bailed';
+    if (this._defaultOutputSwitchInProgress) return 'bailed';
     // Cross-flow mutex: also bail if the recovery handler is mid-rebuild.
     // Both flows destroy + recreate `this.systemAudioCapture` and both await
     // resolveMacScreenCaptureCapability. Without this guard, the two `await`s
@@ -4265,7 +4398,7 @@ export class AppState {
     // will re-fire once recovery's instance is in place.
     if (this._systemAudioRecoveryInProgress) {
       console.log(opts.logPrefix + ' Recovery in progress — deferring rebind.');
-      return;
+      return 'bailed';
     }
     this._defaultOutputSwitchInProgress = true;
     try {
@@ -4281,9 +4414,9 @@ export class AppState {
       this._systemAudioConsecutiveFailures = 0;
 
       const screenCapability = await resolveMacScreenCaptureCapability(opts.broadcastReason);
-      if (this._isQuitting) return;
+      if (this._isQuitting) return 'bailed';
       if (!isCurrentMeeting()) {
-        return;
+        return 'bailed';
       }
       if (screenCapability.effectiveDenied) {
         this.sendSystemAudioPermissionDenied( screenCapability.message ?? formatPermissionMessage('screen-recording-denied'));
@@ -4294,7 +4427,7 @@ export class AppState {
           fellBack: true,
           reason: 'screen-recording-permission-denied',
         });
-        return;
+        return 'bailed';
       }
 
       // Pass targetDeviceId straight through: undefined means "follow the
@@ -4312,6 +4445,7 @@ export class AppState {
       this.wireSystemCapture(fresh, opts.logPrefix);
       fresh.start();
       console.log(`${opts.logPrefix} SystemAudioCapture rebound (target=${targetDeviceId || 'default'}).`);
+      return 'rebound';
     } finally {
       this._defaultOutputSwitchInProgress = false;
       // Fix iteration 1 (Issue 1): see the matching comment in
@@ -4497,15 +4631,33 @@ export class AppState {
    * live mic-rebind path -- see docs/designs/audio-device-auto-selection.md
    * Section 6).
    */
+  /**
+   * Fix iteration 3 (review of discoveryOpenStt's promise-based dispatch,
+   * task 3.4): a SETTLED promise from this method does NOT mean the winner
+   * actually survived. Two leaks this return status closes for callers that
+   * care (discoveryOpenStt):
+   *   Leak 1 -- mic fallback masks failure: if createMicrophoneCapture(target)
+   *     throws, this used to silently fall back to createMicrophoneCapture()
+   *     (the default device) and still RESOLVE -- discoveryOpenStt would then
+   *     dispatch 'resolved' (LIVE + persist the WINNER's id) while the
+   *     DEFAULT device is actually capturing. 'fell-back' distinguishes this
+   *     from real success.
+   *   Leak 2 -- silent-bail early returns: quit/meeting-end/mutex-in-flight
+   *     guards below used to `return;` (resolve) with NO capture opened at
+   *     all. 'bailed' distinguishes this too.
+   * Non-discovery callers (DefaultInputWatcher, setInputDevice) are
+   * unaffected -- they already ignore/await the resolved value without
+   * inspecting it.
+   */
   private async rebindMicrophoneCapture(
     targetDeviceId: string | undefined,
     opts: { logPrefix: string },
-  ): Promise<void> {
+  ): Promise<'rebound' | 'bailed' | 'fell-back'> {
     const meetingGeneration = this._meetingGeneration;
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
-    if (this._isQuitting) return;
-    if (!isCurrentMeeting()) return;
-    if (this._defaultInputSwitchInProgress) return;
+    if (this._isQuitting) return 'bailed';
+    if (!isCurrentMeeting()) return 'bailed';
+    if (this._defaultInputSwitchInProgress) return 'bailed';
     // Cross-flow mutex, mirroring rebindSystemAudioCapture's guard on
     // _systemAudioRecoveryInProgress: bail if the mic recovery handler is
     // mid-rebuild (_micRecoveryInProgress) -- both flows destroy + recreate
@@ -4518,11 +4670,11 @@ export class AppState {
     // (watcher poll or user re-picking the device) will re-fire.
     if (this._micRecoveryInProgress) {
       console.log(opts.logPrefix + ' Mic recovery in progress \u2014 deferring rebind.');
-      return;
+      return 'bailed';
     }
     if (this._systemAudioRecoveryInProgress) {
       console.log(opts.logPrefix + ' System-audio recovery in progress \u2014 deferring rebind.');
-      return;
+      return 'bailed';
     }
     this._defaultInputSwitchInProgress = true;
     try {
@@ -4536,7 +4688,7 @@ export class AppState {
       this._micSttRateApplied = false;
       this._micRecoveryAttempts = 0;
 
-      if (this._isQuitting || !isCurrentMeeting()) return;
+      if (this._isQuitting || !isCurrentMeeting()) return 'bailed';
 
       this._lastRequestedInputDeviceId = targetDeviceId;
       let usedFallback = false;
@@ -4556,6 +4708,7 @@ export class AppState {
         fellBack: usedFallback,
       });
       console.log(`${opts.logPrefix} MicrophoneCapture rebound (target=${targetDeviceId || 'default'}).`);
+      return usedFallback ? 'fell-back' : 'rebound';
     } finally {
       this._defaultInputSwitchInProgress = false;
       // Fix iteration 1 (Issue 1): see the matching comment in

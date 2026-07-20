@@ -112,14 +112,27 @@ function extractMethodBody(source, marker) {
   return source.slice(i, end + 1);
 }
 
-test('Issue 1 (CRITICAL): discoveryOpenStt dispatches resolved ONLY after a successful rebind, and winnerFailed on rebind failure', () => {
-  // Bug: 'resolved' was dispatched synchronously right after firing the
-  // rebind (`void this.rebindMicrophoneCapture(...).catch(...)`), regardless
-  // of whether the rebind actually succeeded. Persist+broadcast fired for a
-  // device that might never open, and a real rebind failure was only
-  // console.error'd -- the coordinator stayed stuck in LIVE with a wrong
-  // persisted preference, never re-arming (design Section 3: "persisted
-  // preference is not written until a winner survives to LIVE").
+test('Issue 1 (CRITICAL) / Fix iteration 3: discoveryOpenStt dispatches resolved ONLY on PROVEN success, and winnerFailed on every other outcome', () => {
+  // Bug (iteration 1): 'resolved' was dispatched synchronously right after
+  // firing the rebind, regardless of whether it actually succeeded.
+  // Bug (iteration 3, deeper review): even a SETTLED rebind promise does not
+  // prove success -- three concrete leaks:
+  //   Leak 1 -- mic fallback masks failure: rebindMicrophoneCapture fell back
+  //     to the default device and still RESOLVED, so 'resolved' fired while
+  //     the wrong device was actually capturing.
+  //   Leak 2 -- silent-bail early returns resolve as success: quit/meeting-
+  //     end/mutex-in-flight bails used to resolve too, firing 'resolved'
+  //     with NO capture opened at all.
+  //   Leak 3 -- speaker promise is meaningless: createSystemAudioCapture is
+  //     LAZY (Rust resolves/falls back ASYNCHRONOUSLY via the
+  //     'resolved_device' truth event); the promise essentially never
+  //     rejects for a dead winner.
+  // Fix: both rebinds report a status ('rebound' | 'bailed' | 'fell-back'
+  // for mic; 'rebound' | 'bailed' for speaker, which additionally proves
+  // itself via the truth event). dispatchResolved now fires ONLY once real
+  // success is proven; every other outcome dispatches winnerFailed (design
+  // Section 3: "persisted preference is not written until a winner survives
+  // to LIVE").
   const slice = extractMethodBody(src, 'private discoveryOpenStt(');
   assert.ok(slice, 'discoveryOpenStt method not found');
 
@@ -162,18 +175,40 @@ test('Issue 1 (CRITICAL): discoveryOpenStt dispatches resolved ONLY after a succ
   const spkThenBody = resolveCallbackBody(spkThenIdx, 'then');
   const spkCatchBody = resolveCallbackBody(spkCatchIdx, 'catch');
 
-  assert.match(micThenBody, /type:\s*'resolved'/, 'BUG: mic-side success continuation must dispatch resolved');
-  assert.match(spkThenBody, /type:\s*'resolved'/, 'BUG: speaker-side success continuation must dispatch resolved');
-  assert.match(micCatchBody, /type:\s*'winnerFailed'/, 'BUG: mic-side failure continuation must dispatch winnerFailed');
-  assert.match(spkCatchBody, /type:\s*'winnerFailed'/, 'BUG: speaker-side failure continuation must dispatch winnerFailed');
+  // Mic: the .then() status handler must gate dispatchResolved() on
+  // status === 'rebound' specifically, and must not treat 'fell-back' the
+  // same as real success (Leak 1).
+  assert.match(
+    micThenBody,
+    /status\s*===\s*'rebound'/,
+    "BUG: mic .then() handler must branch on status === 'rebound' before dispatching resolved",
+  );
+  assert.match(micThenBody, /dispatchResolved\(\)/, 'BUG: mic .then() handler must call dispatchResolved() on the rebound branch');
+  assert.match(
+    micThenBody,
+    /'fell-back'/,
+    "BUG: mic .then() handler must branch on the 'fell-back' status (Leak 1 -- mic fallback must not masquerade as success)",
+  );
+  assert.match(micCatchBody, /type:\s*'winnerFailed'/, 'BUG: mic-side rejection continuation must dispatch winnerFailed');
 
-  // 'resolved' must never appear OUTSIDE the success continuation(s) --
+  // Speaker: dispatchResolved must be gated on the TRUTH event, not the
+  // rebind promise settling (Leak 3).
+  assert.match(
+    spkThenBody,
+    /waitForResolvedDeviceTruth/,
+    'BUG: speaker .then() handler must await the resolved_device TRUTH event, not trust promise settlement',
+  );
+  assert.match(spkThenBody, /usedFallback/, "BUG: speaker .then() handler must check the truth event's usedFallback flag");
+  assert.match(spkThenBody, /dispatchResolved\(\)/, 'BUG: speaker .then() handler must call dispatchResolved() once truth proves success');
+  assert.match(spkCatchBody, /type:\s*'winnerFailed'/, 'BUG: speaker-side rejection continuation must dispatch winnerFailed');
+
+  // 'resolved' must never appear OUTSIDE dispatchResolved's own definition --
   // i.e. no unconditional/synchronous dispatch alongside firing the rebind.
   const resolvedCount = (slice.match(/type:\s*'resolved'/g) || []).length;
   assert.equal(
     resolvedCount,
     1,
-    `BUG: 'resolved' must be dispatched only from the shared/duplicated success continuation body (found ${resolvedCount} occurrences of the literal) -- it must not fire before the rebind promise settles`,
+    `BUG: 'resolved' must be dispatched only from the shared dispatchResolved() definition (found ${resolvedCount} occurrences of the literal) -- it must not fire before real success is proven`,
   );
 });
 
@@ -369,6 +404,185 @@ test('Issue 3 (IMPORTANT): macOS speaker Auto still opens the normal production 
     !/if\s*\(\s*!outputWantsAuto\s*\)\s*\{/.test(slice),
     'BUG: the production-capture guard must no longer be a bare `if (!outputWantsAuto)` -- on macOS, outputWantsAuto is true but discovery is skipped, so this guard must also account for the darwin case (e.g. a named `speakerAutoUsesDiscovery` variable) or macOS Auto speaker never gets ANY capture at all',
   );
+});
+
+// --- Fix iteration 3: review proved promise resolution does NOT mean rebind
+// success (task 3.4 fix iteration 2). Three concrete leaks:
+//   Leak 1: mic fallback masks failure (rebindMicrophoneCapture resolves
+//           even when it fell back to the default device).
+//   Leak 2: silent-bail early returns (quit/meeting-end/mutex-in-flight)
+//           resolve as success in both rebindMicrophoneCapture and
+//           rebindSystemAudioCapture.
+//   Leak 3: the speaker rebind promise is meaningless -- createSystemAudio-
+//           Capture is lazy; Rust resolves/falls back ASYNCHRONOUSLY via the
+//           'resolved_device' truth event (SystemAudioDeviceTruth.test.mjs).
+
+test("Leak 1/2: rebindMicrophoneCapture returns a status distinguishing 'rebound' / 'bailed' / 'fell-back'", () => {
+  const slice = extractMethodBody(src, 'private async rebindMicrophoneCapture(');
+  assert.ok(slice, 'rebindMicrophoneCapture method not found');
+  assert.match(
+    slice,
+    /Promise<\s*'rebound'\s*\|\s*'bailed'\s*\|\s*'fell-back'\s*>/,
+    "BUG: rebindMicrophoneCapture must declare its return type as Promise<'rebound' | 'bailed' | 'fell-back'>",
+  );
+  assert.match(slice, /return\s+(usedFallback\s*\?\s*'fell-back'\s*:\s*)?'rebound'/, "BUG: rebindMicrophoneCapture must return 'rebound' on real success");
+  assert.match(slice, /return\s+'bailed'/, "BUG: rebindMicrophoneCapture must return 'bailed' from its early-return guards");
+  assert.match(
+    slice,
+    /return\s+usedFallback\s*\?\s*'fell-back'/,
+    "BUG: rebindMicrophoneCapture must return 'fell-back' -- Leak 1: falling back to the default device must NOT be reported as plain success",
+  );
+});
+
+test('Leak 1: rebindMicrophoneCapture derives rebound/fell-back from usedFallback, not unconditional success', () => {
+  const slice = extractMethodBody(src, 'private async rebindMicrophoneCapture(');
+  assert.ok(slice, 'rebindMicrophoneCapture method not found');
+  const catchIdx = slice.indexOf('createMicrophoneCapture(targetDeviceId)');
+  assert.ok(catchIdx >= 0, 'sanity: targeted createMicrophoneCapture call site must exist');
+  const fallbackWindow = slice.slice(catchIdx, catchIdx + 500);
+  assert.match(fallbackWindow, /usedFallback\s*=\s*true/, 'sanity: fallback branch must set usedFallback');
+  assert.match(
+    slice,
+    /return\s+usedFallback\s*\?\s*'fell-back'\s*:\s*'rebound'/,
+    "BUG: the success path must return 'fell-back' when usedFallback is true and 'rebound' otherwise -- not unconditionally 'rebound' (Leak 1: winner-unplugged-right-after-latch must not be masked as success)",
+  );
+});
+
+test("Leak 2: every silent-bail early return in rebindMicrophoneCapture reports 'bailed' (not silently resolving)", () => {
+  const slice = extractMethodBody(src, 'private async rebindMicrophoneCapture(');
+  assert.ok(slice, 'rebindMicrophoneCapture method not found');
+  const guards = [
+    'if (this._isQuitting) return',
+    'if (!isCurrentMeeting()) return',
+    'if (this._defaultInputSwitchInProgress) return',
+    'if (this._micRecoveryInProgress)',
+    'if (this._systemAudioRecoveryInProgress)',
+  ];
+  for (const guard of guards) {
+    const idx = slice.indexOf(guard);
+    assert.ok(idx >= 0, `sanity: guard '${guard}' not found in rebindMicrophoneCapture`);
+    const nearby = slice.slice(idx, idx + 220);
+    assert.match(nearby, /return\s+'bailed'/, `BUG: guard '${guard}' must return 'bailed', not resolve with no capture opened (Leak 2)`);
+  }
+  // The post-destroy re-check -- a second bail point after the OLD capture
+  // has already been torn down but before the new one is constructed.
+  const secondCheckIdx = slice.indexOf('this._isQuitting || !isCurrentMeeting()');
+  assert.ok(secondCheckIdx >= 0, 'sanity: post-destroy re-check not found');
+  assert.match(
+    slice.slice(secondCheckIdx, secondCheckIdx + 100),
+    /return\s+'bailed'/,
+    "BUG: the post-destroy re-check must also return 'bailed'",
+  );
+});
+
+test("Leak 2: rebindSystemAudioCapture returns a status distinguishing 'rebound' / 'bailed', and every silent-bail early return reports bailed", () => {
+  const slice = extractMethodBody(src, 'private async rebindSystemAudioCapture(');
+  assert.ok(slice, 'rebindSystemAudioCapture method not found');
+  assert.match(
+    slice,
+    /Promise<\s*'rebound'\s*\|\s*'bailed'\s*>/,
+    "BUG: rebindSystemAudioCapture must declare its return type as Promise<'rebound' | 'bailed'>",
+  );
+  assert.match(slice, /return\s+'rebound'/, "BUG: rebindSystemAudioCapture must return 'rebound' on real success");
+
+  const guards = [
+    'if (this._isQuitting) return',
+    'if (!isCurrentMeeting()) return',
+    'if (this._defaultOutputSwitchInProgress) return',
+    'if (this._systemAudioRecoveryInProgress)',
+  ];
+  for (const guard of guards) {
+    const idx = slice.indexOf(guard);
+    assert.ok(idx >= 0, `sanity: guard '${guard}' not found in rebindSystemAudioCapture`);
+    const nearby = slice.slice(idx, idx + 220);
+    assert.match(nearby, /return\s+'bailed'/, `BUG: guard '${guard}' must return 'bailed', not resolve with no capture rebound (Leak 2)`);
+  }
+
+  const screenDeniedIdx = slice.indexOf('screenCapability.effectiveDenied');
+  assert.ok(screenDeniedIdx >= 0, 'sanity: screenCapability.effectiveDenied branch not found');
+  assert.match(
+    slice.slice(screenDeniedIdx, screenDeniedIdx + 550),
+    /return\s+'bailed'/,
+    "BUG: the screenCapability.effectiveDenied branch must return 'bailed' (analogous speaker-side leak the task calls out)",
+  );
+
+  // The post-await re-checks (this._isQuitting / !isCurrentMeeting()) right
+  // after `await resolveMacScreenCaptureCapability(...)` -- the task's
+  // explicitly-named "post-await !isCurrentMeeting()" speaker-side bail.
+  const awaitIdx = slice.indexOf('await resolveMacScreenCaptureCapability(');
+  assert.ok(awaitIdx >= 0, 'sanity: resolveMacScreenCaptureCapability await not found');
+  const postAwaitWindow = slice.slice(awaitIdx, awaitIdx + 300);
+  const bailedCount = (postAwaitWindow.match(/return\s+'bailed'/g) || []).length;
+  assert.ok(
+    bailedCount >= 2,
+    `BUG: both post-await bail checks (_isQuitting and !isCurrentMeeting()) immediately following the screen-capability await must return 'bailed' (found ${bailedCount})`,
+  );
+});
+
+test('Leak 3: discoveryOpenStt speaker branch gates dispatchResolved on the resolved_device TRUTH event via waitForResolvedDeviceTruth, not the rebind promise settling', () => {
+  const slice = extractMethodBody(src, 'private discoveryOpenStt(');
+  assert.ok(slice, 'discoveryOpenStt method not found');
+  assert.match(
+    slice,
+    /this\.waitForResolvedDeviceTruth\(/,
+    'BUG: discoveryOpenStt must call this.waitForResolvedDeviceTruth(...) for the speaker side -- a settled rebindSystemAudioCapture promise does not prove the winner survived',
+  );
+});
+
+test('Leak 3: waitForResolvedDeviceTruth listens for resolved_device with a bounded (~10s) wait', () => {
+  const slice = extractMethodBody(src, 'private waitForResolvedDeviceTruth(');
+  assert.ok(slice, 'waitForResolvedDeviceTruth method not found');
+  assert.match(slice, /'resolved_device'/, "BUG: waitForResolvedDeviceTruth must listen for the 'resolved_device' truth event");
+  assert.match(
+    slice,
+    /setTimeout/,
+    'BUG: waitForResolvedDeviceTruth must bound its wait with a timeout -- no event within the bound must be treated as failure by the caller',
+  );
+  assert.match(slice, /10_?000/, 'BUG: expected a ~10s bound per the design requirement');
+});
+
+test("Fix iteration 3 (Leak 2 resolution, both sides): discoveryOpenStt dispatches winnerFailed (re-arm, no persist) on a 'bailed' rebind status", () => {
+  // Choice: on 'bailed', dispatch winnerFailed rather than a silent no-op.
+  // This cannot strand the side or persist a wrong preference: 'winnerFailed'
+  // is already one of AudioDiscoveryCoordinator's MUTEX_DEFERRED_EVENTS, so a
+  // bail caused by an in-flight mutex (_micRecoveryInProgress /
+  // _systemAudioRecoveryInProgress / _defaultInputSwitchInProgress /
+  // _defaultOutputSwitchInProgress) gets QUEUED (not dropped) by dispatch()
+  // itself and replayed via retryAllDeferred() from the SAME finally block
+  // that clears that mutex. A bail caused by quit/meeting-end is a safe
+  // no-op in effect -- stopDiscoveryProbes/resetSide already converge that
+  // side by the time it would matter.
+  const slice = extractMethodBody(src, 'private discoveryOpenStt(');
+  assert.ok(slice, 'discoveryOpenStt method not found');
+
+  const micHandlerIdx = slice.indexOf('const handleMicRebindStatus');
+  assert.ok(micHandlerIdx >= 0, 'handleMicRebindStatus not found');
+  const micHandlerEnd = slice.indexOf('};', micHandlerIdx);
+  const micHandlerBody = slice.slice(micHandlerIdx, micHandlerEnd === -1 ? undefined : micHandlerEnd + 2);
+  assert.match(micHandlerBody, /'bailed'/, "BUG: mic status handler must reference the 'bailed' status");
+  assert.match(
+    micHandlerBody,
+    /dispatchWinnerFailed\(/,
+    'BUG: mic status handler must dispatch winnerFailed for a bailed rebind (re-arm, not a silent no-op that could strand the side)',
+  );
+
+  const spkHandlerIdx = slice.indexOf('const handleSpeakerRebindStatus');
+  assert.ok(spkHandlerIdx >= 0, 'handleSpeakerRebindStatus not found');
+  const spkHandlerEnd = slice.indexOf('};', spkHandlerIdx);
+  const spkHandlerBody = slice.slice(spkHandlerIdx, spkHandlerEnd === -1 ? undefined : spkHandlerEnd + 2);
+  assert.match(spkHandlerBody, /status\s*===\s*'bailed'/, "BUG: speaker status handler must branch on status === 'bailed'");
+  assert.match(spkHandlerBody, /dispatchWinnerFailed\(/, 'BUG: speaker status handler must dispatch winnerFailed for a bailed rebind');
+});
+
+test('Requirement 4: coordinator isRecoveryInProgress dep also surfaces _micRecoveryInProgress', () => {
+  // Bug: isRecoveryInProgress only OR'd _systemAudioRecoveryInProgress, so
+  // confirmTimeout/winnerFailed dispatches were never deferred while MIC
+  // recovery (setupMicRecoveryHandler) was mid-flight.
+  const idx = src.indexOf('isRecoveryInProgress: () =>');
+  assert.ok(idx >= 0, 'isRecoveryInProgress dep definition not found');
+  const line = src.slice(idx, src.indexOf('\n', idx));
+  assert.match(line, /_micRecoveryInProgress/, 'BUG: isRecoveryInProgress dep must also OR in this._micRecoveryInProgress');
+  assert.match(line, /_systemAudioRecoveryInProgress/, 'sanity: must still reference _systemAudioRecoveryInProgress');
 });
 
 test('Issue 2 (CRITICAL): discoveryOpenCandidates closes+replaces a stale probe instead of silently skipping it on re-arm', () => {
