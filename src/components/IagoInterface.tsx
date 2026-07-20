@@ -1073,6 +1073,20 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     },
     [sourcePicker],
   );
+
+  // Closure-free mirrors of the pill states, read by the stable ([] deps)
+  // audio-warning subscription effects below so a side's current armed
+  // state is always fresh without re-registering those IPC listeners
+  // (same pattern as isExpandedRef).
+  const micSourceStateRef = useRef(micSourceState);
+  const speakerSourceStateRef = useRef(speakerSourceState);
+  useEffect(() => {
+    micSourceStateRef.current = micSourceState;
+  }, [micSourceState]);
+  useEffect(() => {
+    speakerSourceStateRef.current = speakerSourceState;
+  }, [speakerSourceState]);
+
   const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   // Debounce partial STT ticks so answer/solution rows are not drowned in re-renders.
   // Separate debounce state per line so a burst of user-mic partials cannot
@@ -1764,6 +1778,67 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     return () => clearTimeout(t);
   }, [audioNotice]);
 
+  // Mount-time pill init from the persisted device preference (design doc
+  // Section 5): 'auto' (or unset) -> Auto ●, not armed until a meeting
+  // starts discovery. A concrete persisted id -> resolve its human-readable
+  // name via enumeration so the pill doesn't just show a raw device id;
+  // falls back to the raw id if the device can't be resolved (e.g. it's no
+  // longer connected -- the coordinator will revert this side to Auto once
+  // a meeting actually starts and the stale pin fails to open).
+  useEffect(() => {
+    let cancelled = false;
+    const initSide = async (side: AudioSourceSide) => {
+      const prefKey = side === 'mic' ? 'preferredInputDeviceId' : 'preferredOutputDeviceId';
+      const setState = side === 'mic' ? setMicSourceState : setSpeakerSourceState;
+      const stored = localStorage.getItem(prefKey);
+      if (!stored || stored === 'auto') {
+        setState({ mode: 'auto', armed: false });
+        return;
+      }
+      try {
+        const devices =
+          side === 'mic'
+            ? await window.electronAPI?.getInputDevices?.()
+            : await window.electronAPI?.getOutputDevices?.();
+        if (cancelled) return;
+        const match = devices?.find((d) => d.id === stored);
+        setState({ mode: 'pinned', armed: false, resolvedName: match?.name ?? stored });
+      } catch (err) {
+        console.error(`[IagoInterface] Failed to resolve stored ${side} device name for source pill:`, err);
+        if (!cancelled) setState({ mode: 'pinned', armed: false, resolvedName: stored });
+      }
+    };
+    void initSide('mic');
+    void initSide('speaker');
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Drive the pills from discovery-state-changed (design doc Section 4/6):
+  // main emits this as each side moves through its ARMED -> CONFIRMING ->
+  // HANDOFF -> LIVE state machine. ARMED/CONFIRMING/HANDOFF (and any
+  // stale-pinned-revert-to-ARMED event) all read as "still discovering" --
+  // Auto + the pulsing armed dot, per Section 1's "pulsing dot is the only
+  // signal". LIVE with a resolvedName pins the pill to the concrete device
+  // name (whether discovery latched a concrete id or the follow-default
+  // rule -- either way the pill shows what's actually in effect).
+  useEffect(() => {
+    const unsub = window.electronAPI?.onDiscoveryStateChanged?.((payload) => {
+      const setState = payload.side === 'mic' ? setMicSourceState : setSpeakerSourceState;
+      if (payload.phase === 'LIVE') {
+        setState(
+          payload.resolvedName
+            ? { mode: 'pinned', armed: false, resolvedName: payload.resolvedName }
+            : { mode: 'auto', armed: false },
+        );
+      } else {
+        setState({ mode: 'auto', armed: true });
+      }
+    });
+    return () => unsub?.();
+  }, []);
+
   useEffect(() => {
     const unsub = window.electronAPI?.onAudioCaptureFailed?.((payload) => {
       // Surface both 'system' and 'mic' failures. Earlier code dropped the
@@ -1778,7 +1853,16 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
       // Only surface terminal failures or the stuck signal — transient
       // recovery attempts shouldn't spam the banner since recovery
       // typically succeeds within ~1.5s.
-      if (payload.terminal || payload.stuck) {
+      //
+      // ARMED suppression (design doc Section 1/5): while the affected side
+      // is still ARMED/CONFIRMING/HANDOFF, silence/failure-to-open is not
+      // an error to the user -- discovery is still searching, and the
+      // pill's pulsing dot is the only "still searching" signal. Read the
+      // ref (not the state directly) so this stable ([] deps) effect always
+      // sees the current armed value without re-subscribing.
+      const armedSide =
+        payload.channel === 'mic' ? micSourceStateRef.current.armed : speakerSourceStateRef.current.armed;
+      if ((payload.terminal || payload.stuck) && !armedSide) {
         setSystemAudioWarning({
           kind: 'audio-capture-failure',
           message: payload.message,
