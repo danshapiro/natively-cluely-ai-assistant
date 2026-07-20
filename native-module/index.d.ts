@@ -57,6 +57,19 @@ export declare class MicrophoneCapture {
 export declare class SystemAudioCapture {
   constructor(deviceId?: string | undefined | null)
   /**
+   * TRUTH: the device id ACTUALLY opened for capture, as reported by the
+   * platform backend after resolution completes (~1-8s after start()).
+   * Empty string before that. main.ts polls this (mirroring the
+   * sample-rate poll pattern) so the device-selection-applied broadcast
+   * reflects ground truth instead of the id that was merely requested.
+   */
+  getResolvedDeviceId(): string
+  /**
+   * TRUTH: true if the requested device could not be found and capture
+   * silently fell back to the platform default device.
+   */
+  getUsedFallback(): boolean
+  /**
    * EMITTED sample rate — the rate of the PCM handed to STT (16000 when the
    * resampler is active). This is what callers must declare to STT providers.
    */
@@ -73,17 +86,6 @@ export declare class SystemAudioCapture {
 export interface AudioDeviceInfo {
   id: string
   name: string
-}
-
-/**
- * Napi return object for `takeBuffered` — the PCM pre-roll bytes and the
- * sample index of the first sample in that buffer.
- */
-export interface ProbeBuffer {
-  /** f32 PCM samples as little-endian bytes (zero-copy cast via bytemuck). */
-  samples: Buffer
-  /** Sample index of the first sample in `samples`. */
-  startIndex: number
 }
 
 /**
