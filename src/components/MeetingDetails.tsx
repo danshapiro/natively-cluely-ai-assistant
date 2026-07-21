@@ -3,6 +3,7 @@ import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { ArrowLeft, Search, Mail, Link, ChevronDown, Play, ArrowUp, Copy, Check, MoreHorizontal, Settings, ArrowRight, RefreshCw, Info, AlertTriangle, Eye, EyeOff, Sparkles, History, Pencil, X } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { genMessageId } from '../utils/messageId';
+import { groupTranscriptEntries } from '../lib/transcriptGrouping.mjs';
 import MeetingChatOverlay from './MeetingChatOverlay';
 import EditableTextBlock from './EditableTextBlock';
 import IagoLogo from './icon.png';
@@ -412,7 +413,17 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                 `.trim();
             }
         } else if (activeTab === 'transcript' && meeting.transcript) {
-            textToCopy = meeting.transcript.map(t => `[${formatTime(t.timestamp)}] ${resolveSpeakerName(t.speaker)}: ${t.text}`).join('\n');
+            // Same display-only prose grouping as the transcript view (consecutive
+            // same-speaker rows within a small time gap collapse into one block),
+            // so copied text reads the same way it's rendered.
+            const groupedForCopy = groupTranscriptEntries(
+                meeting.transcript.map(t => ({
+                    speaker: resolveSpeakerName(t.speaker),
+                    text: t.text,
+                    timestamp: t.timestamp,
+                })),
+            );
+            textToCopy = groupedForCopy.map(b => `[${formatTime(b.timestamp)}] ${b.speaker}: ${b.text}`).join('\n');
         } else if (activeTab === 'usage' && meeting.usage) {
             textToCopy = meeting.usage.map(u => `Q: ${u.question || ''}\nA: ${u.answer || ''}`).join('\n\n');
         }
@@ -1301,13 +1312,29 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             return <p className="text-text-tertiary">No transcript available.</p>;
                                         }
 
-                                        // Find the segment index closest to a pending evidence timestamp.
-                                        const scrollIndex = pendingScrollTs == null ? -1 : filteredTranscript.reduce((best, e, idx) => {
-                                            const d = Math.abs((e.timestamp || 0) - pendingScrollTs);
+                                        // Display-only prose grouping (2026-07-20): consecutive rows from the
+                                        // same (resolved) speaker within a small time gap render as one prose
+                                        // block instead of one labeled block per utterance row. No data change --
+                                        // this re-derives the grouping from the persisted rows on every render.
+                                        const groupedBlocks = groupTranscriptEntries(
+                                            filteredTranscript.map(entry => ({
+                                                speaker: resolveSpeakerName(entry.speaker),
+                                                text: entry.text,
+                                                timestamp: entry.timestamp,
+                                            })),
+                                        );
+
+                                        if (groupedBlocks.length === 0) {
+                                            return <p className="text-text-tertiary">No transcript available.</p>;
+                                        }
+
+                                        // Find the block closest to a pending evidence timestamp.
+                                        const scrollIndex = pendingScrollTs == null ? -1 : groupedBlocks.reduce((best, b, idx) => {
+                                            const d = Math.abs((b.timestamp || 0) - pendingScrollTs);
                                             return d < best.d ? { d, idx } : best;
                                         }, { d: Infinity, idx: -1 }).idx;
 
-                                        return filteredTranscript.map((entry, i) => (
+                                        return groupedBlocks.map((block, i) => (
                                             <div
                                                 key={i}
                                                 className={`group rounded-md transition-colors ${i === scrollIndex ? 'bg-blue-500/10 ring-1 ring-blue-400/30 -mx-2 px-2 py-1' : ''}`}
@@ -1315,11 +1342,11 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             >
                                                 <div className="flex items-center gap-2 mb-1">
                                                     <span className="text-xs font-semibold text-text-secondary">
-                                                        {resolveSpeakerName(entry.speaker)}
+                                                        {block.speaker}
                                                     </span>
-                                                    <span className="text-xs text-text-tertiary font-mono">{entry.timestamp ? formatTime(entry.timestamp) : '0:00'}</span>
+                                                    <span className="text-xs text-text-tertiary font-mono">{block.timestamp ? formatTime(block.timestamp) : '0:00'}</span>
                                                 </div>
-                                                <p className="text-text-secondary text-[15px] leading-relaxed transition-colors select-text cursor-text">{entry.text}</p>
+                                                <p className="text-text-secondary text-[15px] leading-relaxed transition-colors select-text cursor-text">{block.text}</p>
                                             </div>
                                         ));
                                     })()}

@@ -1,0 +1,58 @@
+/**
+ * Pure display-layer grouping of consecutive same-speaker transcript rows
+ * into prose blocks (unit-tested).
+ *
+ * Utterance coalescing (da9f7de, 2026-07-20) fixed mid-sentence fragmentation
+ * at the DATA layer: persisted rows are now real utterances instead of
+ * arbitrary ~3-5s Deepgram buffer-boundary chunks. But a person talking for
+ * a while still produces many utterances (every pause >= endpointing ends
+ * one), so the meeting transcript VIEW still rendered one "Speaker N / time"
+ * labeled block per row. This module groups consecutive rows from the SAME
+ * speaker within a small time gap into a single prose block for DISPLAY
+ * ONLY -- it does not change, merge, or migrate any persisted data. Callers
+ * re-run this over the same underlying rows on every render.
+ */
+
+/**
+ * Presentation-tuning knob: how large a gap (ms) between two consecutive
+ * same-speaker rows is still considered "the same train of thought" and
+ * merged into one prose block. This is purely a rendering choice -- not a
+ * fact about the audio -- so it's fine to retune without touching stored
+ * data. 30s comfortably spans normal mid-thought pauses (well above
+ * Deepgram's utterance_end_ms) while still splitting genuinely separate
+ * turns taken later in the same speaker's stretch.
+ */
+export const GROUP_GAP_MS = 30000;
+
+/**
+ * Group consecutive same-speaker transcript entries into prose blocks.
+ *
+ * @param {{speaker: unknown, text: string, timestamp: number}[]} entries
+ * @param {{groupGapMs?: number}} [opts]
+ * @returns {{speaker: unknown, timestamp: number, text: string}[]}
+ */
+export function groupTranscriptEntries(entries, opts = {}) {
+  const groupGapMs = opts.groupGapMs ?? GROUP_GAP_MS;
+  /** @type {{speaker: unknown, timestamp: number, texts: string[], lastTimestamp: number}[]} */
+  const blocks = [];
+
+  for (const entry of entries) {
+    const text = typeof entry.text === 'string' ? entry.text.trim() : '';
+    if (text.length === 0) continue; // skip empty/whitespace-only rows entirely
+
+    const last = blocks[blocks.length - 1];
+    const withinGap = last !== undefined && (entry.timestamp - last.lastTimestamp) <= groupGapMs;
+    if (last !== undefined && last.speaker === entry.speaker && withinGap) {
+      last.texts.push(text);
+      last.lastTimestamp = entry.timestamp;
+    } else {
+      blocks.push({ speaker: entry.speaker, timestamp: entry.timestamp, texts: [text], lastTimestamp: entry.timestamp });
+    }
+  }
+
+  return blocks.map((block) => ({
+    speaker: block.speaker,
+    timestamp: block.timestamp,
+    text: block.texts.join(' '),
+  }));
+}
