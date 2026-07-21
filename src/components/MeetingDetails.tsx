@@ -3,7 +3,7 @@ import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { ArrowLeft, Search, Mail, Link, ChevronDown, Play, ArrowUp, Copy, Check, MoreHorizontal, Settings, ArrowRight, RefreshCw, Info, AlertTriangle, Eye, EyeOff, Sparkles, History, Pencil, X } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { genMessageId } from '../utils/messageId';
-import { groupTranscriptEntries } from '../lib/transcriptGrouping.mjs';
+import { groupTranscriptEntries, findNearestBlockIndex } from '../lib/transcriptGrouping.mjs';
 import MeetingChatOverlay from './MeetingChatOverlay';
 import EditableTextBlock from './EditableTextBlock';
 import IagoLogo from './icon.png';
@@ -1328,15 +1328,16 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             return <p className="text-text-tertiary">No transcript available.</p>;
                                         }
 
-                                        // Find the block closest to a pending evidence timestamp.
-                                        const scrollIndex = pendingScrollTs == null ? -1 : groupedBlocks.reduce((best, b, idx) => {
-                                            const d = Math.abs((b.timestamp || 0) - pendingScrollTs);
-                                            return d < best.d ? { d, idx } : best;
-                                        }, { d: Infinity, idx: -1 }).idx;
+                                        // Find the block closest to a pending evidence timestamp. A grouped
+                                        // block spans a time RANGE (first entry through last), so this is
+                                        // range-aware: a timestamp landing inside a block's range is always
+                                        // that block's exact match, even if it's numerically nearer to the
+                                        // next block's start.
+                                        const scrollIndex = findNearestBlockIndex(groupedBlocks, pendingScrollTs);
 
                                         return groupedBlocks.map((block, i) => (
                                             <div
-                                                key={i}
+                                                key={`${block.timestamp}-${i}`}
                                                 className={`group rounded-md transition-colors ${i === scrollIndex ? 'bg-blue-500/10 ring-1 ring-blue-400/30 -mx-2 px-2 py-1' : ''}`}
                                                 ref={i === scrollIndex ? (el) => { if (el && pendingScrollTs != null) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => setPendingScrollTs(null), 1500); } } : undefined}
                                             >

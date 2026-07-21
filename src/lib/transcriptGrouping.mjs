@@ -53,6 +53,40 @@ export function groupTranscriptEntries(entries, opts = {}) {
   return blocks.map((block) => ({
     speaker: block.speaker,
     timestamp: block.timestamp,
+    endTimestamp: block.lastTimestamp,
     text: block.texts.join(' '),
   }));
+}
+
+/**
+ * Find the block whose time RANGE [timestamp, endTimestamp] is nearest to a
+ * target timestamp -- used to scroll an evidence citation to the correct
+ * grouped prose block. A grouped block spans a range, not a point: comparing
+ * only against `timestamp` (the block's first-entry time) would make a quote
+ * landing deep inside a long block measure as "closer" to the START of the
+ * NEXT block and scroll to the wrong speaker's paragraph. A target timestamp
+ * that falls WITHIN a block's range is always an exact (distance-0) match
+ * for that block; otherwise distance is measured to the nearer of the two
+ * range edges.
+ *
+ * @param {{timestamp: number, endTimestamp: number}[]} blocks
+ * @param {number | null | undefined} ts
+ * @returns {number} index of the nearest block, or -1 if blocks is empty or ts is nullish
+ */
+export function findNearestBlockIndex(blocks, ts) {
+  if (ts == null || blocks.length === 0) return -1;
+
+  let bestIdx = -1;
+  let bestDistance = Infinity;
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const block = blocks[idx];
+    const start = block.timestamp;
+    const end = block.endTimestamp;
+    const distance = ts >= start && ts <= end ? 0 : Math.min(Math.abs(ts - start), Math.abs(ts - end));
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIdx = idx;
+    }
+  }
+  return bestIdx;
 }
