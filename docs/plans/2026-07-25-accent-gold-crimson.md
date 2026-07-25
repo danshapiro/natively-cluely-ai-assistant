@@ -33,7 +33,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 
 ### SUITE REGRESSION PROTOCOL (referenced by name in tasks)
 
-Baseline is captured once in Task 1 Step 0. To run the protocol:
+Baseline is captured once in Task 1 Step 0 — as the **UNION of TWO sweep runs'** failure-name lists (validation ran the sweep 3x on the clean tree: one flaky name failed in only 1 of 3 runs, so a single-run baseline can false-red). To run the protocol:
 
 ```bash
 npm run build:electron
@@ -41,14 +41,18 @@ files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'Intelligenc
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/sweep.tap 2>&1 || true
 grep '^not ok' /tmp/sweep.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/sweep-failures.txt
 comm -13 /tmp/test-baseline-failures.txt /tmp/sweep-failures.txt   # PASS criterion: empty (no NEW failing names)
+# If comm -13 is NON-empty: re-run the sweep once (same command) into /tmp/sweep2.tap,
+# extract /tmp/sweep2-failures.txt the same way, and comm -13 against the baseline again.
+# Only names present in BOTH post-change runs count as NEW failures.
 node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs   # run the excluded file alone; expect pass
 ```
 
-Rules (all load-bearing, VALIDATION-VERIFIED by the previous plan):
+Rules (all load-bearing, VALIDATION-VERIFIED 2026-07-25, 3x on the clean tree):
 1. `npm test` is forbidden — it never terminates in WSL.
 2. Exclude `IntelligenceEngineScreenContext.test.mjs` from the sweep; run it alone with `--test-force-exit`.
 3. NEVER apply `--test-force-exit` to the full sweep (it silently drops whole files' TAP output — false green).
-4. PASS = the `comm -13` output is empty AND the excluded file passes. Main carries ~120 pre-existing top-level `not ok`; only NEW failing names count. Reference run: plan `1..1475`, 4283 tests, ~43s.
+4. PASS = the `comm -13` output is empty (or, after the mandated single re-run, no name appears in BOTH post-change runs) AND the excluded file passes. Main carries ~120 pre-existing top-level `not ok`; only NEW failing names count. Note: "~120" counts top-level `^not ok` lines, NOT the TAP `# fail` subtest counter (which reads ~222). Reference run (validation measurement): `1..1482`, 4309 tests, ~25s, baseline 120-121 names.
+5. Known flaky name (failed in 1 of 3 validation runs; absorbed by the union baseline + re-run rule — never treat it alone as a regression): `LocalWhisperSTT.waitForDrain (fixture-smoke tail-segment-loss fix)`.
 
 ---
 
@@ -56,18 +60,23 @@ Rules (all load-bearing, VALIDATION-VERIFIED by the previous plan):
 
 | Token role | Dark theme (`:root` default) | Light theme (`[data-theme='light']`) |
 |---|---|---|
-| Primary accent | Gold `#F0A000` | Deeper amber `#C87000` |
-| Text on filled accent surfaces | Near-black `#1A1A1A` (white-on-gold fails WCAG) | White `#FFFFFF` (on `#C87000`) |
+| Primary accent | Gold `#F0A000` | Deeper amber `#A55B00` |
+| Text on filled accent surfaces | Near-black `#1A1A1A` (white-on-gold fails WCAG) | White `#FFFFFF` (on `#A55B00`) |
 | Secondary accent / gradient partner | Crimson `#B00000` | Crimson `#900000` |
-| Accent hover | `#D98F00` | `#B36400` |
+| Accent hover | `#D98F00` | `#8F4E00` |
 | Accent muted/alpha variants | gold at the same alphas blue used | same rule |
-| 'Modern Jelly' gradient stops | `#F0B010` → `#E08000` → `#B00000` | same (theme-invariant) |
+| 'Modern Jelly' gradient stops (see amendment 2 for text-bearing surfaces) | `#F0B010` → `#E08000` → `#B00000` | same (theme-invariant) |
+
+**Validation amendments (2026-07-25)** — two contrast-forced deviations from the originally-approved values (measured, not stylistic; recorded here so the deviation from the approved palette is transparent):
+1. **Light accent pair deepened** `#C87000`/`#B36400` -> **`#A55B00`/`#8F4E00`** (rgb triples `200 112 0` -> `165 91 0`, `179 100 0` -> `143 78 0`): white on the originally-approved `#C87000` measured **3.64:1** and on hover `#B36400` **4.43:1** — both fail the 4.5:1 AA bar this plan itself claims to meet; light links at `#C87000` measured 2.79-3.48 vs the old blue's 4.75-4.95. Verified replacements: white on `#A55B00` = **5.13**, on `#8F4E00` = **6.45**; `#A55B00` links on light cards = **4.73-4.91** (restores old-blue parity), marginal **3.93** only on the darkest modern-light card stop (eyeball it in QA). NOT deepened: light `--accent-secondary` `#900000`/`144 0 0`, light on-accent `#FFFFFF`, the theme-invariant gradient/glow vars, and the light overlay wash tints (`rgba(200,112,0,a)`/`rgba(150,84,0,a)` borders + warm-tinted whites — low-alpha lightness-derived washes, not text-bearing fills; they deliberately keep the original channels).
+2. **Jelly text-tail split**: `#1A1A1A` on the crimson bottom stop `#B00000` measured **2.36:1**, and multiline user-bubble text spans the full 160deg gradient. Text-bearing jelly surfaces (the user bubble) now cap the gradient tail at deep amber via new theme-invariant tokens `--accent-gradient-text-to: #D66600` / `--accent-gradient-hover-text-to: #E06A10` (`#1A1A1A` stays >= **4.77:1** / **5.17:1**); the icon-only send button keeps the full crimson tail (its 30-70% band clears the 3:1 non-text bar).
 
 Derived values chosen by this plan (anchor hues above are fixed; derivations are adjustable only for contrast):
 - Jelly hover gradient: `#F5C030` → `#F09010` → `#C81010` (lightened, mirrors the old cobalt hover lift).
 - Glow color (box-shadow halos, old `rgba(37,99,235,α)`): `rgb(224 128 0 / α)` (`#E08000` channels), theme-invariant like the old blue glow.
 - Modern-skin focus ring: `#F0B010` (~3.5:1 against the lightest slate stop `rgba(90,90,108,0.88)` — replaces `#8FB4F7`, which existed only to clear WCAG 2.2 SC 2.4.11's 3:1).
-- Button tokens (dark): bg `#E08000`, hover `#F0A000` (preserves the current dark "hover lightens" direction). Light: bg `#C87000`, hover `#B36400` (preserves "hover darkens").
+- Button tokens (dark): bg `#E08000`, hover `#F0A000` (preserves the current dark "hover lightens" direction). Light: bg `#A55B00`, hover `#8F4E00` (preserves "hover darkens"; white text measures 5.13 / 6.45 — see Validation amendments).
+- Text-bearing jelly tail cap (Validation amendment 2): `--accent-gradient-text-to: #D66600` (default) / `--accent-gradient-hover-text-to: #E06A10` (hover) — the user bubble's gradient ends here so `#1A1A1A` stays >= 4.77:1 / 5.17:1 to the bubble's bottom edge; the icon-only send button keeps the full crimson tail (`--accent-gradient-to`/`--accent-gradient-hover-to`).
 - Disabled button derivations (dark, same alphas as the blue originals): bg/shadow `rgba(120, 53, 15, 0.3)` (amber-900/30), border `rgba(146, 64, 14, 0.3)` (amber-800/30), text `rgba(240, 176, 16, 0.4)`.
 - Light-theme blue-tinted overlay whites become warm-tinted equivalents by swapping the R and B channels (preserves lightness exactly); `rgba(30,64,175,α)` (blue-800 tint) becomes `rgba(150,84,0,α)`; `rgba(37,99,235,α)` becomes `rgba(200,112,0,α)`.
 
@@ -88,14 +97,16 @@ Two documented exceptions (distinctness/UX, decided by this plan):
 
 | CSS variable | Dark value | Light value | Tailwind class stem |
 |---|---|---|---|
-| `--accent-primary` | `#F0A000` | `#C87000` | (hex var — direct CSS/inline-style consumers) |
-| `--accent-rgb` | `240 160 0` | `200 112 0` | `accent-primary` → `bg/text/border/ring/shadow/from/to-accent-primary[/α]` |
-| `--accent-hover` / `--accent-hover-rgb` | `#D98F00` / `217 143 0` | `#B36400` / `179 100 0` | `accent-hover` |
+| `--accent-primary` | `#F0A000` | `#A55B00` | (hex var — direct CSS/inline-style consumers) |
+| `--accent-rgb` | `240 160 0` | `165 91 0` | `accent-primary` → `bg/text/border/ring/shadow/from/to-accent-primary[/α]` |
+| `--accent-hover` / `--accent-hover-rgb` | `#D98F00` / `217 143 0` | `#8F4E00` / `143 78 0` | `accent-hover` |
 | `--accent-secondary` / `--accent-secondary-rgb` | `#B00000` / `176 0 0` | `#900000` / `144 0 0` | `accent-secondary` (**re-pointed** — was the muted wash) |
-| `--accent-muted` | `rgba(240, 160, 0, 0.15)` | `rgba(200, 112, 0, 0.10)` | `accent-muted` (new class name for the wash) |
+| `--accent-muted` | `rgba(240, 160, 0, 0.15)` | `rgba(165, 91, 0, 0.10)` | `accent-muted` (new class name for the wash) |
 | `--accent-on-accent` | `#1A1A1A` | `#FFFFFF` | `accent-on-accent` (text on filled accent) |
 | `--accent-gradient-from/mid/to` | `#F0B010`/`#E08000`/`#B00000` | inherited (same) | `accent-grad-from/mid/to` (gradient stops) |
 | `--accent-gradient-hover-from/mid/to` | `#F5C030`/`#F09010`/`#C81010` | inherited | (CSS-only, Modern skin) |
+| `--accent-gradient-text-to` | `#D66600` | inherited | (CSS-only — text-bearing jelly surfaces cap the tail here; see Validation amendment 2) |
+| `--accent-gradient-hover-text-to` | `#E06A10` | inherited | (CSS-only — hover twin of the text-tail cap) |
 | `--accent-glow-rgb` | `224 128 0` | inherited | (used via arbitrary values: `shadow-[..._rgb(var(--accent-glow-rgb)/0.35)]`) |
 
 Inline styles use `var(--accent-primary)` / `rgb(var(--accent-rgb) / 0.15)` — CSS vars work in React inline styles and SVG fills.
@@ -121,7 +132,7 @@ Inline styles use `var(--accent-primary)` / `rgb(var(--accent-rgb) / 0.15)` — 
 - Create: `electron/audio/__tests__/AccentGoldCrimson.test.mjs`
 - Modify: `src/index.css:57-58, 99-100, 109-115, 128, 148, 160-162, 166-187, 197-199`
 - Modify: `tailwind.config.js:23-26`
-- Modify: any `src/**/*.tsx` line using the Tailwind class `accent-secondary` (grep in Step 5; expected: `src/components/SettingsOverlay.tsx:2059` only)
+- Modify: every `src/**/*.tsx` line using the Tailwind class `accent-secondary` (grep in Step 5 stays authoritative; validation found 8 occurrences across 5 consumer files): `src/components/SettingsOverlay.tsx`, `src/components/Launcher.tsx`, `src/components/settings/IntelligenceSettings.tsx`, `src/components/settings/AIProvidersSettings.tsx`, `src/components/settings/ModesSettings.tsx`
 
 **Interfaces:**
 - Consumes: nothing (first task).
@@ -137,13 +148,17 @@ ls node_modules >/dev/null 2>&1 || npm install
 npm run build:electron      # populate/refresh dist-electron for compiled-import tests
 
 # Capture the pre-existing failure baseline for the Suite Regression Protocol.
+# Validation ran this sweep 3x on the clean tree: one flaky name failed in only
+# 1 of 3 runs (see protocol rule 5), so a single-run baseline can false-red.
+# Capture the baseline as the UNION of TWO runs' failure-name lists.
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
-node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/test-baseline.tap 2>&1 || true
-grep '^not ok' /tmp/test-baseline.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/test-baseline-failures.txt
-wc -l /tmp/test-baseline-failures.txt   # expect ~120
+node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/test-baseline-a.tap 2>&1 || true
+node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/test-baseline-b.tap 2>&1 || true
+grep -h '^not ok' /tmp/test-baseline-a.tap /tmp/test-baseline-b.tap | sed 's/^not ok [0-9]* - //' | sort -u > /tmp/test-baseline-failures.txt
+wc -l /tmp/test-baseline-failures.txt   # expect ~120-121
 ```
 
-Expected: baseline file exists with ~120 lines. `/tmp` artifacts are never committed.
+Expected: baseline file exists with ~120-121 lines (validation reference: `1..1482`, 4309 tests, ~25s per run, 120-121 failure names). Note: "~120" counts top-level `^not ok` lines, NOT the TAP `# fail` subtest counter (which reads ~222). `/tmp` artifacts are never committed.
 
 - [ ] **Step 1: Write the failing guard test**
 
@@ -167,9 +182,12 @@ export const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 // Tailwind blue-family accent classes (incl. variant prefixes and alpha suffixes)
 export const BLUE_CLASS_RE =
   /(?:^|[\s'"`:{])(?:(?:hover|focus|active|disabled|dark|group-hover|peer-[a-z]+)[:])*(?:bg|text|border|border-t|ring|from|to|via|fill|stroke|shadow|outline|decoration|divide|placeholder|caret|accent)-(?:blue|sky|indigo|cyan)-\d+(?:\/\[?[\d.]+\]?)?/;
-// Blue hex + rgba accent literals (case-insensitive)
+// Blue hex + rgba accent literals (case-insensitive). The rgba alternation also
+// covers the sky/indigo/cyan channel triples (14,165,233 / 99,102,241 / 6,182,212)
+// — validation found live rgba literals from those families that the original
+// regex missed (Launcher start-button glow, HelpSettings glow shadows, PIS washes).
 export const BLUE_LITERAL_RE =
-  /#(?:007AFF|0071E3|0062CC|3B82F6|2563EB|1D4ED8|60A5FA|93C5FD|5B8EF0|3B6FE8|2D5FD4|6B9CF5|4A7BEC|3568D8|8FB4F7)\b|rgba?\(\s*(?:37\s*,\s*99\s*,\s*235|59\s*,\s*130\s*,\s*246|0\s*,\s*122\s*,\s*255|30\s*,\s*(?:58|64)\s*,\s*(?:138|175)|96\s*,\s*165\s*,\s*250)/i;
+  /#(?:007AFF|0071E3|0062CC|3B82F6|2563EB|1D4ED8|60A5FA|93C5FD|5B8EF0|3B6FE8|2D5FD4|6B9CF5|4A7BEC|3568D8|8FB4F7)\b|rgba?\(\s*(?:37\s*,\s*99\s*,\s*235|59\s*,\s*130\s*,\s*246|0\s*,\s*122\s*,\s*255|30\s*,\s*(?:58|64)\s*,\s*(?:138|175)|96\s*,\s*165\s*,\s*250|14\s*,\s*165\s*,\s*233|99\s*,\s*102\s*,\s*241|6\s*,\s*182\s*,\s*212)/i;
 
 export function assertNoBlueAccents(rel, allow = []) {
   const offenders = [];
@@ -201,16 +219,18 @@ test('index.css: dark :root defines the gold/crimson accent tokens', () => {
   assert.match(css, /--accent-gradient-from:\s*#F0B010/i);
   assert.match(css, /--accent-gradient-mid:\s*#E08000/i);
   assert.match(css, /--accent-gradient-to:\s*#B00000/i);
+  assert.match(css, /--accent-gradient-text-to:\s*#D66600/i);
+  assert.match(css, /--accent-gradient-hover-text-to:\s*#E06A10/i);
   assert.match(css, /--accent-glow-rgb:\s*224 128 0/);
 });
 
 test('index.css: light theme defines the deeper-amber accent tokens', () => {
   const css = read('src/index.css');
-  assert.match(css, /--accent-primary:\s*#C87000/i);
-  assert.match(css, /--accent-hover:\s*#B36400/i);
+  assert.match(css, /--accent-primary:\s*#A55B00/i);
+  assert.match(css, /--accent-hover:\s*#8F4E00/i);
   assert.match(css, /--accent-secondary:\s*#900000/i);
   assert.match(css, /--accent-on-accent:\s*#FFFFFF/i);
-  assert.match(css, /--accent-rgb:\s*200 112 0/);
+  assert.match(css, /--accent-rgb:\s*165 91 0/);
 });
 
 test('index.css: token blocks carry no blue accent values', () => {
@@ -222,6 +242,11 @@ test('index.css: token blocks carry no blue accent values', () => {
   assert.doesNotMatch(css, /--overlay-action-primary(?:-hover)?-bg:\s*rgba\(\s*37,/);
   assert.doesNotMatch(css, /--bg-item-active:\s*rgba\(\s*37,/);
   assert.doesNotMatch(css, /--overlay-(?:border|border-soft|code-border|icon-border|divider):\s*rgba\(\s*(?:37|30),/);
+  // Blue-tinted overlay whites (light theme) must be retinted warm — these
+  // channel triples are too light for BLUE_LITERAL_RE, so guard them here.
+  assert.doesNotMatch(css, /rgb\(214 228 247/);
+  assert.doesNotMatch(css, /rgb\(221 234 250/);
+  assert.doesNotMatch(css, /rgba\(219, 234, 254/);
 });
 
 test('tailwind.config.js: semantic accent classes are token-backed and alpha-capable', () => {
@@ -273,6 +298,11 @@ with:
   --accent-gradient-hover-from: #F5C030;
   --accent-gradient-hover-mid: #F09010;
   --accent-gradient-hover-to: #C81010;
+  /* Text-bearing surfaces cap the tail at deep amber — #1A1A1A stays
+     >=4.77:1 (default) / 5.17:1 (hover); the icon-only send button keeps
+     the full crimson tail (3:1 non-text bar). */
+  --accent-gradient-text-to: #D66600;
+  --accent-gradient-hover-text-to: #E06A10;
   --accent-glow-rgb: 224 128 0;
 ```
 
@@ -299,26 +329,26 @@ Replace lines 110-115 (anchor: `--btn-primary-bg: #2563EB;`):
 Line 128 doc comment (anchor: `6. Accent: blue-600 (#2563EB)`), replace with:
 
 ```css
-       6. Accent: deep amber (#C87000) — warm, accessible, not electric
+       6. Accent: deep amber (#A55B00) — warm, accessible, not electric
 ```
 
 Line 148 (anchor: `--bg-item-active:    rgba(37, 99, 235, 0.09);`):
 
 ```css
-  --bg-item-active:    rgba(200, 112, 0, 0.09); /* Warm-tinted selection (Linear/Notion style) */
+  --bg-item-active:    rgba(165, 91, 0, 0.09); /* Warm-tinted selection (Linear/Notion style) */
 ```
 
 Lines 160-162 (anchor: `--accent-primary:    #2563EB;`), replace the two accent lines with:
 
 ```css
   /* ── Accent ── */
-  --accent-primary:    #C87000;   /* deep amber — accessible, warm            */
-  --accent-hover:      #B36400;
+  --accent-primary:    #A55B00;   /* deep amber — accessible, warm            */
+  --accent-hover:      #8F4E00;
   --accent-secondary:  #900000;   /* brand crimson (light) */
-  --accent-muted:      rgba(200, 112, 0, 0.10);
-  --accent-on-accent:  #FFFFFF;   /* white passes on #C87000 fills */
-  --accent-rgb: 200 112 0;
-  --accent-hover-rgb: 179 100 0;
+  --accent-muted:      rgba(165, 91, 0, 0.10);
+  --accent-on-accent:  #FFFFFF;   /* white passes on #A55B00 fills (5.13:1; hover #8F4E00: 6.45:1) */
+  --accent-rgb: 165 91 0;
+  --accent-hover-rgb: 143 78 0;
   --accent-secondary-rgb: 144 0 0;
 ```
 
@@ -344,16 +374,18 @@ Lines 168-187 — retint the light overlay system from cool to warm at IDENTICAL
   --overlay-divider:         rgba(150, 84, 0, calc(0.08 + (var(--overlay-strength) * 0.08)));
 ```
 
-(Derivation rule, for reviewers: blue-tinted whites got their R and B channels swapped — `rgb(214 228 247)` → `rgb(247 228 214)` — preserving lightness exactly; `rgba(37,99,235,α)` → `rgba(200,112,0,α)`; `rgba(30,64,175,α)` → `rgba(150,84,0,α)`. Also update the comment on line 167 from "Frosted white glass" context if it mentions blue — it does not, leave it.)
+(Derivation rule, for reviewers: blue-tinted whites got their R and B channels swapped — `rgb(214 228 247)` → `rgb(247 228 214)` — preserving lightness exactly; `rgba(37,99,235,α)` → `rgba(200,112,0,α)`; `rgba(30,64,175,α)` → `rgba(150,84,0,α)`. Also update the comment on line 167 from "Frosted white glass" context if it mentions blue — it does not, leave it. These wash tints deliberately keep the original 200/112/0-family channels after the 2026-07-25 light-accent deepening — they are low-alpha lightness-derived washes, not text-bearing accent fills; see Validation amendments.)
 
 Lines 198-199 (anchor: `--btn-primary-bg: #2563EB; /* blue-600 */`):
 
 ```css
-  --btn-primary-bg: #C87000;
-  --btn-primary-hover: #B36400;
+  --btn-primary-bg: #A55B00;
+  --btn-primary-hover: #8F4E00;
 ```
 
 - [ ] **Step 5: Update `tailwind.config.js` accent mapping**
+
+Caution: `tailwind.config.js` line 1 carries a stray ESM `export const content = [...]` (jiti-tolerated) that includes `public/index.html` and drifts from `module.exports.content` — leave it alone; this task edits only `theme.extend.colors`.
 
 Replace lines 23-26 (anchor: `accent: {`):
 
@@ -376,7 +408,15 @@ Replace lines 23-26 (anchor: `accent: {`):
 grep -rn "accent-secondary" src/ --include='*.tsx' --include='*.ts'
 ```
 
-Rewrite rule for each hit: `hover:bg-accent-secondary` (hover on a filled accent control) → `hover:bg-accent-hover`; any other `bg-/text-/border-accent-secondary` with wash intent → the same prefix + `accent-muted`. Expected single hit: `src/components/SettingsOverlay.tsx:2059` (`hover:bg-accent-secondary` → `hover:bg-accent-hover`; the rest of that line is finished in Task 5). If grep finds other hits, apply the rule and note them in the commit body.
+These sites used `accent-secondary` in its OLD meaning (the muted wash); under the re-point they must move to wash/hover/ring-appropriate tokens, NOT inherit crimson. Validation grep found 8 occurrences (the grep stays authoritative — apply the table, and if it surfaces new hits, map them by the same intent rule and note them in the commit body):
+
+| File:line | Old | New |
+|---|---|---|
+| `src/components/SettingsOverlay.tsx:2059` | `hover:bg-accent-secondary` | `hover:bg-accent-muted` (rest of that line is finished in Task 5) |
+| `src/components/Launcher.tsx:374` | `selection:bg-accent-secondary/30` | `selection:bg-accent-primary/30` |
+| `src/components/settings/IntelligenceSettings.tsx:466, 487, 608` | `hover:text-accent-secondary` | `hover:text-accent-hover` |
+| `src/components/settings/AIProvidersSettings.tsx:1272` | `hover:bg-accent-secondary` | `hover:bg-accent-hover` |
+| `src/components/settings/ModesSettings.tsx:668, 688` | `focus:ring-accent-secondary` | `focus:ring-accent-primary` |
 
 Also sweep existing solid accent fills that pair `text-white` (dark theme now needs near-black on gold):
 
@@ -404,10 +444,10 @@ Run the SUITE REGRESSION PROTOCOL (see Global Constraints). Expected: `comm -13`
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/index.css tailwind.config.js electron/audio/__tests__/AccentGoldCrimson.test.mjs src/components/SettingsOverlay.tsx
+git add src/index.css tailwind.config.js electron/audio/__tests__/AccentGoldCrimson.test.mjs src/components/SettingsOverlay.tsx src/components/Launcher.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/settings/ModesSettings.tsx
 git commit -m "feat(theme): retoken accent layer to gold/crimson with alpha-capable semantic classes
 
-Dark gold #F0A000 / light amber #C87000, crimson secondary, on-accent
+Dark gold #F0A000 / light amber #A55B00, crimson secondary, on-accent
 text token, hover token, jelly gradient stops, and RGB channel triples
 so Tailwind accent classes support /alpha modifiers. Re-points
 accent-secondary from the muted wash to crimson (wash now lives at
@@ -419,7 +459,7 @@ alphas.
 Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>"
 ```
 
-(Only add `SettingsOverlay.tsx` if Step 5's grep actually touched it.)
+(Only add the five consumer TSX files Step 5's grep actually touched — the table above is the validation-verified set; the grep stays authoritative.)
 
 ---
 
@@ -453,8 +493,29 @@ test('modern skin: selector hooks match IagoInterface classes (lockstep)', () =>
   assert.ok(css.includes('[class*="bg-accent-primary/20"]'), 'bubble selector (dark) not updated');
   assert.ok(tsx.includes('bg-accent-primary/10'), 'bubble class (light) missing in TSX');
   assert.ok(tsx.includes('bg-accent-primary/20'), 'bubble class (dark) missing in TSX');
+  // Text-bearing bubble caps its gradient tail at the deep-amber text stop;
+  // the send button keeps the full crimson tail (Validation amendment 2).
+  assert.ok(css.includes('var(--accent-gradient-text-to)'), 'user bubble must end at --accent-gradient-text-to');
+  // Exclusivity guard: the Settings-popup and ModelSelector window wrappers in
+  // App.tsx DO carry data-interface-theme (App.tsx:446, :463 — "modern" when the
+  // modern interface theme is active). The jelly rules stay off those windows
+  // ONLY because their contents carry none of the hook classes. Assert it:
+  for (const rel of [
+    'src/components/SettingsPopup.tsx',
+    'src/components/ModelSelectorWindow.tsx',
+    'src/components/ui/toast.tsx', // ToastViewport
+  ]) {
+    const winSrc = read(rel);
+    for (const hook of ['bg-button-primary-bg', 'bg-accent-primary/10', 'bg-accent-primary/20']) {
+      assert.ok(!winSrc.includes(hook), `${rel} must not carry jelly hook class ${hook} (would receive the full jelly gradient)`);
+    }
+  }
 });
+```
 
+(Note: `UpdateModal.tsx`'s `bg-button-primary-bg` (Task 8) is currently dead code — its only consumer `UpdateBanner` is rendered nowhere — and it is covered by this exclusivity-guard discipline.)
+
+```mjs
 test('index.css: no blue literals remain anywhere in the file', () => {
   assertNoBlueAccents('src/index.css');
 });
@@ -507,9 +568,15 @@ Replace the focus-ring comment + value at 434-441 (anchor: `--accent-primary: #8
      LIGHTEST gradient stop rgba(90,90,108,0.88) (top-left of the panel),
      not just the dark stops. Brand gold #F0A000 measures ~3.1:1 there;
      #F0B010 measures ~3.5:1 worst-case while staying in the same hue
-     family. Scoped to the overlay subtree via the attribute selector —
-     never applied to Launcher/Settings/ModelSelector windows (App.tsx
-     wrappers carry no data-interface-theme). */
+     family. Scoped via the [data-interface-theme] attribute selector.
+     NOTE: the Settings-popup and ModelSelector window wrappers in App.tsx
+     (lines 446 and 463) DO carry data-interface-theme="modern" when the
+     modern interface theme is active — this override reaches those
+     windows too. The jelly gradient rules stay off them only because
+     their contents (SettingsPopup, ModelSelectorWindow, ToastViewport)
+     carry none of the jelly hook classes; the lockstep guard test
+     asserts that invariant. Only the Launcher window is truly outside
+     the attribute scope. */
   --accent-primary: #F0B010;
   --accent-rgb: 240 176 16;
 ```
@@ -587,14 +654,20 @@ Replace 827-862 with:
 /* User chat-message bubble — the question card the user types.
    Targets Tailwind `bg-accent-primary/10` (light) / `bg-accent-primary/20`
    (dark) (renamed in lockstep from bg-blue-500/10 / bg-blue-600/20 in
-   IagoInterface.tsx) so the bubble adopts the same gold/crimson gradient
-   as the send button. Matching color identity per the website card. */
+   IagoInterface.tsx) so the bubble adopts the send button's gold jelly
+   identity. TEXT-BEARING surface: multiline bubble text spans the full
+   160deg gradient, and #1A1A1A on the crimson stop #B00000 measures
+   2.36:1 — so the bubble's tail is capped at the deep-amber text stop
+   (--accent-gradient-text-to; #1A1A1A stays >=4.77:1). Only the
+   icon-only send button keeps the full crimson tail. If a :hover
+   gradient rule is ever added here, it must end at
+   var(--accent-gradient-hover-text-to) (#1A1A1A >=5.17:1). */
 [data-interface-theme="modern"] [class*="bg-accent-primary/10"],
 [data-interface-theme="modern"] [class*="bg-accent-primary/20"] {
   background: linear-gradient(160deg,
       var(--accent-gradient-from) 0%,
       var(--accent-gradient-mid) 50%,
-      var(--accent-gradient-to) 100%
+      var(--accent-gradient-text-to) 100%
     ) !important;
   border-color: rgba(255, 255, 255, 0.20) !important;
   color: var(--accent-on-accent) !important;
@@ -680,7 +753,10 @@ change together: bg-[#007AFF] -> bg-button-primary-bg, bg-blue-500/10 ->
 bg-accent-primary/10, bg-blue-600/20 -> bg-accent-primary/20. Gradients
 and glows now reference --accent-gradient-* / --accent-glow-rgb; the
 modern focus ring lifts to #F0B010 for 3:1 on the slate panel; bubble
-text uses --accent-on-accent (near-black on gold).
+text uses --accent-on-accent (near-black on gold) and the bubble's
+gradient tail caps at --accent-gradient-text-to (#D66600) so the dark
+text stays AA to the bubble's bottom edge; the send button keeps the
+full crimson tail.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -773,6 +849,8 @@ export const getIconStyle = (color?: string, isSelectedItem: boolean = false): s
 ```
 
 (Note the selected-item branch: `text-white` became `text-accent-on-accent` — white on a gold fill fails contrast in dark theme.)
+
+Constraint (validation-confirmed): `cardColorFamilies.ts` MUST contain full literal Tailwind class strings exactly as above — no template literals or dynamic class composition. Tailwind's JIT only emits classes it can see verbatim in scanned sources; the content globs cover `src/**/*.ts`, so these literals are picked up as written.
 
 - [ ] **Step 4: Swap `SettingsOverlay.tsx` to the shared module**
 
@@ -885,6 +963,8 @@ const colorMap: Record<string, string> = {
 | 1014 | `text-blue-500` (Mic icon) | `text-accent-primary` |
 | 1182 | `text-blue-500` (SiGoogle icon) | `text-accent-primary` |
 | 1236 | `text-blue-400` (curl-mock URL) | `text-accent-primary` |
+| ~1292 | indigo glow rgba pair `rgba(99,102,241,0.2)` / `rgba(99,102,241,0.07)` (in the `t`-object `indigo:` entry) | orange `rgba(249,115,22,0.2)` / `rgba(249,115,22,0.07)` at the same alphas — landed by Step 5's `t`-object rewrite; row listed because the extended `BLUE_LITERAL_RE` now flags this rgba family. Verify the exact old strings by grepping before editing. |
+| ~1294 | sky glow rgba pair `rgba(14,165,233,0.2)` / `rgba(14,165,233,0.07)` (in the `t`-object `sky:` entry) | stone `rgba(120,113,108,0.2)` / `rgba(120,113,108,0.07)` at the same alphas — landed by Step 5's `t`-object rewrite (this file's family mapping: indigo->orange, sky->stone). |
 | 1349 | `text-blue-500` (FileText icon) | `text-accent-primary` |
 | 1415 | `text-sky-500` (Briefcase icon) | `text-stone-500` |
 | 1519 | `text-blue-500` (Globe icon) | `text-accent-primary` |
@@ -1061,6 +1141,7 @@ test('Launcher + MeetingDetails: no blue accents remain', () => {
 | 722 | `animate-spin text-blue-400` | `animate-spin text-accent-primary` |
 | 791 | `text-blue-400 animate-pulse` | `text-accent-primary animate-pulse` |
 | 804 | `bg-blue-500` (progress bar) | `bg-accent-primary` |
+| 838 | `0 2px 10px rgba(14,165,233,0.4)` (start-button idle glow, inside the same boxShadow expression; same element as line 844's gradient) | `0 2px 10px rgb(var(--accent-glow-rgb) / 0.4)` |
 | 844 | `from-sky-400 via-sky-500 to-blue-600` | `from-accent-grad-from via-accent-grad-mid to-accent-grad-to` |
 | 914 | `text-blue-400 italic animate-pulse` | `text-accent-primary italic animate-pulse` |
 | 922 | `animate-spin text-blue-500` | `animate-spin text-accent-primary` |
@@ -1161,6 +1242,10 @@ test('small components: no blue accents remain (Google G wordmark allowlisted)',
 | 892 | `text-blue-500 … bg-blue-500/10 … border-blue-500/20` | `text-accent-primary … bg-accent-primary/10 … border-accent-primary/20` |
 | 953 | `data-accent="blue"` | `data-accent="gold"` (lockstep with line 339 — grep `data-accent` to confirm no other consumers) |
 | 1617 | `#60a5fa` | `'var(--accent-primary)'` (inline TSX value — check surrounding context and keep the expression shape) |
+| 1618 | `accentBg: 'rgba(96,165,250,0.07)',` | `accentBg: 'rgb(var(--accent-rgb) / 0.07)',` (verify context — same token object as 1617) |
+| 1619 | `accentBorder: 'rgba(96,165,250,0.2)',` | `accentBorder: 'rgb(var(--accent-rgb) / 0.2)',` (verify context) |
+
+Note: `ProfileIntelligenceSettings.tsx` also carries cyan `rgba(6,182,212,…)` gradient partners around lines 1473-1578 (emerald-anchored 135deg washes at alphas 0.1/0.15/0.06/0.06), which the extended `BLUE_LITERAL_RE` sweep WILL flag. Migrate cyan to orange `rgba(249,115,22,…)` equivalents at the same alphas per the canonical rotation, or — ONLY for genuinely non-accent lines — extend the file's allowlist with a justifying comment.
 
 - [ ] **Step 4: Run tests + typecheck** — `node --test electron/audio/__tests__/AccentGoldCrimson.test.mjs && npx tsc --noEmit` — expected PASS + clean.
 
@@ -1287,8 +1372,9 @@ The extension popup keeps its own disconnected mini-theme (approved decision 4) 
 test('iago-browser popup: gold mini-theme, no blue accent', () => {
   const html = read('iago-browser/src/popup.html');
   assert.match(html, /--accent:\s*#F0A000/i);
-  assert.match(html, /--accent-600:\s*#C87000/i);
-  assert.ok(!/#3b82f6|#2563EB|rgba\(\s*59,\s*130,\s*246/i.test(html), 'blue accent left in popup.html');
+  assert.match(html, /--accent-600:\s*#A55B00/i);
+  assert.match(html, /--accent-hover:\s*#8F4E00/i);
+  assert.ok(!/#3b82f6|#2563EB|rgba\(\s*59,\s*130,\s*246|rgba\(\s*30,\s*58,\s*138|rgba\(\s*96,\s*165,\s*250/i.test(html), 'blue accent left in popup.html');
 });
 ```
 
@@ -1310,17 +1396,26 @@ New:
 ```css
         /* Accent (gold) — primary action + focus only */
         --accent:       #F0A000;
-        --accent-600:   #C87000;
-        --accent-hover: #B36400;
+        --accent-600:   #A55B00;
+        --accent-hover: #8F4E00;
         --accent-ring:  rgb(240 160 0 / 0.45);
 ```
 
-- [ ] **Step 4: Fix the primary-button hover pairing**
+- [ ] **Step 4: Fix the primary-button hover pairing + disabled styles**
 
-`button.primary` (line ~146) keeps `background: var(--accent-600)` (#C87000) under its white text — that is the spec-approved light pairing (white on #C87000). But the hover rule at line ~150 currently swaps to `var(--accent)` (#F0A000), where white FAILS contrast. Change:
+`button.primary` (line ~146) keeps `background: var(--accent-600)` (#A55B00) under its white text — the deepened light pairing (white on #A55B00 = 5.13:1; the originally-approved #C87000 measured 3.64:1, see Validation amendments). But the hover rule at line ~150 currently swaps to `var(--accent)` (#F0A000), where white FAILS contrast. Change:
 
 Old: `button.primary:hover { background: var(--accent); }`
 New: `button.primary:hover { background: var(--accent-hover); }`
+
+(White on `--accent-hover` #8F4E00 = 6.45:1.)
+
+Also retint the `button.primary:disabled` styles at lines ~153-154 (mirrors this plan's disabled-button derivations, same alphas):
+
+| Line (approx) | Old | New |
+|---|---|---|
+| 153 | `background: rgba(30, 58, 138, 0.30);` | `background: rgba(120, 53, 15, 0.30);` (amber-900/30) |
+| 154 | `color: rgba(96, 165, 250, 0.40);` | `color: rgba(240, 176, 16, 0.40);` (gold highlight /40) |
 
 Leave `--logo-navy: #0C1430` (line 15) untouched — it is the brand logo tile backdrop, not the accent (recorded in Task 10 recap).
 
@@ -1385,7 +1480,7 @@ Expected: PASS. If the sweep lists offenders, fix each by the canonical mapping 
 
 ```bash
 grep -rniE '#007AFF|#0071E3|#0062CC|#3b82f6|#2563EB|#1d4ed8|#60a5fa|#93c5fd|#5B8EF0|#3B6FE8|#2D5FD4|#6B9CF5|#4A7BEC|#3568D8|#8FB4F7' src/ tailwind.config.js iago-browser/src/popup.html || echo CLEAN-hex
-grep -rnE 'rgba\(\s*(37\s*,\s*99\s*,\s*235|59\s*,\s*130\s*,\s*246|0\s*,\s*122\s*,\s*255)' src/ iago-browser/src/popup.html || echo CLEAN-rgba
+grep -rnE 'rgba\(\s*(37\s*,\s*99\s*,\s*235|59\s*,\s*130\s*,\s*246|0\s*,\s*122\s*,\s*255|14\s*,\s*165\s*,\s*233|99\s*,\s*102\s*,\s*241|6\s*,\s*182\s*,\s*212)' src/ iago-browser/src/popup.html || echo CLEAN-rgba
 grep -rnoE '(bg|text|border|ring|from|to|via|shadow|fill|stroke|outline|decoration|divide|placeholder|caret|accent)-(blue|sky|indigo|cyan)-[0-9]+(/[][0-9.]+)?' --include='*.ts' --include='*.tsx' --include='*.css' src/ || echo CLEAN-classes
 ```
 
@@ -1404,8 +1499,11 @@ Expected: `PERIPHERY-CLEAN` for premium/ (empty dir) and native-module/; if `ren
 ```bash
 npx tsc --noEmit
 npm run build          # tsc + vite build — proves Tailwind/PostCSS compile the new classes
+# Emission check — prove the new vars/classes actually land in the built CSS
+# (exit non-zero = new classes/vars not emitted — investigate before proceeding):
+grep -l -- '--accent-rgb' dist/assets/*.css && grep -o 'accent-primary' dist/assets/*.css | head -1
 ```
-Expected: both exit 0.
+Expected: all exit 0 (the greps print a dist CSS path and an `accent-primary` hit).
 
 Run the SUITE REGRESSION PROTOCOL (Global Constraints). Expected: `comm -13` empty; excluded file passes alone.
 
@@ -1423,10 +1521,11 @@ at 100% overlay opacity (the default).
 
 - [ ] Send button (meeting overlay): gold fill, dark text readable, hover state visible. MODERN: gold→crimson jelly gradient + gloss + hover lift + press effect all still fire (selector-hook regression check).
 - [ ] User chat bubble: gold wash (default theme) / jelly gradient with readable dark text (modern).
+- [ ] User bubble (modern): amber-tail gradient, dark text readable to the bubble's bottom edge; send button keeps the crimson tail.
 - [ ] Focus rings (keyboard-Tab through Settings and the overlay): gold, visible in both themes; modern overlay ring visible against the slate panel.
 - [ ] Toggles (Settings, Phone Mirror): ON = gold; the LAN-expose toggle stays AMBER with a gold focus ring; passthrough toggle is ORANGE.
-- [ ] Primary action buttons (Settings save, Update modal buttons, onboarding): gold/amber fills, text readable in BOTH themes (near-black on gold in dark; white on deep amber in light), disabled state visibly muted.
-- [ ] Links (meeting details markdown, AI response cards): gold family, readable in both themes and both interface themes.
+- [ ] Primary action buttons (Settings save, Update modal buttons, onboarding): gold/amber fills, text readable in BOTH themes (near-black on gold in dark; white on the deepened amber #A55B00 in light), disabled state visibly muted.
+- [ ] Links (meeting details markdown, AI response cards): gold family (deepened amber #A55B00 in light), readable in both themes and both interface themes. Note: light links sit at ~3.9:1 on the darkest modern-light card stop (marginal — eyeball it).
 - [ ] Light theme overlay: warm (not blue) tint on panels/pills/dividers; selection highlight warm.
 - [ ] Info-card categories (Help settings, About): gold / orange / rose / stone families all mutually distinguishable; provider select icons/badges correct.
 - [ ] ERROR states unchanged: recording-stop button, validation errors, red pulses — still the old bright red, clearly distinct from brand crimson.
@@ -1450,7 +1549,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 
 Report a recap containing:
 1. Grep survivors + justification (expected: exactly one — Google "G" wordmark gradient, third-party brand).
-2. Deliberately out-of-scope color surfaces recorded for posterity: `electron/services/phoneMirrorClient.ts` teal/`#55a6ff` mini-accent (separate phone web client); `--logo-navy: #0C1430` in popup.html (brand tile, not accent); `iago-browser/store-assets/*.png` store screenshots still depict the blue accent (binary — needs regeneration outside this change); `renderer/` findings from Step 3 if any.
+2. Deliberately out-of-scope color surfaces recorded for posterity: `electron/services/phoneMirrorClient.ts` teal/`#55a6ff` mini-accent (separate phone web client); `--logo-navy: #0C1430` in popup.html (brand tile, not accent); `iago-browser/store-assets/*.png` store screenshots still depict the blue accent (binary — needs regeneration outside this change); `src/components/ui/ConnectCalendarButton.tsx:169` `#6EA8FF`-to-`#8B7CFF` gradient border (part of that button's violet "Gemstone Glass" mini-brand — consistent with violet premium CTAs staying non-accent; decided during validation); `renderer/` findings from Step 3 if any.
 3. Suite regression result (baseline vs sweep counts) and the excluded-file result.
 4. Reminder that visual QA is pending on Windows via the manual checklist.
 
@@ -1459,7 +1558,7 @@ Report a recap containing:
 ## Self-Review (performed at plan-writing time)
 
 **1. Spec coverage.**
-- Palette anchors (gold `#F0A000`/`#C87000`, crimson `#B00000`/`#900000`, on-accent near-black/white, hover `#D98F00`/`#B36400`, jelly stops `#F0B010→#E08000→#B00000`) → Task 1 (tokens) + Task 2 (jelly). ✓
+- Palette anchors (gold `#F0A000`/`#A55B00`, crimson `#B00000`/`#900000`, on-accent near-black/white, hover `#D98F00`/`#8F4E00`, jelly stops `#F0B010→#E08000→#B00000` with the text-bearing tail capped at `#D66600`/`#E06A10`) → Task 1 (tokens) + Task 2 (jelly). Light pair and jelly text-tail carry the 2026-07-25 validation amendments (contrast-forced; ratios recorded under the palette table). ✓
 - "No hardcoded accent colors in components" → Tasks 2-8 migrate all 202 Tailwind blue-family occurrences, 13 `#007AFF`, 22 `rgba(37,99,235/59,130,246)`, plus 5 undocumented `rgba(0,122,255,*)` found in survey; Task 10's sweep test makes it permanent. ✓
 - Missing semantic tokens (`--accent-secondary`, `--accent-on-accent`, gradient stops, hover, alpha-capable classes) → Task 1. ✓
 - Modern Jelly recolor + lockstep attribute-selector updates → Task 2 (CSS+TSX in one commit, guarded by a dedicated lockstep test). ✓
@@ -1470,16 +1569,24 @@ Report a recap containing:
 - Decision 4 (popup.html separate mini-theme) → Task 9. ✓
 - `--overlay-action-primary-*` → Task 1 Step 3. ✓
 - Out of scope (electron/, ThemeManager, .worktrees, premium/, native-module/) → Global Constraints + Task 10 report-only greps. ✓
-- Test-suite exclude-and-baseline protocol → Global Constraints (verbatim commands) + Task 1 Step 0 baseline + protocol runs in Tasks 1 and 10. ✓
+- Test-suite exclude-and-baseline protocol → Global Constraints (verbatim commands) + Task 1 Step 0 union-of-two-runs baseline + protocol runs in Tasks 1 and 10; the re-run rule and known flaky name absorb the nondeterminism validation measured (one flaky name in 1 of 3 clean-tree runs). ✓
 - Sanity greps as acceptance → Task 10 Steps 1-3 (as permanent tests AND literal shell greps). ✓
 - Preserve alpha/opacity/lightness structure → every mapping row keeps the original `/α`; light overlay retint preserves lightness via R/B channel swap. ✓
 - Commit style → trailer block + per-task conventional commits. ✓
 
 **1b. No silent deferrals.** No stubs, mocks, or fake behavior anywhere: every task lands real values in real files, provable by static source guards + tsc + vite build + the regression suite. The one thing that CANNOT be proven in WSL is rendered visual contrast — the spec itself acknowledges this ("manual visual QA happens on Windows afterward"); Task 10 produces the repo-conventional manual checklist covering it. No requirement was moved to "future work". The Google "G" gradient survivor is a spec-sanctioned "deliberate non-accent use", justified and allowlisted, not a deferral.
 
-**2. Placeholder scan.** Every code step shows complete code or a complete old→new mapping row anchored by verbatim old strings. The only grep-then-apply steps (accent-secondary consumers, `T.blue` references, `activeBlue` references, white-on-gradient checks) state the exact command, the exact rewrite rule, and the expected hits — they exist because consumers may drift between plan-writing and execution, and the guard tests backstop them all.
+**2. Placeholder scan.** Every code step shows complete code or a complete old→new mapping row anchored by verbatim old strings. The only grep-then-apply steps (accent-secondary consumers — now a full 8-row validation-verified rewrite table with the grep still authoritative — `T.blue` references, `activeBlue` references, white-on-gradient checks) state the exact command, the exact rewrite rule, and the expected hits — they exist because consumers may drift between plan-writing and execution, and the guard tests backstop them all.
 
 **3. Type consistency.** `getBadgeStyle(color?: string): string` / `getIconStyle(color?: string, isSelectedItem?: boolean): string` in Task 3 exactly match the deleted locals' implicit signatures, so Task 3's data-array edits are the only call-site changes. Token names are used identically across Tasks 1-10 (checked against the Token reference table). Guard-test helpers (`read`, `assertNoBlueAccents`, `walkSources`, `BLUE_CLASS_RE`, `GOOGLE_G_ALLOW`) are defined in Task 1/Task 7 before every later use; Task 7 defines `GOOGLE_G_ALLOW` and Task 10 consumes it.
 
-Known judgment calls locked in by this plan (all within spec-granted derivation latitude, listed for the reviewer): dark `--btn-primary-bg #E08000`/hover `#F0A000` preserves the existing "dark hover lightens" direction; modern focus ring `#F0B010` (~3.5:1 on slate); modern skin forces `--accent-on-accent: #1A1A1A` in both themes (jelly gradient is theme-invariant and gold-topped); light overlay warm retint via channel swap; toggle exception (sky→orange, never stone) and 9-member-palette exception (indigo→orange, sky→stone) to preserve distinguishability; popup gets an `--accent-hover` so hover never paints white-on-bright-gold.
+Known judgment calls locked in by this plan (all within spec-granted derivation latitude, listed for the reviewer): dark `--btn-primary-bg #E08000`/hover `#F0A000` preserves the existing "dark hover lightens" direction; modern focus ring `#F0B010` (~3.5:1 on slate); modern skin forces `--accent-on-accent: #1A1A1A` in both themes (jelly gradient is theme-invariant and gold-topped); light overlay warm retint via channel swap (wash tints deliberately kept at the original 200/112/0 family after the light-accent deepening); toggle exception (sky→orange, never stone) and 9-member-palette exception (indigo→orange, sky→stone) to preserve distinguishability; popup gets an `--accent-hover` so hover never paints white-on-bright-gold.
+
+**Validation-forced amendments (2026-07-25)** — honesty note: the following are NOT plan-time judgment calls but corrections forced by measured validation findings, folded in on 2026-07-25:
+- **Light palette deepening** (falsified contrast claim): light accent `#C87000`→`#A55B00`, hover `#B36400`→`#8F4E00` (with rgb-triple, muted, `--bg-item-active`, btn-pair, and popup `--accent-600`/`--accent-hover` twins). Measured: white on `#C87000` = 3.64, on `#B36400` = 4.43 (both fail the plan's own 4.5 AA bar); after deepening, 5.13 / 6.45; light links recover to 4.73-4.91 (old blue: 4.75-4.95), marginal 3.93 only on the darkest modern-light card stop.
+- **Jelly bubble text-tail split** (falsified contrast claim): `#1A1A1A` on `#B00000` = 2.36. New theme-invariant `--accent-gradient-text-to: #D66600` / `--accent-gradient-hover-text-to: #E06A10` cap the USER-BUBBLE gradient (dark text stays >=4.77 / 5.17); the icon-only SEND BUTTON keeps the full crimson tail (30-70% band clears 3:1).
+- **`accent-secondary` consumer rewrites** (falsified single-consumer claim): 8 occurrences across 5 consumer files, each moved to the wash/hover/ring-appropriate token (muted/primary/hover) because they used the OLD wash meaning — none inherits crimson silently.
+- **Oracle extensions** (falsified sweep-completeness claim): `BLUE_LITERAL_RE` + Task 10's shell grep now cover the sky/indigo/cyan rgba families (14,165,233 / 99,102,241 / 6,182,212); the index.css token test guards the three blue-tinted overlay whites; missing edit rows added for Launcher:838, HelpSettings ~1292/~1294, PIS 1618/1619 + its cyan gradients, popup disabled-button styles.
+- **Union baseline + re-run rule** (falsified deterministic-baseline claim): Task 1 Step 0 captures TWO sweep runs (`sort -u`); a non-empty `comm -13` triggers one re-run and only names failing in BOTH post-change runs count; known flaky name documented in protocol rule 5.
+- **Task 2 scoping-comment correction** (verified with correction): App.tsx:446/:463 DO set `data-interface-theme` on the Settings/ModelSelector window wrappers; exclusivity is now a guarded invariant (lockstep test asserts SettingsPopup/ModelSelectorWindow/ToastViewport carry no jelly hook classes) instead of an incorrect comment.
 
