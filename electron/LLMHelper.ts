@@ -195,11 +195,16 @@ export function buildThinkingConfig(model: string | undefined, budget: number): 
 // thinkingLevel:minimal — or null for non-reasoning models, in which case the param
 // is omitted (e.g. gpt-4*/gpt-3.5, or when the client proxies a non-OpenAI model).
 // A '#'-composite model id (e.g. 'gpt-5.6-sol#xhigh') pins the effort explicitly and wins.
-function openaiReasoningParam(model: string): { reasoning_effort: OpenAiReasoningEffort } | {} {
+// 'max' is Codex-CLI-only (Responses API): Chat Completions 400-rejects it (live-verified
+// 2026-07-24) and the SDK's ReasoningEffort type excludes it, so it never goes on this wire.
+type ChatReasoningEffort = Exclude<OpenAiReasoningEffort, 'max'>;
+function openaiReasoningParam(model: string): { reasoning_effort: ChatReasoningEffort } | {} {
   const { wireId, effort } = splitEffortSelector(model);
-  if (effort) return { reasoning_effort: effort as OpenAiReasoningEffort };
-  const fallback = getOpenAiReasoningEffort(wireId);
-  return fallback ? { reasoning_effort: fallback } : {};
+  const chosen = (effort as OpenAiReasoningEffort | null) ?? getOpenAiReasoningEffort(wireId);
+  if (!chosen) return {};
+  // 'max' here means a misconfigured composite (no shipped OpenAI composite carries it;
+  // Codex presets never reach this helper) — clamp to the highest Chat-valid effort.
+  return { reasoning_effort: chosen === 'max' ? 'xhigh' : chosen };
 }
 
 // Simple prompt for image analysis (not interview copilot - kept separate)
