@@ -72,6 +72,13 @@ describe('C3: modelFetcher.ts DEEPSEEK_DEFAULT_MODELS repointed to modelRegistry
     assert.match(src, /\(2026-07-24\) and intentionally excluded\./);
   });
 
+  test('OpenAI discovery filter allows only gpt-5.x+ (gpt-4o and o1/o3/o4 allowances removed)', () => {
+    const noComments = stripComments(src);
+    assert.doesNotMatch(noComments, /includes\(\s*['"`]gpt-4o['"`]\s*\)/, 'gpt-4o allowance must be gone');
+    assert.doesNotMatch(noComments, /\^o\[134\]/, 'o1/o3/o4 allowance must be gone');
+    assert.match(src, /\/gpt-\[5-9\]\/\.test\(id\)/, 'gpt-5..9 allowance must remain');
+  });
+
   test('no live literal deepseek-v4-flash / deepseek-v4-pro strings remain outside comments', () => {
     const noComments = stripComments(src);
     assert.doesNotMatch(

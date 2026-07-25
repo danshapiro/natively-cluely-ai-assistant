@@ -81,6 +81,12 @@ describe('C7: ipcHandlers.ts handler literals repointed to modelRegistry (with d
     );
   });
 
+  test("OpenAI key-test probe targets gpt-5.6-luna with reasoning_effort 'none'", () => {
+    assert.match(src, /model:\s*'gpt-5\.6-luna',\s*messages:\s*\[\{ role: 'user', content: 'Hello' \}\],\s*reasoning_effort:\s*'none',/);
+    const noComments = stripComments(src);
+    assert.doesNotMatch(noComments, /['"`]gpt-4o-mini['"`]/);
+  });
+
   test('no live literal claude/groq/deepseek model-ID strings remain in the repointed handler bodies', () => {
     const noComments = stripComments(src);
     for (const literal of ['claude-sonnet-4-6', 'llama-3.3-70b-versatile', 'deepseek-v4-flash']) {

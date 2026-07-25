@@ -47,16 +47,15 @@ async function fetchOpenAIModels(apiKey: string): Promise<ProviderModel[]> {
 
     const models: any[] = response.data?.data || [];
 
-    // Only include: gpt-4o series, gpt-5.x+, o1, o3, o4 series
+    // Only include gpt-5.x+ chat models — deliberate product steering toward
+    // the gpt-5.6-era families this app targets (2026-07-24). The old gpt-4o
+    // and o1/o3/o4 allowances are removed: o1 and o4-mini shut down 2026-10-23
+    // (per OpenAI's deprecations page); base gpt-4o/gpt-4o-mini remain LIVE
+    // API ids (kept valid for user-typed models) but are no longer surfaced
+    // in discovery. '#'-composites never appear here: live API ids only.
     const filtered = models.filter((m: any) => {
         const id = (m.id || '').toLowerCase();
-        // Include gpt-4o variants
-        if (id.includes('gpt-4o')) return true;
-        // Include gpt-5 and above
-        if (/gpt-[5-9]/.test(id)) return true;
-        // Include o1/o3/o4 reasoning models (but not audio/realtime variants)
-        if (/^o[134]/.test(id) && !id.includes('audio') && !id.includes('realtime')) return true;
-        return false;
+        return /gpt-[5-9]/.test(id);
     });
 
     return filtered

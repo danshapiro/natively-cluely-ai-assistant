@@ -3823,11 +3823,19 @@ export function initializeIpcHandlers(appState: AppState): void {
             },
           );
         } else if (provider === 'openai') {
+          // Model ID here is a fixed connectivity-probe target, not a swappable
+          // selection default -- exempted from modelRegistry repoint (same
+          // rationale as the Gemini URL probe above). Probe gpt-5.6-luna with
+          // reasoning_effort 'none' — the cheapest valid call in the family
+          // this app now targets (live-verified 2026-07-24). NOTE: gpt-5.6
+          // needs API usage tier 1+; free-tier keys get model_not_found here,
+          // which correctly surfaces as a failed key test.
           response = await axios.post(
             'https://api.openai.com/v1/chat/completions',
             {
-              model: 'gpt-4o-mini',
+              model: 'gpt-5.6-luna',
               messages: [{ role: 'user', content: 'Hello' }],
+              reasoning_effort: 'none',
             },
             {
               headers: { Authorization: `Bearer ${apiKey}` },

@@ -65,7 +65,7 @@ function openai(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): 
   return {
     id: 'openai',
     displayName: 'OpenAI',
-    modelId: 'gpt-4o',
+    modelId: MODELS.openai.default, // metadata for logs/UI only — vision calls route through LLMHelper, which splits '#'-composites
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,

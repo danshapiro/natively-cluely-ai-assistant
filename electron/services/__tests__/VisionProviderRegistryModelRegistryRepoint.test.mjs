@@ -73,6 +73,12 @@ describe('C4: VisionProviderRegistry.ts vision-provider modelIds repointed to mo
     assert.match(src, /modelId:\s*GROQ_VISION_MODEL\b/);
   });
 
+  test('openai builder modelId references MODELS.openai.default, not a literal', () => {
+    assert.match(src, /modelId:\s*MODELS\.openai\.default,/);
+    const noComments = stripComments(src);
+    assert.doesNotMatch(noComments, /modelId:\s*['"`]gpt-4o['"`]/);
+  });
+
   test('displayName UI labels are left untouched', () => {
     assert.match(src, /displayName:\s*'Gemini Flash-Lite'/);
     assert.match(src, /displayName:\s*'Gemini Flash'/);
