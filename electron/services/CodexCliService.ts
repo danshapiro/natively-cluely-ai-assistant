@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CODEX } from '../llm/modelRegistry';
+import { splitEffortSelector } from '../llm/modelRegistry';
 
 // Only 'read-only' is ever actually used by buildArgs/normalizeConfig \u2014 see
 // the 2026-07-16 incident note below. The wider union stays around only so
@@ -10,11 +11,11 @@ import { CODEX } from '../llm/modelRegistry';
 // *read* and coerced instead of throwing.
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type CodexServiceTier = 'default' | 'fast' | 'flex';
-export type CodexModelReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+export type CodexModelReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export const CODEX_SANDBOX_MODES: readonly CodexSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access'] as const;
 export const CODEX_SERVICE_TIERS: readonly CodexServiceTier[] = ['default', 'fast', 'flex'] as const;
-export const CODEX_MODEL_REASONING_EFFORTS: readonly CodexModelReasoningEffort[] = ['low', 'medium', 'high', 'xhigh'] as const;
+export const CODEX_MODEL_REASONING_EFFORTS: readonly CodexModelReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 // Thrown when the Codex CLI's --json event stream reveals a tool/exec/patch
 // event despite --sandbox read-only, -c approval_policy="never", and both
@@ -109,6 +110,10 @@ export class CodexCliService {
     serviceTier?: CodexServiceTier,
     modelReasoningEffort?: CodexModelReasoningEffort,
   ): string[] {
+    // '#'-composite preset ids pin a reasoning effort (e.g. 'gpt-5.6-luna#max').
+    // Only the wire id goes to --model; a valid pinned effort overrides the
+    // standalone modelReasoningEffort setting.
+    const { wireId, effort } = splitEffortSelector(model);
     const args = [
       'exec',
       '--json',
@@ -133,13 +138,17 @@ export class CodexCliService {
       'features.unified_exec=false',
       '--skip-git-repo-check',
       '--model',
-      model,
+      wireId,
     ];
     if (serviceTier && serviceTier !== 'default') {
       args.push('-c', `service_tier="${serviceTier}"`);
     }
-    if (modelReasoningEffort) {
-      args.push('-c', `model_reasoning_effort="${modelReasoningEffort}"`);
+    const presetEffort = effort && (CODEX_MODEL_REASONING_EFFORTS as readonly string[]).includes(effort)
+      ? (effort as CodexModelReasoningEffort)
+      : undefined;
+    const effectiveEffort = presetEffort ?? modelReasoningEffort;
+    if (effectiveEffort) {
+      args.push('-c', `model_reasoning_effort="${effectiveEffort}"`);
     }
     for (const imagePath of imagePaths) {
       if (!imagePath) continue;

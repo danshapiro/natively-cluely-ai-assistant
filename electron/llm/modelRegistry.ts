@@ -35,6 +35,11 @@ export interface ModelChoice {
   desc?: string;   // optional short description shown alongside the name
 }
 
+/** A Codex CLI preset: a selectable model combo whose id may pin a reasoning effort. */
+export interface CodexPreset extends ModelChoice {
+  effort?: string; // mirrors the '#' suffix of `id` for direct access; guard-tested in sync
+}
+
 /** Sparse, optional capability overrides for exact known IDs. */
 export interface CapabilityHint {
   vision?: boolean;
@@ -109,20 +114,25 @@ export const GEMINI_ROLES = {
 export const GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 
 // ── Codex CLI presets ────────────────────────────────────────────────────────
-// presets is ModelChoice[] (not string[]) so the UI display names shown today
-// (e.g. "ChatGPT 5.4" for wire ID 'gpt-5.4') are preserved.
+// presets is CodexPreset[] so each combo carries its pinned reasoning effort.
+// Codex CLI talks to the Responses API, where 'max' IS a valid effort
+// (spike-verified 2026-07-24: codex 0.145.0 -c model=gpt-5.6-luna
+// -c model_reasoning_effort=max works end-to-end).
+// Requires codex CLI >=0.145.0 (validated 2026-07-24: effort 'max' needs
+// >=0.144.1, correct gpt-5.6 metadata >=0.144.6; older CLIs fail with a
+// visible codex error — no version probe in the app).
 export const CODEX = {
-  default: 'gpt-5.4',
-  fast: 'gpt-5.3-codex',
+  default: 'gpt-5.6-sol#low',
+  fast: 'gpt-5.6-luna#max',
   // Named field (not presets[2].id) so consumers of the fastest Codex CLI
-  // tier don't depend on preset array ordering staying stable.
-  fastSpark: 'gpt-5.3-codex-spark',
+  // tier don't depend on preset array ordering staying stable. The old
+  // spark tier (gpt-5.3-codex-spark) is retired; Luna@max is the fast tier.
+  fastSpark: 'gpt-5.6-luna#max',
   presets: [
-    { id: 'gpt-5.5', name: 'ChatGPT 5.5' },
-    { id: 'gpt-5.3-codex', name: 'Codex 5.3' },
-    { id: 'gpt-5.3-codex-spark', name: 'Codex Spark 5.3' },
-    { id: 'gpt-5.4', name: 'ChatGPT 5.4' },
-  ] as ModelChoice[],
+    { id: 'gpt-5.6-sol#xhigh', name: 'GPT 5.6 Sol (xhigh)', effort: 'xhigh' },
+    { id: 'gpt-5.6-sol#low', name: 'GPT 5.6 Sol (low)', effort: 'low' },
+    { id: 'gpt-5.6-luna#max', name: 'GPT 5.6 Luna (max)', effort: 'max' },
+  ] as CodexPreset[],
 };
 
 // ── Embeddings ────────────────────────────────────────────────────────────────

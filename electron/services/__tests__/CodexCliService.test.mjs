@@ -1,7 +1,7 @@
 // Tests run against the esbuild-compiled CodexCliService in dist-electron/.
 // Run via: npm run build:electron && node --test electron/services/__tests__/
 
-import { test, before, after } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -138,6 +138,48 @@ test('buildArgs: image paths are repeated as --image, empties skipped', () => {
   assert.equal(imageFlags.length, 2);
   assert.ok(args.includes('/tmp/a.png'));
   assert.ok(args.includes('/tmp/b.png'));
+});
+
+describe('buildArgs — composite model ids ("#effort")', () => {
+  test('splits the composite: --model gets the wire id only', () => {
+    const args = CodexCliService.buildArgs('gpt-5.6-luna#max');
+    const mi = args.indexOf('--model');
+    assert.notEqual(mi, -1);
+    assert.equal(args[mi + 1], 'gpt-5.6-luna');
+    assert.ok(!args.includes('gpt-5.6-luna#max'), 'composite must never reach argv');
+  });
+
+  test('composite effort is emitted and overrides the standalone setting', () => {
+    const args = CodexCliService.buildArgs('gpt-5.6-sol#xhigh', [], 'read-only', undefined, 'low');
+    assert.ok(args.includes('model_reasoning_effort="xhigh"'));
+    assert.ok(!args.includes('model_reasoning_effort="low"'));
+  });
+
+  test("standalone 'max' still applies when the id has no suffix", () => {
+    const args = CodexCliService.buildArgs('gpt-5.6-sol', [], 'read-only', undefined, 'max');
+    assert.ok(args.includes('model_reasoning_effort="max"'));
+  });
+
+  test('unknown composite effort is ignored; standalone setting wins', () => {
+    const args = CodexCliService.buildArgs('gpt-5.6-sol#banana', [], 'read-only', undefined, 'high');
+    const mi = args.indexOf('--model');
+    assert.equal(args[mi + 1], 'gpt-5.6-sol');
+    assert.ok(args.includes('model_reasoning_effort="high"'));
+    assert.ok(!args.some((a) => a.includes('banana')));
+  });
+
+  test("every shipped CODEX preset builds a valid argv (wire id + its pinned effort)", () => {
+    for (const preset of CODEX.presets) {
+      const args = CodexCliService.buildArgs(preset.id);
+      const mi = args.indexOf('--model');
+      assert.ok(!String(args[mi + 1]).includes('#'), `${preset.id}: wire id must not contain '#'`);
+      assert.ok(args.includes(`model_reasoning_effort="${preset.effort}"`), `${preset.id}: effort must be emitted`);
+    }
+  });
+
+  test("normalizeConfig accepts 'max' for the standalone setting", () => {
+    assert.equal(CodexCliService.normalizeConfig({ modelReasoningEffort: 'max' }).modelReasoningEffort, 'max');
+  });
 });
 
 test('extractText: parses Codex --json delta event stream', () => {

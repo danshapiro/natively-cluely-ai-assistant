@@ -6,7 +6,7 @@ import { validateCurl } from '../../lib/curl-validator';
 import { ProviderCard } from './ProviderCard';
 
 const CODEX_SERVICE_TIERS = ['default', 'fast', 'flex'] as const;
-const CODEX_MODEL_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
+const CODEX_MODEL_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 // LiteLLM max-output-token presets — the standard per-model output budgets
 // (powers of two used across the LiteLLM model registry). '' = Auto: resolve
@@ -962,7 +962,7 @@ export const AIProvidersSettings: React.FC = () => {
                             label="Normal Model"
                             value={codexCliConfig.model}
                             /* placeholder is illustrative hint text, not a config default — exempt from modelRegistry */
-                            placeholder="gpt-5.5"
+                            placeholder="gpt-5.6-sol#low"
                             onChange={(model) => setCodexCliConfig(prev => ({ ...prev, model }))}
                             onSelect={(model) => saveCodexCliConfig({ ...codexCliConfig, model })}
                             onSave={() => saveCodexCliConfig()}
@@ -971,7 +971,7 @@ export const AIProvidersSettings: React.FC = () => {
                             label="Fast Model"
                             value={codexCliConfig.fastModel}
                             /* placeholder is illustrative hint text, not a config default — exempt from modelRegistry */
-                            placeholder="gpt-5.3-codex-spark"
+                            placeholder="gpt-5.6-luna#max"
                             onChange={(fastModel) => setCodexCliConfig(prev => ({ ...prev, fastModel }))}
                             onSelect={(fastModel) => saveCodexCliConfig({ ...codexCliConfig, fastModel })}
                             onSave={() => saveCodexCliConfig()}

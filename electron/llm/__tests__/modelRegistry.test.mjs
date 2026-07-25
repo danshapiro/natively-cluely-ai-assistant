@@ -136,3 +136,12 @@ test("'#'-composite invariants: every shipped OpenAI dropdown effort is Chat-Com
     assert.ok(CHAT_56_EFFORTS.includes(effort), `openai dropdown ${id} carries invalid effort '${effort}'`);
   }
 });
+
+test("CODEX preset invariants: efforts valid for the Responses API and effort fields mirror id suffixes", () => {
+  const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // Codex CLI uses the Responses API: max IS valid
+  for (const preset of CODEX.presets) {
+    const { effort } = splitEffortSelector(preset.id);
+    assert.equal(preset.effort, effort, `CODEX preset ${preset.id}: effort field must mirror the '#' suffix`);
+    assert.ok(CODEX_EFFORTS.includes(effort), `CODEX preset ${preset.id} carries invalid effort '${effort}'`);
+  }
+});
