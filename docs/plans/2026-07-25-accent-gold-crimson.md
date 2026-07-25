@@ -412,7 +412,7 @@ These sites used `accent-secondary` in its OLD meaning (the muted wash); under t
 
 | File:line | Old | New |
 |---|---|---|
-| `src/components/SettingsOverlay.tsx:2059` | `hover:bg-accent-secondary` | `hover:bg-accent-muted` (rest of that line is finished in Task 5) |
+| `src/components/SettingsOverlay.tsx:2059` | `hover:bg-accent-secondary` | `hover:bg-accent-hover` (solid accent button — same intent as AIProvidersSettings:1272; this matches the verbatim OLD string Task 5 Step 3 expects for this line, whose rest is finished there) |
 | `src/components/Launcher.tsx:374` | `selection:bg-accent-secondary/30` | `selection:bg-accent-primary/30` |
 | `src/components/settings/IntelligenceSettings.tsx:466, 487, 608` | `hover:text-accent-secondary` | `hover:text-accent-hover` |
 | `src/components/settings/AIProvidersSettings.tsx:1272` | `hover:bg-accent-secondary` | `hover:bg-accent-hover` |
@@ -1585,7 +1585,7 @@ Known judgment calls locked in by this plan (all within spec-granted derivation 
 **Validation-forced amendments (2026-07-25)** — honesty note: the following are NOT plan-time judgment calls but corrections forced by measured validation findings, folded in on 2026-07-25:
 - **Light palette deepening** (falsified contrast claim): light accent `#C87000`→`#A55B00`, hover `#B36400`→`#8F4E00` (with rgb-triple, muted, `--bg-item-active`, btn-pair, and popup `--accent-600`/`--accent-hover` twins). Measured: white on `#C87000` = 3.64, on `#B36400` = 4.43 (both fail the plan's own 4.5 AA bar); after deepening, 5.13 / 6.45; light links recover to 4.73-4.91 (old blue: 4.75-4.95), marginal 3.93 only on the darkest modern-light card stop.
 - **Jelly bubble text-tail split** (falsified contrast claim): `#1A1A1A` on `#B00000` = 2.36. New theme-invariant `--accent-gradient-text-to: #D66600` / `--accent-gradient-hover-text-to: #E06A10` cap the USER-BUBBLE gradient (dark text stays >=4.77 / 5.17); the icon-only SEND BUTTON keeps the full crimson tail (30-70% band clears 3:1).
-- **`accent-secondary` consumer rewrites** (falsified single-consumer claim): 8 occurrences across 5 consumer files, each moved to the wash/hover/ring-appropriate token (muted/primary/hover) because they used the OLD wash meaning — none inherits crimson silently.
+- **`accent-secondary` consumer rewrites** (falsified single-consumer claim): 8 occurrences across 5 consumer files, each moved to the wash/hover/ring-appropriate token (primary/hover) because they used the OLD wash meaning — none inherits crimson silently.
 - **Oracle extensions** (falsified sweep-completeness claim): `BLUE_LITERAL_RE` + Task 10's shell grep now cover the sky/indigo/cyan rgba families (14,165,233 / 99,102,241 / 6,182,212); the index.css token test guards the three blue-tinted overlay whites; missing edit rows added for Launcher:838, HelpSettings ~1292/~1294, PIS 1618/1619 + its cyan gradients, popup disabled-button styles.
 - **Union baseline + re-run rule** (falsified deterministic-baseline claim): Task 1 Step 0 captures TWO sweep runs (`sort -u`); a non-empty `comm -13` triggers one re-run and only names failing in BOTH post-change runs count; known flaky name documented in protocol rule 5.
 - **Task 2 scoping-comment correction** (verified with correction): App.tsx:446/:463 DO set `data-interface-theme` on the Settings/ModelSelector window wrappers; exclusivity is now a guarded invariant (lockstep test asserts SettingsPopup/ModelSelectorWindow/ToastViewport carry no jelly hook classes) instead of an incorrect comment.
