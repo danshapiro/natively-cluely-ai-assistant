@@ -4052,7 +4052,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { model: cm.getDefaultModel() };
     } catch (error: any) {
       console.error('Error getting default model:', error);
-      return { model: GEMINI_ROLES.flash };
+      return { model: MODELS.openai.default };
     }
   });
 

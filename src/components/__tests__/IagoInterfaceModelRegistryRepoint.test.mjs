@@ -65,4 +65,15 @@ describe('C7: IagoInterface.tsx model display-name map repointed to modelUtils l
     }
     assert.doesNotMatch(src, /if \(m === ['"`]gpt-5\.4['"`]\) return ['"`]GPT 5\.4['"`];/);
   });
+
+  test('pre-hydration currentModel state is registry-derived, not a literal', () => {
+    assert.match(
+      src,
+      /const \[currentModel, setCurrentModel\] = useState<string>\(MODELS\.openai\.default\);/
+    );
+  });
+
+  test('the stale gemini-3-flash-preview literal is gone', () => {
+    assert.doesNotMatch(src, /gemini-3-flash-preview/);
+  });
 });

@@ -14,7 +14,8 @@
 //      '../../../electron/llm/modelRegistry' is present.
 //   2. codexCliConfig useState initializer's model/fastModel come from
 //      CODEX.default / CODEX.fastSpark, not literal IDs.
-//   3. defaultModel useState initializer comes from MODELS.gemini.default,
+//   3. defaultModel useState initializer comes from MODELS.openai.default
+//      (the out-of-box default; Gemini is demoted but kept as fallback),
 //      not a literal ID.
 //   4. No inline literal "gpt-5.4" / "gpt-5.3-codex-spark" /
 //      "gemini-3.5-flash" strings remain in the two useState declarations.
@@ -42,10 +43,10 @@ describe('C7: AIProvidersSettings.tsx useState defaults repointed to modelRegist
     assert.match(src, /model:\s*CODEX\.default,\s*fastModel:\s*CODEX\.fastSpark,/);
   });
 
-  test('defaultModel useState initializer references MODELS.gemini.default', () => {
+  test('defaultModel useState initializer references MODELS.openai.default', () => {
     assert.match(
       src,
-      /const \[defaultModel, setDefaultModel\] = useState<string>\(MODELS\.gemini\.default\);/
+      /const \[defaultModel, setDefaultModel\] = useState<string>\(MODELS\.openai\.default\);/
     );
   });
 

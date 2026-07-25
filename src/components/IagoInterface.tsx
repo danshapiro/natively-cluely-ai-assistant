@@ -220,6 +220,7 @@ import {
 import { NegotiationCoachingCard } from '../premium';
 import type { DynamicActionPayload } from '../types/electron';
 import { getCodexCliModelDisplayName, getStandardCloudModelDisplayName } from '../utils/modelUtils';
+import { MODELS } from '../../electron/llm/modelRegistry';
 import { getModifierSymbol, isMac } from '../utils/platformUtils';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
 import ResizeToggle from './ui/ResizeToggle';
@@ -1297,7 +1298,7 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   }, []);
 
   // Model Selection State
-  const [currentModel, setCurrentModel] = useState<string>('gemini-3-flash-preview');
+  const [currentModel, setCurrentModel] = useState<string>(MODELS.openai.default);
 
   // Dynamic Action Button Mode (Recap vs Brainstorm)
   const [actionButtonMode, setActionButtonMode] = useState<'recap' | 'brainstorm'>('recap');

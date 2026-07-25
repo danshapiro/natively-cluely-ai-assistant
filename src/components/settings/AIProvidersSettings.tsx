@@ -181,7 +181,7 @@ export const AIProvidersSettings: React.FC = () => {
     const [codexCliError, setCodexCliError] = useState('');
 
     // --- Default Model ---
-    const [defaultModel, setDefaultModel] = useState<string>(MODELS.gemini.default);
+    const [defaultModel, setDefaultModel] = useState<string>(MODELS.openai.default);
     const [fastResponseMode, setFastResponseMode] = useState(false);
     const [credentialsLoaded, setCredentialsLoaded] = useState(false);
     const canUseFastMode = !!(hasStoredKey.groq || codexCliConfig.enabled);

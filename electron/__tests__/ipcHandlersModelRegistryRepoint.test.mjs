@@ -16,8 +16,9 @@
 //   2. The groq/claude/deepseek 'test-llm-connection' request bodies read
 //      MODELS.groq.default / MODELS.claude.default / MODELS.deepseek.default,
 //      not literal IDs.
-//   3. The 'get-default-model' catch-block fallback reads GEMINI_ROLES.flash,
-//      not a literal ID.
+//   3. The 'get-default-model' catch-block fallback reads
+//      MODELS.openai.default (the out-of-box default; Gemini is demoted but
+//      kept as fallback), not a literal ID.
 //   4. The Gemini connectivity-probe URL (:3798) is EXEMPT -- it keeps its
 //      literal model ID as a URL path fragment, with a comment explaining
 //      the exemption.
@@ -60,10 +61,10 @@ describe('C7: ipcHandlers.ts handler literals repointed to modelRegistry (with d
     assert.match(src, /model:\s*MODELS\.deepseek\.default,/);
   });
 
-  test('get-default-model catch-block fallback references GEMINI_ROLES.flash', () => {
+  test('get-default-model catch-block fallback references MODELS.openai.default', () => {
     assert.match(
       src,
-      /console\.error\('Error getting default model:', error\);\s*\n\s*return \{ model: GEMINI_ROLES\.flash \};/
+      /console\.error\('Error getting default model:', error\);\s*return \{ model: MODELS\.openai\.default \};/
     );
   });
 

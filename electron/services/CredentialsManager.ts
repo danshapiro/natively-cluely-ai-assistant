@@ -8,7 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import * as crypto from 'crypto';
 import { deriveFallbackKey, encryptCredentialBlob, decryptCredentialBlob } from './credentialFallbackCrypto';
-import { GEMINI_ROLES } from '../llm/modelRegistry';
+import { MODELS } from '../llm/modelRegistry';
 
 const CREDENTIALS_PATH = path.join(app.getPath('userData'), 'credentials.enc');
 // App-managed AES fallback, used ONLY when the OS keyring (safeStorage) is
@@ -308,11 +308,11 @@ export class CredentialsManager {
         return this.credentials.aiResponseLanguage || 'auto';
     }
     public getDefaultModel(): string {
-        // Default to Flash-Lite: ~0.65s first-token vs ~2.3s for full Flash on
-        // the same prompt (measured), and faster output streaming — the
-        // low-latency interactive latency target. Full Flash / Pro remain
-        // user-selectable for harder problems.
-        return this.credentials.defaultModel || GEMINI_ROLES.flashLite;
+        // Default to GPT 5.6 Sol (low): ~0.9-1.2s median first-token on Chat
+        // Completions (measured 2026-07-24) — the low-latency interactive
+        // target. Other providers remain user-selectable, and Gemini stays in
+        // every cross-provider fallback ladder as the safety net.
+        return this.credentials.defaultModel || MODELS.openai.default;
     }
 
     public getAllCredentials(): StoredCredentials {
