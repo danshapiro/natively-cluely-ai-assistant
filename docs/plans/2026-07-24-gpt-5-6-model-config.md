@@ -15,7 +15,15 @@
 
 - SPIKE-VERIFIED (2026-07-24, real API calls — do NOT re-litigate): Chat Completions accepts reasoning_effort `none|low|medium|high|xhigh` for gpt-5.6-sol/terra/luna; `max` is REJECTED (HTTP 400) on ALL gpt-5.6 tiers via Chat Completions; `minimal` is not in the 5.6 enum. `max` DOES work via the Responses API — Codex CLI uses the Responses API, so `max` is Codex-only.
 - Codex CLI 0.145.0 with `-c model=gpt-5.6-luna -c model_reasoning_effort=max` works end-to-end (verified live).
-- This is a WSL editing worktree: `/home/dan/code/iago/.worktrees/gpt-5-6-model-config`. ALLOWED: `npm install`, `npm run build:electron`, `npm test`, `npm run typecheck:electron`, `npx tsc`. FORBIDDEN: `npm run dist`, `npm start`, anything that launches the app.
+- VALIDATION-VERIFIED (2026-07-24, Stage-2 live checks & research — do NOT re-litigate):
+  - gpt-5.6 Chat Completions 400-rejects any `temperature` other than 1 ("Only the default (1) value is supported"). `seed` and `prompt_cache_key` ARE accepted. `max_completion_tokens: 128000` accepted; 128001 rejected — the cap is exactly 128000.
+  - Vision: `detail: 'high'` is accepted on 5.6; omitted `detail` bills identically to `'high'` (full-res) at 1024x1024 (prompt tokens 1246/1246/325 for omitted/high/low).
+  - gpt-5.6-sol@low streaming median TTFT: 0.949s over n=10 — the ~0.9-1.2s default rationale holds.
+  - `gpt-5.4` is still a live API id (resolves `gpt-5.4-2026-03-05`); no deprecation announced for gpt-5.4/5.5 — no persisted-state migration needed.
+  - gpt-5.6 is GA on the API (since 2026-07-09, no org-verification gate) but requires usage tier 1+; FREE-tier keys get `model_not_found`. The key-test probe surfaces that clearly; no availability fallback is in scope.
+  - Codex CLI: effort `max` requires >=0.144.1; correct gpt-5.6 metadata >=0.144.6; recommend >=0.145.0 (document in comments; NO version probe in scope — an old CLI fails with a visible codex error).
+  - Retirement facts (official OpenAI deprecations page): o1 AND o4-mini shut down 2026-10-23; base `gpt-4o` and `gpt-4o-mini` have NO announced shutdown (only `chatgpt-4o-latest` retired 2026-02-17). Code comments must not claim otherwise.
+- This is a WSL editing worktree: `/home/dan/code/iago/.worktrees/gpt-5-6-model-config`. ALLOWED: `npm install`, `npm run build:electron`, `node --test` (targeted files + the SUITE REGRESSION PROTOCOL below), `npm run typecheck:electron`, `npx tsc`. FORBIDDEN: `npm run dist`, `npm start`, anything that launches the app, and plain `npm test` (it never terminates — see the protocol bullet).
 - Do NOT touch the STT layer: `electron/audio/*`, `stt.constants.ts`, anything whisper/realtime-STT related (`gpt-4o-transcribe`/`gpt-4o-mini-transcribe` in `electron/audio/OpenAIStreamingSTT.ts:40` are STT wire ids — leave them).
 - Do NOT touch `electron/rag/embeddingSpace.ts` frozen migration keys (~lines 46-49). EMBEDDINGS registry section: unchanged.
 - Do NOT delete Gemini anything: `GEMINI_ROLES`, the Gemini cascade/fallback rungs (`streamGeminiTextCascade`, structured-generation ladder, vision chains) all stay. Gemini remains the cross-provider safety net.
@@ -27,7 +35,19 @@
 
   Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>
   ```
-- Tests importing `dist-electron` require `npm run build:electron` first. `npm test` covers only `electron/{services,llm,llm/codeVerification,audio}/__tests__` and `electron/update`; tests under `electron/__tests__/`, `electron/utils/__tests__/`, `electron/rag/__tests__/`, and `src/**/__tests__/` MUST be run manually with `node --test <file>` (they are pure source-text tests, no build needed).
+- Tests importing `dist-electron` require `npm run build:electron` first. The covered-suite globs are `electron/{services,llm,llm/codeVerification,audio}/__tests__` and `electron/update`; tests under `electron/__tests__/`, `electron/utils/__tests__/`, `electron/rag/__tests__/`, and `src/**/__tests__/` are NOT covered and MUST be run manually with `node --test <file>` (they are pure source-text tests, no build needed).
+- Do NOT run plain `npm test` — VALIDATION-VERIFIED: it NEVER terminates in WSL (`electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs` passes but leaves open handles, freezing the runner), and main already carries ~120 pre-existing failing top-level tests unrelated to this work. Wherever a task says "run the SUITE REGRESSION PROTOCOL", run:
+
+  ```bash
+  npm run build:electron
+  files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
+  node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/sweep.tap 2>&1 || true
+  grep '^not ok' /tmp/sweep.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/sweep-failures.txt
+  comm -13 /tmp/test-baseline-failures.txt /tmp/sweep-failures.txt   # PASS criterion: empty (no NEW failing names)
+  node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs   # run the excluded file alone; expect pass
+  ```
+
+  PASS = the `comm` output is empty AND the excluded file passes. Do NOT use `--test-force-exit` on the full sweep (VALIDATION-VERIFIED: it nondeterministically drops whole files' TAP output — false-green risk). The baseline `/tmp/test-baseline-failures.txt` is captured once in Task 1 Step 0; VALIDATION-VERIFIED reference run: complete plan `1..1475`, 4283 tests, ~43s, 120 pre-existing top-level `not ok`.
 - File:line anchors below were verified 2026-07-24 but may drift ±a few lines — re-verify each anchor before editing.
 - `OPENAI_API_KEY` is available in the environment if a live verification call is genuinely needed; prefer offline verification (types/tests).
 
@@ -37,9 +57,9 @@
 
 | File | Responsibility in this change |
 |---|---|
-| `electron/llm/modelRegistry.ts` | Pure data + pure functions (zero imports — invariant). Gains `splitEffortSelector`, `CodexPreset`, gpt-5.6 composites in `MODELS.openai` and `CODEX`. |
-| `electron/llm/modelCapabilities.ts` | `OpenAiReasoningEffort` type gains `'max'` (Codex-only); comments document gpt-5.6. Resolution logic unchanged (generic gpt-5.x branch already returns `'low'`, cap 128000 — verified by trace). |
-| `electron/LLMHelper.ts` | Splits composites at the 3 OpenAI wire sites + `openaiReasoningParam`; adds `detail: 'high'` to the 2 OpenAI image sites; gains OpenAI rung in `generateMeetingSummary`. |
+| `electron/llm/modelRegistry.ts` | Pure data + pure functions (zero imports — invariant). Gains `splitEffortSelector` (Task 1), gpt-5.6 composites in `MODELS.openai` (Task 3), and `CodexPreset` + `CODEX` composites (Task 4 — atomic with the argv split). |
+| `electron/llm/modelCapabilities.ts` | `OpenAiReasoningEffort` type gains `'max'` (Codex-only); gains `openAiSupportsCustomTemperature` (gpt-5.6 400-rejects non-default temperature — validation-verified); comments document gpt-5.6. Existing resolution logic unchanged (generic gpt-5.x branch already returns `'low'`, cap 128000 — verified by trace + live call). |
+| `electron/LLMHelper.ts` | Splits composites at the 3 OpenAI wire sites + `openaiReasoningParam`; family-gates `temperature` at `streamWithOpenai` (the only OpenAI site that sends it); adds `detail: 'high'` to the 2 OpenAI image sites; gains OpenAI rung in `generateMeetingSummary`. |
 | `electron/services/CodexCliService.ts` | `buildArgs` splits composite model ids (`--model` gets wire id, composite effort overrides standalone setting); effort unions gain `'max'`. |
 | `electron/services/SettingsManager.ts` | `codexCliModelReasoningEffort` union gains `'max'`. |
 | `electron/services/CredentialsManager.ts` | Out-of-box default → `MODELS.openai.default`. |
@@ -49,9 +69,9 @@
 | `src/components/settings/AIProvidersSettings.tsx` | Initial default-model state → `MODELS.openai.default`; renderer effort list gains `'max'`; Codex placeholders updated. |
 | `src/components/IagoInterface.tsx` | Orphan `'gemini-3-flash-preview'` initial state → `MODELS.openai.default`. |
 | `src/utils/modelUtils.ts` | UNCHANGED — `CODEX_CLI_MODEL_PRESETS = CODEX.presets.map((m) => ({ id: m.id, name: m.name }))` still compiles with `CodexPreset` and its source text is pinned by a guard test. Do not touch it. |
-| Tests | New: `splitEffortSelector.test.mjs`, `LLMHelperEffortSelectorWireSplit.test.mjs`, `MeetingSummaryOpenAiRung.test.mjs` (all in `electron/llm/__tests__/`). Extended/updated: `modelRegistry.test.mjs`, `OpenAiReasoningEffort.test.mjs`, `OpenAiMaxOutput.test.mjs`, `CodexCliService.test.mjs`, and the affected `*ModelRegistryRepoint.test.mjs` guard tests. |
+| Tests | New: `splitEffortSelector.test.mjs`, `LLMHelperEffortSelectorWireSplit.test.mjs`, `OpenAiTemperatureSupport.test.mjs`, `MeetingSummaryOpenAiRung.test.mjs` (all in `electron/llm/__tests__/`). Extended/updated: `modelRegistry.test.mjs`, `OpenAiReasoningEffort.test.mjs`, `OpenAiMaxOutput.test.mjs`, `CodexCliService.test.mjs`, and the affected `*ModelRegistryRepoint.test.mjs` guard tests. |
 
-Task ordering is deliberately wire-safe: the split machinery lands (Tasks 1-2, behavior-neutral no-ops for today's ids) BEFORE the registry flips to composites (Task 3). Every commit leaves a green suite and no composite id can reach a wire un-split.
+Task ordering is deliberately wire-safe: the split machinery lands (Tasks 1-2, behavior-neutral no-ops for today's ids) BEFORE the OpenAI registry flip (Task 3), and the `CODEX` registry flip lands ATOMICALLY with the Codex argv split (Task 4). VALIDATION FALSIFIED the earlier all-in-Task-3 flip: between that flip and the buildArgs split, `CODEX.default` would have reached `codex --model gpt-5.6-sol#low` un-split via `DEFAULT_CODEX_CLI_CONFIG` (`CodexCliService.ts:80-81`) / the `main.ts:980-981` boot fallback / `normalizeConfig` pass-through. With the CODEX flip in Task 4, every commit leaves the suite at baseline and no composite id can reach any wire un-split.
 
 ### One-time setup (fold into Task 1, Step 0)
 
@@ -60,6 +80,14 @@ cd /home/dan/code/iago/.worktrees/gpt-5-6-model-config
 git branch --show-current   # must print: gpt-5-6-model-config
 ls node_modules >/dev/null 2>&1 || npm install
 npm run build:electron      # populate/refresh dist-electron for compiled-import tests
+
+# Capture the pre-existing failure baseline for the Suite Regression Protocol
+# (Global Constraints). Main carries ~120 failing top-level tests unrelated to
+# this work; the protocol's PASS criterion is "no NEW failing names".
+files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
+node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/test-baseline.tap 2>&1 || true
+grep '^not ok' /tmp/test-baseline.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/test-baseline-failures.txt
+wc -l /tmp/test-baseline-failures.txt   # expect ~120
 ```
 
 ---
@@ -165,12 +193,15 @@ git commit -m "feat(models): add splitEffortSelector for '#'-composite model ids
 Behavior-neutral for every id shipped today (no current id contains `'#'`). This must land BEFORE the registry flips (Task 3) so composites can never reach a wire un-split.
 
 **Files:**
-- Modify: `electron/LLMHelper.ts` — import (~line 28 area), `openaiReasoningParam` (~188-199), `generateWithOpenai` (~2366-2393), `streamWithOpenai` (~4113-4132), `streamWithOpenaiMultimodal` (~4278-4303), image parts (~2378 and ~4289)
+- Modify: `electron/LLMHelper.ts` — import (~line 28 area), `openaiReasoningParam` (~188-199), `generateWithOpenai` (~2366-2393), `streamWithOpenai` (~4113-4132, incl. its `temperature`/`seed` lines ~4127), `streamWithOpenaiMultimodal` (~4278-4303), image parts (~2378 and ~4289)
+- Modify: `electron/llm/modelCapabilities.ts` — add `openAiSupportsCustomTemperature` (new export, after `getOpenAiReasoningEffort`)
 - Test (create): `electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs`
+- Test (create): `electron/llm/__tests__/OpenAiTemperatureSupport.test.mjs`
 
 **Interfaces:**
 - Consumes: `splitEffortSelector` from `./llm/modelRegistry` (Task 1); existing `getOpenAiReasoningEffort`, `getOpenAiMaxOutput`, `OpenAiReasoningEffort` from `./llm/modelCapabilities`.
 - Produces: the invariant later tasks rely on — any model string (composite or not) passed into `generateWithOpenai`/`streamWithOpenai`/`streamWithOpenaiMultimodal` (via `modelId` param or `currentModelId`) puts ONLY the wire id in the request body, and a composite's effort wins over `getOpenAiReasoningEffort`.
+- Produces: `export function openAiSupportsCustomTemperature(modelId: string): boolean` — `false` for the gpt-5.6 family (VALIDATION-VERIFIED: 5.6 returns 400 for any `temperature` other than 1), `true` otherwise. `streamWithOpenai` (the ONLY OpenAI site that sends `temperature`; `INTERACTIVE_TEMPERATURE = 0.2` at `LLMHelper.ts:143`) gates on it. `seed` stays unconditional (5.6 accepts it — verified).
 
 - [ ] **Step 1: Write the failing source-text test**
 
@@ -212,6 +243,44 @@ describe('LLMHelper composite-id wire split', () => {
     const details = src.match(/image_url: \{ url: `data:\$\{mimeType\};base64,\$\{data\}`, detail: 'high' \}/g) || [];
     assert.equal(details.length, 2, "expected detail: 'high' on exactly the 2 OpenAI image parts");
   });
+
+  test('streamWithOpenai temperature is family-gated (gpt-5.6 400-rejects non-default temperature)', () => {
+    assert.match(
+      src,
+      /\.\.\.\(openAiSupportsCustomTemperature\(wireModel\) \? \{ temperature: INTERACTIVE_TEMPERATURE \} : \{\}\),/
+    );
+    const bare = src.match(/^\s*temperature: INTERACTIVE_TEMPERATURE,$/gm) || [];
+    assert.equal(bare.length, 0, 'no ungated INTERACTIVE_TEMPERATURE may remain in an OpenAI request body');
+  });
+});
+```
+
+Also create `electron/llm/__tests__/OpenAiTemperatureSupport.test.mjs` (behavioral, compiled-import — same style as `OpenAiMaxOutput.test.mjs`):
+
+```js
+// gpt-5.6 Chat Completions rejects any temperature other than the default 1
+// (HTTP 400 "Only the default (1) value is supported" — live-verified
+// 2026-07-24). openAiSupportsCustomTemperature gates the temperature param at
+// the wire so the interactive streaming site never 400s on 5.6.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { openAiSupportsCustomTemperature } from '../../../dist-electron/electron/llm/modelCapabilities.js';
+
+describe('openAiSupportsCustomTemperature', () => {
+  test('gpt-5.6 family (any tier, any case, composite already split) does not support custom temperature', () => {
+    assert.equal(openAiSupportsCustomTemperature('gpt-5.6-sol'), false);
+    assert.equal(openAiSupportsCustomTemperature('gpt-5.6-terra'), false);
+    assert.equal(openAiSupportsCustomTemperature('gpt-5.6-luna'), false);
+    assert.equal(openAiSupportsCustomTemperature('GPT-5.6-SOL'), false);
+  });
+
+  test('earlier families keep custom temperature (works in production today)', () => {
+    assert.equal(openAiSupportsCustomTemperature('gpt-5.4'), true);
+    assert.equal(openAiSupportsCustomTemperature('gpt-5.5'), true);
+    assert.equal(openAiSupportsCustomTemperature('gpt-4.1'), true);
+    assert.equal(openAiSupportsCustomTemperature(''), true);
+  });
 });
 ```
 
@@ -219,12 +288,29 @@ describe('LLMHelper composite-id wire split', () => {
 
 ```bash
 node --test electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs
+npm run build:electron && node --test electron/llm/__tests__/OpenAiTemperatureSupport.test.mjs
 ```
-Expected: FAIL — all four tests (0 matches found).
+Expected: FAIL — all five wire-split tests (0 matches found), and OpenAiTemperatureSupport fails with a missing-export SyntaxError.
 
 - [ ] **Step 3: Implement the split**
 
-3a. Add the import. `electron/LLMHelper.ts` already imports `MODELS` from the registry (it defines `const OPENAI_MODEL = MODELS.openai.default` at ~line 116). Find that registry import line (`grep -n "from \"./llm/modelRegistry\"\|from './llm/modelRegistry'" electron/LLMHelper.ts`) and add `splitEffortSelector` to its braces.
+3a. Add the imports. `electron/LLMHelper.ts` already imports `MODELS` from the registry (it defines `const OPENAI_MODEL = MODELS.openai.default` at ~line 116). Find that registry import line (`grep -n "from \"./llm/modelRegistry\"\|from './llm/modelRegistry'" electron/LLMHelper.ts`) and add `splitEffortSelector` to its braces. Likewise add `openAiSupportsCustomTemperature` to the existing `./llm/modelCapabilities` import (the one providing `getOpenAiReasoningEffort`/`getOpenAiMaxOutput`).
+
+3a'. Add the helper to `electron/llm/modelCapabilities.ts` (new export after `getOpenAiReasoningEffort`, matching the file's family-regex house style):
+
+```ts
+/**
+ * Whether an OpenAI model accepts a non-default `temperature`.
+ * gpt-5.6 (sol/terra/luna) 400-rejects any temperature other than 1
+ * ("Only the default (1) value is supported" — live-verified 2026-07-24).
+ * Earlier families (gpt-5.4/5.5, gpt-4.x) accept custom temperature today.
+ * Callers gate the param at the wire; they never send temperature: 1 explicitly.
+ */
+export function openAiSupportsCustomTemperature(modelId: string): boolean {
+  const id = (modelId || '').toLowerCase();
+  return !/\bgpt-5\.6/.test(id);
+}
+```
 
 3b. Replace `openaiReasoningParam` (~lines 196-199; the 8-line comment above it stays, but append one line to it):
 
@@ -273,28 +359,42 @@ to:
 
 Do NOT touch the other `image_url` sites — verified classification: ~2453 & ~4240 are LiteLLM proxy (user-configured upstream), ~2820 & ~4067 are Groq (`groqClient`, `GROQ_VISION_MODEL`), ~2664 & ~4759 are comments in the custom-cURL path. None go to api.openai.com.
 
+3f. Temperature gate (VALIDATION-VERIFIED necessity: gpt-5.6 400-rejects `temperature` != 1, and `streamWithOpenai` is the ONLY OpenAI site that sends it — `temperature: INTERACTIVE_TEMPERATURE` with `INTERACTIVE_TEMPERATURE = 0.2` defined at ~line 143). In `streamWithOpenai`'s request body (~line 4127), replace the line:
+
+```ts
+      temperature: INTERACTIVE_TEMPERATURE,
+```
+with:
+
+```ts
+      // gpt-5.6 rejects non-default temperature (400 "Only the default (1)
+      // value is supported", live-verified 2026-07-24); omit it there, keep
+      // the interactive temperature for earlier families. `seed` stays: 5.6
+      // accepts it (verified same day).
+      ...(openAiSupportsCustomTemperature(wireModel) ? { temperature: INTERACTIVE_TEMPERATURE } : {}),
+```
+Leave the adjacent `seed` line untouched. `generateWithOpenai` and `streamWithOpenaiMultimodal` send no temperature — do not add one.
+
 3e. Routing survey (verify, don't assume — spec-mandated): `grep -n "currentModelId" electron/LLMHelper.ts` and confirm every hit still behaves with a `'#'`-composite. Pre-verified conclusions to re-confirm against the live file: `isOpenAiModel` (~704, `startsWith("gpt-")`) still matches composites → routing OK; `getOpenAiMaxOutput`/`getOpenAiReasoningEffort` regexes are front-anchored → tolerate the suffix; Codex/LiteLLM/Ollama/Claude/DeepSeek/Groq branches are guarded by their own prefix checks → an OpenAI composite never reaches their wires; the only indirect OpenAI wire route (`modelFamilies.ts:48,56` → tiered fallback lists → `modelId` override) funnels back through the three now-split sites; the prewarm at ~1771 goes through `streamWithOpenai` → covered. Display lookups (`getStandardCloudModelDisplayName`, `ModelSelectorWindow` equality) use the registry composites themselves → exact-match holds. If the grep surfaces any OTHER site that puts `currentModelId` on an api.openai.com wire, split it in the same `wireModel` pattern before proceeding.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 ```bash
-node --test electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs
+npm run build:electron && node --test electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs electron/llm/__tests__/OpenAiTemperatureSupport.test.mjs
 npm run typecheck:electron
 ```
-Expected: PASS (4 tests), typecheck clean.
+Expected: PASS (5 + 2 tests), typecheck clean.
 
 - [ ] **Step 5: Full regression on covered suites**
 
-```bash
-npm test
-```
-Expected: PASS — no current id contains `'#'`, so behavior is unchanged (`splitEffortSelector('gpt-5.4')` → effort null → old path).
+Run the SUITE REGRESSION PROTOCOL (Global Constraints).
+Expected: no NEW failing names vs the Task 1 baseline — no current id contains `'#'`, so behavior is unchanged (`splitEffortSelector('gpt-5.4')` → effort null → old path), and today's OpenAI ids (gpt-5.4) keep their custom temperature.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/LLMHelper.ts electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs
-git commit -m "feat(llm): split '#'-composite model ids at OpenAI wire sites; request detail:high for OpenAI images"
+git add electron/LLMHelper.ts electron/llm/modelCapabilities.ts electron/llm/__tests__/LLMHelperEffortSelectorWireSplit.test.mjs electron/llm/__tests__/OpenAiTemperatureSupport.test.mjs
+git commit -m "feat(llm): split '#'-composite model ids at OpenAI wire sites; gate temperature for gpt-5.6; request detail:high for OpenAI images"
 ```
 
 ---
@@ -312,9 +412,8 @@ git commit -m "feat(llm): split '#'-composite model ids at OpenAI wire sites; re
   - `MODELS.openai.default === 'gpt-5.6-sol#low'`
   - `MODELS.openai.dropdown` ids: `'gpt-5.6-sol#xhigh'`, `'gpt-5.6-sol#low'`, `'gpt-5.6-luna#xhigh'`
   - `MODELS.openai.fallback === ['gpt-5.6-sol#low', 'gpt-5.6-luna#none']` (no runtime consumer today — guard-test only; must stay valid)
-  - `export interface CodexPreset extends ModelChoice { effort?: string }`
-  - `CODEX.default === 'gpt-5.6-sol#low'`, `CODEX.fast === 'gpt-5.6-luna#max'`, `CODEX.fastSpark === 'gpt-5.6-luna#max'`, presets = Sol(xhigh)/Sol(low)/Luna(max) with `effort` fields matching their id suffixes
   - `OpenAiReasoningEffort` includes `'max'` (Codex/Responses-API-only; `getOpenAiReasoningEffort` never returns it)
+  - NOTE (validation-driven reorder): `CodexPreset` and the `CODEX` composite flip moved to Task 4, ATOMIC with the buildArgs split — otherwise the composite `CODEX.default` reaches `codex --model` argv un-split in the Task 3→4 commit window (falsified wire-safety invariant). This task must NOT touch the `CODEX` const.
 
 - [ ] **Step 1: Update the behavioral tests first (failing)**
 
@@ -371,23 +470,18 @@ import { MODELS, splitEffortSelector } from '../../../dist-electron/electron/llm
 ```
 (Match the exact assertion style used by the adjacent gpt-5.4/5.5 rows — mirror whatever helper/loop the file uses.)
 
-1c. `electron/llm/__tests__/modelRegistry.test.mjs`: the existing invariants (default-in-dropdown exact-string, fallback non-empty/unique, CODEX.default/fast/fastSpark-in-presets, GEMINI_ROLES-in-gemini-dropdown) must keep passing UNCHANGED — do not weaken them. `MODEL_ID_RE` (line ~34) applies only to hint keys and `GROQ_VISION_MODEL`; hints are empty, so no change is needed — verify by reading the test. Add at the end of the file (import `splitEffortSelector` alongside the existing dynamic registry import; and add `CODEX` if not already imported — it is, at line ~24):
+1c. `electron/llm/__tests__/modelRegistry.test.mjs`: the existing invariants (default-in-dropdown exact-string, fallback non-empty/unique, CODEX.default/fast/fastSpark-in-presets, GEMINI_ROLES-in-gemini-dropdown) must keep passing UNCHANGED — do not weaken them. `MODEL_ID_RE` (line ~34) applies only to hint keys and `GROQ_VISION_MODEL`; hints are empty, so no change is needed — verify by reading the test. Add at the end of the file (import `splitEffortSelector` alongside the existing dynamic registry import; `CODEX` is not needed by this test — its invariant test lands in Task 4):
 
 ```js
-test("'#'-composite invariants: efforts are valid and CODEX preset effort fields match id suffixes", () => {
+test("'#'-composite invariants: every shipped OpenAI dropdown effort is Chat-Completions-valid for 5.6", () => {
   const CHAT_56_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'];
-  const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // Codex CLI uses the Responses API: max IS valid
   for (const { id } of MODELS.openai.dropdown) {
     const { effort } = splitEffortSelector(id);
     assert.ok(CHAT_56_EFFORTS.includes(effort), `openai dropdown ${id} carries invalid effort '${effort}'`);
   }
-  for (const preset of CODEX.presets) {
-    const { effort } = splitEffortSelector(preset.id);
-    assert.equal(preset.effort, effort, `CODEX preset ${preset.id}: effort field must mirror the '#' suffix`);
-    assert.ok(CODEX_EFFORTS.includes(effort), `CODEX preset ${preset.id} carries invalid effort '${effort}'`);
-  }
 });
 ```
+(The matching CODEX-preset invariant test lands in Task 4, together with the CODEX flip.)
 
 - [ ] **Step 2: Run to verify the new assertions fail**
 
@@ -427,39 +521,9 @@ export interface ModelChoice {
   },
 ```
 
-3c. Add `CodexPreset` right after the `ModelChoice` interface:
+3c. Do NOT touch `CodexPreset`/`CODEX` here — the CODEX composite flip lands in Task 4, ATOMIC with the buildArgs split (validation-driven reorder; see the wire-safety note above the task list: flipping CODEX before the split puts a composite on the codex argv).
 
-```ts
-/** A Codex CLI preset: a selectable model combo whose id may pin a reasoning effort. */
-export interface CodexPreset extends ModelChoice {
-  effort?: string; // mirrors the '#' suffix of `id` for direct access; guard-tested in sync
-}
-```
-
-3d. Replace the `CODEX` const (~lines 102-117). Old gpt-5.5 / gpt-5.3-codex / gpt-5.3-codex-spark presets are dropped (gpt-5.3-codex is deprecated for ChatGPT sign-in). Codex CAN use `max` (Responses API):
-
-```ts
-// ── Codex CLI presets ─────────────────────────────────────────
-// presets is CodexPreset[] so each combo carries its pinned reasoning effort.
-// Codex CLI talks to the Responses API, where 'max' IS a valid effort
-// (spike-verified 2026-07-24: codex 0.145.0 -c model=gpt-5.6-luna
-// -c model_reasoning_effort=max works end-to-end).
-export const CODEX = {
-  default: 'gpt-5.6-sol#low',
-  fast: 'gpt-5.6-luna#max',
-  // Named field (not presets[2].id) so consumers of the fastest Codex CLI
-  // tier don't depend on preset array ordering staying stable. The old
-  // spark tier (gpt-5.3-codex-spark) is retired; Luna@max is the fast tier.
-  fastSpark: 'gpt-5.6-luna#max',
-  presets: [
-    { id: 'gpt-5.6-sol#xhigh', name: 'GPT 5.6 Sol (xhigh)', effort: 'xhigh' },
-    { id: 'gpt-5.6-sol#low', name: 'GPT 5.6 Sol (low)', effort: 'low' },
-    { id: 'gpt-5.6-luna#max', name: 'GPT 5.6 Luna (max)', effort: 'max' },
-  ] as CodexPreset[],
-};
-```
-
-`GEMINI_ROLES`, `GROQ_VISION_MODEL`, `EMBEDDINGS`, and the gemini/claude/groq/deepseek `MODELS` blocks: UNCHANGED.
+`CODEX`, `GEMINI_ROLES`, `GROQ_VISION_MODEL`, `EMBEDDINGS`, and the gemini/claude/groq/deepseek `MODELS` blocks: UNCHANGED in this task.
 
 3e. `electron/llm/modelCapabilities.ts`:
 - Line ~216 — widen the type:
@@ -486,39 +550,36 @@ Expected: PASS, including `modelCapabilitiesRegistryHint.test.mjs` (`getModelCap
 
 - [ ] **Step 5: Full regression + renderer typecheck**
 
+Run the SUITE REGRESSION PROTOCOL (Global Constraints), plus:
+
 ```bash
-npm test
 npx tsc -p tsconfig.json
 ```
-Expected: `npm test` PASS (notably `electron/services/__tests__/CodexCliService.test.mjs` asserts `DEFAULT_CODEX_CLI_CONFIG.model === CODEX.default` symbolically — still true; `CodexCliHardening.test.mjs` uses intentionally-literal `buildArgs('gpt-5.4', ...)` pins — unaffected). `tsc` clean — `CodexPreset extends ModelChoice`, so `CODEX_CLI_MODEL_PRESETS`'s `.map((m) => ({ id: m.id, name: m.name }))` in `src/utils/modelUtils.ts:50` compiles untouched.
-
-Then run the source-text guards that `npm test` does NOT cover:
-
-```bash
-node --test src/utils/__tests__/modelUtilsModelRegistryRepoint.test.mjs electron/__tests__/mainCodexDefaultsModelRegistryRepoint.test.mjs
-```
-Expected: PASS (neither pins the preset VALUES, only the derivation expression / `CODEX.default`/`CODEX.fastSpark` symbol usage).
+Expected: no NEW failing names vs the Task 1 baseline (CODEX is untouched in this task, so `CodexCliService.test.mjs`'s symbolic `DEFAULT_CODEX_CLI_CONFIG.model === CODEX.default` pin and `CodexCliHardening.test.mjs`'s literal `buildArgs('gpt-5.4', ...)` pins are unaffected). `tsc` clean. (The `modelUtilsModelRegistryRepoint` / `mainCodexDefaultsModelRegistryRepoint` guard runs move to Task 4 with the CODEX flip.)
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add electron/llm/modelRegistry.ts electron/llm/modelCapabilities.ts electron/llm/__tests__/modelRegistry.test.mjs electron/llm/__tests__/OpenAiReasoningEffort.test.mjs electron/llm/__tests__/OpenAiMaxOutput.test.mjs
-git commit -m "feat(models): gpt-5.6 composite registry (Sol/Luna with pinned efforts); Codex presets carry effort"
+git commit -m "feat(models): gpt-5.6 composite registry for MODELS.openai (Sol/Luna with pinned efforts)"
 ```
 
 ---
 
-### Task 4: Codex CLI — composite split in buildArgs + 'max' effort option
+### Task 4: Codex CLI — CODEX registry flip + composite split in buildArgs + 'max' effort option
+
+VALIDATION-DRIVEN SCOPE: the `CodexPreset`/`CODEX` registry flip lives HERE (not Task 3) so composites land ATOMICALLY with the argv split — flipping first was proven to put `codex --model gpt-5.6-sol#low` un-split on the wire in the intermediate commit.
 
 **Files:**
+- Modify: `electron/llm/modelRegistry.ts` (`CodexPreset` interface after `ModelChoice` ~31; `CODEX` const ~102-117)
 - Modify: `electron/services/CodexCliService.ts` (types ~13-17, import ~5, `buildArgs` ~122-166)
 - Modify: `electron/services/SettingsManager.ts` (~line 21)
 - Modify: `src/components/settings/AIProvidersSettings.tsx` (line ~9; placeholders ~961-978)
-- Test (modify): `electron/services/__tests__/CodexCliService.test.mjs`
+- Test (modify): `electron/services/__tests__/CodexCliService.test.mjs`, `electron/llm/__tests__/modelRegistry.test.mjs`
 
 **Interfaces:**
-- Consumes: `splitEffortSelector`, `CODEX` from `../llm/modelRegistry` (Tasks 1+3). Composite preset ids arrive in `buildArgs` untouched: UI stores `codex-cli:gpt-5.6-sol#xhigh` → `LLMHelper.getSelectedCodexCliModel` strips only the `codex-cli:` prefix → `options.model` is the composite.
-- Produces: `buildArgs('gpt-5.6-luna#max')` emits `--model gpt-5.6-luna` and `-c model_reasoning_effort="max"`; a composite effort OVERRIDES the `modelReasoningEffort` option; `CodexModelReasoningEffort` = `'low' | 'medium' | 'high' | 'xhigh' | 'max'`. The renderer dropdown gains a "Max" option automatically (labels are derived from the array).
+- Consumes: `splitEffortSelector` from `../llm/modelRegistry` (Task 1). Composite preset ids arrive in `buildArgs` untouched: UI stores `codex-cli:gpt-5.6-sol#xhigh` → `LLMHelper.getSelectedCodexCliModel` strips only the `codex-cli:` prefix → `options.model` is the composite.
+- Produces: `export interface CodexPreset extends ModelChoice { effort?: string }`; `CODEX.default === 'gpt-5.6-sol#low'`, `CODEX.fast === 'gpt-5.6-luna#max'`, `CODEX.fastSpark === 'gpt-5.6-luna#max'`, presets = Sol(xhigh)/Sol(low)/Luna(max) with `effort` fields matching their id suffixes; `buildArgs('gpt-5.6-luna#max')` emits `--model gpt-5.6-luna` and `-c model_reasoning_effort="max"`; a composite effort OVERRIDES the `modelReasoningEffort` option; `CodexModelReasoningEffort` = `'low' | 'medium' | 'high' | 'xhigh' | 'max'`. The renderer dropdown gains a "Max" option automatically (labels are derived from the array).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -568,14 +629,63 @@ describe('buildArgs — composite model ids ("#effort")', () => {
 });
 ```
 
+Also add to `electron/llm/__tests__/modelRegistry.test.mjs`, after the dropdown-composite invariant test added in Task 3 (import `CODEX` alongside the existing registry imports if not already there — it is, at line ~24):
+
+```js
+test("CODEX preset invariants: efforts valid for the Responses API and effort fields mirror id suffixes", () => {
+  const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // Codex CLI uses the Responses API: max IS valid
+  for (const preset of CODEX.presets) {
+    const { effort } = splitEffortSelector(preset.id);
+    assert.equal(preset.effort, effort, `CODEX preset ${preset.id}: effort field must mirror the '#' suffix`);
+    assert.ok(CODEX_EFFORTS.includes(effort), `CODEX preset ${preset.id} carries invalid effort '${effort}'`);
+  }
+});
+```
+
 - [ ] **Step 2: Run to verify failure**
 
 ```bash
-npm run build:electron && node --test electron/services/__tests__/CodexCliService.test.mjs
+npm run build:electron && node --test electron/services/__tests__/CodexCliService.test.mjs electron/llm/__tests__/modelRegistry.test.mjs
 ```
-Expected: FAIL — new block fails (`--model` receives the composite; `'max'` dropped by `normalizeConfig`). Pre-existing tests pass, including the argv-ordering pin (`args[len-2]==='--model'` — that pin uses `'gpt-5.4'`, no suffix, no trailing effort flag).
+Expected: FAIL — the new CodexCliService block fails (`--model` receives the composite; `'max'` dropped by `normalizeConfig`), and the new CODEX-preset invariant fails (presets are still the old non-composite ids without `effort` fields). Pre-existing tests pass, including the argv-ordering pin (`args[len-2]==='--model'` — that pin uses `'gpt-5.4'`, no suffix, no trailing effort flag).
 
 - [ ] **Step 3: Implement**
+
+3a0. `electron/llm/modelRegistry.ts` — the CODEX composite flip (moved here from Task 3 so it lands atomically with the argv split below). Add `CodexPreset` right after the `ModelChoice` interface:
+
+```ts
+/** A Codex CLI preset: a selectable model combo whose id may pin a reasoning effort. */
+export interface CodexPreset extends ModelChoice {
+  effort?: string; // mirrors the '#' suffix of `id` for direct access; guard-tested in sync
+}
+```
+
+Then replace the `CODEX` const (~lines 102-117). Old gpt-5.5 / gpt-5.3-codex / gpt-5.3-codex-spark presets are dropped (gpt-5.3-codex is deprecated for ChatGPT sign-in). Codex CAN use `max` (Responses API):
+
+```ts
+// ── Codex CLI presets ──
+// presets is CodexPreset[] so each combo carries its pinned reasoning effort.
+// Codex CLI talks to the Responses API, where 'max' IS a valid effort
+// (spike-verified 2026-07-24: codex 0.145.0 -c model=gpt-5.6-luna
+// -c model_reasoning_effort=max works end-to-end).
+// Requires codex CLI >=0.145.0 (validated 2026-07-24: effort 'max' needs
+// >=0.144.1, correct gpt-5.6 metadata >=0.144.6; older CLIs fail with a
+// visible codex error — no version probe in the app).
+export const CODEX = {
+  default: 'gpt-5.6-sol#low',
+  fast: 'gpt-5.6-luna#max',
+  // Named field (not presets[2].id) so consumers of the fastest Codex CLI
+  // tier don't depend on preset array ordering staying stable. The old
+  // spark tier (gpt-5.3-codex-spark) is retired; Luna@max is the fast tier.
+  fastSpark: 'gpt-5.6-luna#max',
+  presets: [
+    { id: 'gpt-5.6-sol#xhigh', name: 'GPT 5.6 Sol (xhigh)', effort: 'xhigh' },
+    { id: 'gpt-5.6-sol#low', name: 'GPT 5.6 Sol (low)', effort: 'low' },
+    { id: 'gpt-5.6-luna#max', name: 'GPT 5.6 Luna (max)', effort: 'max' },
+  ] as CodexPreset[],
+};
+```
+(Match the file's existing `──` separator-comment width when writing the header line. Zero-import invariant still holds — pure data.)
 
 3a. `electron/services/CodexCliService.ts` line ~5:
 
@@ -659,23 +769,28 @@ and
 - [ ] **Step 4: Run tests**
 
 ```bash
-npm run build:electron && node --test electron/services/__tests__/CodexCliService.test.mjs electron/services/__tests__/CodexCliHardening.test.mjs electron/services/__tests__/CodexCliServiceModelRegistryRepoint.test.mjs
+npm run build:electron && node --test electron/services/__tests__/CodexCliService.test.mjs electron/services/__tests__/CodexCliHardening.test.mjs electron/services/__tests__/CodexCliServiceModelRegistryRepoint.test.mjs electron/llm/__tests__/modelRegistry.test.mjs
 npm run typecheck:electron && npx tsc -p tsconfig.json
 ```
-Expected: all PASS (repoint test pins `model: CODEX.default` / `fastModel: CODEX.fast` symbols — untouched).
+Expected: all PASS (repoint test pins `model: CODEX.default` / `fastModel: CODEX.fast` symbols — untouched; `tsc` clean — `CodexPreset extends ModelChoice`, so `CODEX_CLI_MODEL_PRESETS`'s `.map((m) => ({ id: m.id, name: m.name }))` in `src/utils/modelUtils.ts:50` compiles untouched).
+
+Then run the uncovered source-text guards that pin CODEX symbols:
+
+```bash
+node --test src/utils/__tests__/modelUtilsModelRegistryRepoint.test.mjs electron/__tests__/mainCodexDefaultsModelRegistryRepoint.test.mjs
+```
+Expected: PASS (neither pins the preset VALUES, only the derivation expression / `CODEX.default`/`CODEX.fastSpark` symbol usage).
 
 - [ ] **Step 5: Full covered suite**
 
-```bash
-npm test
-```
-Expected: PASS.
+Run the SUITE REGRESSION PROTOCOL (Global Constraints).
+Expected: no NEW failing names vs the Task 1 baseline.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/services/CodexCliService.ts electron/services/SettingsManager.ts src/components/settings/AIProvidersSettings.tsx electron/services/__tests__/CodexCliService.test.mjs
-git commit -m "feat(codex): honor '#'-pinned preset efforts in buildArgs; add 'max' reasoning effort option"
+git add electron/llm/modelRegistry.ts electron/llm/__tests__/modelRegistry.test.mjs electron/services/CodexCliService.ts electron/services/SettingsManager.ts src/components/settings/AIProvidersSettings.tsx electron/services/__tests__/CodexCliService.test.mjs
+git commit -m "feat(codex): flip CODEX presets to gpt-5.6 composites; honor '#'-pinned efforts in buildArgs; add 'max' effort option"
 ```
 
 ---
@@ -803,10 +918,8 @@ Expected: all PASS.
 
 - [ ] **Step 5: Covered suite regression**
 
-```bash
-npm test
-```
-Expected: PASS.
+Run the SUITE REGRESSION PROTOCOL (Global Constraints).
+Expected: no NEW failing names vs the Task 1 baseline.
 
 - [ ] **Step 6: Commit**
 
@@ -923,9 +1036,9 @@ Also update the two stale comments so the documented ladder matches reality:
 ```bash
 node --test electron/llm/__tests__/MeetingSummaryOpenAiRung.test.mjs
 npm run typecheck:electron
-npm test
 ```
-Expected: all PASS.
+Then run the SUITE REGRESSION PROTOCOL (Global Constraints).
+Expected: rung test + typecheck PASS; no NEW failing names vs the Task 1 baseline.
 
 - [ ] **Step 5: Commit**
 
@@ -1003,9 +1116,11 @@ Expected: the three new/updated tests FAIL; the rest pass.
         } else if (provider === 'openai') {
           // Model ID here is a fixed connectivity-probe target, not a swappable
           // selection default -- exempted from modelRegistry repoint (same
-          // rationale as the Gemini URL probe above). gpt-4o-mini retires
-          // ~Oct-Nov 2026; probe gpt-5.6-luna with reasoning_effort 'none'
-          // (cheapest valid 5.6 call — spike-verified 2026-07-24).
+          // rationale as the Gemini URL probe above). Probe gpt-5.6-luna with
+          // reasoning_effort 'none' — the cheapest valid call in the family
+          // this app now targets (live-verified 2026-07-24). NOTE: gpt-5.6
+          // needs API usage tier 1+; free-tier keys get model_not_found here,
+          // which correctly surfaces as a failed key test.
           response = await axios.post(
             'https://api.openai.com/v1/chat/completions',
             {
@@ -1024,9 +1139,12 @@ Keep the Gemini probe's exemption comment at ~3799-3801 as-is (it governs the Ge
 3c. `electron/utils/modelFetcher.ts` ~50-58 — replace the filter body:
 
 ```ts
-    // Only include gpt-5.x+ chat models. gpt-4o and o4-mini retired Feb 2026;
-    // o1 shuts down 2026-10-23 — their allowances are gone (2026-07-24).
-    // '#'-composites never appear here: this filter sees live API ids only.
+    // Only include gpt-5.x+ chat models — deliberate product steering toward
+    // the gpt-5.6-era families this app targets (2026-07-24). The old gpt-4o
+    // and o1/o3/o4 allowances are removed: o1 and o4-mini shut down 2026-10-23
+    // (per OpenAI's deprecations page); base gpt-4o/gpt-4o-mini remain LIVE
+    // API ids (kept valid for user-typed models) but are no longer surfaced
+    // in discovery. '#'-composites never appear here: live API ids only.
     const filtered = models.filter((m: any) => {
         const id = (m.id || '').toLowerCase();
         return /gpt-[5-9]/.test(id);
@@ -1067,12 +1185,10 @@ npx tsc -p tsconfig.json
 ```
 Expected: both clean.
 
-- [ ] **Step 2: Full covered suite** (long — allow ~10 min)
+- [ ] **Step 2: Full covered suite** (~1-2 min; do NOT run plain `npm test` — it never exits)
 
-```bash
-npm test
-```
-Expected: PASS.
+Run the SUITE REGRESSION PROTOCOL (Global Constraints).
+Expected: no NEW failing names vs the Task 1 baseline (main carries ~120 pre-existing failures — they are NOT this migration's concern), and the separately-run `IntelligenceEngineScreenContext.test.mjs` passes.
 
 - [ ] **Step 3: All uncovered source-text guard tests** (npm test's globs skip these — run explicitly)
 
@@ -1112,8 +1228,8 @@ If nothing changed, skip the commit.
 
 | Spec section | Covering task(s) |
 |---|---|
-| §1 Model registry (default/dropdown/fallback composites, `splitEffortSelector`, CODEX presets w/ effort, drop 5.3/5.5 presets, EMBEDDINGS+GEMINI_ROLES unchanged) | Tasks 1, 3 |
-| §2 Composite parsing at the wire (`openaiReasoningParam`, 3 body sites, routing survey, capabilities: 5.6→'low', `'max'` in type, 128000 cap) | Tasks 2, 3 |
+| §1 Model registry (default/dropdown/fallback composites, `splitEffortSelector`, CODEX presets w/ effort, drop 5.3/5.5 presets, EMBEDDINGS+GEMINI_ROLES unchanged) | Tasks 1, 3 (MODELS.openai), 4 (CODEX — validation-driven reorder, atomic with the argv split) |
+| §2 Composite parsing at the wire (`openaiReasoningParam`, 3 body sites, routing survey, capabilities: 5.6→'low', `'max'` in type, 128000 cap) + gpt-5.6 temperature gate (`openAiSupportsCustomTemperature`; validation-verified 400 on temperature != 1) | Tasks 2, 3 |
 | §3 Vision `detail: 'high'` (OpenAI-bound sites only — verified: 2378 & 4289; 4067 is Groq, 2453/4240 LiteLLM) | Task 2 |
 | §4 Codex CLI effort passthrough + 'max' dropdown + preset derivation + placeholder comments | Task 4 |
 | §5 OpenAI default / Gemini demoted-not-deleted (CredentialsManager, ipcHandlers 4055, AIProvidersSettings 184, IagoInterface 1300; all Gemini rungs kept) | Task 5 |
@@ -1123,3 +1239,9 @@ If nothing changed, skip the commit.
 | STT out of scope; embeddingSpace frozen keys; no dist/start; commit style | Global Constraints |
 
 No stubs/mocks stand in for required behavior: every user-facing requirement lands as production code in Tasks 2-7 with behavioral tests (compiled-module) where the repo's conventions allow, and source-text guard tests (the repo's established repoint pattern) where code paths only execute inside the Electron runtime. Final end-user acceptance (Windows build + fixture smoke) is the repo's standing manual gate per AGENTS.md and is explicitly out of this WSL plan's scope — not a deferral of any spec item.
+
+### Stage-2 load-bearing validation adjustments (2026-07-24)
+
+Ledger: `.worktrees/.the-usual-logs/gpt-5-6-model-config/load-bearing-ledger.md`. Falsified-and-fixed: WSL `npm test` never terminates and main carries ~120 pre-existing failures (→ Suite Regression Protocol); gpt-5.6 rejects non-default `temperature` (→ Task 2 gate); the CODEX flip in Task 3 would have put a composite on the codex argv before Task 4's split (→ flip moved to Task 4); the Task 7 retirement-date comments were wrong (→ rewritten to official deprecations-page facts); gpt-5.6 needs API tier 1+ (→ probe comment notes it); Codex CLI < 0.144.1 lacks `max` (→ >=0.145.0 documented in the CODEX comment, no version probe).
+
+Accepted residuals (deliberate, validated decisions — do not "fix" during implementation): raw composite ids are visible in a few cosmetic surfaces (`HelpSettings.tsx:1166` shows `gpt-5.6-sol#low`; `prettifyModelId` renders `Codex CLI (Gpt 5.6 Sol#Low)` and the no-key Active Model as `Gpt 5.6 Sol#Low`) — accepted over a split-at-setModel redesign or editing the frozen `modelUtils.ts`; `VisionProviderRegistry.ts:171-177` reads `codexCliModel` from CredentialsManager though it persists in SettingsManager (likely always `undefined`, metadata-only — pre-existing latent bug, OUT OF SCOPE); the Groq summary rung has no outbound-scope assert (pre-existing asymmetry, out of scope).
