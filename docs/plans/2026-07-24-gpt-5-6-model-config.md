@@ -249,8 +249,16 @@ describe('LLMHelper composite-id wire split', () => {
       src,
       /\.\.\.\(openAiSupportsCustomTemperature\(wireModel\) \? \{ temperature: INTERACTIVE_TEMPERATURE \} : \{\}\),/
     );
-    const bare = src.match(/^\s*temperature: INTERACTIVE_TEMPERATURE,$/gm) || [];
-    assert.equal(bare.length, 0, 'no ungated INTERACTIVE_TEMPERATURE may remain in an OpenAI request body');
+    // Scope the bare-line check to the streamWithOpenai method body ONLY.
+    // Groq (~4029), DeepSeek (~4205), and Gemini's buildConfig (~4436) all
+    // legitimately keep bare `temperature: INTERACTIVE_TEMPERATURE,` lines —
+    // they are not api.openai.com wires and this plan does not touch them.
+    const start = src.indexOf('private async * streamWithOpenai(');
+    const end = src.indexOf('private async * streamWithClaude(');
+    assert.ok(start !== -1 && end > start, 'expected streamWithOpenai to precede streamWithClaude');
+    const openaiSlice = src.slice(start, end);
+    const bare = openaiSlice.match(/^\s*temperature: INTERACTIVE_TEMPERATURE,$/gm) || [];
+    assert.equal(bare.length, 0, 'no ungated INTERACTIVE_TEMPERATURE may remain in streamWithOpenai');
   });
 });
 ```
@@ -294,7 +302,13 @@ Expected: FAIL — all five wire-split tests (0 matches found), and OpenAiTemper
 
 - [ ] **Step 3: Implement the split**
 
-3a. Add the imports. `electron/LLMHelper.ts` already imports `MODELS` from the registry (it defines `const OPENAI_MODEL = MODELS.openai.default` at ~line 116). Find that registry import line (`grep -n "from \"./llm/modelRegistry\"\|from './llm/modelRegistry'" electron/LLMHelper.ts`) and add `splitEffortSelector` to its braces. Likewise add `openAiSupportsCustomTemperature` to the existing `./llm/modelCapabilities` import (the one providing `getOpenAiReasoningEffort`/`getOpenAiMaxOutput`).
+3a. Add the imports. `electron/LLMHelper.ts` already imports `MODELS` from the registry (it defines `const OPENAI_MODEL = MODELS.openai.default` at ~line 116). Do NOT add `splitEffortSelector` into that existing import's braces — `electron/llm/__tests__/LLMHelperModelRegistryRepoint.test.mjs` (lines ~45-49) pins that import's exact three-symbol shape with `/import\s*\{\s*MODELS,\s*GEMINI_ROLES,\s*GROQ_VISION_MODEL\s*\}\s*from\s*['"]\.\/llm\/modelRegistry['"]/`, and a fourth symbol inside the braces breaks the pin. Instead add a SEPARATE statement immediately below the existing registry import:
+
+```ts
+import { splitEffortSelector } from './llm/modelRegistry';
+```
+
+(the pin is a presence regex, so a second import from the same module breaks nothing — verified against every assertion in that test file). Likewise add `openAiSupportsCustomTemperature` to the existing `./llm/modelCapabilities` import's braces (the one providing `getOpenAiReasoningEffort`/`getOpenAiMaxOutput`) — no test pins that import's shape.
 
 3a'. Add the helper to `electron/llm/modelCapabilities.ts` (new export after `getOpenAiReasoningEffort`, matching the file's family-regex house style):
 
@@ -687,12 +701,13 @@ export const CODEX = {
 ```
 (Match the file's existing `──` separator-comment width when writing the header line. Zero-import invariant still holds — pure data.)
 
-3a. `electron/services/CodexCliService.ts` line ~5:
+3a. `electron/services/CodexCliService.ts` line ~5: `CODEX` is already imported, and `electron/services/__tests__/CodexCliServiceModelRegistryRepoint.test.mjs` (lines ~40-44) pins the exact single-symbol import shape with `/import\s*\{\s*CODEX\s*\}\s*from\s*['"]\.\.\/llm\/modelRegistry['"]/` — so do NOT merge `splitEffortSelector` into those braces. Leave the `{ CODEX }` import untouched and add a SEPARATE statement immediately below it:
 
 ```ts
-import { CODEX, splitEffortSelector } from '../llm/modelRegistry';
+import { splitEffortSelector } from '../llm/modelRegistry';
 ```
-(`CODEX` is already imported; add `splitEffortSelector`.)
+
+(the pin is a presence regex, so a second import from the same module breaks nothing — verified against every assertion in that test file).
 
 3b. Lines ~13 and ~17:
 
@@ -772,7 +787,7 @@ and
 npm run build:electron && node --test electron/services/__tests__/CodexCliService.test.mjs electron/services/__tests__/CodexCliHardening.test.mjs electron/services/__tests__/CodexCliServiceModelRegistryRepoint.test.mjs electron/llm/__tests__/modelRegistry.test.mjs
 npm run typecheck:electron && npx tsc -p tsconfig.json
 ```
-Expected: all PASS (repoint test pins `model: CODEX.default` / `fastModel: CODEX.fast` symbols — untouched; `tsc` clean — `CodexPreset extends ModelChoice`, so `CODEX_CLI_MODEL_PRESETS`'s `.map((m) => ({ id: m.id, name: m.name }))` in `src/utils/modelUtils.ts:50` compiles untouched).
+Expected: all PASS (repoint test pins `model: CODEX.default` / `fastModel: CODEX.fast` symbols AND the exact `{ CODEX }` import shape — both untouched because `splitEffortSelector` arrives via its own separate import statement per 3a; `tsc` clean — `CodexPreset extends ModelChoice`, so `CODEX_CLI_MODEL_PRESETS`'s `.map((m) => ({ id: m.id, name: m.name }))` in `src/utils/modelUtils.ts:50` compiles untouched).
 
 Then run the uncovered source-text guards that pin CODEX symbols:
 
