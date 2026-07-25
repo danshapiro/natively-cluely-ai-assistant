@@ -25,8 +25,9 @@ import {
   TINY_ASSIST_PROMPT, TINY_BRAINSTORM_PROMPT, TINY_CLARIFY_PROMPT, TINY_CODE_HINT_PROMPT,
   TINY_PROMPTS_SET
 } from "./llm/tinyPrompts"
-import { getModelCapabilities, selectPromptTier, estimateTokens, truncateTranscriptToFit, getOpenAiMaxOutput, getOpenAiReasoningEffort, type OpenAiReasoningEffort, type PromptTier, type ModelCapabilities } from "./llm/modelCapabilities"
+import { getModelCapabilities, selectPromptTier, estimateTokens, truncateTranscriptToFit, getOpenAiMaxOutput, getOpenAiReasoningEffort, openAiSupportsCustomTemperature, type OpenAiReasoningEffort, type PromptTier, type ModelCapabilities } from "./llm/modelCapabilities"
 import { MODELS, GEMINI_ROLES, GROQ_VISION_MODEL } from './llm/modelRegistry'
+import { splitEffortSelector } from './llm/modelRegistry';
 import { GeminiPromptCache } from "./llm/GeminiPromptCache"
 import {
   runStreamingVisionFallback,
@@ -193,9 +194,12 @@ export function buildThinkingConfig(model: string | undefined, budget: number): 
 // to keep TTFT low — the same "kill the hidden default reasoning" lever as Gemini's
 // thinkingLevel:minimal — or null for non-reasoning models, in which case the param
 // is omitted (e.g. gpt-4*/gpt-3.5, or when the client proxies a non-OpenAI model).
+// A '#'-composite model id (e.g. 'gpt-5.6-sol#xhigh') pins the effort explicitly and wins.
 function openaiReasoningParam(model: string): { reasoning_effort: OpenAiReasoningEffort } | {} {
-  const effort = getOpenAiReasoningEffort(model);
-  return effort ? { reasoning_effort: effort } : {};
+  const { wireId, effort } = splitEffortSelector(model);
+  if (effort) return { reasoning_effort: effort as OpenAiReasoningEffort };
+  const fallback = getOpenAiReasoningEffort(wireId);
+  return fallback ? { reasoning_effort: fallback } : {};
 }
 
 // Simple prompt for image analysis (not interview copilot - kept separate)
@@ -2364,6 +2368,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // Use explicit override, then current model if it's OpenAI, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    // '#'-composite ids carry a reasoning effort; only the wire id may hit the API.
+    const { wireId: wireModel } = splitEffortSelector(model);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -2375,7 +2381,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       for (const p of imagePaths) {
         if (fs.existsSync(p)) {
           const { mimeType, data } = await this.processImage(p);
-          contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } });
+          // detail:'high' — on gpt-5.6, omitted detail = 'original' = full-res patch billing.
+          contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}`, detail: 'high' } });
         }
       }
       messages.push({ role: "user", content: contentParts });
@@ -2386,10 +2393,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     const response = await this.withTimeout(
       this.withRetry(() => this.openaiClient!.chat.completions.create({
-        model,
+        model: wireModel,
         messages,
-        max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-        ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
+        max_completion_tokens: wireModel.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(wireModel) : getOpenAiMaxOutput(wireModel, MAX_OUTPUT_TOKENS),
+        ...openaiReasoningParam(model), // composite effort wins; else lowest valid per family
         ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
       })),
       60000,
@@ -4111,6 +4118,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    // '#'-composite ids carry a reasoning effort; only the wire id may hit the API.
+    const { wireId: wireModel } = splitEffortSelector(model);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -4121,13 +4130,17 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     if (abortSignal?.aborted) return;
     const stream = await this.openaiClient.chat.completions.create({
-      model,
+      model: wireModel,
       messages,
       stream: true,
-      temperature: INTERACTIVE_TEMPERATURE,
+      // gpt-5.6 rejects non-default temperature (400 "Only the default (1)
+      // value is supported", live-verified 2026-07-24); omit it there, keep
+      // the interactive temperature for earlier families. `seed` stays: 5.6
+      // accepts it (verified same day).
+      ...(openAiSupportsCustomTemperature(wireModel) ? { temperature: INTERACTIVE_TEMPERATURE } : {}),
       seed: INTERACTIVE_SEED, // OpenAI honors seed for near-deterministic output
-      max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-      ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
+      max_completion_tokens: wireModel.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(wireModel) : getOpenAiMaxOutput(wireModel, MAX_OUTPUT_TOKENS),
+      ...openaiReasoningParam(model), // composite effort wins; else lowest valid per family
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     }, { signal: abortSignal });
 
@@ -4276,6 +4289,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    // '#'-composite ids carry a reasoning effort; only the wire id may hit the API.
+    const { wireId: wireModel } = splitEffortSelector(model);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -4286,7 +4301,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     for (const p of imagePaths) {
       if (fs.existsSync(p)) {
         const { mimeType, data } = await this.processImage(p);
-        contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } });
+        // detail:'high' — on gpt-5.6, omitted detail = 'original' = full-res patch billing.
+        contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}`, detail: 'high' } });
       }
     }
     messages.push({ role: "user", content: contentParts });
@@ -4294,11 +4310,11 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     if (abortSignal?.aborted) return;
     const stream = await this.openaiClient.chat.completions.create({
-      model,
+      model: wireModel,
       messages,
       stream: true,
-      max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-      ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
+      max_completion_tokens: wireModel.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(wireModel) : getOpenAiMaxOutput(wireModel, MAX_OUTPUT_TOKENS),
+      ...openaiReasoningParam(model), // composite effort wins; else lowest valid per family
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     }, { signal: abortSignal });
 

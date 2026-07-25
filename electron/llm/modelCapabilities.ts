@@ -246,6 +246,18 @@ export function getOpenAiReasoningEffort(modelId: string): OpenAiReasoningEffort
   return null;
 }
 
+/**
+ * Whether an OpenAI model accepts a non-default `temperature`.
+ * gpt-5.6 (sol/terra/luna) 400-rejects any temperature other than 1
+ * ("Only the default (1) value is supported" — live-verified 2026-07-24).
+ * Earlier families (gpt-5.4/5.5, gpt-4.x) accept custom temperature today.
+ * Callers gate the param at the wire; they never send temperature: 1 explicitly.
+ */
+export function openAiSupportsCustomTemperature(modelId: string): boolean {
+  const id = (modelId || '').toLowerCase();
+  return !/\bgpt-5\.6/.test(id);
+}
+
 // Drop oldest turns until the joined transcript fits the token budget. Most recent turns are preserved.
 export function truncateTranscriptToFit(
   transcript: TranscriptTurn[],
