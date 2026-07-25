@@ -133,6 +133,7 @@ Inline styles use `var(--accent-primary)` / `rgb(var(--accent-rgb) / 0.15)` — 
 - Modify: `src/index.css:57-58, 99-100, 109-115, 128, 148, 160-162, 166-187, 197-199`
 - Modify: `tailwind.config.js:23-26`
 - Modify: every `src/**/*.tsx` line using the Tailwind class `accent-secondary` (grep in Step 5 stays authoritative; validation found 8 occurrences across 5 consumer files): `src/components/SettingsOverlay.tsx`, `src/components/Launcher.tsx`, `src/components/settings/IntelligenceSettings.tsx`, `src/components/settings/AIProvidersSettings.tsx`, `src/components/settings/ModesSettings.tsx`
+- Modify (Step 5 text-white sweep, FIX-NOW subset only): `src/components/MeetingChatOverlay.tsx:180`, `src/components/settings/IntelligenceSettings.tsx:541, 698`, `src/components/settings/AIProvidersSettings.tsx:895, 1272`
 
 **Interfaces:**
 - Consumes: nothing (first task).
@@ -425,7 +426,24 @@ grep -rn "bg-accent-primary" src/ --include='*.tsx' | grep "text-white"
 grep -rn "button-primary-bg" src/ --include='*.tsx' | grep "text-white"
 ```
 
-For each hit where `bg-accent-primary` / `bg-button-primary-bg` is a SOLID fill (no `/alpha` suffix) on the same element as `text-white`: change `text-white` → `text-accent-on-accent`. (Known hits are all rewritten later in their own tasks — 2059/2202 in Task 5 — but any OTHER hit found here must be fixed now; list them in the commit body.)
+For each hit where `bg-accent-primary` / `bg-button-primary-bg` is a SOLID fill (no `/alpha` suffix) on the same element as `text-white`: change `text-white` → `text-accent-on-accent`. Validation ran the first grep on the clean tree: it returns exactly **13 hits across 6 files** (the second grep returns none — `bg-button-primary-bg` does not exist until Task 2 introduces it, already paired with `text-accent-on-accent`). Their disposition (the grep stays authoritative — any hit beyond these 13 is fixed now and listed in the commit body):
+
+**DEFER — do NOT touch these lines in this task; later tasks rewrite them and their verbatim OLD anchors still contain `text-white` (editing them here would break those anchors under the STOP rule):**
+
+| Hit | Rewritten by |
+|---|---|
+| `src/components/SettingsOverlay.tsx:279` and `src/components/settings/HelpSettings.tsx:582` | Task 3 (the duplicated `getBadgeStyle` selected-item branch — both local copies are deleted and replaced by the shared module, which uses `text-accent-on-accent`) |
+| `src/components/SettingsOverlay.tsx:2059, 2202` | Task 5 Step 3 |
+| `src/components/settings/HelpSettings.tsx:257, 303, 1980` | Task 4 Step 4 (rows listed there) |
+| `src/components/MeetingDetails.tsx:1365` | Task 6 Step 4 (row listed there) |
+
+**FIX NOW — edit in this task and stage in Step 8:**
+
+| Hit | Edit |
+|---|---|
+| `src/components/settings/IntelligenceSettings.tsx:541, 698` | `text-white` → `text-accent-on-accent` |
+| `src/components/settings/AIProvidersSettings.tsx:895, 1272` | `text-white` → `text-accent-on-accent` |
+| `src/components/MeetingChatOverlay.tsx:180` | `text-white` → `text-accent-on-accent` (user chat bubble; this file appears in NO other task — it is handled entirely here) |
 
 - [ ] **Step 6: Run the guard test to verify it passes**
 
@@ -444,7 +462,7 @@ Run the SUITE REGRESSION PROTOCOL (see Global Constraints). Expected: `comm -13`
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/index.css tailwind.config.js electron/audio/__tests__/AccentGoldCrimson.test.mjs src/components/SettingsOverlay.tsx src/components/Launcher.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/settings/ModesSettings.tsx
+git add src/index.css tailwind.config.js electron/audio/__tests__/AccentGoldCrimson.test.mjs src/components/SettingsOverlay.tsx src/components/Launcher.tsx src/components/MeetingChatOverlay.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/settings/ModesSettings.tsx
 git commit -m "feat(theme): retoken accent layer to gold/crimson with alpha-capable semantic classes
 
 Dark gold #F0A000 / light amber #A55B00, crimson secondary, on-accent
@@ -452,14 +470,16 @@ text token, hover token, jelly gradient stops, and RGB channel triples
 so Tailwind accent classes support /alpha modifiers. Re-points
 accent-secondary from the muted wash to crimson (wash now lives at
 accent-muted) and retints the light overlay system warm at identical
-alphas.
+alphas. Fixes white-on-gold text on solid accent fills in
+IntelligenceSettings (541, 698), AIProvidersSettings (895, 1272), and
+MeetingChatOverlay (180): text-white -> text-accent-on-accent.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
 Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>"
 ```
 
-(Only add the five consumer TSX files Step 5's grep actually touched — the table above is the validation-verified set; the grep stays authoritative.)
+(Only add the six consumer TSX files Step 5's greps actually touched — the accent-secondary table plus the FIX-NOW text-white table are the validation-verified set; the greps stay authoritative. The DEFER text-white hits are untouched in this task, so the tree stays clean for later tasks' verbatim OLD anchors.)
 
 ---
 
@@ -955,6 +975,8 @@ const colorMap: Record<string, string> = {
 | Line (approx) | Old | New |
 |---|---|---|
 | 102 | `bg-blue-500/10 border border-blue-500/20 text-blue-500` | `bg-accent-primary/10 border border-accent-primary/20 text-accent-primary` |
+| 257 | `bg-accent-primary text-white px-4 py-2 rounded-2xl` (chat bubble; deferred here from Task 1's text-white sweep) | `bg-accent-primary text-accent-on-accent px-4 py-2 rounded-2xl` |
+| 303 | `bg-accent-primary text-white px-4 py-2.5 rounded-2xl` (chat bubble; deferred here from Task 1's text-white sweep) | `bg-accent-primary text-accent-on-accent px-4 py-2.5 rounded-2xl` |
 | 336 | `bg-blue-500` (typing caret) | `bg-accent-primary` |
 | 420 | `bg-blue-500/20 text-blue-500` | `bg-accent-primary/20 text-accent-primary` |
 | 433 | `'#3b82f6'` (mock animation literal) | `'var(--accent-primary)'` |
@@ -982,6 +1004,7 @@ const colorMap: Record<string, string> = {
 | 1958 | `bg-indigo-500/10 border border-indigo-500/20` | `bg-rose-500/10 border border-rose-500/20` |
 | 1959 | `text-indigo-400` | `text-rose-400` |
 | 1970 | `text-indigo-500` (Cpu icon) | `text-rose-500` |
+| 1980 | `bg-accent-primary hover:bg-accent-hover text-white` (deferred here from Task 1's text-white sweep) | `bg-accent-primary hover:bg-accent-hover text-accent-on-accent` |
 
 - [ ] **Step 5: Rewrite the 9-family `t` lookup cluster (lines ~1270-1296)**
 
@@ -1012,6 +1035,9 @@ Expected: PASS + clean. (If the guard still lists offenders, fix each listed lin
 ```bash
 git add src/components/settings/HelpSettings.tsx electron/audio/__tests__/AccentGoldCrimson.test.mjs
 git commit -m "feat(theme): migrate HelpSettings blues to accent tokens and warm category rotation
+
+Also fixes white-on-gold text on solid accent fills at lines 257, 303,
+1980 (text-white -> text-accent-on-accent), deferred from Task 1's sweep.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1165,6 +1191,7 @@ test('Launcher + MeetingDetails: no blue accents remain', () => {
 | 1052 | `group-hover:bg-blue-500` | `group-hover:bg-accent-primary` |
 | 1167 | `'border-blue-400/40 bg-blue-500/5'` | `'border-accent-primary/40 bg-accent-primary/5'` |
 | 1341 | `bg-blue-500/10 ring-1 ring-blue-400/30` | `bg-accent-primary/10 ring-1 ring-accent-primary/30` |
+| 1365 | `bg-accent-primary text-white px-5 py-2.5 rounded-2xl` (user chat bubble; deferred here from Task 1's text-white sweep) | `bg-accent-primary text-accent-on-accent px-5 py-2.5 rounded-2xl` |
 | 1391 | `text-blue-500 hover:underline` (markdown `<a>`) | `text-accent-primary hover:underline` |
 
 - [ ] **Step 5: Run tests + typecheck** — `node --test electron/audio/__tests__/AccentGoldCrimson.test.mjs && npx tsc --noEmit` — expected PASS + clean.
@@ -1174,6 +1201,10 @@ test('Launcher + MeetingDetails: no blue accents remain', () => {
 ```bash
 git add src/components/Launcher.tsx src/components/MeetingDetails.tsx electron/audio/__tests__/AccentGoldCrimson.test.mjs
 git commit -m "feat(theme): migrate Launcher and MeetingDetails accents to gold/crimson tokens
+
+Also fixes white-on-gold text on the MeetingDetails user chat bubble at
+line 1365 (text-white -> text-accent-on-accent), deferred from Task 1's
+sweep.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
