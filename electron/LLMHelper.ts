@@ -5349,14 +5349,15 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Robust Meeting Summary Generation
    * Strategy:
    * 0. Custom / cURL Provider (if user selected one — always takes priority)
-   * 1. Groq (if context text < 100k tokens approx)
-   * 2. Gemini Flash (Retry 2x)
-   * 3. Gemini Pro (Retry 5x)
+   * 1. Codex CLI (if enabled)
+   * 2. Groq (if context text < 100k tokens approx)
+   * 3. OpenAI gpt-5.6 Sol @ low (Retry 3x) — works without a Gemini key
+   * 4. Gemini Flash-Lite (3x) → Flash (3x) → Pro (5x)
    */
   public async generateMeetingSummary(systemPrompt: string, context: string, groqSystemPrompt?: string): Promise<string> {
     console.log(`[LLMHelper] generateMeetingSummary called. Context length: ${context.length}`);
     // Short-circuit on empty/whitespace context. With no transcript content to
-    // summarise, the provider fallback chain (Codex → Groq → Gemini
+    // summarise, the provider fallback chain (Codex → Groq → OpenAI → Gemini
     // Flash-Lite → Flash → Pro) burns up to ~10 minutes of wall-clock time on retries
     // for a result that will be discarded by the caller anyway. The caller
     // (MeetingPersistence) already checks `transcript.length > 2` before using
@@ -5453,6 +5454,31 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     } else {
       if (tokenCount >= 100000) {
         console.log(`[LLMHelper] Context too large for Groq (${tokenCount} tokens). Skipping straight to Gemini.`);
+      }
+    }
+
+    // ATTEMPT: OpenAI gpt-5.6 Sol @ low — inserted before the Gemini cascade so
+    // post-call summaries work without a Gemini key. 3 attempts with linear
+    // backoff, mirroring the Gemini Flash-Lite rung below.
+    if (this.openaiClient && !this.isLocalOnlyMode) {
+      console.log(`[LLMHelper] Attempting OpenAI for summary...`);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const text = await this.withTimeout(
+            this.generateWithOpenai(`Context:\n${context}`, systemPrompt, undefined, OPENAI_MODEL),
+            60000,
+            `OpenAI Summary (Attempt ${attempt})`
+          );
+          if (text.trim().length > 0) {
+            console.log(`[LLMHelper] ✅ OpenAI summary generated successfully (Attempt ${attempt}).`);
+            return this.processResponse(text);
+          }
+        } catch (e: any) {
+          console.warn(`[LLMHelper] ⚠️ OpenAI summary attempt ${attempt}/3 failed: ${e.message}`);
+          if (attempt < 3) {
+            await new Promise(r => setTimeout(r, 1000 * attempt)); // Linear backoff
+          }
+        }
       }
     }
 
