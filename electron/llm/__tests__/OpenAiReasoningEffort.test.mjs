@@ -5,7 +5,7 @@
 // OpenAI's `reasoning_effort` valid set differs per model family, and `minimal`
 // was removed after the original gpt-5 line. The code used to hardcode
 // `reasoning_effort: 'minimal'` for every gpt-5.x / o-series model, so the
-// DEFAULT OpenAI model (gpt-5.4) — and gpt-5.5, o1/o3/o4 — were rejected with a
+// DEFAULT OpenAI model (now 5.6-sol#low) — and the 5.x line generally — are rejected with a
 // 400 ("invalid value for reasoning_effort"). getOpenAiReasoningEffort returns the
 // lowest VALID effort per family (or null to omit the param). This test pins the
 // per-family mapping so the regression can't return.
@@ -22,6 +22,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { getOpenAiReasoningEffort } from '../../../dist-electron/electron/llm/index.js';
+import { MODELS, splitEffortSelector } from '../../../dist-electron/electron/llm/modelRegistry.js';
 
 // behavioral pin, intentionally literal (Task F1/G1): every model ID/family below
 // pins per-model reasoning_effort policy (OpenAI's documented valid-value sets),
@@ -36,6 +37,12 @@ const VALID = {
   'gpt-5.2': ['none', 'low', 'medium', 'high', 'xhigh'],
   'gpt-5.4': ['none', 'low', 'medium', 'high', 'xhigh'],
   'gpt-5.5': ['none', 'low', 'medium', 'high', 'xhigh'],
+  // gpt-5.6 family (spike-verified 2026-07-24 against the live API):
+  // Chat Completions accepts none/low/medium/high/xhigh; 'max' is 400-rejected
+  // on ALL 5.6 tiers (max is Responses-API/Codex-only); 'minimal' not in enum.
+  'gpt-5.6-sol': ['none', 'low', 'medium', 'high', 'xhigh'],
+  'gpt-5.6-terra': ['none', 'low', 'medium', 'high', 'xhigh'],
+  'gpt-5.6-luna': ['none', 'low', 'medium', 'high', 'xhigh'],
   'gpt-5-codex': ['low', 'medium', 'high'],
   'gpt-5.1-codex': ['low', 'medium', 'high'],
   'gpt-5.2-codex': ['low', 'medium', 'high', 'xhigh'],
@@ -59,8 +66,24 @@ describe('getOpenAiReasoningEffort — picks a VALID effort per family', () => {
     });
   }
 
-  test("default model gpt-5.4 uses 'low', not the invalid 'minimal'", () => {
-    assert.equal(getOpenAiReasoningEffort('gpt-5.4'), 'low');
+  test("registry default composite 'gpt-5.6-sol#low' round-trips to effort 'low'", () => {
+    const { wireId, effort } = splitEffortSelector(MODELS.openai.default);
+    assert.equal(wireId, 'gpt-5.6-sol');
+    assert.equal(effort, 'low');
+    assert.equal(getOpenAiReasoningEffort(wireId), 'low'); // generic gpt-5.x branch
+  });
+
+  test('every shipped OpenAI dropdown composite pins a 5.6-valid effort', () => {
+    const valid56 = ['none', 'low', 'medium', 'high', 'xhigh'];
+    for (const { id } of MODELS.openai.dropdown) {
+      const { wireId, effort } = splitEffortSelector(id);
+      assert.ok(valid56.includes(effort), `${id}: effort '${effort}' not Chat-Completions-valid for 5.6`);
+      assert.equal(getOpenAiReasoningEffort(wireId), 'low', `${wireId} should resolve 'low' via generic branch`);
+    }
+    for (const id of MODELS.openai.fallback) {
+      const { effort } = splitEffortSelector(id);
+      assert.ok(valid56.includes(effort), `fallback ${id}: effort '${effort}' invalid`);
+    }
   });
 
   test("gpt-5.1 / 5.2 / 5.5 use 'low'", () => {

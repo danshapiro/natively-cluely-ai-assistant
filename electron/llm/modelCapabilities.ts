@@ -190,7 +190,7 @@ export function estimateTokens(text: string): number {
 // 16384, so the global 65536 default failed on the very first request).
 //
 // Documented output caps (OpenAI docs, 2026-06):
-//   gpt-5 / 5.1 / 5.2 / 5.4 / 5.5 (+ -mini/-nano) → 128000
+//   gpt-5 / 5.1 / 5.2 / 5.4 / 5.5 / 5.6 (+ -mini/-nano + variants) → 128000
 //   o1 / o3 / o4 (+ -mini/-pro)                   → 100000
 //   gpt-4.1 (+ -mini)                             → 32768
 //   gpt-4o (+ -mini)                              → 16384
@@ -213,7 +213,9 @@ export function getOpenAiMaxOutput(modelId: string, requested: number): number {
   return Math.min(requested, cap);
 }
 
-export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+// 'max' is accepted only by the Responses API (Codex CLI path); Chat Completions
+// rejects it on every gpt-5.6 tier, so getOpenAiReasoningEffort never returns it.
+export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 // Lowest-latency *valid* reasoning_effort for an OpenAI reasoning model, or null
 // for non-reasoning models (gpt-4*, gpt-3.5) that reject the param entirely.
@@ -223,6 +225,7 @@ export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'hig
 // pick a low-latency level the model actually accepts so TTFT stays low:
 //   - original gpt-5 / -mini / -nano      → minimal   (none not supported)
 //   - gpt-5.1 / 5.2 / 5.4 / 5.5 (chat)    → low       (minimal removed; low keeps light reasoning)
+//   - gpt-5.6 (sol/terra/luna)            → low       (valid: none/low/medium/high/xhigh; no minimal, no max)
 //   - gpt-5-codex / gpt-5.x-codex         → low       (neither none nor minimal supported)
 //   - gpt-5-pro                           → high      (only high is accepted)
 //   - o1 / o3 / o4 (and -mini/-pro)       → low       (only low/medium/high)

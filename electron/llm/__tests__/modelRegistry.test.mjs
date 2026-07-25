@@ -25,6 +25,7 @@ const {
   EMBEDDINGS,
   capabilityHint,
   defaultModel,
+  splitEffortSelector,
 } = await import(pathToFileURL(compiledPath).href);
 
 // Registry guard: pins the invariants every provider config in modelRegistry.ts
@@ -125,5 +126,13 @@ test('capabilityHint returns the exact hint a provider defines for an ID', () =>
         `capabilityHint(${id}) must match ${providerId}.hints[${id}]`
       );
     }
+  }
+});
+
+test("'#'-composite invariants: every shipped OpenAI dropdown effort is Chat-Completions-valid for 5.6", () => {
+  const CHAT_56_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'];
+  for (const { id } of MODELS.openai.dropdown) {
+    const { effort } = splitEffortSelector(id);
+    assert.ok(CHAT_56_EFFORTS.includes(effort), `openai dropdown ${id} carries invalid effort '${effort}'`);
   }
 });

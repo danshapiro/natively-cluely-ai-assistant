@@ -70,6 +70,9 @@ describe('getOpenAiMaxOutput (issue #298)', () => {
     for (const model of ['gpt-5', 'gpt-5.1', 'gpt-5.2', 'gpt-5.4', 'gpt-5.5', 'gpt-5-mini']) {
       assert.equal(getOpenAiMaxOutput(model, HUGE), 128000, `${model} must cap at 128000`);
     }
+    // gpt-5.6 family caps at 128000 (verified spike)
+    assert.equal(getOpenAiMaxOutput('gpt-5.6-sol', 200000), 128000);
+    assert.equal(getOpenAiMaxOutput('gpt-5.6-luna', 200000), 128000);
     for (const model of ['o1', 'o1-mini', 'o3', 'o3-mini', 'o4-mini']) {
       assert.equal(getOpenAiMaxOutput(model, HUGE), 100000, `${model} must cap at 100000`);
     }

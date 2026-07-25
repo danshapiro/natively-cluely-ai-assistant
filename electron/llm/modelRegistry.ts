@@ -28,8 +28,10 @@ export type ProviderId =
 
 /** A selectable model as shown in the Settings dropdown. */
 export interface ModelChoice {
-  id: string;      // wire model ID, e.g. 'gpt-5.4'
-  name: string;    // human label for the UI, e.g. 'GPT 5.4'
+  id: string;      // model selector ID. May be a '#'-composite carrying a reasoning
+                   // effort (e.g. 'gpt-5.6-sol#low'); the WIRE id is the part before
+                   // '#' — always route through splitEffortSelector() before any API call.
+  name: string;    // human label for the UI, e.g. 'GPT 5.6 Sol (low)'
   desc?: string;   // optional short description shown alongside the name
 }
 
@@ -54,9 +56,16 @@ export interface ProviderModels {
 // `hints` to remain empty/unset.
 export const MODELS: Record<ProviderId, ProviderModels> = {
   openai: {
-    default: 'gpt-5.4',
-    dropdown: [{ id: 'gpt-5.4', name: 'GPT 5.4', desc: 'OpenAI' }],
-    fallback: ['gpt-5.4'],
+    default: 'gpt-5.6-sol#low',
+    dropdown: [
+      { id: 'gpt-5.6-sol#xhigh', name: 'GPT 5.6 Sol (xhigh)', desc: 'OpenAI' },
+      { id: 'gpt-5.6-sol#low', name: 'GPT 5.6 Sol (low)', desc: 'OpenAI' },
+      // xhigh, NOT max: Chat Completions 400-rejects 'max' on all 5.6 tiers
+      // (spike-verified 2026-07-24). 'max' is Responses-API/Codex-CLI-only.
+      { id: 'gpt-5.6-luna#xhigh', name: 'GPT 5.6 Luna (xhigh)', desc: 'OpenAI' },
+    ],
+    // No runtime consumer reads openai.fallback today (guard-test only) — keep it valid.
+    fallback: ['gpt-5.6-sol#low', 'gpt-5.6-luna#none'],
   },
   claude: {
     default: 'claude-sonnet-4-6',
