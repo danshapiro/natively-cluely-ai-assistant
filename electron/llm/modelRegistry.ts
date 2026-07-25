@@ -140,3 +140,16 @@ export function capabilityHint(modelId: string): CapabilityHint | undefined {
 export function defaultModel(provider: ProviderId): string {
   return MODELS[provider].default;
 }
+
+/**
+ * Split a '#'-composite model selector into its wire model ID and reasoning
+ * effort. Registry dropdown/preset ids may carry a reasoning effort after '#'
+ * (e.g. 'gpt-5.6-sol#xhigh'); only the wire id (the part before '#') may ever
+ * appear in an API request body. Ids without '#' pass through with effort
+ * null. Pure function — keep this file free of Node imports (see header).
+ */
+export function splitEffortSelector(id: string): { wireId: string; effort: string | null } {
+  const idx = (id || '').indexOf('#');
+  if (idx === -1) return { wireId: id, effort: null };
+  return { wireId: id.slice(0, idx), effort: id.slice(idx + 1) || null };
+}
