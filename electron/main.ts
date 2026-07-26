@@ -7823,6 +7823,62 @@ if (process.env.THINKING_MATRIX === '1') {
     console.warn('[Main] powerMonitor unavailable — sleep/wake recovery disabled:', err);
   }
 
+  // Close the detached popup panels (settings + model selector) when the
+  // user switches to another application. Per-window blur is unreliable
+  // under NSPanel-nonactivating (the panel may never become key), so this
+  // is the app-level fallback the ModelSelectorWindowHelper close-path
+  // design documents. win/linux: 'browser-window-blur' with no
+  // newly-focused window means focus left the app. macOS: nonactivating
+  // panels may produce no blur at all, so 'did-resign-active' catches the
+  // app deactivation directly.
+  //
+  // KNOWN LIMITS (load-bearing review, 2026-07-25):
+  // - Native dialogs (dialog.showOpenDialog) leave getFocusedWindow()
+  //   null while the user is still in the app, so a dialog opened while
+  //   a popup is visible closes it. Acceptable today: all 3 dialog
+  //   sites are launcher-only UI, and the only launcher+popup
+  //   coexistence is a popup re-shown over the launcher by the
+  //   screenshot-restore flow (restoreWindowsAfterScreenshot) — closing
+  //   that orphaned popup matches the outside-click design. If you add
+  //   a dialog reachable from a popup itself, add an open-dialog guard
+  //   here.
+  // - macOS stealth (_setPreventsActivation + becomesKeyOnlyIfNeeded):
+  //   the app may never become active, so 'did-resign-active' may never
+  //   fire, and the model selector (shown with activate:false, no text
+  //   inputs) may never blur — this handler is expected to be a NO-OP
+  //   for the model selector on macOS. Real fix if it matters:
+  //   NSWorkspace.didActivateApplication observer.
+  const closePopupsOnAppLeave = () => {
+    try {
+      // Deliberate log: QA observability for the focus-heuristic checks.
+      console.log('[Main] app-switch detected — closing popup panels');
+      const st = AppState.getInstance();
+      st.settingsWindowHelper.closeIfOpen();
+      const msWin = st.modelSelectorWindowHelper.getWindow();
+      if (msWin && !msWin.isDestroyed() && msWin.isVisible()) {
+        st.modelSelectorWindowHelper.hideWindow();
+      }
+    } catch (err) {
+      console.error('[Main] closePopupsOnAppLeave failed:', err);
+    }
+  };
+  app.on('browser-window-blur', () => {
+    // Defer one tick: during intra-app focus transfers getFocusedWindow()
+    // is transiently null; after the tick it points at the newly-focused
+    // window (or stays null when the user really left the app). NOTE:
+    // this ordering is empirically reliable but not a documented Electron
+    // guarantee — it is the FIRST thing the Windows manual QA checklist
+    // exercises.
+    setTimeout(() => {
+      if (BrowserWindow.getFocusedWindow() === null) closePopupsOnAppLeave();
+    }, 0);
+  });
+  if (process.platform === 'darwin') {
+    // 'did-resign-active' is a typed app event in Electron 33.4.11
+    // (electron.d.ts:457) — no cast needed.
+    app.on('did-resign-active', () => closePopupsOnAppLeave());
+  }
+
   // Pre-create detached overlay companion windows in background for faster first open
   appState.settingsWindowHelper.preloadWindow()
   appState.modelSelectorWindowHelper.preloadWindow()

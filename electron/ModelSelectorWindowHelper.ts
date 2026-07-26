@@ -186,12 +186,12 @@ export class ModelSelectorWindowHelper {
             // meeting. Without this, model-switch was a regular focusable
             // window and every interaction stole focus. Failure non-fatal.
             //
-            // NOTE: model selector also uses `on('blur')` to auto-close
-            // (line below). With panel-nonactivating + becomesKeyOnlyIfNeeded,
-            // blur semantics are subtle — the window may not become key on
-            // click and therefore never receives blur. If that proves
-            // problematic, the close-on-blur handler should switch to a
-            // click-outside listener registered on the parent overlay.
+            // NOTE: there is deliberately NO per-window blur close here.
+            // With panel-nonactivating + becomesKeyOnlyIfNeeded the window
+            // may never become key on click and therefore never receives
+            // blur. Close paths: renderer mousedown-capture (outside
+            // clicks) + the main.ts app-level handler (app switches) —
+            // see the comment block near the bottom of createWindow.
             if (process.platform === 'darwin' && this.window && !this.window.isDestroyed()) {
                 try {
                     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -221,9 +221,10 @@ export class ModelSelectorWindowHelper {
         //   • renderer mousedown capture handler in IagoInterface.tsx
         //     dispatches `model-selector:close-if-open` for overlay-internal
         //     outside clicks (guarded by data-model-selector-toggle).
-        //   • main.ts subscribes to app.on('did-resign-active') (macOS) /
-        //     'browser-window-blur' + getFocusedWindow()===null (win/linux)
-        //     to auto-close when the user clicks any other application.
+        //   • main.ts (initializeApp, closePopupsOnAppLeave) subscribes to
+        //     app.on('did-resign-active') (macOS) / 'browser-window-blur' +
+        //     getFocusedWindow()===null (win/linux) to auto-close when the
+        //     user clicks any other application.
         //   • clicking a model in the list explicitly hides the panel via
         //     the set-active-model IPC.
 
