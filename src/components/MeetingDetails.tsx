@@ -585,7 +585,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             ol: ({ node, ...props }) => <ol className="list-decimal ml-4 mb-2 space-y-1" {...props} />,
                                             li: ({ node, ...props }) => <li className="text-sm text-text-secondary" {...props} />,
                                             strong: ({ node, ...props }) => <strong className="font-semibold text-text-primary" {...props} />,
-                                            a: ({ node, ...props }) => <a className="text-blue-500 hover:underline" {...props} />,
+                                            a: ({ node, ...props }) => <a className="text-accent-primary hover:underline" {...props} />,
                                         }}
                                     >
                                         {meeting.detailedSummary?.overview || ''}
@@ -737,14 +737,14 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
                                         animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
                                         transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1], delay: prefersReducedMotion ? 0 : 0.1 }}
-                                        className="mb-6 p-3.5 rounded-[10px] border border-blue-400/30 bg-gradient-to-br from-blue-500/[0.09] to-blue-500/[0.02] flex items-center justify-between gap-3"
+                                        className="mb-6 p-3.5 rounded-[10px] border border-accent-primary/30 bg-gradient-to-br from-accent-primary/[0.09] to-accent-primary/[0.02] flex items-center justify-between gap-3"
                                     >
                                         <div className="flex items-start gap-2.5 min-w-0">
-                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-blue-500/15 text-blue-300 shrink-0">
+                                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-accent-primary/15 text-accent-primary shrink-0">
                                                 <Sparkles className="w-3.5 h-3.5" strokeWidth={2} />
                                             </span>
                                             <div className="min-w-0">
-                                                <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-300/80 mb-0.5">Suggestion</p>
+                                                <p className="text-[10px] font-semibold uppercase tracking-wide text-accent-primary/80 mb-0.5">Suggestion</p>
                                                 <p className="text-[12.5px] text-text-secondary leading-relaxed">
                                                     This looks like a <span className="font-semibold text-text-primary">{v3Mode.detectedModeName}</span> meeting
                                                     {v3Mode.selectedModeName ? <> (notes used {v3Mode.selectedModeName})</> : null}.
@@ -757,7 +757,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             disabled={isRegenerating}
                                             whileTap={prefersReducedMotion || isRegenerating ? undefined : { scale: 0.96 }}
                                             transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
-                                            className="shrink-0 h-7 inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 rounded-md bg-blue-500/20 hover:bg-blue-500/30 disabled:opacity-50 text-blue-200 border border-blue-400/30 transition-colors"
+                                            className="shrink-0 h-7 inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 rounded-md bg-accent-primary/20 hover:bg-accent-primary/30 disabled:opacity-50 text-accent-primary border border-accent-primary/30 transition-colors"
                                         >
                                             <RefreshCw
                                                 className={`w-3.5 h-3.5 shrink-0 ${isRegenerating && !prefersReducedMotion ? 'animate-spin' : ''}`}
@@ -823,7 +823,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                             <div className="min-w-0 flex-1">
                                                                 <p className="text-sm text-text-secondary leading-relaxed">{bullet.text}</p>
                                                                 {showEvidence && evidenceLabel(bullet.evidence) && (
-                                                                    <button type="button" onClick={() => jumpToEvidence(bullet.evidence)} className="text-[11px] text-blue-400/80 hover:text-blue-300 mt-1 text-left">↳ {evidenceLabel(bullet.evidence)}</button>
+                                                                    <button type="button" onClick={() => jumpToEvidence(bullet.evidence)} className="text-[11px] text-accent-primary/80 hover:text-accent-primary mt-1 text-left">↳ {evidenceLabel(bullet.evidence)}</button>
                                                                 )}
                                                             </div>
                                                         </li>
@@ -844,7 +844,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         <ul className="space-y-3">
                                             {v3WhatChanged.map((item, i) => (
                                                 <li key={i} className="flex items-start gap-3 group">
-                                                    <div className="mt-2 w-1.5 h-1.5 rounded-full bg-indigo-500/80 shrink-0" />
+                                                    <div className="mt-2 w-1.5 h-1.5 rounded-full bg-accent-secondary/80 shrink-0" />
                                                     <p className="text-sm text-text-secondary leading-relaxed">{item}</p>
                                                 </li>
                                             ))}
@@ -859,7 +859,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                             {v3Decisions.map((item, i) => (
                                                 <li key={item.id || i} className="p-3 rounded-[10px] border border-white/10 bg-white/[0.02]">
                                                     <div className="flex items-start gap-3">
-                                                        <div className="mt-2 w-1.5 h-1.5 rounded-full bg-blue-500/80 shrink-0" />
+                                                        <div className="mt-2 w-1.5 h-1.5 rounded-full bg-accent-primary/80 shrink-0" />
                                                         <div className="min-w-0 flex-1">
                                                             <p className="text-sm text-text-secondary leading-relaxed">{item.text}</p>
                                                             <p className="text-[11px] text-text-tertiary mt-1">
@@ -867,7 +867,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                                 <span>{item.confidence} confidence</span>
                                                             </p>
                                                             {showEvidence && evidenceLabel(item.evidence) && (
-                                                                <button type="button" onClick={() => jumpToEvidence(item.evidence)} className="text-[11px] text-blue-400/80 hover:text-blue-300 mt-1 text-left">↳ {evidenceLabel(item.evidence)}</button>
+                                                                <button type="button" onClick={() => jumpToEvidence(item.evidence)} className="text-[11px] text-accent-primary/80 hover:text-accent-primary mt-1 text-left">↳ {evidenceLabel(item.evidence)}</button>
                                                             )}
                                                         </div>
                                                     </div>
@@ -894,7 +894,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                                 <span>{item.confidence} confidence</span>
                                                             </p>
                                                             {showEvidence && evidenceLabel(item.evidence) && (
-                                                                <button type="button" onClick={() => jumpToEvidence(item.evidence)} className="text-[11px] text-blue-400/80 hover:text-blue-300 mt-1 text-left">↳ {evidenceLabel(item.evidence)}</button>
+                                                                <button type="button" onClick={() => jumpToEvidence(item.evidence)} className="text-[11px] text-accent-primary/80 hover:text-accent-primary mt-1 text-left">↳ {evidenceLabel(item.evidence)}</button>
                                                             )}
                                                         </div>
                                                     </div>
@@ -1049,7 +1049,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         <ul className="space-y-3">
                                             {meeting.detailedSummary.actionItems.map((item, i) => (
                                                 <li key={actionItemKeys[i] ?? i} className="flex items-start gap-3 group">
-                                                    <div className="mt-2 w-1.5 h-1.5 rounded-full bg-text-secondary group-hover:bg-blue-500 transition-colors shrink-0" />
+                                                    <div className="mt-2 w-1.5 h-1.5 rounded-full bg-text-secondary group-hover:bg-accent-primary transition-colors shrink-0" />
                                                     <div className="flex-1">
                                                         <EditableTextBlock
                                                             initialValue={item}
@@ -1164,7 +1164,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                 const tone = insight.severity === 'warning'
                                                     ? 'border-amber-400/40 bg-amber-500/5'
                                                     : insight.severity === 'opportunity'
-                                                        ? 'border-blue-400/40 bg-blue-500/5'
+                                                        ? 'border-accent-primary/40 bg-accent-primary/5'
                                                         : 'border-text-tertiary/30 bg-transparent';
                                                 return (
                                                     <li key={insight.id} className={`p-3 rounded-[10px] border ${tone}`}>
@@ -1338,7 +1338,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         return groupedBlocks.map((block, i) => (
                                             <div
                                                 key={`${block.timestamp}-${i}`}
-                                                className={`group rounded-md transition-colors ${i === scrollIndex ? 'bg-blue-500/10 ring-1 ring-blue-400/30 -mx-2 px-2 py-1' : ''}`}
+                                                className={`group rounded-md transition-colors ${i === scrollIndex ? 'bg-accent-primary/10 ring-1 ring-accent-primary/30 -mx-2 px-2 py-1' : ''}`}
                                                 ref={i === scrollIndex ? (el) => { if (el && pendingScrollTs != null) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => setPendingScrollTs(null), 1500); } } : undefined}
                                             >
                                                 <div className="flex items-center gap-2 mb-1">
@@ -1362,7 +1362,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         {/* User Question */}
                                         {interaction.question && (
                                             <div className="flex justify-end">
-                                                <div className="bg-accent-primary text-white px-5 py-2.5 rounded-2xl rounded-tr-sm max-w-[80%] text-[15px] leading-relaxed shadow-sm">
+                                                <div className="bg-accent-primary text-accent-on-accent px-5 py-2.5 rounded-2xl rounded-tr-sm max-w-[80%] text-[15px] leading-relaxed shadow-sm">
                                                     {interaction.question}
                                                 </div>
                                             </div>
@@ -1388,7 +1388,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                                 ol: ({ node, ...props }) => <ol className="list-decimal ml-4 mb-2 space-y-1" {...props} />,
                                                                 li: ({ node, ...props }) => <li className="text-[15px] text-text-secondary font-normal" {...props} />,
                                                                 strong: ({ node, ...props }) => <span className="font-normal text-text-secondary" {...props} />,
-                                                                a: ({ node, ...props }: any) => <a className="text-blue-500 hover:underline" {...props} />,
+                                                                a: ({ node, ...props }: any) => <a className="text-accent-primary hover:underline" {...props} />,
                                                                 pre: ({ children }: any) => <div className="not-prose mb-4">{children}</div>,
                                                                 code: ({ node, inline, className, children, ...props }: any) => {
                                                                     const match = /language-(\w+)/.exec(className || '');

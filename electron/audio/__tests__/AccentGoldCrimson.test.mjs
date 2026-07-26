@@ -158,3 +158,8 @@ test('settings surface: no blue accents remain', () => {
   assertNoBlueAccents('src/components/AboutSection.tsx');
   assertNoBlueAccents('src/components/settings/PhoneMirrorSettings.tsx');
 });
+
+test('Launcher + MeetingDetails: no blue accents remain', () => {
+  assertNoBlueAccents('src/components/Launcher.tsx');
+  assertNoBlueAccents('src/components/MeetingDetails.tsx');
+});

@@ -494,8 +494,8 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                     <div className="relative flex gap-3">
                                         <div className={`w-9 h-9 flex items-center justify-center shrink-0 rounded-full ${
                                             isLight
-                                            ? 'bg-blue-500 bg-opacity-10 text-blue-500'
-                                            : 'bg-blue-500 bg-opacity-15 text-blue-400'
+                                            ? 'bg-accent-primary/10 text-accent-primary'
+                                            : 'bg-accent-primary/15 text-accent-primary'
                                         }`}>
                                             <UserSearch size={18} />
                                         </div>
@@ -504,8 +504,8 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                 <span className={isLight ? 'text-slate-900' : 'text-slate-100'}>Profile Intel</span>
                                                 <span className={`text-[10px] font-medium px-1.5 py-[1px] rounded-[5px] ${
                                                     isLight
-                                                    ? 'bg-blue-50 text-blue-600 border border-blue-100/50'
-                                                    : 'bg-blue-500/10 text-blue-400'
+                                                    ? 'bg-accent-primary/10 text-accent-primary border border-accent-primary/20'
+                                                    : 'bg-accent-primary/10 text-accent-primary'
                                                 }`}>
                                                     Beta
                                                 </span>
@@ -719,7 +719,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                             <button
                                                 onClick={handleRefresh}
                                                 disabled={isRefreshing}
-                                                className={`p-2 text-text-secondary hover:text-text-primary rounded-full transition-colors ${isRefreshing ? 'animate-spin text-blue-400' : ''} ${isLight ? 'hover:bg-black/8' : 'hover:bg-white/10'}`}
+                                                className={`p-2 text-text-secondary hover:text-text-primary rounded-full transition-colors ${isRefreshing ? 'animate-spin text-accent-primary' : ''} ${isLight ? 'hover:bg-black/8' : 'hover:bg-white/10'}`}
                                                 title="Refresh State"
                                             >
                                                 <RefreshCw size={18} />
@@ -788,7 +788,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                         className={`flex items-center gap-2 px-4 py-2 rounded-full backdrop-blur-xl ${isLight ? 'bg-bg-elevated border border-border-muted shadow-[0_4px_16px_rgba(0,0,0,0.1)]' : 'bg-bg-elevated/80 border border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.3)]'}`}
                                                     >
                                                         {ollamaPullStatus === 'downloading' ? (
-                                                            <DownloadCloud size={14} className="text-blue-400 animate-pulse shrink-0" />
+                                                            <DownloadCloud size={14} className="text-accent-primary animate-pulse shrink-0" />
                                                         ) : ollamaPullStatus === 'complete' ? (
                                                             <CheckCircle size={14} className="text-emerald-400 shrink-0" />
                                                         ) : (
@@ -801,7 +801,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                             {ollamaPullStatus === 'downloading' && (
                                                                 <div className="w-full h-[3px] bg-white/10 rounded-full mt-1 overflow-hidden">
                                                                     <div
-                                                                        className="h-full bg-blue-500 rounded-full transition-all duration-300"
+                                                                        className="h-full bg-accent-primary rounded-full transition-all duration-300"
                                                                         style={{ width: `${ollamaPullPercent}%` }}
                                                                     />
                                                                 </div>
@@ -835,13 +835,13 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                             style={{
                                                 boxShadow: isMeetingActive
                                                     ? 'inset 0 1px 1px rgba(255,255,255,0.7), inset 0 -1px 2px rgba(0,0,0,0.1), 0 2px 10px rgba(16,185,129,0.45), 0 0 0 1px rgba(255,255,255,0.15)'
-                                                    : 'inset 0 1px 1px rgba(255,255,255,0.7), inset 0 -1px 2px rgba(0,0,0,0.1), 0 2px 10px rgba(14,165,233,0.4), 0 0 0 1px rgba(255,255,255,0.15)',
+                                                    : 'inset 0 1px 1px rgba(255,255,255,0.7), inset 0 -1px 2px rgba(0,0,0,0.1), 0 2px 10px rgb(var(--accent-glow-rgb) / 0.4), 0 0 0 1px rgba(255,255,255,0.15)',
                                                 transition: 'box-shadow 0.5s ease-out',
                                             }}
                                         >
                                             {/* Blue gradient layer (idle) */}
                                             <div
-                                                className="absolute inset-0 bg-gradient-to-b from-sky-400 via-sky-500 to-blue-600 transition-opacity duration-500 ease-out"
+                                                className="absolute inset-0 bg-gradient-to-b from-accent-grad-from via-accent-grad-mid to-accent-grad-to transition-opacity duration-500 ease-out"
                                                 style={{ opacity: isMeetingActive ? 0 : 1 }}
                                             />
                                             {/* Green gradient layer (meeting active) */}
@@ -911,7 +911,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                             className="group relative flex items-center justify-between px-3 py-2 rounded-lg bg-transparent hover:bg-bg-elevated transition-colors"
                                                             onClick={() => handleOpenMeeting(m)}
                                                         >
-                                                            <div className={`font-medium text-[14px] max-w-[60%] truncate ${m.title === 'Processing...' ? 'text-blue-400 italic animate-pulse' : 'text-text-primary'}`}>
+                                                            <div className={`font-medium text-[14px] max-w-[60%] truncate ${m.title === 'Processing...' ? 'text-accent-primary italic animate-pulse' : 'text-text-primary'}`}>
                                                                 {m.title}
                                                             </div>
 
@@ -919,8 +919,8 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                             <div className="flex items-center gap-4">
                                                                 {m.title === 'Processing...' ? (
                                                                     <div className="flex items-center gap-2 transition-all duration-200 ease-out group-hover:opacity-0 group-hover:translate-x-2 delayed-hover-exit">
-                                                                        <RefreshCw size={12} className="animate-spin text-blue-500" />
-                                                                        <span className="text-xs text-blue-500 font-medium">Finalizing...</span>
+                                                                        <RefreshCw size={12} className="animate-spin text-accent-primary" />
+                                                                        <span className="text-xs text-accent-primary font-medium">Finalizing...</span>
                                                                     </div>
                                                                 ) : (
                                                                     <>
@@ -1042,9 +1042,9 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                         className={`fixed bottom-10 right-10 z-[2000] flex items-center gap-4 pl-4 pr-6 py-3.5 rounded-[18px] backdrop-blur-xl saturate-[180%] ring-1 ring-black/10 ${isLight ? 'bg-bg-elevated/90 border border-border-muted shadow-[0_8px_32px_rgba(0,0,0,0.15),inset_0_1px_0_rgba(255,255,255,0.9)]' : 'bg-[#2A2A2E]/40 border border-white/10 shadow-[0_40px_80px_-20px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.3),inset_0_-1px_0_rgba(255,255,255,0.05)]'}`}
                     >
                         {/* Liquid Icon Orb */}
-                        <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-gradient-to-b from-blue-400/20 to-blue-600/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/5">
-                            <div className="absolute inset-0 rounded-full bg-blue-500/20 blur-md" />
-                            <RefreshCw size={15} className="text-blue-300 animate-[spin_2s_linear_infinite] drop-shadow-[0_0_5px_rgba(59,130,246,0.6)]" />
+                        <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-gradient-to-b from-accent-primary/20 to-accent-secondary/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] border border-white/5">
+                            <div className="absolute inset-0 rounded-full bg-accent-primary/20 blur-md" />
+                            <RefreshCw size={15} className="text-accent-primary animate-[spin_2s_linear_infinite] drop-shadow-[0_0_5px_rgb(var(--accent-rgb)/0.6)]" />
                         </div>
 
                         {/* Text Content */}
