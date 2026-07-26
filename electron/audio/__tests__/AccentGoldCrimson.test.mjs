@@ -133,6 +133,10 @@ test('IagoInterface.tsx: no blue accents remain', () => {
   assertNoBlueAccents('src/components/IagoInterface.tsx');
 });
 
+test('HelpSettings.tsx: no blue accents remain', () => {
+  assertNoBlueAccents('src/components/settings/HelpSettings.tsx');
+});
+
 test('card color families live in ONE shared module, consumed by both settings files', () => {
   const shared = read('src/utils/cardColorFamilies.ts');
   assert.match(shared, /export const getBadgeStyle/);

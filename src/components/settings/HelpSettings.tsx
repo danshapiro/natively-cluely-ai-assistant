@@ -20,16 +20,16 @@ import { MODELS } from '../../../electron/llm/modelRegistry';
 
 const CMD_SYMBOL = getModifierSymbol('cmd');
 const MOCK_BUTTONS = [
-    { icon: Pencil, label: 'What to answer?', kbd: `${CMD_SYMBOL}1`, color: 'blue' },
-    { icon: MessageSquare, label: 'Clarify', kbd: `${CMD_SYMBOL}2`, color: 'indigo' },
+    { icon: Pencil, label: 'What to answer?', kbd: `${CMD_SYMBOL}1`, color: 'gold' },
+    { icon: MessageSquare, label: 'Clarify', kbd: `${CMD_SYMBOL}2`, color: 'rose' },
     { icon: RefreshCw, label: 'Recap', kbd: `${CMD_SYMBOL}7`, color: 'amber' },
     { icon: HelpCircle, label: 'Follow Up Question', kbd: `${CMD_SYMBOL}4`, color: 'teal' },
     { icon: Zap, label: 'Answer', kbd: `${CMD_SYMBOL}5`, color: 'emerald' },
 ] as const;
 
 const colorMap: Record<string, string> = {
-    blue: 'bg-blue-500/10 text-blue-500 border-blue-500/25',
-    indigo: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/25',
+    gold: 'bg-accent-primary/10 text-accent-primary border-accent-primary/25',
+    rose: 'bg-rose-500/10 text-rose-400 border-rose-500/25',
     amber: 'bg-amber-500/10 text-amber-500 border-amber-500/25',
     teal: 'bg-teal-500/10 text-teal-500 border-teal-500/25',
     emerald: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/25',
@@ -100,7 +100,7 @@ const MockAppInterface = () => {
                             </div>
                         </div>
                         <div className="flex justify-end">
-                            <div className="max-w-[72.25%] px-[13.6px] py-[10.2px] text-[14px] leading-relaxed whitespace-pre-wrap bg-blue-500/10 border border-blue-500/20 text-blue-500 rounded-[20px] rounded-tr-[4px] shadow-sm font-medium">
+                            <div className="max-w-[72.25%] px-[13.6px] py-[10.2px] text-[14px] leading-relaxed whitespace-pre-wrap bg-accent-primary/10 border border-accent-primary/20 text-accent-primary rounded-[20px] rounded-tr-[4px] shadow-sm font-medium">
                                 <span className="font-semibold text-emerald-500 block mb-1 text-[12px]">🎯 Answer</span>
                                 A good approach would be to use a hash map to cache intermediate results and reduce time complexity to O(N).
                             </div>
@@ -255,7 +255,7 @@ const MockMeetingInterfaceAnim = () => {
                     {tab === 'usage' && (
                         <motion.div key="usage" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }} className="space-y-4">
                             <div className="flex justify-end pt-2">
-                                <div className="bg-accent-primary text-white px-4 py-2 rounded-2xl rounded-tr-sm max-w-[75%] text-xs leading-relaxed shadow-sm">
+                                <div className="bg-accent-primary text-accent-on-accent px-4 py-2 rounded-2xl rounded-tr-sm max-w-[75%] text-xs leading-relaxed shadow-sm">
                                     Could you elaborate on the Redis rate limiting?
                                 </div>
                             </div>
@@ -301,7 +301,7 @@ const MockMeetingChatAnim = () => {
             {/* Messages */}
             <div className="p-5 space-y-5">
                 <div className="flex justify-end">
-                    <div className="bg-accent-primary text-white px-4 py-2.5 rounded-2xl rounded-tr-sm max-w-[75%] text-sm leading-relaxed shadow-sm">
+                    <div className="bg-accent-primary text-accent-on-accent px-4 py-2.5 rounded-2xl rounded-tr-sm max-w-[75%] text-sm leading-relaxed shadow-sm">
                         What API dependencies did they mention?
                     </div>
                 </div>
@@ -334,7 +334,7 @@ const MockSearchPillAnim = () => {
                         <Search size={14} className="text-text-tertiary" />
                     </div>
                     <div className="w-full bg-transparent pl-9 pr-4 py-2.5 text-[13px] text-text-primary outline-none flex items-center h-[38px]">
-                        <span className="opacity-90">System</span><motion.span animate={{ opacity: [1, 0, 1] }} transition={{ repeat: Infinity, duration: 1 }} className="w-[1.5px] h-3.5 bg-blue-500 ml-[2px] inline-block" />
+                        <span className="opacity-90">System</span><motion.span animate={{ opacity: [1, 0, 1] }} transition={{ repeat: Infinity, duration: 1 }} className="w-[1.5px] h-3.5 bg-accent-primary ml-[2px] inline-block" />
                     </div>
                 </div>
 
@@ -418,7 +418,7 @@ const MockPermissionsAnim = () => {
         <div className="flex justify-center flex-col items-center gap-4 py-8 bg-bg-card rounded-xl border border-border-subtle relative overflow-hidden h-[240px]">
             <div className="w-[300px] bg-bg-elevated border border-border-subtle rounded-xl shadow-lg p-4 z-10">
                 <div className="flex items-center gap-3 mb-4 border-b border-border-subtle pb-3">
-                    <div className="w-8 h-8 rounded-full bg-blue-500/20 text-blue-500 flex items-center justify-center">
+                    <div className="w-8 h-8 rounded-full bg-accent-primary/20 text-accent-primary flex items-center justify-center">
                         <Monitor className="w-4 h-4" />
                     </div>
                     <div className="font-semibold text-sm text-text-primary">Screen Recording</div>
@@ -431,7 +431,7 @@ const MockPermissionsAnim = () => {
 
                     <motion.div
                         initial={false}
-                        animate={{ backgroundColor: toggled ? '#3b82f6' : 'var(--bg-toggle-switch)' }}
+                        animate={{ backgroundColor: toggled ? 'var(--accent-primary)' : 'var(--bg-toggle-switch)' }}
                         className="w-10 h-6 rounded-full relative shadow-inner"
                     >
                         <motion.div
@@ -692,7 +692,7 @@ const MockApiKeyFlowAnim = () => {
                 <div className="flex items-center justify-between mt-2">
                     <div className="flex items-center gap-3">
                         <div className="text-xs bg-bg-input px-3 py-1.5 rounded-md flex items-center gap-2 border border-border-subtle shadow-sm">
-                            {stage === 2 ? <RefreshCw size={12} className="text-blue-500 animate-spin" /> : stage > 2 ? <Check size={12} className="text-green-500" /> : <Play size={12} className="text-text-tertiary" />}
+                            {stage === 2 ? <RefreshCw size={12} className="text-accent-primary animate-spin" /> : stage > 2 ? <Check size={12} className="text-green-500" /> : <Play size={12} className="text-text-tertiary" />}
                             <span className={stage > 2 ? "text-green-500" : "text-text-primary"}>
                                 {stage === 2 ? 'Testing...' : stage > 2 ? 'Connected' : 'Test API Key'}
                             </span>
@@ -925,7 +925,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
                             <div className={`p-4 rounded-xl border bg-bg-item-surface border-border-subtle space-y-2`}>
                                 <h5 className={`font-semibold text-[13px] text-text-primary flex items-center gap-2`}>
-                                    <Mic size={14} className="text-blue-500" /> Microphone & Speaker Loopback Selection
+                                    <Mic size={14} className="text-accent-primary" /> Microphone & Speaker Loopback Selection
                                 </h5>
                                 <p className="text-[11px] opacity-90 leading-relaxed text-text-secondary">
                                     Iago can capture both what you say and what you hear globally. At the top of the Audio Settings, use the Dropdowns to explicitly select your hardware Input (e.g. your physical microphone) and Output capture (what the speakers play). By default, Iago utilizes the <strong>System Default</strong>, so audio routing will automatically follow your OS preferences.
@@ -985,7 +985,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                             <div className="flex flex-col gap-3 mt-6">
                                 <div className={`p-4 rounded-xl border bg-bg-item-surface border-border-subtle`}>
                                     <h4 className={`font-semibold text-sm mb-2 text-text-primary flex items-center gap-2`}>
-                                        <Mic className="w-4 h-4 text-blue-500" /> Microphone
+                                        <Mic className="w-4 h-4 text-accent-primary" /> Microphone
                                     </h4>
                                     <p className="text-xs opacity-90 mb-2">Required to capture what you say during meetings. Windows prompts the first time you start a meeting.</p>
                                     <p className="text-[11px] text-text-tertiary">Settings &gt; Privacy &gt; Microphone</p>
@@ -1153,7 +1153,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                 <div className="p-3 rounded-xl border bg-bg-item-surface border-border-subtle hover:border-border-muted transition-colors">
                                     <h5 className="font-semibold text-sm text-text-primary flex justify-between items-center mb-1">
                                         <span className="flex items-center gap-2">
-                                            <SiGoogle className="w-3.5 h-3.5 text-blue-500" /> Google Gemini
+                                            <SiGoogle className="w-3.5 h-3.5 text-accent-primary" /> Google Gemini
                                         </span>
                                         <button onClick={() => { (window as any).electronAPI?.openExternal('https://aistudio.google.com/app/apikey') }} className="text-accent-primary hover:underline text-[10px] flex items-center gap-1"><ExternalLink size={10} /> Get Key</button>
                                     </h5>
@@ -1207,7 +1207,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                 </p>
                                 <div className="bg-bg-input p-3 rounded-lg border border-border-subtle space-y-2">
                                     <div className="text-[11px] font-mono text-text-secondary">
-                                        <div className="text-purple-400">curl</div> <span className="text-blue-400">https://openrouter.ai/api/v1/chat/completions</span> \
+                                        <div className="text-purple-400">curl</div> <span className="text-accent-primary">https://openrouter.ai/api/v1/chat/completions</span> \
                                         <br />  -H <span className="text-green-400">"Authorization: Bearer YOUR_KEY"</span> \
                                         <br /> ...
                                     </div>
@@ -1242,16 +1242,16 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                             {([
-                                { Icon: Pencil, color: 'blue', title: 'What to Answer?', badge: null, bc: '', kbd: ['⌘', '1'], desc: 'Reads the active transcript and screen, then streams a precise response to read aloud.' },
+                                { Icon: Pencil, color: 'gold', title: 'What to Answer?', badge: null, bc: '', kbd: ['⌘', '1'], desc: 'Reads the active transcript and screen, then streams a precise response to read aloud.' },
                                 { Icon: Lightbulb, color: 'violet', title: 'Brainstorm', badge: 'Interview ON', bc: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30', kbd: ['⌘', '3'], desc: 'Recap becomes Brainstorm when Interview Mode is ON — deep multi-step strategies.' },
                                 { Icon: HelpCircle, color: 'teal', title: 'Follow Up', badge: null, bc: '', kbd: ['⌘', '4'], desc: 'Suggests the next logical question to keep conversation flowing gracefully.' },
                                 { Icon: Zap, color: 'emerald', title: 'Answer Now', badge: null, bc: '', kbd: ['⌘', '5'], desc: 'Records your mic + screen context and fires an immediate AI query.' },
-                                { Icon: MessageSquare, color: 'indigo', title: 'Clarify', badge: null, bc: '', kbd: ['⌘', '2'], desc: 'Generates sharp probing questions from latent audio when a topic is unclear.' },
+                                { Icon: MessageSquare, color: 'orange', title: 'Clarify', badge: null, bc: '', kbd: ['⌘', '2'], desc: 'Generates sharp probing questions from latent audio when a topic is unclear.' },
                                 { Icon: RefreshCw, color: 'amber', title: 'Recap', badge: 'Interview OFF', bc: 'bg-red-500/10 text-red-400 border-red-500/30', kbd: ['⌘', '3'], desc: 'Condenses the last 5 minutes into bullet points when you lose the thread.' },
-                                { Icon: Sparkles, color: 'sky', title: 'Code Hint', badge: null, bc: '', kbd: ['⌘', '6'], desc: 'Reads your screen and nudges you toward the correct code implementation.' },
+                                { Icon: Sparkles, color: 'stone', title: 'Code Hint', badge: null, bc: '', kbd: ['⌘', '6'], desc: 'Reads your screen and nudges you toward the correct code implementation.' },
                                 { Icon: Monitor, color: 'rose', title: 'Screenshot & Ask', badge: null, bc: '', kbd: ['⌘', '⇧', 'H'], desc: 'Forces a full-screen capture and immediately processes it through the LLM.' },
                                 { Icon: EyeOff, color: 'slate', title: 'Stealth Execute', badge: null, bc: '', kbd: ['⌘', '↵'], desc: 'Processes context in the background without ever revealing the interface.' },
-                            ] as Array<{ Icon: React.ElementType; color: 'blue' | 'violet' | 'teal' | 'emerald' | 'indigo' | 'amber' | 'sky' | 'rose' | 'slate'; title: string; badge: string | null; bc: string; kbd: string[]; desc: string }>).map(({ Icon, color, title, badge, bc, kbd, desc }) => {
+                            ] as Array<{ Icon: React.ElementType; color: 'gold' | 'violet' | 'teal' | 'emerald' | 'orange' | 'amber' | 'stone' | 'rose' | 'slate'; title: string; badge: string | null; bc: string; kbd: string[]; desc: string }>).map(({ Icon, color, title, badge, bc, kbd, desc }) => {
                                 const resolvedKbd = kbd.map(k =>
                                     k === '⌘' ? getModifierSymbol('cmd')
                                   : k === '⇧' ? getModifierSymbol('shift')
@@ -1259,13 +1259,13 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                   : k
                                 );
                                 const t = {
-                                    blue: { bg: 'bg-blue-500/10', text: 'text-blue-400', border: 'border-blue-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(59,130,246,0.2),0_4px_12px_rgba(59,130,246,0.07)]' },
+                                    gold: { bg: 'bg-accent-primary/10', text: 'text-accent-primary', border: 'border-accent-primary/20', glow: 'group-hover:shadow-[0_0_0_1px_rgb(var(--accent-rgb)/0.2),0_4px_12px_rgb(var(--accent-rgb)/0.07)]' },
                                     violet: { bg: 'bg-violet-500/10', text: 'text-violet-400', border: 'border-violet-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(139,92,246,0.2),0_4px_12px_rgba(139,92,246,0.07)]' },
                                     teal: { bg: 'bg-teal-500/10', text: 'text-teal-400', border: 'border-teal-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(20,184,166,0.2),0_4px_12px_rgba(20,184,166,0.07)]' },
                                     emerald: { bg: 'bg-emerald-500/10', text: 'text-emerald-400', border: 'border-emerald-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(16,185,129,0.2),0_4px_12px_rgba(16,185,129,0.07)]' },
-                                    indigo: { bg: 'bg-indigo-500/10', text: 'text-indigo-400', border: 'border-indigo-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(99,102,241,0.2),0_4px_12px_rgba(99,102,241,0.07)]' },
+                                    orange: { bg: 'bg-orange-500/10', text: 'text-orange-400', border: 'border-orange-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(249,115,22,0.2),0_4px_12px_rgba(249,115,22,0.07)]' },
                                     amber: { bg: 'bg-amber-500/10', text: 'text-amber-400', border: 'border-amber-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(245,158,11,0.2),0_4px_12px_rgba(245,158,11,0.07)]' },
-                                    sky: { bg: 'bg-sky-500/10', text: 'text-sky-400', border: 'border-sky-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(14,165,233,0.2),0_4px_12px_rgba(14,165,233,0.07)]' },
+                                    stone: { bg: 'bg-stone-500/10', text: 'text-stone-400', border: 'border-stone-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(120,113,108,0.2),0_4px_12px_rgba(120,113,108,0.07)]' },
                                     rose: { bg: 'bg-rose-500/10', text: 'text-rose-400', border: 'border-rose-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(244,63,94,0.2),0_4px_12px_rgba(244,63,94,0.07)]' },
                                     slate: { bg: 'bg-slate-500/10', text: 'text-slate-400', border: 'border-slate-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(100,116,139,0.2),0_4px_12px_rgba(100,116,139,0.07)]' },
                                 }[color];
@@ -1320,7 +1320,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                             <div className="p-4 bg-bg-item-surface border border-border-subtle rounded-xl shadow-sm hover:border-border-muted transition-colors group">
                                 <h4 className="text-[14px] font-bold text-text-primary flex items-center gap-2 mb-2">
-                                    <FileText className="w-4 h-4 text-blue-500 group-hover:scale-110 transition-transform" /> Summary Execution
+                                    <FileText className="w-4 h-4 text-accent-primary group-hover:scale-110 transition-transform" /> Summary Execution
                                 </h4>
                                 <p className="text-[12px] text-text-secondary leading-relaxed">
                                     Iago fires a local background job as soon as the meeting finishes to compress the entire raw audio transcript into clean, formatted markdown representing structural overviews and explicit action items.
@@ -1386,7 +1386,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4 mb-4">
                             <div className="p-4 bg-bg-item-surface border border-border-subtle rounded-xl shadow-sm hover:border-border-muted transition-colors group">
                                 <h4 className="text-[14px] font-bold text-text-primary flex items-center gap-2 mb-2">
-                                    <Briefcase className="w-4 h-4 text-sky-500 group-hover:scale-110 transition-transform" /> Instant Meeting Traversal
+                                    <Briefcase className="w-4 h-4 text-stone-500 group-hover:scale-110 transition-transform" /> Instant Meeting Traversal
                                 </h4>
                                 <p className="text-[12px] text-text-secondary leading-relaxed">
                                     Typing any text instantly fuzzy matches across all your previous meeting titles, summaries, and internal files. Hitting enter jumps you straight into the intelligence viewer for that topic.
@@ -1490,7 +1490,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                             <div className="grid md:grid-cols-2 gap-3">
                                 <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
                                     <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <Globe className="w-4 h-4 text-blue-500" /> Core Benefits
+                                        <Globe className="w-4 h-4 text-accent-primary" /> Core Benefits
                                     </h4>
                                     <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
                                         <li><strong>Zero Context Prep:</strong> Model inherits your coding stack, experience, etc.</li>
@@ -1640,8 +1640,8 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                             </div>
                         </div>
 
-                        <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl">
-                            <h4 className="text-[13px] font-semibold text-indigo-400 flex items-center gap-2 mb-1">
+                        <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl">
+                            <h4 className="text-[13px] font-semibold text-rose-400 flex items-center gap-2 mb-1">
                                 <Star size={14} /> Mode Library
                             </h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
@@ -1655,8 +1655,8 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     <div className="space-y-6">
                         {/* Calendar */}
                         <div>
-                            <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-xl mb-4">
-                                <h4 className="text-[13px] font-semibold text-blue-500 flex items-center gap-2 mb-1">
+                            <div className="p-3 bg-accent-primary/10 border border-accent-primary/20 rounded-xl mb-4">
+                                <h4 className="text-[13px] font-semibold text-accent-primary flex items-center gap-2 mb-1">
                                     <Calendar size={14} /> What is Calendar Intelligence?
                                 </h4>
                                 <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
@@ -1681,7 +1681,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                 </div>
                                 <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
                                     <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <LayoutGrid className="w-4 h-4 text-blue-500" /> Launcher Peek Stack
+                                        <LayoutGrid className="w-4 h-4 text-accent-primary" /> Launcher Peek Stack
                                     </h4>
                                     <p className="text-[11px] text-text-secondary">
                                         The Launcher's Calendar card now displays your <strong>next real meeting</strong> with a stacked-card visual hinting at what comes after it — no need to switch tabs to see what's queued.
@@ -1720,8 +1720,8 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
                 <AccordionSection title="10. Phone Mirror" icon={<Smartphone className="w-4 h-4" />}>
                     <div className="space-y-4">
-                        <div className="p-3 bg-sky-500/10 border border-sky-500/20 rounded-xl mb-2">
-                            <h4 className="text-[13px] font-semibold text-sky-400 flex items-center gap-2 mb-1">
+                        <div className="p-3 bg-stone-500/10 border border-stone-500/20 rounded-xl mb-2">
+                            <h4 className="text-[13px] font-semibold text-stone-400 flex items-center gap-2 mb-1">
                                 <Smartphone size={14} /> Stream Iago to Your Phone
                             </h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
@@ -1732,7 +1732,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                         <div className="grid md:grid-cols-2 gap-3">
                             <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
                                 <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                    <Wifi className="w-4 h-4 text-sky-500" /> Enable & Connect
+                                    <Wifi className="w-4 h-4 text-stone-500" /> Enable & Connect
                                 </h4>
                                 <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
                                     <li>Open <strong>Settings → Sync</strong></li>
@@ -1760,8 +1760,8 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
                 <AccordionSection title="11. Stealth & Window Control" icon={<Ghost className="w-4 h-4" />}>
                     <div className="space-y-4">
-                        <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl mb-4">
-                            <h4 className="text-[13px] font-semibold text-indigo-400 flex items-center gap-2 mb-1">
+                        <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl mb-4">
+                            <h4 className="text-[13px] font-semibold text-rose-400 flex items-center gap-2 mb-1">
                                 <Ghost size={14} /> Process Disguise & Undetectability
                             </h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
@@ -1811,7 +1811,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                             {/* Option 1: Managed Cloud */}
                             <div className="p-4 rounded-xl border bg-accent-primary/5 border-border-subtle group">
                                 <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                    <Globe className="w-4 h-4 text-blue-500" /> Option A: Hindsight Cloud (Recommended)
+                                    <Globe className="w-4 h-4 text-accent-primary" /> Option A: Hindsight Cloud (Recommended)
                                 </h4>
                                 <p className="text-[11px] text-text-secondary leading-relaxed mb-3">
                                     A fully managed memory service hosted by Vectorize.io that handles all vector database indexing, LLM fact extraction, and observation consolidation.
@@ -1929,8 +1929,8 @@ hindsight-api`}
 
                 <AccordionSection title="14. Companion Browser Extension Setup" icon={<Smartphone className="w-4 h-4" />}>
                     <div className="space-y-4">
-                        <div className="p-3 bg-indigo-500/10 border border-indigo-500/20 rounded-xl mb-4">
-                            <h4 className="text-[13px] font-semibold text-indigo-400 flex items-center gap-2 mb-1">
+                        <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl mb-4">
+                            <h4 className="text-[13px] font-semibold text-rose-400 flex items-center gap-2 mb-1">
                                 <Smartphone size={14} /> Active Tab Context Capture
                             </h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
@@ -1941,7 +1941,7 @@ hindsight-api`}
                         <div className="grid gap-3">
                             <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle group">
                                 <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                    <Cpu className="w-4 h-4 text-indigo-500" /> 1. Install the Extension
+                                    <Cpu className="w-4 h-4 text-rose-500" /> 1. Install the Extension
                                 </h4>
                                 <div className="space-y-3 text-[11px] text-text-secondary">
                                     <div className="p-3 bg-accent-primary/5 border border-border-subtle rounded-lg">
@@ -1951,7 +1951,7 @@ hindsight-api`}
                                         <p className="mb-2 leading-relaxed">Install the official companion extension in one click directly from the Web Store:</p>
                                         <button
                                             onClick={() => { (window as any).electronAPI?.openExternal('https://chromewebstore.google.com/detail/lmhgnkbjnelmciecjkleaomjpejcgaln?utm_source=item-share-cb') }}
-                                            className="px-2.5 py-1 bg-accent-primary hover:bg-accent-hover text-white rounded text-[10px] font-semibold transition-colors flex items-center gap-1"
+                                            className="px-2.5 py-1 bg-accent-primary hover:bg-accent-hover text-accent-on-accent rounded text-[10px] font-semibold transition-colors flex items-center gap-1"
                                         >
                                             Install from Chrome Web Store <ExternalLink size={10} />
                                         </button>
