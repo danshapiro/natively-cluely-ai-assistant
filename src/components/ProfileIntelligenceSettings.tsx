@@ -336,9 +336,9 @@ const PI_CSS = `
         --pi-upload-sweep: rgba(255,255,255,0.22);
     }
     /* Accent tinting via data-accent */
-    .pi-upload-pill[data-accent='blue'] {
-        --pi-upload-sweep: rgba(59,130,246,0.45);
-        --pi-upload-tint: rgba(59,130,246,0.08);
+    .pi-upload-pill[data-accent='gold'] {
+        --pi-upload-sweep: rgb(var(--accent-rgb) / 0.45);
+        --pi-upload-tint: rgb(var(--accent-rgb) / 0.08);
     }
     .pi-upload-pill[data-accent='emerald'] {
         --pi-upload-sweep: rgba(16,185,129,0.45);
@@ -728,7 +728,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex flex-col items-center justify-center flex-1">
                                                         <span className="text-[20px] font-bold text-text-primary tracking-tight leading-none mb-1">{profileData?.projectCount || 0}</span>
                                                         <div className="flex items-center gap-1.5">
-                                                            <div className="w-1.5 h-1.5 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.4)]" />
+                                                            <div className="w-1.5 h-1.5 rounded-full bg-accent-primary shadow-[0_0_8px_rgb(var(--accent-rgb)/0.4)]" />
                                                             <span className="text-[10px] font-semibold text-text-secondary uppercase tracking-widest">Projects</span>
                                                         </div>
                                                     </div>
@@ -889,7 +889,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                         </h4>
                                                         {profileData?.hasActiveJD ? (
                                                             <div className="flex items-center gap-3 mt-1 flex-wrap">
-                                                                <span className="text-[9px] font-bold text-blue-500 px-1.5 py-0.5 bg-blue-500/10 rounded uppercase tracking-wide border border-blue-500/20">
+                                                                <span className="text-[9px] font-bold text-accent-primary px-1.5 py-0.5 bg-accent-primary/10 rounded uppercase tracking-wide border border-accent-primary/20">
                                                                     {profileData.activeJD?.level || 'mid'}-level
                                                                 </span>
                                                                 <div className="flex gap-1.5 flex-wrap">
@@ -950,7 +950,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     }}
                                                     disabled={jdUploading}
                                                     className={`pi-upload-pill${profileData?.hasActiveJD ? ' pi-upload-pill--secondary' : ''}`}
-                                                    data-accent="blue"
+                                                    data-accent="gold"
                                                     aria-busy={jdUploading}
                                                     aria-label={jdUploading ? 'Parsing job description' : (profileData?.hasActiveJD ? 'Replace job description' : 'Upload job description')}
                                                 >
@@ -1470,7 +1470,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex items-center justify-between mb-5">
                                                         <div className="flex items-center gap-3">
                                                             <div className="relative">
-                                                                <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.15) 0%, rgba(6,182,212,0.1) 100%)', border: '1px solid rgba(16,185,129,0.25)' }}>
+                                                                <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.15) 0%, rgba(249,115,22,0.1) 100%)', border: '1px solid rgba(16,185,129,0.25)' }}>
                                                                     <Briefcase size={15} className="text-emerald-400" />
                                                                 </div>
                                                                 {negotiationScript && (
@@ -1524,7 +1524,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                                     }}
                                                                     disabled={negotiationGenerating}
                                                                     primary={true}
-                                                                    style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.2) 0%, rgba(6,182,212,0.15) 100%)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399' }}
+                                                                    style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.2) 0%, rgba(249,115,22,0.15) 100%)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399' }}
                                                                 >
                                                                     {negotiationGenerating ? <RefreshCw size={11} className="animate-spin" /> : <Sparkles size={11} />}
                                                                     {negotiationGenerating ? 'Generating…' : 'Generate Script'}
@@ -1543,7 +1543,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     {/* Empty state */}
                                                     {!negotiationScript && !negotiationGenerating && !negotiationError && (
                                                         <div className="flex flex-col items-center justify-center py-8 gap-3">
-                                                            <div className="w-12 h-12 rounded-2xl flex items-center justify-center" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.08) 0%, rgba(6,182,212,0.06) 100%)', border: '1px solid rgba(16,185,129,0.15)' }}>
+                                                            <div className="w-12 h-12 rounded-2xl flex items-center justify-center" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.08) 0%, rgba(249,115,22,0.06) 100%)', border: '1px solid rgba(16,185,129,0.15)' }}>
                                                                 <Briefcase size={20} className="text-emerald-500/50" />
                                                             </div>
                                                             <div className="text-center">
@@ -1575,7 +1575,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                             }}>
                                                             {/* Salary Range Hero */}
                                                             {negotiationScript.salary_range && (
-                                                                <div className="rounded-xl p-4 flex items-center justify-between" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.08) 0%, rgba(6,182,212,0.06) 100%)', border: '1px solid rgba(16,185,129,0.18)' }}>
+                                                                <div className="rounded-xl p-4 flex items-center justify-between" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.08) 0%, rgba(249,115,22,0.06) 100%)', border: '1px solid rgba(16,185,129,0.18)' }}>
                                                                     <div>
                                                                         <div className="text-[9px] font-bold uppercase tracking-widest text-emerald-500/70 mb-1">Target Compensation</div>
                                                                         <div className="text-xl font-bold tracking-tight" style={{ color: '#34d399' }}>
@@ -1614,9 +1614,9 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                                     label: 'Justify Your Ask',
                                                                     sublabel: 'Link your track record to the number',
                                                                     content: negotiationScript.justification,
-                                                                    accent: '#60a5fa',
-                                                                    accentBg: 'rgba(96,165,250,0.07)',
-                                                                    accentBorder: 'rgba(96,165,250,0.2)',
+                                                                    accent: 'var(--accent-primary)',
+                                                                    accentBg: 'rgb(var(--accent-rgb) / 0.07)',
+                                                                    accentBorder: 'rgb(var(--accent-rgb) / 0.2)',
                                                                     quote: false,
                                                                 },
                                                                 {

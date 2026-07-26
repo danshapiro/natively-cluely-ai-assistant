@@ -221,9 +221,9 @@ const FollowUpEmailModal: React.FC<FollowUpEmailModalProps> = ({ isOpen, onClose
                                     <div className="absolute inset-0 flex items-center justify-center z-10 bg-[#121212]/50 backdrop-blur-[2px]">
                                         <div className="flex flex-col items-center gap-4">
                                             <div className="relative">
-                                                <div className="w-10 h-10 border-2 border-[#27272A] border-t-blue-500 rounded-full animate-spin"></div>
+                                                <div className="w-10 h-10 border-2 border-[#27272A] border-t-accent-primary rounded-full animate-spin"></div>
                                                 <div className="absolute inset-0 flex items-center justify-center">
-                                                    <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
+                                                    <div className="w-2 h-2 bg-accent-primary rounded-full animate-pulse"></div>
                                                 </div>
                                             </div>
                                             <span className="text-xs font-medium text-[#71717A] animate-pulse">Drafting perfect follow-up...</span>
@@ -249,6 +249,7 @@ const FollowUpEmailModal: React.FC<FollowUpEmailModalProps> = ({ isOpen, onClose
                                         className="flex items-center gap-2 px-5 py-2.5 bg-[#202124] hover:bg-[#303134] rounded-full border border-[#5F6368] transition-colors group"
                                     >
                                         <div className="w-4 h-4 relative flex items-center justify-center">
+                                            {/* Google brand gradient — intentionally NOT the app accent (allowlisted in AccentGoldCrimson.test.mjs) */}
                                             <span className="font-bold text-lg leading-none bg-clip-text text-transparent bg-gradient-to-r from-blue-500 via-red-500 to-yellow-500">G</span>
                                         </div>
                                         <span className="text-[#E8EAED] text-[13px] font-medium tracking-wide">Gmail</span>

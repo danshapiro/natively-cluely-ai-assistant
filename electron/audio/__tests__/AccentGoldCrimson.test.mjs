@@ -163,3 +163,15 @@ test('Launcher + MeetingDetails: no blue accents remain', () => {
   assertNoBlueAccents('src/components/Launcher.tsx');
   assertNoBlueAccents('src/components/MeetingDetails.tsx');
 });
+
+// The Google "G" wordmark gradient is a third-party brand color, NOT the app
+// accent — it is the single allowlisted blue in the codebase.
+export const GOOGLE_G_ALLOW = 'from-blue-500 via-red-500 to-yellow-500';
+
+test('small components: no blue accents remain (Google G wordmark allowlisted)', () => {
+  assertNoBlueAccents('src/components/settings/Sidebar.tsx');
+  assertNoBlueAccents('src/components/FollowUpEmailModal.tsx', [GOOGLE_G_ALLOW]);
+  assertNoBlueAccents('src/components/dynamic-actions/DynamicActionCard.tsx');
+  assertNoBlueAccents('src/components/Cropper.tsx');
+  assertNoBlueAccents('src/components/ProfileIntelligenceSettings.tsx');
+});

@@ -36,7 +36,7 @@ export const DynamicActionCard: React.FC<Props> = ({ action, isPrimary, onAccept
         'group relative flex items-stretch gap-2 px-2.5 py-2 rounded-[12px]',
         'border backdrop-blur-md no-drag select-none',
         isPrimary
-          ? 'border-blue-400/40 overlay-action-primary-surface'
+          ? 'border-accent-primary/40 overlay-action-primary-surface'
           : 'overlay-control-surface',
         'transition-colors duration-150 cursor-pointer',
       ].join(' ')}
