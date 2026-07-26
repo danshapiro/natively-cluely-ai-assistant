@@ -402,10 +402,10 @@ Expected: all PASS.
 npm run build
 grep -o "Atkinson Hyperlegible" dist/assets/*.css | wc -l
 ls dist/assets/ | grep -ci "atkinson"
-grep -o "font-weight:[^;}]*" dist/assets/*.css | sort | uniq -c | head -30
+grep -ohE "@font-face[^{]*\{[^}]*Atkinson Hyperlegible[^}]*\}" dist/assets/*.css | grep -oE "font-weight:[^;}]+" | sort | uniq -c
 ```
 
-Expected: `npm run build` exits 0 (tsc + vite build). The first grep ≥ 5 (four `@font-face` blocks + the `--font-system` var + Tailwind `font-sans`). The `ls` shows 4 hashed Atkinson `.woff2` assets (17-19 KB each; above Vite's inline threshold). The font-weight survey shows the Atkinson faces at 400/700 only — confirming a 500/600 request resolves within the family (family matching precedes weight matching per CSS Fonts 4; 500 → the real 400 face, 600 → the real 700 face) and cannot fall through to a different family.
+Expected: `npm run build` exits 0 (tsc + vite build). The first grep ≥ 5 (four `@font-face` blocks + the `--font-system` var + Tailwind `font-sans`). The `ls` shows 4 hashed Atkinson `.woff2` assets (17-19 KB each; above Vite's inline threshold). The family-aware survey extracts ONLY the Atkinson `@font-face` blocks from the built CSS and shows exactly two weight values — `400` (count 2: regular + italic) and `700` (count 2: bold + bold-italic) — and nothing else. Other weights DO exist elsewhere in the built CSS (CelebMF declares 500, CelebMFLight declares 300, and Tailwind emits `.font-medium`/`.font-semibold` utilities at 500/600); they are outside the Atkinson blocks and MUST NOT appear in this output. Atkinson-at-400/700-only confirms a 500/600 request resolves within the family (family matching precedes weight matching per CSS Fonts 4; 500 → the real 400 face, 600 → the real 700 face) and cannot fall through to a different family.
 
 - [ ] **Step 6: Commit**
 
