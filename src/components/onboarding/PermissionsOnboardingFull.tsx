@@ -624,7 +624,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     border: 'none',
                     fontSize: '11px',
                     fontWeight: 600,
-                    color: '#FFFFFF',
+                    color: 'var(--accent-on-accent)',
                     cursor: 'pointer',
                     fontFamily: "'Inter', sans-serif",
                     transition: 'opacity 150ms',
