@@ -211,3 +211,15 @@ test('ACCEPTANCE: no text-white on solid accent fills (dark theme needs near-bla
   }
   assert.deepEqual(offenders, [], `use text-accent-on-accent on accent fills:\n${offenders.join('\n')}`);
 });
+
+test('ACCEPTANCE: no text-white on jelly-gradient fills (gradient-text rule)', () => {
+  const offenders = [];
+  for (const rel of walkSources('src')) {
+    read(rel).split('\n').forEach((line, i) => {
+      if (line.includes('from-accent-grad-from') && line.includes('text-white')) {
+        offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, [], `gradient-text rule violations:\n${offenders.join('\n')}`);
+});

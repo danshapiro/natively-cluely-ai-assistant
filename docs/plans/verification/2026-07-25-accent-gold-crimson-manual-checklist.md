@@ -21,3 +21,4 @@ at 100% overlay opacity (the default).
 - [ ] Interface card "What should I answer?" pill: near-black text readable on the gradient in both themes; the circular arrow button keeps the crimson tail with its white icon.
 - [ ] Browser extension popup: gold primary button, readable text, hover darkens (never white-on-bright-gold), gold focus ring.
 - [ ] Update modal: gold progress bar + buttons.
+- [ ] Launcher start button: idle state = gold gradient with readable near-black label (amber-capped tail); active meeting state = green layer with white label; both readable in both themes.
