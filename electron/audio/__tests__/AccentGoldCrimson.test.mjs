@@ -132,3 +132,19 @@ test('index.css: no blue literals remain anywhere in the file', () => {
 test('IagoInterface.tsx: no blue accents remain', () => {
   assertNoBlueAccents('src/components/IagoInterface.tsx');
 });
+
+test('card color families live in ONE shared module, consumed by both settings files', () => {
+  const shared = read('src/utils/cardColorFamilies.ts');
+  assert.match(shared, /export const getBadgeStyle/);
+  assert.match(shared, /export const getIconStyle/);
+  assert.match(shared, /case 'gold':/);
+  assert.match(shared, /case 'rose':/);
+  assert.match(shared, /case 'stone':/);
+  assert.ok(!/case 'blue':|case 'cyan':|case 'indigo':/.test(shared), 'shared module still has cool families');
+  const help = read('src/components/settings/HelpSettings.tsx');
+  const overlay = read('src/components/SettingsOverlay.tsx');
+  assert.ok(help.includes("from '../../utils/cardColorFamilies'"), 'HelpSettings must import the shared module');
+  assert.ok(overlay.includes("from '../utils/cardColorFamilies'"), 'SettingsOverlay must import the shared module');
+  assert.ok(!/const getBadgeStyle|const getIconStyle/.test(help), 'HelpSettings still defines a local copy');
+  assert.ok(!/const getBadgeStyle|const getIconStyle/.test(overlay), 'SettingsOverlay still defines a local copy');
+});

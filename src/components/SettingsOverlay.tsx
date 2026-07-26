@@ -19,6 +19,7 @@ import { LocalWhisperModelPanel } from './LocalWhisperModelPanel';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { isMac } from '../utils/platformUtils';
+import { getBadgeStyle, getIconStyle } from '../utils/cardColorFamilies';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import {
     clampOverlayOpacity,
@@ -261,34 +262,6 @@ const ProviderSelect: React.FC<ProviderSelectProps> = ({ value, options, onChang
     }, []);
 
     const selected = options.find(o => o.id === value);
-
-    const getBadgeStyle = (color?: string) => {
-        switch (color) {
-            case 'blue': return 'bg-blue-500/10 text-blue-500 border-blue-500/20';
-            case 'orange': return 'bg-orange-500/10 text-orange-500 border-orange-500/20';
-            case 'purple': return 'bg-purple-500/10 text-purple-500 border-purple-500/20';
-            case 'teal': return 'bg-teal-500/10 text-teal-500 border-teal-500/20';
-            case 'cyan': return 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20';
-            case 'indigo': return 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20';
-            case 'green': return 'bg-green-500/10 text-green-500 border-green-500/20';
-            default: return 'bg-gray-500/10 text-gray-500 border-gray-500/20';
-        }
-    };
-
-    const getIconStyle = (color?: string, isSelectedItem: boolean = false) => {
-        if (isSelectedItem) return 'bg-accent-primary text-white shadow-sm';
-        // For unselected items in list or trigger
-        switch (color) {
-            case 'blue': return 'bg-blue-500/10 text-blue-600';
-            case 'orange': return 'bg-orange-500/10 text-orange-600';
-            case 'purple': return 'bg-purple-500/10 text-purple-600';
-            case 'teal': return 'bg-teal-500/10 text-teal-600';
-            case 'cyan': return 'bg-cyan-500/10 text-cyan-600';
-            case 'indigo': return 'bg-indigo-500/10 text-indigo-600';
-            case 'green': return 'bg-green-500/10 text-green-600';
-            default: return 'bg-gray-500/10 text-gray-600';
-        }
-    };
 
     return (
         <div ref={containerRef} className="relative z-20 font-sans">
@@ -2421,14 +2394,14 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         value={sttProvider}
                                                         onChange={(val) => handleSttProviderChange(val as any)}
                                                         options={[
-                                                            { id: 'google', label: 'Google Cloud', badge: googleServiceAccountPath ? 'Saved' : null, recommended: true, desc: 'gRPC streaming via Service Account', color: 'blue', icon: <Mic size={14} /> },
+                                                            { id: 'google', label: 'Google Cloud', badge: googleServiceAccountPath ? 'Saved' : null, recommended: true, desc: 'gRPC streaming via Service Account', color: 'gold', icon: <Mic size={14} /> },
                                                             { id: 'groq', label: 'Groq Whisper', badge: hasStoredSttGroqKey ? 'Saved' : null, recommended: true, desc: 'Ultra-fast REST transcription', color: 'orange', icon: <Mic size={14} /> },
                                                             { id: 'openai', label: 'OpenAI Whisper', badge: hasStoredSttOpenaiKey ? 'Saved' : null, desc: 'OpenAI-compatible Whisper API', color: 'green', icon: <Mic size={14} /> },
                                                             { id: 'deepgram', label: 'Deepgram Nova-3', badge: hasStoredDeepgramKey ? 'Saved' : null, recommended: true, desc: 'High-accuracy REST transcription', color: 'purple', icon: <Mic size={14} /> },
                                                             { id: 'elevenlabs', label: 'ElevenLabs Scribe', badge: hasStoredElevenLabsKey ? 'Saved' : null, desc: 'Scribe v2 Realtime API', color: 'teal', icon: <Mic size={14} /> },
-                                                            { id: 'azure', label: 'Azure Speech', badge: hasStoredAzureKey ? 'Saved' : null, desc: 'Microsoft Cognitive Services STT', color: 'cyan', icon: <Mic size={14} /> },
-                                                            { id: 'ibmwatson', label: 'IBM Watson', badge: hasStoredIbmWatsonKey ? 'Saved' : null, desc: 'IBM Watson cloud STT service', color: 'indigo', icon: <Mic size={14} /> },
-                                                            { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, recommended: true, desc: '60+ languages, multilingual, domain context', color: 'cyan', icon: <Mic size={14} /> },
+                                                            { id: 'azure', label: 'Azure Speech', badge: hasStoredAzureKey ? 'Saved' : null, desc: 'Microsoft Cognitive Services STT', color: 'orange', icon: <Mic size={14} /> },
+                                                            { id: 'ibmwatson', label: 'IBM Watson', badge: hasStoredIbmWatsonKey ? 'Saved' : null, desc: 'IBM Watson cloud STT service', color: 'rose', icon: <Mic size={14} /> },
+                                                            { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, recommended: true, desc: '60+ languages, multilingual, domain context', color: 'orange', icon: <Mic size={14} /> },
                                                             { id: 'local-whisper', label: 'Local Whisper', badge: null, desc: 'Privacy-first: runs 100% on your device', color: 'green', icon: <Cpu size={14} /> },
                                                         ]}
                                                     />

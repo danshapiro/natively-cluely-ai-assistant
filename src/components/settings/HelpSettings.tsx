@@ -10,6 +10,7 @@ import { SiOpenai, SiGoogle } from 'react-icons/si';
 import { useShortcuts } from '../../hooks/useShortcuts';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 import { isMac, getModifierSymbol } from '../../utils/platformUtils';
+import { getBadgeStyle, getIconStyle } from '../../utils/cardColorFamilies';
 import iagoIcon from '../icon.png';
 import { MODELS } from '../../../electron/llm/modelRegistry';
 
@@ -565,33 +566,6 @@ const MockFastModeAnim = () => {
 
 // Audio Mock Animations
 
-const getBadgeStyle = (color?: string) => {
-    switch (color) {
-        case 'blue': return 'bg-blue-500/10 text-blue-500 border-blue-500/20';
-        case 'orange': return 'bg-orange-500/10 text-orange-500 border-orange-500/20';
-        case 'purple': return 'bg-purple-500/10 text-purple-500 border-purple-500/20';
-        case 'teal': return 'bg-teal-500/10 text-teal-500 border-teal-500/20';
-        case 'cyan': return 'bg-cyan-500/10 text-cyan-500 border-cyan-500/20';
-        case 'indigo': return 'bg-indigo-500/10 text-indigo-500 border-indigo-500/20';
-        case 'green': return 'bg-green-500/10 text-green-500 border-green-500/20';
-        default: return 'bg-gray-500/10 text-gray-500 border-gray-500/20';
-    }
-};
-
-const getIconStyle = (color?: string, isSelectedItem: boolean = false) => {
-    if (isSelectedItem) return 'bg-accent-primary text-white shadow-sm';
-    switch (color) {
-        case 'blue': return 'bg-blue-500/10 text-blue-600';
-        case 'orange': return 'bg-orange-500/10 text-orange-600';
-        case 'purple': return 'bg-purple-500/10 text-purple-600';
-        case 'teal': return 'bg-teal-500/10 text-teal-600';
-        case 'cyan': return 'bg-cyan-500/10 text-cyan-600';
-        case 'indigo': return 'bg-indigo-500/10 text-indigo-600';
-        case 'green': return 'bg-green-500/10 text-green-600';
-        default: return 'bg-gray-500/10 text-gray-600';
-    }
-};
-
 const MockProviderSelectionAnim = () => {
     const isLight = useResolvedTheme() === 'light';
     const [isOpen, setIsOpen] = useState(false);
@@ -602,11 +576,11 @@ const MockProviderSelectionAnim = () => {
 
     const options = [
         { id: 'deepgram', label: 'Deepgram Nova-3', badge: 'Saved', recommended: true, desc: 'High-accuracy REST transcription', color: 'purple', icon: <Mic size={14} /> },
-        { id: 'google', label: 'Google Cloud', badge: 'Saved', recommended: false, desc: 'gRPC streaming via Service Account', color: 'blue', icon: <Mic size={14} /> },
+        { id: 'google', label: 'Google Cloud', badge: 'Saved', recommended: false, desc: 'gRPC streaming via Service Account', color: 'gold', icon: <Mic size={14} /> },
         { id: 'groq', label: 'Groq Whisper', badge: '', recommended: false, desc: 'Fast LPU whisper transcription', color: 'orange', icon: <Mic size={14} /> },
         { id: 'azure', label: 'Azure Speech', badge: '', recommended: false, desc: 'Enterprise tier transcription', color: 'teal', icon: <Mic size={14} /> },
-        { id: 'soniox', label: 'Soniox', badge: '', recommended: false, desc: 'Medical-grade transcription', color: 'cyan', icon: <Mic size={14} /> },
-        { id: 'ibm', label: 'IBM Watson', badge: '', recommended: false, desc: 'Watson Speech-to-Text', color: 'indigo', icon: <Mic size={14} /> },
+        { id: 'soniox', label: 'Soniox', badge: '', recommended: false, desc: 'Medical-grade transcription', color: 'orange', icon: <Mic size={14} /> },
+        { id: 'ibm', label: 'IBM Watson', badge: '', recommended: false, desc: 'Watson Speech-to-Text', color: 'rose', icon: <Mic size={14} /> },
     ];
     const selected = options[0];
 
