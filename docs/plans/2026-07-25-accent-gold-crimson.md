@@ -607,10 +607,11 @@ Replace the whole 770-825 range with (structure identical; only selector hook, g
 
 ```css
 /* Primary send button — Tailwind `bg-button-primary-bg` class is the
-   selector hook (renamed from `bg-[#007AFF]` in lockstep with
-   IagoInterface.tsx); replace the flat fill with the gold/crimson 160deg
-   gradient, deeper outer glow, so it stays unmistakably the primary
-   action. */
+   selector hook (renamed in lockstep from the old hardcoded iOS-blue
+   arbitrary-value class in IagoInterface.tsx; no literal here — this
+   file's sweep test scans comments too); replace the flat fill with the
+   gold/crimson 160deg gradient, deeper outer glow, so it stays
+   unmistakably the primary action. */
 [data-interface-theme="modern"] button[class~="bg-button-primary-bg"] {
   background: linear-gradient(160deg,
       var(--accent-gradient-from) 0%,
@@ -673,8 +674,9 @@ Replace 827-862 with:
 ```css
 /* User chat-message bubble — the question card the user types.
    Targets Tailwind `bg-accent-primary/10` (light) / `bg-accent-primary/20`
-   (dark) (renamed in lockstep from bg-blue-500/10 / bg-blue-600/20 in
-   IagoInterface.tsx) so the bubble adopts the send button's gold jelly
+   (dark) (renamed in lockstep from the old blue-family /10 and /20
+   classes in IagoInterface.tsx — no literals here; the sweep test scans
+   comments too) so the bubble adopts the send button's gold jelly
    identity. TEXT-BEARING surface: multiline bubble text spans the full
    160deg gradient, and #1A1A1A on the crimson stop #B00000 measures
    2.36:1 — so the bubble's tail is capped at the deep-amber text stop
@@ -1328,6 +1330,21 @@ test('iOS-blue inline cluster: no blue accents remain', () => {
 | 369 | `bg-[#007AFF] hover:bg-[#0062CC] text-white` | `bg-button-primary-bg hover:bg-button-primary-hover text-accent-on-accent` |
 | 376 | same as 369 | same replacement |
 
+**GRADIENT-TEXT RULE (Steps 4-6):** the jelly gradient tokens are
+theme-INVARIANT (gold `#F0B010` -> `#E08000` -> crimson `#B00000` in both
+themes), but `--accent-on-accent` is theme-VARIANT (`#1A1A1A` dark /
+`#FFFFFF` light). Text sitting directly on one of these gradients must
+therefore be hardcoded near-black `#1A1A1A` — NEVER
+`var(--accent-on-accent)` / `text-accent-on-accent`, which would paint
+white on gold in light theme (~1.6-2.6:1). This mirrors the modern skin,
+which forces `--accent-on-accent: #1A1A1A` for exactly this reason. In
+addition, per Validation amendment 2, every TEXT-BEARING gradient fill
+caps its tail at `var(--accent-gradient-text-to)` (`#1A1A1A` stays
+>=4.77:1); only icon-only gradient fills keep the full crimson
+`var(--accent-gradient-to)` tail. (`var(--accent-on-accent)` remains
+correct on theme-variant SOLID fills like `--accent-primary` /
+`bg-button-primary-bg` — e.g. Step 3's rows and Step 4's line 411 row.)
+
 - [ ] **Step 4: `PermissionsToaster.tsx` swaps**
 
 Lines 23-24, the `T` token object (anchor: `blue:    '#007AFF',`): rename the keys and retoken:
@@ -1341,7 +1358,8 @@ Then `grep -n "T\.blue\|T\.blueG" src/components/onboarding/PermissionsToaster.t
 
 | Line | Old | New |
 |---|---|---|
-| 287 | `linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)` | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-to) 100%)` |
+| 287 | `linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)` | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-text-to) 100%)` — TEXT-BEARING (the "Open Settings" label at ~302 sits on this fill): tail capped per the GRADIENT-TEXT RULE |
+| 291 | `color: '#fff',` (the "Open Settings" CTA label on the gradient) | `color: '#1A1A1A',` (hardcoded near-black per the GRADIENT-TEXT RULE — NOT `var(--accent-on-accent)`) |
 | 289 | `'0 6px 18px rgba(37,99,235,0.25), inset 0 1px 0 rgba(255,255,255,0.2)'` | `'0 6px 18px rgb(var(--accent-glow-rgb) / 0.25), inset 0 1px 0 rgba(255,255,255,0.2)'` |
 | 290 | `'0 8px 24px rgba(37,99,235,0.35), inset 0 1px 0 rgba(255,255,255,0.2)'` | `'0 8px 24px rgb(var(--accent-glow-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.2)'` |
 | 411 | `background: '#007AFF'` … `boxShadow: '0 2px 6px rgba(0,122,255,0.3)'` … `color: '#FFFFFF'` | `background: 'var(--accent-primary)'` … `boxShadow: '0 2px 6px rgb(var(--accent-rgb) / 0.3)'` … `color: 'var(--accent-on-accent)'` |
@@ -1355,20 +1373,20 @@ Line 35 (anchor: `activeBlue:  '#007AFF',`): rename to `activeAccent: 'var(--acc
 
 | Line | Old | New |
 |---|---|---|
-| 457 | cobalt `linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)` | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-to) 100%)` |
+| 457 | cobalt `linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)` (active-state fill; inactive stays flat `#E5E7EB`) | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-text-to) 100%)` — TEXT-BEARING (`{btnConfig.label}` at ~477 sits on this fill): tail capped per the GRADIENT-TEXT RULE |
 | 461 | `'0 8px 24px rgba(37,99,235,0.35), inset 0 1px 0 rgba(255,255,255,0.2)'` | `'0 8px 24px rgb(var(--accent-glow-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.2)'` |
-
-If either onboarding gradient chip renders TEXT on the gradient fill with a hardcoded white, change that color to `var(--accent-on-accent)` (grep the surrounding ~10 lines for `color: '#fff` / `#FFFFFF`).
+| 467 | `color: btnConfig.active ? '#FFFFFF' : '#9CA3AF',` (button label) | `color: btnConfig.active ? '#1A1A1A' : '#9CA3AF',` (near-black on the active gradient per the GRADIENT-TEXT RULE; inactive gray unchanged) |
+| 478 | `color={btnConfig.active ? '#FFFFFF' : '#9CA3AF'}` (the `<ArrowRight>` icon beside the label) | `color={btnConfig.active ? '#1A1A1A' : '#9CA3AF'}` (kept matched to the label so icon and text read as one unit) |
 
 - [ ] **Step 6: `IagoInterfaceCard.tsx` swaps**
 
 | Line | Old | New |
 |---|---|---|
 | 111 | `shadow-[0_8px_20px_rgba(37,99,235,0.35)]` | `shadow-[0_8px_20px_rgb(var(--accent-glow-rgb)/0.35)]` |
-| 112 | inline cobalt gradient `#5B8EF0…#3B6FE8…#2D5FD4` | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-to) 100%)` |
+| 112 | inline cobalt gradient `#5B8EF0…#3B6FE8…#2D5FD4` | `linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-text-to) 100%)` — TEXT-BEARING (the "What should I answer?" span at ~114 sits on this fill): tail capped per the GRADIENT-TEXT RULE |
 | 198 | `background: "linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)", boxShadow: "0 8px 20px rgba(37,99,235,0.35)"` | `background: "linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-to) 100%)", boxShadow: "0 8px 20px rgb(var(--accent-glow-rgb) / 0.35)"` |
 
-Same white-text check as Step 5: the pill at line 111 is `text-white` on the gradient — change to `text-accent-on-accent`.
+The pill at line 111 is `text-white` on the gradient — change to `text-[#1A1A1A]` (hardcoded near-black per the GRADIENT-TEXT RULE; `text-accent-on-accent` would render WHITE in light theme on this theme-invariant gold gradient). The line 198 circular button is ICON-ONLY (its content is a gloss div plus an SVG arrow with `stroke="white"`; no text node, no `text-white` in its className at 197): it keeps the full crimson `var(--accent-gradient-to)` tail and its white icon stroke unchanged (non-text — the icon sits in the gradient's mid band, which clears the 3:1 non-text bar).
 
 - [ ] **Step 7: Run tests + typecheck** — `node --test electron/audio/__tests__/AccentGoldCrimson.test.mjs && npx tsc --noEmit` — expected PASS + clean.
 
@@ -1377,6 +1395,12 @@ Same white-text check as Step 5: the pill at line 111 is `text-white` on the gra
 ```bash
 git add src/components/UpdateModal.tsx src/components/onboarding/PermissionsToaster.tsx src/components/onboarding/PermissionsOnboardingFull.tsx src/components/IagoInterfaceCard.tsx electron/audio/__tests__/AccentGoldCrimson.test.mjs
 git commit -m "feat(theme): retoken iOS-blue inline-style cluster (UpdateModal, onboarding, interface card)
+
+Text-bearing theme-invariant gradient fills (toaster CTA, onboarding
+active buttons, interface-card pill) get hardcoded near-black #1A1A1A
+text and cap their gradient tail at --accent-gradient-text-to;
+theme-variant solid fills keep var(--accent-on-accent). Icon-only
+gradient surfaces keep the full crimson tail.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1562,7 +1586,8 @@ at 100% overlay opacity (the default).
 - [ ] ERROR states unchanged: recording-stop button, validation errors, red pulses — still the old bright red, clearly distinct from brand crimson.
 - [ ] WARNING states unchanged: amber callouts and permission warnings.
 - [ ] Launcher: gold wash gradient, progress bar, "Finalizing..." spinner all gold; refresh glow gold.
-- [ ] Onboarding permissions toaster + full screen: gold chips/gradients, no blue halo.
+- [ ] Onboarding permissions toaster + full screen: gold chips/gradients, no blue halo. "Open Settings" CTA and the active step buttons: near-black text readable on the gold->amber gradient in BOTH themes (light theme especially — never white-on-gold).
+- [ ] Interface card "What should I answer?" pill: near-black text readable on the gradient in both themes; the circular arrow button keeps the crimson tail with its white icon.
 - [ ] Browser extension popup: gold primary button, readable text, hover darkens (never white-on-bright-gold), gold focus ring.
 - [ ] Update modal: gold progress bar + buttons.
 ```
