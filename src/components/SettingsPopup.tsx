@@ -2,7 +2,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { MessageSquare, Camera, Zap, User } from 'lucide-react';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
-import { getModifierSymbol } from '../utils/platformUtils';
+import { isMac } from '../utils/platformUtils';
+import { displayShortcutKeys, SHORTCUT_FALLBACK_KEYS } from '../lib/shortcutDisplay.mjs';
 import { getMeetingInterfaceTheme, type MeetingInterfaceTheme } from '../lib/meetingInterfaceTheme';
 
 const SettingsPopup = () => {
@@ -396,7 +397,7 @@ const SettingsPopup = () => {
                     </div>
                     <div className="flex gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
                         {/* Dynamic Keys for Toggle Visibility */}
-                        {(shortcuts.toggleVisibility || [getModifierSymbol('cmd'), 'B']).map((key, index) => (
+                        {displayShortcutKeys(shortcuts.toggleVisibility, SHORTCUT_FALLBACK_KEYS.toggleVisibility, isMac).map((key, index) => (
                             <div key={index} className={`px-1.5 py-0.5 rounded border text-[10px] font-medium min-w-[20px] text-center ${shortcutKeyClass}`}>
                                 {key}
                             </div>
@@ -412,7 +413,7 @@ const SettingsPopup = () => {
                     </div>
                     <div className="flex gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
                         {/* Dynamic Keys for Take Screenshot */}
-                        {(shortcuts.takeScreenshot || [getModifierSymbol('cmd'), 'H']).map((key, index) => (
+                        {displayShortcutKeys(shortcuts.takeScreenshot, SHORTCUT_FALLBACK_KEYS.takeScreenshot, isMac).map((key, index) => (
                             <div key={index} className={`px-1.5 py-0.5 rounded border text-[10px] font-medium min-w-[20px] text-center ${shortcutKeyClass}`}>
                                 {key}
                             </div>

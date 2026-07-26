@@ -10,6 +10,7 @@ import { SiOpenai, SiGoogle } from 'react-icons/si';
 import { useShortcuts } from '../../hooks/useShortcuts';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 import { isMac, getModifierSymbol } from '../../utils/platformUtils';
+import { displayShortcutKeys, normalizeKeysForPlatform, SHORTCUT_FALLBACK_KEYS } from '../../lib/shortcutDisplay.mjs';
 import { getBadgeStyle, getIconStyle } from '../../utils/cardColorFamilies';
 import iagoIcon from '../icon.png';
 import { MODELS } from '../../../electron/llm/modelRegistry';
@@ -127,11 +128,10 @@ const MockAppInterface = () => {
                                 <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 pointer-events-none text-[13px] text-text-secondary opacity-60">
                                     <span className="hidden sm:inline">Ask anything on screen or conversation, or</span>
                                     <div className="flex items-center gap-1 opacity-80 sm:ml-0.5">
-                                        <kbd className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center bg-bg-item-surface border-border-subtle text-text-primary shadow-sm">{getModifierSymbol('cmd')}</kbd>
-                                        <span className="text-[10px]">+</span>
-                                        <kbd className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center bg-bg-item-surface border-border-subtle text-text-primary shadow-sm">{getModifierSymbol('shift')}</kbd>
-                                        <span className="text-[10px]">+</span>
-                                        <kbd className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center bg-bg-item-surface border-border-subtle text-text-primary shadow-sm">H</kbd>
+                                        {displayShortcutKeys([], SHORTCUT_FALLBACK_KEYS.selectiveScreenshot, isMac).flatMap((key, i) => [
+                                            ...(i > 0 ? [<span key={`sep-${i}`} className="text-[10px]">+</span>] : []),
+                                            <kbd key={`key-${i}`} className="px-1.5 py-0.5 rounded border text-[10px] font-sans min-w-[20px] text-center bg-bg-item-surface border-border-subtle text-text-primary shadow-sm">{key}</kbd>,
+                                        ])}
                                     </div>
                                     <span className="hidden sm:inline">for selective screenshot</span>
                                 </div>
@@ -1252,12 +1252,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                 { Icon: Monitor, color: 'rose', title: 'Screenshot & Ask', badge: null, bc: '', kbd: ['⌘', '⇧', 'H'], desc: 'Forces a full-screen capture and immediately processes it through the LLM.' },
                                 { Icon: EyeOff, color: 'slate', title: 'Stealth Execute', badge: null, bc: '', kbd: ['⌘', '↵'], desc: 'Processes context in the background without ever revealing the interface.' },
                             ] as Array<{ Icon: React.ElementType; color: 'gold' | 'violet' | 'teal' | 'emerald' | 'orange' | 'amber' | 'stone' | 'rose' | 'slate'; title: string; badge: string | null; bc: string; kbd: string[]; desc: string }>).map(({ Icon, color, title, badge, bc, kbd, desc }) => {
-                                const resolvedKbd = kbd.map(k =>
-                                    k === '⌘' ? getModifierSymbol('cmd')
-                                  : k === '⇧' ? getModifierSymbol('shift')
-                                  : k === '⌥' ? getModifierSymbol('option')
-                                  : k
-                                );
+                                const resolvedKbd = normalizeKeysForPlatform(kbd, isMac);
                                 const t = {
                                     gold: { bg: 'bg-accent-primary/10', text: 'text-accent-primary', border: 'border-accent-primary/20', glow: 'group-hover:shadow-[0_0_0_1px_rgb(var(--accent-rgb)/0.2),0_4px_12px_rgb(var(--accent-rgb)/0.07)]' },
                                     violet: { bg: 'bg-violet-500/10', text: 'text-violet-400', border: 'border-violet-500/20', glow: 'group-hover:shadow-[0_0_0_1px_rgba(139,92,246,0.2),0_4px_12px_rgba(139,92,246,0.07)]' },
@@ -1419,7 +1414,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                         </div>
                                     </div>
                                     <div className="flex gap-1 shrink-0">
-                                        {(shortcuts.toggleVisibility || [getModifierSymbol('cmd'), 'B']).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
+                                        {displayShortcutKeys(shortcuts.toggleVisibility, SHORTCUT_FALLBACK_KEYS.toggleVisibility, isMac).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
                                     </div>
                                 </div>
 
@@ -1434,7 +1429,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                         </div>
                                     </div>
                                     <div className="flex gap-1 shrink-0">
-                                        {(shortcuts.takeScreenshot || [getModifierSymbol('cmd'), 'H']).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
+                                        {displayShortcutKeys(shortcuts.takeScreenshot, SHORTCUT_FALLBACK_KEYS.takeScreenshot, isMac).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
                                     </div>
                                 </div>
 
@@ -1449,7 +1444,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                         </div>
                                     </div>
                                     <div className="flex gap-1 shrink-0">
-                                        {(shortcuts.processScreenshots || [getModifierSymbol('cmd'), 'Enter']).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
+                                        {displayShortcutKeys(shortcuts.processScreenshots, SHORTCUT_FALLBACK_KEYS.processScreenshots, isMac).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
                                     </div>
                                 </div>
 
@@ -1464,7 +1459,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                         </div>
                                     </div>
                                     <div className="flex gap-1 shrink-0">
-                                        {(shortcuts.captureAndProcess || [getModifierSymbol('cmd'), getModifierSymbol('shift'), 'Enter']).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
+                                        {displayShortcutKeys(shortcuts.captureAndProcess, SHORTCUT_FALLBACK_KEYS.captureAndProcess, isMac).map((key: string, i: number) => <span key={i} className={kbdClass}>{key}</span>)}
                                     </div>
                                 </div>
                             </div>

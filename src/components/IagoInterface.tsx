@@ -221,7 +221,8 @@ import { NegotiationCoachingCard } from '../premium';
 import type { DynamicActionPayload } from '../types/electron';
 import { getCodexCliModelDisplayName, getStandardCloudModelDisplayName } from '../utils/modelUtils';
 import { MODELS } from '../../electron/llm/modelRegistry';
-import { getModifierSymbol, isMac } from '../utils/platformUtils';
+import { isMac } from '../utils/platformUtils';
+import { displayShortcutKeys, SHORTCUT_FALLBACK_KEYS } from '../lib/shortcutDisplay.mjs';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
 import ResizeToggle from './ui/ResizeToggle';
 import RollingTranscript from './ui/RollingTranscript';
@@ -6820,7 +6821,7 @@ Provide only the answer, nothing else.`;
                       <span>Ask anything on screen or conversation, or</span>
                       <div className="flex items-center gap-1 opacity-80">
                         {(
-                          shortcuts.selectiveScreenshot || [getModifierSymbol('cmd'), 'Shift', 'H']
+                          displayShortcutKeys(shortcuts.selectiveScreenshot, SHORTCUT_FALLBACK_KEYS.selectiveScreenshot, isMac)
                         ).map((key, i) => (
                           <React.Fragment key={i}>
                             {i > 0 && <span className="text-[10px]">+</span>}
