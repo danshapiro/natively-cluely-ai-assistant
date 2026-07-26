@@ -721,8 +721,17 @@ export class WindowHelper {
       );
     } else {
       this.overlayWindow.setIgnoreMouseEvents(false);
-      // Restore full interactivity when capturing clicks.
-      this.overlayWindow.setFocusable(true);
+      // Restore full interactivity when capturing clicks — but NOT while
+      // the settings panel is open: flipping setFocusable(true) as the
+      // pointer crosses painted content en route to the popup makes
+      // Electron's SetFocusable Deactivate the overlay widget on Windows,
+      // shoving foreground focus away from the popup — which used to
+      // spuriously blur-close the panel (and is pointless focus churn now
+      // that blur-close is gone).
+      const settingsWin = this.appState.settingsWindowHelper?.getSettingsWindow();
+      if (!settingsWin || settingsWin.isDestroyed() || !settingsWin.isVisible()) {
+        this.overlayWindow.setFocusable(true);
+      }
       console.log('[WindowHelper] Overlay click-through OFF (interactive, pointer over panel)');
     }
   }
