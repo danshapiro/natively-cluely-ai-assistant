@@ -426,7 +426,7 @@ const MockPermissionsAnim = () => {
                 <div className="flex justify-between items-center">
                     <div className="flex items-center gap-2">
                         <img src={iagoIcon} alt="Iago" className="w-6 h-6 object-contain rounded drop-shadow-sm opacity-90" />
-                        <span className="text-text-primary text-sm font-medium">Iago</span>
+                        <span className="text-text-primary text-sm font-bold">Iago</span>
                     </div>
 
                     <motion.div

@@ -169,7 +169,7 @@ function PermRow({
           fontWeight: 600,
           color: COLORS.charcoalInk,
           letterSpacing: '-0.01em',
-          fontFamily: "'Inter', sans-serif"
+          fontFamily: 'var(--font-system)'
         }}>
           {label}
         </div>
@@ -177,7 +177,7 @@ function PermRow({
           fontSize: '12.5px',
           color: COLORS.mutedSteel,
           marginTop: '3px',
-          fontFamily: "'Inter', sans-serif",
+          fontFamily: 'var(--font-system)',
           lineHeight: 1.4,
         }}>
           {description}
@@ -299,7 +299,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
           inset: 0,
           zIndex: 9999,
           backgroundColor: '#FFFFFF',
-          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+          fontFamily: 'var(--font-system)',
           display: 'flex',
         }}
       >
@@ -351,7 +351,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   cursor: 'pointer',
                   fontSize: '13px',
                   color: COLORS.mutedSteel,
-                  fontFamily: "'Inter', sans-serif",
+                  fontFamily: 'var(--font-system)',
                   padding: '6px 12px',
                   borderRadius: '8px',
                   opacity: 0.6,
@@ -375,7 +375,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   color: COLORS.charcoalInk,
                   lineHeight: 1.25,
                   margin: '0 0 12px',
-                  fontFamily: "'Inter', sans-serif",
+                  fontFamily: 'var(--font-system)',
                 }}
               >
                 Let's get you set up
@@ -387,7 +387,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   color: COLORS.mutedSteel,
                   lineHeight: 1.6,
                   margin: '0 0 36px',
-                  fontFamily: "'Inter', sans-serif",
+                  fontFamily: 'var(--font-system)',
                 }}
               >
                 Allow Iago the following system accesses to enable premium recording, real-time assist tools, and seamless audio transcriptions.
@@ -461,7 +461,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     ? '0 8px 24px rgb(var(--accent-glow-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.2)'
                     : 'none',
                   transition: 'background 200ms, box-shadow 200ms, opacity 200ms, transform 150ms cubic-bezier(0.23, 1, 0.32, 1)',
-                  fontFamily: "'Inter', sans-serif",
+                  fontFamily: 'var(--font-system)',
                   fontSize: '15.5px',
                   fontWeight: 600,
                   color: btnConfig.active ? '#1A1A1A' : '#9CA3AF',
@@ -579,7 +579,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     fontWeight: 650,
                     color: COLORS.charcoalInk,
                     lineHeight: 1.35,
-                    fontFamily: "'Inter', sans-serif",
+                    fontFamily: 'var(--font-system)',
                   }}>
                     "Iago" would like to record this computer's screen and audio.
                   </div>
@@ -587,7 +587,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     fontSize: '10px',
                     color: COLORS.mutedSteel,
                     lineHeight: 1.4,
-                    fontFamily: "'Inter', sans-serif",
+                    fontFamily: 'var(--font-system)',
                   }}>
                     Grant access to this application in Privacy & Security settings, located in System Settings.
                   </div>
@@ -607,7 +607,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     fontWeight: 600,
                     color: COLORS.charcoalInk,
                     cursor: 'pointer',
-                    fontFamily: "'Inter', sans-serif",
+                    fontFamily: 'var(--font-system)',
                     transition: 'background 150ms',
                   }}
                   onMouseEnter={e => e.currentTarget.style.backgroundColor = '#E5E7EB'}
@@ -626,7 +626,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                     fontWeight: 600,
                     color: 'var(--accent-on-accent)',
                     cursor: 'pointer',
-                    fontFamily: "'Inter', sans-serif",
+                    fontFamily: 'var(--font-system)',
                     transition: 'opacity 150ms',
                   }}
                   onMouseEnter={e => e.currentTarget.style.opacity = '0.9'}
@@ -712,7 +712,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                       flexShrink: 0,
                     }}
                   />
-                  <span style={{ fontSize: '11px', fontWeight: 650, color: COLORS.charcoalInk, flex: 1 }}>Iago</span>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: COLORS.charcoalInk, flex: 1 }}>Iago</span>
                   <div style={{
                     width: '28px',
                     height: '16px',
