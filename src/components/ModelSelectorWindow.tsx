@@ -156,13 +156,9 @@ const ModelSelectorWindow = () => {
             .catch((err: any) => console.error("Failed to set model:", err));
     };
 
-    const panelClass = isLight
-        ? 'bg-[#F3F4F6]/92 border-black/10 shadow-black/10'
-        : 'bg-[#1E1E1E]/80 border-white/10 shadow-black/40';
-
     return (
         <div className="w-fit h-fit bg-transparent flex flex-col">
-            <div className={`w-[140px] h-[200px] backdrop-blur-md border rounded-[16px] overflow-hidden shadow-2xl p-2 flex flex-col animate-scale-in origin-top-left overlay-shell-surface ${panelClass}`}>
+            <div className="w-[140px] h-[200px] backdrop-blur-md border rounded-[16px] overflow-hidden shadow-2xl p-2 flex flex-col animate-scale-in origin-top-left overlay-shell-surface">
                 <div className="relative z-[1] flex-1 min-h-0 flex flex-col">
                     {isLoading ? (
                         <div className={`flex items-center justify-center py-4 overlay-text-muted ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>

@@ -431,7 +431,7 @@
 
 /* ── Meeting Interface: Modern Theme ────────────────────────────────────────
    Polished dark slate/graphite glass with white gloss highlights and a
-   gold/crimson primary action. Modeled after the marketing-site IagoInterfaceCard
+   gold/crimson primary action. Modeled after the marketing-site interface-card mock (component since removed)
    (DARK_GLASS recipe). This panel is intentionally opaque-ish (low backdrop
    blur, 0.88–0.97 alpha base) rather than refractive.
    Applied via data-interface-theme="modern" on the IagoInterface outer

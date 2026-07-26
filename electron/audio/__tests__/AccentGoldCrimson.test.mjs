@@ -180,7 +180,6 @@ test('iOS-blue inline cluster: no blue accents remain', () => {
   assertNoBlueAccents('src/components/UpdateModal.tsx');
   assertNoBlueAccents('src/components/onboarding/PermissionsToaster.tsx');
   assertNoBlueAccents('src/components/onboarding/PermissionsOnboardingFull.tsx');
-  assertNoBlueAccents('src/components/IagoInterfaceCard.tsx');
 });
 
 test('iago-browser popup: gold mini-theme, no blue accent', () => {

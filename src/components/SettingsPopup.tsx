@@ -213,9 +213,6 @@ const SettingsPopup = () => {
     // Determine if the background is dark (glass themes are always dark glass)
     const isDarkBg = interfaceTheme === 'modern' || !isLightTheme;
 
-    const popupPanelClass = isDarkBg
-        ? 'bg-[#1E1E1E]/80 border-white/10 shadow-black/40'
-        : 'bg-[#F3F4F6]/92 border-black/10 shadow-black/10';
     const itemHoverClass = isDarkBg ? 'hover:bg-white/5' : 'hover:bg-black/[0.04]';
     const glassRowClass = 'glass-popup-row';
     const labelColorClass = isDarkBg ? 'text-white' : 'text-slate-900';
@@ -231,7 +228,7 @@ const SettingsPopup = () => {
 
     return (
         <div className="w-fit h-fit bg-transparent flex flex-col">
-            <div ref={contentRef} className={`w-[180px] backdrop-blur-md border rounded-[14px] overflow-hidden shadow-2xl p-1.5 flex flex-col animate-scale-in origin-top-left overlay-shell-surface ${popupPanelClass}`}>
+            <div ref={contentRef} className="w-[180px] backdrop-blur-md border rounded-[14px] overflow-hidden shadow-2xl p-1.5 flex flex-col animate-scale-in origin-top-left overlay-shell-surface">
                 <div className="relative z-[1] flex flex-col">
 
                 {/* Undetectability */}
