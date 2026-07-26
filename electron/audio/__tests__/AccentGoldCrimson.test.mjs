@@ -152,3 +152,9 @@ test('card color families live in ONE shared module, consumed by both settings f
   assert.ok(!/const getBadgeStyle|const getIconStyle/.test(help), 'HelpSettings still defines a local copy');
   assert.ok(!/const getBadgeStyle|const getIconStyle/.test(overlay), 'SettingsOverlay still defines a local copy');
 });
+
+test('settings surface: no blue accents remain', () => {
+  assertNoBlueAccents('src/components/SettingsOverlay.tsx');
+  assertNoBlueAccents('src/components/AboutSection.tsx');
+  assertNoBlueAccents('src/components/settings/PhoneMirrorSettings.tsx');
+});

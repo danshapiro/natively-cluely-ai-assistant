@@ -267,7 +267,7 @@ export const PhoneMirrorSettings: React.FC = () => {
           aria-checked={info.running}
           disabled={busy !== null}
           onClick={onToggleEnable}
-          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${info.running ? 'bg-blue-500' : 'bg-bg-item-active'} ${busy !== null ? 'opacity-60 cursor-wait' : ''}`}
+          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-accent-primary/40 ${info.running ? 'bg-accent-primary' : 'bg-bg-item-active'} ${busy !== null ? 'opacity-60 cursor-wait' : ''}`}
         >
           <span
             className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${info.running ? 'translate-x-5' : 'translate-x-1'}`}
@@ -296,7 +296,7 @@ export const PhoneMirrorSettings: React.FC = () => {
             aria-checked={info.exposeOnLan}
             disabled={busy !== null}
             onClick={onToggleLan}
-            className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${info.exposeOnLan ? 'bg-amber-500' : 'bg-bg-item-active'} ${busy !== null ? 'opacity-60 cursor-wait' : ''}`}
+            className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-accent-primary/40 ${info.exposeOnLan ? 'bg-amber-500' : 'bg-bg-item-active'} ${busy !== null ? 'opacity-60 cursor-wait' : ''}`}
           >
             <span
               className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${info.exposeOnLan ? 'translate-x-5' : 'translate-x-1'}`}
@@ -430,7 +430,7 @@ export const PhoneMirrorSettings: React.FC = () => {
       <div className="bg-bg-item-surface rounded-xl border border-border-subtle p-5 space-y-4">
         <div className="flex items-start gap-3">
           <div className="rounded-lg bg-bg-main p-2 border border-border-subtle flex-shrink-0">
-            <Puzzle size={16} className="text-indigo-400" />
+            <Puzzle size={16} className="text-rose-400" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
@@ -470,8 +470,8 @@ export const PhoneMirrorSettings: React.FC = () => {
               disabled={armCountdown > 0}
               className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 armCountdown > 0
-                  ? 'bg-blue-500/15 text-blue-300 cursor-default'
-                  : 'bg-blue-500 text-white hover:bg-blue-400'
+                  ? 'bg-accent-primary/15 text-accent-primary cursor-default'
+                  : 'bg-accent-primary text-accent-on-accent hover:bg-accent-hover'
               }`}
             >
               {armCountdown > 0 ? (
@@ -677,7 +677,7 @@ const CtxToggle: React.FC<{
       disabled={comingSoon}
       onClick={comingSoon ? undefined : onChange}
       className={`flex-shrink-0 mt-0.5 relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-        comingSoon ? 'cursor-not-allowed bg-bg-item-active' : checked ? 'bg-blue-500' : 'bg-bg-item-active'
+        comingSoon ? 'cursor-not-allowed bg-bg-item-active' : checked ? 'bg-accent-primary' : 'bg-bg-item-active'
       }`}
     >
       <span

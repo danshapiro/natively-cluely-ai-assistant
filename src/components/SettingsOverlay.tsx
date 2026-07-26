@@ -80,7 +80,7 @@ const MockupIagoInterface = ({ opacity }: { opacity: number }) => {
                         {/* Rolling Transcript Bar */}
                         <div className="w-full flex justify-center py-2 px-4 border-b mb-1 overlay-transcript-surface" style={appearance.transcriptStyle}>
                             <p className="text-[13px] truncate max-w-[90%] font-medium overlay-text-primary">
-                                <span className={`${resolvedTheme === 'light' ? 'text-blue-700' : 'text-blue-400'} mr-2 font-semibold`}>Interviewer</span>
+                                <span className="text-accent-primary mr-2 font-semibold">Interviewer</span>
                                 <span className="opacity-95">So how would you optimize the current algorithm?</span>
                             </p>
                         </div>
@@ -1531,7 +1531,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                 <div className="space-y-6 animated fadeIn">
                                     <div className="space-y-3.5">
                                         {/* UndetectableToggle */}
-                                        <div className={`${isLight ? 'bg-bg-card' : 'bg-bg-item-surface'} rounded-xl p-5 border border-border-subtle flex items-center justify-between transition-all ${isUndetectable ? 'shadow-lg shadow-blue-500/10' : ''}`}>
+                                        <div className={`${isLight ? 'bg-bg-card' : 'bg-bg-item-surface'} rounded-xl p-5 border border-border-subtle flex items-center justify-between transition-all ${isUndetectable ? 'shadow-lg shadow-accent-primary/10' : ''}`}>
                                             <div className="flex flex-col gap-1">
                                                 <div className="flex items-center gap-2">
                                                     {isUndetectable ? (
@@ -1574,10 +1574,10 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                         </div>
 
                                         {/* Mouse Passthrough Toggle — Adapted from public PR #113 */}
-                                        <div className={`${isLight ? 'bg-bg-card' : 'bg-bg-item-surface'} rounded-xl p-5 border border-border-subtle flex items-center justify-between transition-all ${isMousePassthrough ? 'shadow-lg shadow-sky-500/10' : ''}`}>
+                                        <div className={`${isLight ? 'bg-bg-card' : 'bg-bg-item-surface'} rounded-xl p-5 border border-border-subtle flex items-center justify-between transition-all ${isMousePassthrough ? 'shadow-lg shadow-orange-500/10' : ''}`}>
                                             <div className="flex flex-col gap-1">
                                                 <div className="flex items-center gap-2">
-                                                    <PointerOff size={18} className={isMousePassthrough ? 'text-sky-400' : 'text-text-primary'} />
+                                                    <PointerOff size={18} className={isMousePassthrough ? 'text-orange-400' : 'text-text-primary'} />
                                                     <h3 className="text-lg font-bold text-text-primary">Mouse Passthrough</h3>
                                                 </div>
                                                 <p className="text-xs text-text-secondary">
@@ -1590,7 +1590,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                     setIsMousePassthrough(newState);
                                                     window.electronAPI?.setOverlayMousePassthrough(newState);
                                                 }}
-                                                className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${isMousePassthrough ? 'bg-sky-500' : 'bg-bg-toggle-switch border border-border-muted'}`}
+                                                className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${isMousePassthrough ? 'bg-orange-500' : 'bg-bg-toggle-switch border border-border-muted'}`}
                                             >
                                                 <div className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${isMousePassthrough ? 'translate-x-5' : 'translate-x-0'}`} />
                                             </div>
@@ -1608,8 +1608,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
                                                             openOnLogin
                                                                 ? isLight
-                                                                    ? 'border-indigo-500/30 text-indigo-600 bg-indigo-50/50'
-                                                                    : 'border-indigo-500/40 text-indigo-400 bg-indigo-500/5'
+                                                                    ? 'border-rose-500/30 text-rose-600 bg-rose-50/50'
+                                                                    : 'border-rose-500/40 text-rose-400 bg-rose-500/5'
                                                                 : 'border-border-subtle text-text-tertiary'
                                                         }`}>
                                                             <Power size={20} />
@@ -1737,8 +1737,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
                                                             showTranscript
                                                                 ? isLight
-                                                                    ? 'border-blue-500/30 text-blue-600 bg-blue-50/50'
-                                                                    : 'border-blue-500/40 text-blue-400 bg-blue-500/5'
+                                                                    ? 'border-accent-primary/30 text-accent-primary bg-accent-primary/10'
+                                                                    : 'border-accent-primary/40 text-accent-primary bg-accent-primary/5'
                                                                 : 'border-border-subtle text-text-tertiary'
                                                         }`}>
                                                             <MessageSquare size={20} />
@@ -1767,8 +1767,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
                                                             showUserTranscript
                                                                 ? isLight
-                                                                    ? 'border-blue-500/30 text-blue-600 bg-blue-50/50'
-                                                                    : 'border-blue-500/40 text-blue-400 bg-blue-500/5'
+                                                                    ? 'border-accent-primary/30 text-accent-primary bg-accent-primary/10'
+                                                                    : 'border-accent-primary/40 text-accent-primary bg-accent-primary/5'
                                                                 : 'border-border-subtle text-text-tertiary'
                                                         }`}>
                                                             <MessageSquare size={20} />
@@ -1887,8 +1887,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         <div className={`w-10 h-10 bg-bg-item-surface rounded-lg border flex items-center justify-center shrink-0 transition-all duration-200 ${
                                                             meetingInterfaceTheme === 'modern'
                                                                 ? isLight
-                                                                    ? 'border-sky-500/30 text-sky-600 bg-sky-50/50'
-                                                                    : 'border-sky-500/40 text-sky-400 bg-sky-500/5'
+                                                                    ? 'border-orange-500/30 text-orange-600 bg-orange-50/50'
+                                                                    : 'border-orange-500/40 text-orange-400 bg-orange-500/5'
                                                                 : 'border-border-subtle text-text-tertiary'
                                                         }`}>
                                                             <Layout size={20} />
@@ -2029,7 +2029,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             updateStatus === 'checking'
                                                                 ? 'bg-bg-input text-text-tertiary border-border-subtle cursor-wait'
                                                                 : updateStatus === 'available'
-                                                                    ? 'bg-accent-primary text-white border-accent-primary hover:bg-accent-hover shadow-lg shadow-blue-500/20'
+                                                                    ? 'bg-accent-primary text-accent-on-accent border-accent-primary hover:bg-accent-hover shadow-lg shadow-accent-primary/20'
                                                                     : updateStatus === 'uptodate'
                                                                         ? 'bg-green-500/10 text-green-400 border-green-500/20'
                                                                         : updateStatus === 'error'
@@ -2172,7 +2172,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         analytics.trackModeSelected(`disguise_${option.id}`);
                                                     }}
                                                     className={`p-3 rounded-lg border text-left flex items-center gap-3 transition-all ${disguiseMode === option.id
-                                                        ? 'bg-accent-primary border-accent-primary text-white shadow-lg shadow-blue-500/20'
+                                                        ? 'bg-accent-primary border-accent-primary text-accent-on-accent shadow-lg shadow-accent-primary/20'
                                                         : 'bg-bg-input border-border-subtle text-text-secondary hover:text-text-primary hover:bg-bg-subtle-hover'
                                                         } ${isUndetectable ? 'cursor-not-allowed' : ''}`}
                                                 >
@@ -2429,7 +2429,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                     }
                                                                 }}
                                                                 className={`rounded-lg px-3 py-2.5 text-left transition-all duration-200 ease-in-out active:scale-[0.98] ${groqSttModel === m.id
-                                                                    ? 'bg-blue-600 text-white shadow-md'
+                                                                    ? 'bg-accent-primary text-accent-on-accent shadow-md'
                                                                     : 'bg-bg-input hover:bg-bg-elevated text-text-primary'
                                                                     }`}
                                                             >
@@ -2903,7 +2903,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                 <div>
                                                                     <div className="flex items-center gap-2 mb-0.5">
                                                                         <h3 className="text-sm font-bold text-text-primary">SCK Backend</h3>
-                                                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/20 text-indigo-400 uppercase tracking-wide">Alternative</span>
+                                                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-400 uppercase tracking-wide">Alternative</span>
                                                                     </div>
                                                                     <p className="text-xs text-text-secondary leading-relaxed max-w-[300px]">
                                                                         Use the ScreenCaptureKit backend. An optimized alternative to CoreAudio if you experience any capture issues.
@@ -2943,7 +2943,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 {/* Connection header */}
                                                 <div className="p-6 flex items-center justify-between">
                                                     <div className="flex items-center gap-4">
-                                                        <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-500">
+                                                        <div className="w-10 h-10 rounded-lg bg-accent-primary/10 flex items-center justify-center text-accent-primary">
                                                             <Calendar size={20} />
                                                         </div>
                                                         <div>
@@ -2977,7 +2977,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 <div className="relative border-t border-white/[0.05]">
                                                     {/* Ambient mesh — soft cool radial behind the list, pointer-events-none */}
                                                     <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                                                        <div className="absolute -top-20 -left-10 w-[260px] h-[260px] bg-blue-500/[0.06] blur-[90px]" />
+                                                        <div className="absolute -top-20 -left-10 w-[260px] h-[260px] bg-accent-primary/[0.06] blur-[90px]" />
                                                         <div className="absolute -bottom-24 right-0 w-[220px] h-[220px] bg-violet-500/[0.04] blur-[80px]" />
                                                     </div>
 

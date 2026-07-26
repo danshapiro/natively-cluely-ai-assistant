@@ -21,7 +21,7 @@ export const AboutSection: React.FC<AboutSectionProps> = () => {
                     {/* 1. Stateful "Intelligence OS" */}
                     <div className="p-3 border-b border-border-subtle bg-bg-card/50">
                         <div className="flex items-start gap-4">
-                            <div className="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-400 shrink-0">
+                            <div className="w-10 h-10 rounded-lg bg-rose-500/10 flex items-center justify-center text-rose-400 shrink-0">
                                 <Cpu size={20} />
                             </div>
                             <div>
@@ -36,7 +36,7 @@ export const AboutSection: React.FC<AboutSectionProps> = () => {
                     {/* 2. Hindsight Long-Term Memory */}
                     <div className="p-3 border-b border-border-subtle bg-bg-card/50">
                         <div className="flex items-start gap-4">
-                            <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400 shrink-0">
+                            <div className="w-10 h-10 rounded-lg bg-accent-primary/10 flex items-center justify-center text-accent-primary shrink-0">
                                 <Database size={20} />
                             </div>
                             <div>
@@ -101,7 +101,7 @@ export const AboutSection: React.FC<AboutSectionProps> = () => {
                 <div className="bg-bg-item-surface rounded-xl border border-border-subtle overflow-hidden">
                     <div className="p-3 border-b border-border-subtle bg-bg-card/50">
                         <div className="flex items-start gap-4">
-                            <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400 shrink-0">
+                            <div className="w-10 h-10 rounded-lg bg-accent-primary/10 flex items-center justify-center text-accent-primary shrink-0">
                                 <Cpu size={20} />
                             </div>
                             <div>
@@ -159,7 +159,7 @@ export const AboutSection: React.FC<AboutSectionProps> = () => {
                 <h4 className="text-xs font-bold text-text-tertiary uppercase tracking-wider mb-2 px-1">Local Build</h4>
                 <div className="bg-bg-item-surface rounded-xl border border-border-subtle p-5 space-y-4">
                     <div className="flex items-start gap-3">
-                        <Shield size={16} className="text-blue-400 mt-0.5" />
+                        <Shield size={16} className="text-accent-primary mt-0.5" />
                         <div>
                             <h5 className="text-sm font-medium text-text-primary">Personal Desktop Assistant</h5>
                             <p className="text-xs text-text-secondary mt-1 leading-relaxed">
