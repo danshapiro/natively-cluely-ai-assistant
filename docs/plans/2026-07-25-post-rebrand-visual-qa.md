@@ -269,7 +269,7 @@ MSG
 
 Root cause being fixed: hue collision — container `bg-yellow-500/10` + icon badge `bg-yellow-500/20` + yellow text all blend into the new gold brand chrome. Approved design: neutral glass container, amber/orange ICON + TITLE retained for warning semantics, body/buttons on standard neutral treatments.
 
-The modern-skin overrides use substring selectors (`[class*="bg-yellow-500/10"]`). The yellow one has consumers beyond this banner (`ProfileIntelligenceSettings.tsx`, `settings/HelpSettings.tsx`, `settings/AIProvidersSettings.tsx`, `Launcher.tsx:615`) — KEEP it, reword its comment. The orange one's only `bg-orange-500/10` consumer repo-wide is this banner — DELETE it after the banner stops using the class (Step 4 verifies with grep before deleting).
+The modern-skin overrides use substring selectors (`[class*="bg-yellow-500/10"]`). The yellow one has `bg-yellow-500/10` consumers beyond this banner (`ProfileIntelligenceSettings.tsx` ×3, `settings/AIProvidersSettings.tsx:1121`) — KEEP it, reword its comment. The orange one is scoped under `[data-interface-theme="modern"]`. Other `bg-orange-500/10` literals DO exist repo-wide (`src/utils/cardColorFamilies.ts:14,29`, `Launcher.tsx:615`, `ProfileIntelligenceSettings.tsx:1259,1380`, `settings/HelpSettings.tsx:1266,1709`, `settings/AIProvidersSettings.tsx:700`), but none can ever sit under the modern attribute: the attribute is applied at exactly four DOM sites — the meeting-overlay content div (`IagoInterface.tsx:5977`), the settings-popup and model-selector window roots (`App.tsx:446,463`), and the resize-toggle button (`ui/ResizeToggle.tsx:73`) — and of those subtrees only the meeting overlay contains a `bg-orange-500/10` literal (this banner). The settings components with orange literals render only in the launcher window (`SettingsOverlay` at `App.tsx:545`, profile modal at `App.tsx:615`, `cardColorFamilies` consumed only by `SettingsOverlay`/`HelpSettings`), and the launcher tree never carries the attribute. So DELETE the orange block after the banner stops using the class (Step 4 verifies the scoping before deleting).
 
 - [ ] **Step 1: Write the failing guard test**
 
@@ -320,7 +320,13 @@ test('banners use the neutral surface; amber/orange lives only on icon + title',
   assert.ok(!tsx.includes('text-orange-600/70'), 'BUG: orange body text must be neutral');
 });
 
-test('the orphaned orange modern-skin substring override is gone; yellow keeps its other consumers', () => {
+test('the orange modern-skin substring override is gone; yellow keeps its other consumers', () => {
+  // bg-orange-500/10 literals still exist elsewhere, but they all render in
+  // the launcher window, which never carries [data-interface-theme="modern"];
+  // of the four attr-bearing subtrees (overlay content, settings popup,
+  // model selector, resize toggle) only the overlay contained the literal —
+  // the STT banner migrated by this task. So the override had no live
+  // consumer left and is deleted.
   const css = read('src/index.css');
   assert.ok(!css.includes('[class*="bg-orange-500/10"]'), 'BUG: delete the dead orange modern override');
   assert.ok(css.includes('[class*="bg-yellow-500/10"]'), 'yellow override stays (settings-window consumers)');
@@ -410,13 +416,14 @@ Then locate the modern-skin `.overlay-subtle-surface` override (currently lines 
 
 - [ ] **Step 4: Update the old modern-skin substring overrides in `src/index.css`**
 
-First verify the orange selector has no remaining consumers once the banner is migrated (the banner at `IagoInterface.tsx:6273` is repo-wide the only `bg-orange-500/10` literal):
+First verify the orange selector's scoping. A bare repo-wide grep for `bg-orange-500/10` is NOT the gate — that literal exists in 8 other places (`cardColorFamilies.ts`, `Launcher.tsx`, `ProfileIntelligenceSettings.tsx`, `settings/HelpSettings.tsx`, `settings/AIProvidersSettings.tsx`), all launcher-window-only per the scoping analysis above. The gate is the two-part scoping check:
 
 ```bash
-grep -rn 'bg-orange-500/10' src/ iago-browser/ premium/ 2>/dev/null
+grep -rn 'data-interface-theme=' src/ --include='*.tsx'    # every apply/read site of the attribute
+grep -n 'bg-orange-500/10' src/components/IagoInterface.tsx src/components/SettingsPopup.tsx src/components/ModelSelectorWindow.tsx src/components/ui/ResizeToggle.tsx   # orange literals inside attr-bearing subtrees
 ```
 
-Expected: only `src/components/IagoInterface.tsx:6273` (which Step 5 changes). If anything else appears, keep the orange block and note why in the commit message; otherwise:
+Expected: first command prints exactly five sites — the four apply-sites `App.tsx:446`, `App.tsx:463`, `components/ui/ResizeToggle.tsx:73`, `components/IagoInterface.tsx:5977`, plus the read-only `document.querySelector` at `components/MeetingChatOverlay.tsx:142`; second prints ONLY `IagoInterface.tsx:6273` (which Step 5 changes). If the attribute has gained a new apply-site or a new orange literal appears inside an attr-bearing subtree, KEEP the orange block, drop the `!css.includes('[class*="bg-orange-500/10"]')` assertion from the Step 1 guard test, and reword the commit-message sentence about the orange override to say it was kept and why; otherwise:
 
 DELETE the orange block (currently lines 955-971):
 
@@ -453,9 +460,9 @@ becomes:
 
 ```css
 /* Yellow gold-glass recipe for bg-yellow-500/10 chips (settings-window
-   surfaces: ProfileIntelligenceSettings, HelpSettings, AIProvidersSettings,
-   Launcher). The overlay warning banners no longer use this — they use
-   .warning-banner-surface (neutral glass). */
+   surfaces: ProfileIntelligenceSettings, AIProvidersSettings). The overlay
+   warning banners no longer use this — they use .warning-banner-surface
+   (neutral glass). */
 ```
 
 The yellow rule body (lines 938-953) is unchanged.
@@ -594,8 +601,12 @@ brand chrome and made both overlay banners illegible. Containers, body
 text and action buttons move to neutral fixed-alpha glass
 (.warning-banner-surface / .warning-banner-button — deliberately
 opacity-independent so warnings stay legible at low overlay opacity);
-icon + title keep amber/orange for warning semantics. The orphaned
-orange modern-skin substring override is deleted; the yellow one stays
+icon + title keep amber/orange for warning semantics. The orange
+modern-skin substring override is deleted: the remaining
+bg-orange-500/10 literals all render in the launcher window, which
+never carries data-interface-theme="modern", and the other attr-bearing
+subtrees (settings popup, model selector, resize toggle) contain none —
+the banner was the override's only live consumer. The yellow one stays
 for its settings-window consumers with an updated comment.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
@@ -1856,11 +1867,11 @@ Expected: PASS.
 
 ```bash
 npm run build
-ls dist/assets/ | grep -ci 'woff2'
+ls dist/assets/ | grep -ci 'atkinson.*woff2'
 grep -l 'atkinson' dist/assets/*.css >/dev/null && echo CSS-REFERENCES-OK
 ```
 
-Expected: count is `4`; `CSS-REFERENCES-OK`. (`npm run build` also runs the renderer `tsc` — must be clean.)
+Expected: count is `4` (the four `atkinson-hyperlegible-*.woff2` assets); `CSS-REFERENCES-OK`. Do NOT gate on a bare `woff2` count: the imported `katex/dist/katex.min.css` (`IagoInterface.tsx:204`, `MeetingChatOverlay.tsx`) makes Vite emit ~19 KaTeX woff2 files into `dist/assets/` as well. (`npm run build` also runs the renderer `tsc` — must be clean.)
 
 - [ ] **Step 8: Commit**
 
@@ -2105,10 +2116,10 @@ Expected: all PASS.
 npm run typecheck:electron
 npx tsc --noEmit
 npm run build
-grep -l -- '--launcher-cta-grad-from' dist/assets/*.css && grep -l 'warning-banner-surface' dist/assets/*.css && grep -l -- '--overlay-card-bg' dist/assets/*.css && ls dist/assets | grep -ci woff2
+grep -l -- '--launcher-cta-grad-from' dist/assets/*.css && grep -l 'warning-banner-surface' dist/assets/*.css && grep -l -- '--overlay-card-bg' dist/assets/*.css && ls dist/assets | grep -ci 'atkinson.*woff2'
 ```
 
-Expected: both typechecks clean; the three greps each print a CSS filename; woff2 count `4`.
+Expected: both typechecks clean; the three greps each print a CSS filename; Atkinson woff2 count `4` (KaTeX emits its own ~19 woff2 assets via the imported `katex.min.css` — deliberately not counted, so do not gate on a bare `woff2` count).
 
 - [ ] **Step 4: Run the SUITE REGRESSION PROTOCOL** (Global Constraints — verbatim commands there)
 
