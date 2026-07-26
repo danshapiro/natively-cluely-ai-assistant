@@ -1,0 +1,95 @@
+// Static source-text guards for the gold/crimson accent rebrand.
+// These are TSX/TS/CSS renderer files with no vitest/jest harness in this repo
+// (only `electron/**/*.test.mjs` via `node --test`), so per repo convention
+// (see DynamicActionCardTextContrast.test.mjs) we do static source assertions
+// rather than importing/executing the modules.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+export const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+
+// Tailwind blue-family accent classes (incl. variant prefixes and alpha suffixes)
+export const BLUE_CLASS_RE =
+  /(?:^|[\s'"`:{])(?:(?:hover|focus|active|disabled|dark|group-hover|peer-[a-z]+)[:])*(?:bg|text|border|border-t|ring|from|to|via|fill|stroke|shadow|outline|decoration|divide|placeholder|caret|accent)-(?:blue|sky|indigo|cyan)-\d+(?:\/\[?[\d.]+\]?)?/;
+// Blue hex + rgba accent literals (case-insensitive). The rgba alternation also
+// covers the sky/indigo/cyan channel triples (14,165,233 / 99,102,241 / 6,182,212)
+// — validation found live rgba literals from those families that the original
+// regex missed (Launcher start-button glow, HelpSettings glow shadows, PIS washes).
+export const BLUE_LITERAL_RE =
+  /#(?:007AFF|0071E3|0062CC|3B82F6|2563EB|1D4ED8|60A5FA|93C5FD|5B8EF0|3B6FE8|2D5FD4|6B9CF5|4A7BEC|3568D8|8FB4F7)\b|rgba?\(\s*(?:37\s*,\s*99\s*,\s*235|59\s*,\s*130\s*,\s*246|0\s*,\s*122\s*,\s*255|30\s*,\s*(?:58|64)\s*,\s*(?:138|175)|96\s*,\s*165\s*,\s*250|14\s*,\s*165\s*,\s*233|99\s*,\s*102\s*,\s*241|6\s*,\s*182\s*,\s*212)/i;
+
+export function assertNoBlueAccents(rel, allow = []) {
+  const offenders = [];
+  read(rel).split('\n').forEach((line, i) => {
+    if (allow.some((a) => line.includes(a))) return;
+    if (BLUE_CLASS_RE.test(line) || BLUE_LITERAL_RE.test(line)) {
+      offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+    }
+  });
+  assert.deepEqual(offenders, [], `blue accent leftovers in ${rel}:\n${offenders.join('\n')}`);
+}
+
+export function* walkSources(relDir) {
+  for (const entry of readdirSync(path.join(ROOT, relDir))) {
+    const rel = path.join(relDir, entry);
+    if (entry === '__tests__' || entry === 'node_modules') continue;
+    if (statSync(path.join(ROOT, rel)).isDirectory()) yield* walkSources(rel);
+    else if (/\.(ts|tsx|css)$/.test(entry)) yield rel;
+  }
+}
+
+test('index.css: dark :root defines the gold/crimson accent tokens', () => {
+  const css = read('src/index.css');
+  assert.match(css, /--accent-primary:\s*#F0A000/i);
+  assert.match(css, /--accent-hover:\s*#D98F00/i);
+  assert.match(css, /--accent-secondary:\s*#B00000/i);
+  assert.match(css, /--accent-on-accent:\s*#1A1A1A/i);
+  assert.match(css, /--accent-rgb:\s*240 160 0/);
+  assert.match(css, /--accent-gradient-from:\s*#F0B010/i);
+  assert.match(css, /--accent-gradient-mid:\s*#E08000/i);
+  assert.match(css, /--accent-gradient-to:\s*#B00000/i);
+  assert.match(css, /--accent-gradient-text-to:\s*#D66600/i);
+  assert.match(css, /--accent-gradient-hover-text-to:\s*#E06A10/i);
+  assert.match(css, /--accent-glow-rgb:\s*224 128 0/);
+});
+
+test('index.css: light theme defines the deeper-amber accent tokens', () => {
+  const css = read('src/index.css');
+  assert.match(css, /--accent-primary:\s*#A55B00/i);
+  assert.match(css, /--accent-hover:\s*#8F4E00/i);
+  assert.match(css, /--accent-secondary:\s*#900000/i);
+  assert.match(css, /--accent-on-accent:\s*#FFFFFF/i);
+  assert.match(css, /--accent-rgb:\s*165 91 0/);
+});
+
+test('index.css: token blocks carry no blue accent values', () => {
+  const css = read('src/index.css');
+  assert.doesNotMatch(css, /--accent-primary:\s*#3b82f6/i);
+  assert.doesNotMatch(css, /--accent-primary:\s*#2563EB/i);
+  assert.doesNotMatch(css, /--btn-primary-bg:\s*#2563EB/i);
+  assert.doesNotMatch(css, /--accent-muted:\s*rgba\(\s*(?:59|37),/);
+  assert.doesNotMatch(css, /--overlay-action-primary(?:-hover)?-bg:\s*rgba\(\s*37,/);
+  assert.doesNotMatch(css, /--bg-item-active:\s*rgba\(\s*37,/);
+  assert.doesNotMatch(css, /--overlay-(?:border|border-soft|code-border|icon-border|divider):\s*rgba\(\s*(?:37|30),/);
+  // Blue-tinted overlay whites (light theme) must be retinted warm — these
+  // channel triples are too light for BLUE_LITERAL_RE, so guard them here.
+  assert.doesNotMatch(css, /rgb\(214 228 247/);
+  assert.doesNotMatch(css, /rgb\(221 234 250/);
+  assert.doesNotMatch(css, /rgba\(219, 234, 254/);
+});
+
+test('tailwind.config.js: semantic accent classes are token-backed and alpha-capable', () => {
+  const cfg = read('tailwind.config.js');
+  assert.match(cfg, /primary:\s*'rgb\(var\(--accent-rgb\) \/ <alpha-value>\)'/);
+  assert.match(cfg, /hover:\s*'rgb\(var\(--accent-hover-rgb\) \/ <alpha-value>\)'/);
+  assert.match(cfg, /secondary:\s*'rgb\(var\(--accent-secondary-rgb\) \/ <alpha-value>\)'/);
+  assert.match(cfg, /muted:\s*'var\(--accent-muted\)'/);
+  assert.match(cfg, /'on-accent':\s*'var\(--accent-on-accent\)'/);
+  assert.match(cfg, /'grad-from':\s*'var\(--accent-gradient-from\)'/);
+  assert.match(cfg, /'grad-mid':\s*'var\(--accent-gradient-mid\)'/);
+  assert.match(cfg, /'grad-to':\s*'var\(--accent-gradient-to\)'/);
+});

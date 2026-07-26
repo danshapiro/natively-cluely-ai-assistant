@@ -892,7 +892,7 @@ export const AIProvidersSettings: React.FC = () => {
                                 type="button"
                                 onClick={handleSaveLitellm}
                                 disabled={!litellmBaseURL.trim() || !!savingStatus.litellm}
-                                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-accent-primary text-white disabled:opacity-50 transition-opacity"
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-accent-primary text-accent-on-accent disabled:opacity-50 transition-opacity"
                             >
                                 {savingStatus.litellm ? 'Saving…' : savedStatus.litellm ? 'Saved ✓' : 'Save'}
                             </button>
@@ -1269,7 +1269,7 @@ export const AIProvidersSettings: React.FC = () => {
                                 </button>
                                 <button
                                     onClick={handleSaveCustom}
-                                    className="px-4 py-2 rounded-lg text-xs font-medium bg-accent-primary text-white hover:bg-accent-secondary transition-colors flex items-center gap-2"
+                                    className="px-4 py-2 rounded-lg text-xs font-medium bg-accent-primary text-accent-on-accent hover:bg-accent-hover transition-colors flex items-center gap-2"
                                 >
                                     <Save size={14} /> Save Provider
                                 </button>

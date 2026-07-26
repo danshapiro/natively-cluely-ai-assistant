@@ -2056,7 +2056,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             updateStatus === 'checking'
                                                                 ? 'bg-bg-input text-text-tertiary border-border-subtle cursor-wait'
                                                                 : updateStatus === 'available'
-                                                                    ? 'bg-accent-primary text-white border-accent-primary hover:bg-accent-secondary shadow-lg shadow-blue-500/20'
+                                                                    ? 'bg-accent-primary text-white border-accent-primary hover:bg-accent-hover shadow-lg shadow-blue-500/20'
                                                                     : updateStatus === 'uptodate'
                                                                         ? 'bg-green-500/10 text-green-400 border-green-500/20'
                                                                         : updateStatus === 'error'

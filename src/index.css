@@ -54,8 +54,31 @@
   --border-subtle: transparent;
   --border-muted: #333333;
 
-  --accent-primary: #3b82f6;
-  --accent-muted: rgba(59, 130, 246, 0.15);
+  /* ── Accent (icon-derived gold/crimson) ──
+     Hex vars feed direct CSS/inline-style consumers; the *-rgb channel
+     triples MUST stay in sync with them (dark AND light) — they back
+     Tailwind's <alpha-value> classes (see tailwind.config.js). */
+  --accent-primary: #F0A000;
+  --accent-hover: #D98F00;
+  --accent-secondary: #B00000; /* brand crimson — distinct from error red #ef4444 */
+  --accent-muted: rgba(240, 160, 0, 0.15);
+  --accent-on-accent: #1A1A1A; /* text on filled gold surfaces — white fails WCAG on gold */
+  --accent-rgb: 240 160 0;
+  --accent-hover-rgb: 217 143 0;
+  --accent-secondary-rgb: 176 0 0;
+  /* 'Modern Jelly' gradient + glow — theme-invariant (same stops in light) */
+  --accent-gradient-from: #F0B010;
+  --accent-gradient-mid: #E08000;
+  --accent-gradient-to: #B00000;
+  --accent-gradient-hover-from: #F5C030;
+  --accent-gradient-hover-mid: #F09010;
+  --accent-gradient-hover-to: #C81010;
+  /* Text-bearing surfaces cap the tail at deep amber — #1A1A1A stays
+     >=4.77:1 (default) / 5.17:1 (hover); the icon-only send button keeps
+     the full crimson tail (3:1 non-text bar). */
+  --accent-gradient-text-to: #D66600;
+  --accent-gradient-hover-text-to: #E06A10;
+  --accent-glow-rgb: 224 128 0;
 
   --bg-component: #262626;
   /* Specific legacy value */
@@ -96,8 +119,8 @@
   --overlay-dropdown-border: rgba(255, 255, 255, calc(0.08 + (var(--overlay-strength) * 0.06)));
   /* DynamicActionCard primary-suggestion accent - theme-invariant (matches
      pre-existing behavior), reactive to the slider. */
-  --overlay-action-primary-bg: rgba(37, 99, 235, calc(0.06 + (var(--overlay-strength) * 0.10)));
-  --overlay-action-primary-hover-bg: rgba(37, 99, 235, calc(0.10 + (var(--overlay-strength) * 0.14)));
+  --overlay-action-primary-bg: rgba(224, 128, 0, calc(0.06 + (var(--overlay-strength) * 0.10)));
+  --overlay-action-primary-hover-bg: rgba(224, 128, 0, calc(0.10 + (var(--overlay-strength) * 0.14)));
   --overlay-text-primary: rgba(255, 255, 255, 0.985);
   --overlay-text-secondary: rgba(255, 255, 255, 0.9);
   --overlay-text-muted: rgba(255, 255, 255, 0.7);
@@ -107,12 +130,12 @@
   --overlay-pill-blur: calc(4px + (var(--overlay-strength) * 9px));
 
   /* Primary Action Button Defaults (Dark) */
-  --btn-primary-bg: #2563EB; /* blue-600 */
-  --btn-primary-hover: #3b82f6; /* blue-500 */
-  --btn-primary-disabled-bg: rgba(30, 58, 138, 0.3); /* blue-900/30 */
-  --btn-primary-disabled-border: rgba(30, 64, 175, 0.3); /* blue-800/30 */
-  --btn-primary-disabled-text: rgba(96, 165, 250, 0.4); /* blue-400/40 */
-  --btn-primary-shadow-color: rgba(30, 58, 138, 0.3); /* blue-900/30 */
+  --btn-primary-bg: #E08000; /* deep gold (was blue-600) */
+  --btn-primary-hover: #F0A000; /* gold (was blue-500) */
+  --btn-primary-disabled-bg: rgba(120, 53, 15, 0.3); /* amber-900/30 */
+  --btn-primary-disabled-border: rgba(146, 64, 14, 0.3); /* amber-800/30 */
+  --btn-primary-disabled-text: rgba(240, 176, 16, 0.4); /* gold highlight /40 */
+  --btn-primary-shadow-color: rgba(120, 53, 15, 0.3); /* amber-900/30 */
 }
 
 [data-theme='light'] {
@@ -125,7 +148,7 @@
        3. Borders: rgba(0,0,0,0.07) — structural only, barely visible
        4. Text: #111827 → #6B7280 → #9CA3AF (gray-900/500/400, WCAG AA)
        5. Separation = whitespace first, shadow second, border last
-       6. Accent: blue-600 (#2563EB) — accessible, confident, not electric
+       6. Accent: deep amber (#A55B00) — warm, accessible, not electric
 
      Settings modal visual stack:
        #F5F5F5 canvas  →  #FFFFFF sidebar/frame  →  #FFFFFF cards (shadow)
@@ -145,7 +168,7 @@
   /* ── Interactive elements ── */
   --bg-component:      #F3F4F6;   /* Secondary button fill (gray-100)             */
   --bg-item-surface:   #EAECEF;   /* Row hover — clearly visible against canvas   */
-  --bg-item-active:    rgba(37, 99, 235, 0.09); /* Blue-tinted selection (Linear/Notion style) */
+  --bg-item-active:    rgba(165, 91, 0, 0.09); /* Warm-tinted selection (Linear/Notion style) */
   --bg-toggle-switch:  #D1D5DB;   /* Toggle off-state track (gray-300)            */
 
   /* ── Typography — Tailwind gray scale, proven for readability ── */
@@ -158,33 +181,39 @@
   --border-muted:      rgba(0, 0, 0, 0.11);   /* inputs, tables                   */
 
   /* ── Accent ── */
-  --accent-primary:    #2563EB;   /* blue-600 — accessible, confident             */
-  --accent-muted:      rgba(37, 99, 235, 0.10);
+  --accent-primary:    #A55B00;   /* deep amber — accessible, warm            */
+  --accent-hover:      #8F4E00;
+  --accent-secondary:  #900000;   /* brand crimson (light) */
+  --accent-muted:      rgba(165, 91, 0, 0.10);
+  --accent-on-accent:  #FFFFFF;   /* white passes on #A55B00 fills (5.13:1; hover #8F4E00: 6.45:1) */
+  --accent-rgb: 165 91 0;
+  --accent-hover-rgb: 143 78 0;
+  --accent-secondary-rgb: 144 0 0;
 
   --bg-component:      #F3F4F6;
 
   /* ── Overlay system (in-meeting floating UI) ── */
   /* Frosted white glass — lighter than dark mode for less visual weight    */
   --overlay-bg:              rgba(255, 255, 255, 0.82);
-  --overlay-border:          rgba(37, 99, 235, calc(0.08 + (var(--overlay-strength) * 0.08)));
-  --overlay-border-soft:     rgba(30, 64, 175, calc(0.06 + (var(--overlay-strength) * 0.07)));
-  --overlay-panel-bg:        rgb(214 228 247 / calc(0.085 + (var(--overlay-strength) * 0.915)));
-  --overlay-pill-bg:         rgb(221 234 250 / calc(0.075 + (var(--overlay-strength) * 0.905)));
-  --overlay-chip-bg:         rgb(248 251 255 / calc(0.055 + (var(--overlay-strength) * 0.845)));
+  --overlay-border:          rgba(200, 112, 0, calc(0.08 + (var(--overlay-strength) * 0.08)));
+  --overlay-border-soft:     rgba(150, 84, 0, calc(0.06 + (var(--overlay-strength) * 0.07)));
+  --overlay-panel-bg:        rgb(247 228 214 / calc(0.085 + (var(--overlay-strength) * 0.915)));
+  --overlay-pill-bg:         rgb(250 234 221 / calc(0.075 + (var(--overlay-strength) * 0.905)));
+  --overlay-chip-bg:         rgb(255 251 248 / calc(0.055 + (var(--overlay-strength) * 0.845)));
   --overlay-chip-hover-bg:   rgba(243, 244, 246, 0.32);
-  --overlay-input-bg:        rgb(248 251 255 / calc(0.065 + (var(--overlay-strength) * 0.875)));
+  --overlay-input-bg:        rgb(255 251 248 / calc(0.065 + (var(--overlay-strength) * 0.875)));
   --overlay-input-hover-bg:  rgba(255, 255, 255, 0.38);
-  --overlay-input-focus-bg:  rgba(239, 246, 255, 0.46);
-  --overlay-control-bg:      rgb(248 251 255 / calc(0.06 + (var(--overlay-strength) * 0.86)));
+  --overlay-input-focus-bg:  rgba(255, 246, 239, 0.46);
+  --overlay-control-bg:      rgb(255 251 248 / calc(0.06 + (var(--overlay-strength) * 0.86)));
   --overlay-control-hover-bg:rgba(243, 244, 246, 0.38);
-  --overlay-code-bg:         rgb(245 249 255 / calc(0.06 + (var(--overlay-strength) * 0.88)));
-  --overlay-code-border:     rgba(30, 64, 175, calc(0.07 + (var(--overlay-strength) * 0.08)));
-  --overlay-code-header-bg:  rgb(236 244 255 / calc(0.08 + (var(--overlay-strength) * 0.88)));
-  --overlay-inline-code-bg:  rgba(219, 234, 254, 0.42);
-  --overlay-icon-bg:         rgb(248 251 255 / calc(0.055 + (var(--overlay-strength) * 0.825)));
+  --overlay-code-bg:         rgb(255 249 245 / calc(0.06 + (var(--overlay-strength) * 0.88)));
+  --overlay-code-border:     rgba(150, 84, 0, calc(0.07 + (var(--overlay-strength) * 0.08)));
+  --overlay-code-header-bg:  rgb(255 244 236 / calc(0.08 + (var(--overlay-strength) * 0.88)));
+  --overlay-inline-code-bg:  rgba(254, 234, 219, 0.42);
+  --overlay-icon-bg:         rgb(255 251 248 / calc(0.055 + (var(--overlay-strength) * 0.825)));
   --overlay-icon-hover-bg:   rgba(243, 244, 246, 0.36);
-  --overlay-icon-border:     rgba(30, 64, 175, calc(0.07 + (var(--overlay-strength) * 0.08)));
-  --overlay-divider:         rgba(30, 64, 175, calc(0.08 + (var(--overlay-strength) * 0.08)));
+  --overlay-icon-border:     rgba(150, 84, 0, calc(0.07 + (var(--overlay-strength) * 0.08)));
+  --overlay-divider:         rgba(150, 84, 0, calc(0.08 + (var(--overlay-strength) * 0.08)));
   --overlay-status-pill-bg:  rgba(255, 255, 255, calc(0.30 + (var(--overlay-strength) * 0.30)));
   --overlay-text-primary:    rgba(17, 24, 39, 0.95);
   --overlay-text-secondary:  rgba(55, 65, 81, 0.85);
@@ -195,8 +224,8 @@
   --overlay-pill-blur:       calc(2px + (var(--overlay-strength) * 12px));
 
   /* Primary Action Button (Light) */
-  --btn-primary-bg: #2563EB; /* blue-600 */
-  --btn-primary-hover: #1d4ed8; /* blue-700 */
+  --btn-primary-bg: #A55B00;
+  --btn-primary-hover: #8F4E00;
   --btn-primary-disabled-bg: var(--bg-input); /* #F9FAFB */
   --btn-primary-disabled-border: var(--border-subtle);
   --btn-primary-disabled-text: var(--text-tertiary);

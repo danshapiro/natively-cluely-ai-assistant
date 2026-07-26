@@ -665,7 +665,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Mode behavior and answer style..."
                                 rows={6}
                                 maxLength={60000}
-                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-secondary resize-y leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-y leading-relaxed"
                             />
                         </div>
 
@@ -685,7 +685,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
                                 rows={4}
                                 maxLength={1200}
-                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-secondary resize-none leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-none leading-relaxed"
                             />
                             <p className="text-[10px] text-text-tertiary mt-1">{editCustomContext.length}/1200 chars · Auto-saved</p>
                         </div>

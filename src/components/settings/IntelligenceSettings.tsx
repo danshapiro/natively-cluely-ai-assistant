@@ -463,7 +463,7 @@ export const IntelligenceSettings: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowSetup((v) => !v)}
-          className="text-xs font-medium text-accent-primary transition-colors hover:text-accent-secondary active:scale-[0.98]"
+          className="text-xs font-medium text-accent-primary transition-colors hover:text-accent-hover active:scale-[0.98]"
         >
           {showSetup ? 'Hide setup' : (status === 'connected' ? 'Edit setup' : 'Set up long-term memory →')}
         </button>
@@ -484,7 +484,7 @@ export const IntelligenceSettings: React.FC = () => {
               </li>
               <li><span className="font-medium text-text-primary">3. Paste the address below</span> (the local default is already filled in), then press Save.</li>
             </ol>
-            <button type="button" onClick={() => openExternal('https://hindsight.vectorize.io/developer/installation')} className="text-[11px] font-medium text-accent-primary transition-colors hover:text-accent-secondary">
+            <button type="button" onClick={() => openExternal('https://hindsight.vectorize.io/developer/installation')} className="text-[11px] font-medium text-accent-primary transition-colors hover:text-accent-hover">
               Full setup guide &amp; troubleshooting →
             </button>
 
@@ -538,7 +538,7 @@ export const IntelligenceSettings: React.FC = () => {
                 type="button"
                 onClick={onSaveHindsight}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-white transition-[opacity,transform] active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100 motion-reduce:active:scale-100"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-accent-on-accent transition-[opacity,transform] active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100 motion-reduce:active:scale-100"
               >
                 <AnimatePresence mode="wait" initial={false}>
                   {saving ? (
@@ -605,7 +605,7 @@ export const IntelligenceSettings: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowCustomize((v) => !v)}
-            className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent-primary transition-colors hover:text-accent-secondary active:scale-[0.98]"
+            className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent-primary transition-colors hover:text-accent-hover active:scale-[0.98]"
           >
             <DisclosureChevron open={showCustomize} />
             {showCustomize ? 'Hide individual features' : 'Customize individual features'}
@@ -695,7 +695,7 @@ export const IntelligenceSettings: React.FC = () => {
             type="button"
             disabled={tryBusy !== null || !flagOn('inMeetingSearchV2') || !searchQ.trim()}
             onClick={() => runTry('search', () => window.electronAPI.searchInMeeting?.(searchQ.trim()))}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-white transition-[opacity,transform] active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 motion-reduce:active:scale-100"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-accent-on-accent transition-[opacity,transform] active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 motion-reduce:active:scale-100"
           >
             {tryBusy === 'search' ? <Loader2 size={14} className="animate-spin" /> : null} Search
           </button>

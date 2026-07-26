@@ -21,8 +21,14 @@ module.exports = {
           'item-active': 'var(--bg-item-active)',
         },
         accent: {
-          primary: 'var(--accent-primary)',
-          secondary: 'var(--accent-muted)',
+          primary: 'rgb(var(--accent-rgb) / <alpha-value>)',
+          hover: 'rgb(var(--accent-hover-rgb) / <alpha-value>)',
+          secondary: 'rgb(var(--accent-secondary-rgb) / <alpha-value>)',
+          muted: 'var(--accent-muted)',
+          'on-accent': 'var(--accent-on-accent)',
+          'grad-from': 'var(--accent-gradient-from)',
+          'grad-mid': 'var(--accent-gradient-mid)',
+          'grad-to': 'var(--accent-gradient-to)',
         },
         button: {
           primary: {
