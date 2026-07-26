@@ -1897,7 +1897,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             <h3 className="text-sm font-bold text-text-primary">Meeting Interface Style</h3>
                                                             <p className="text-xs text-text-secondary mt-0.5">
                                                                 {meetingInterfaceTheme === 'modern'
-                                                                    ? 'Modern — polished dark glass with cobalt accents'
+                                                                    ? 'Modern — polished dark glass with warm gold accents'
                                                                     : 'Default overlay appearance'}
                                                             </p>
                                                         </div>
@@ -2975,7 +2975,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
 
                                                 {/* Upcoming section — masterpiece treatment, same parent card backdrop */}
                                                 <div className="relative border-t border-white/[0.05]">
-                                                    {/* Ambient mesh — soft cool radial behind the list, pointer-events-none */}
+                                                    {/* Ambient mesh — soft warm radial behind the list, pointer-events-none */}
                                                     <div className="absolute inset-0 pointer-events-none overflow-hidden">
                                                         <div className="absolute -top-20 -left-10 w-[260px] h-[260px] bg-accent-primary/[0.06] blur-[90px]" />
                                                         <div className="absolute -bottom-24 right-0 w-[220px] h-[220px] bg-violet-500/[0.04] blur-[80px]" />

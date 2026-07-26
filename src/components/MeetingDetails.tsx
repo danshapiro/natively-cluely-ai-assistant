@@ -729,7 +729,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                     </motion.div>
                                 )}
 
-                                {/* 3. Mode auto-detect suggestion — the smart, high-value card. Refined blue accent,
+                                {/* 3. Mode auto-detect suggestion — the smart, high-value card. Refined gold accent,
                                     sparkle glyph, clear primary action. Appears after processing detects a better mode. */}
                                 {isV3Summary && v3Mode?.detectedModeName && v3Mode?.detectedConfidence != null && v3Mode.detectedConfidence >= 0.5 &&
                                   v3Mode.detectedModeName !== v3Mode.selectedModeName && (

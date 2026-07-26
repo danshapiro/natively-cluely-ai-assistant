@@ -21,7 +21,6 @@ const STARTUP_DELAY_MS = 1_200;
 const T = {
   font:    '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
   accent:  'var(--accent-primary)',
-  accentG: 'rgb(var(--accent-rgb) / 0.15)',
   green:   '#34D399',
   red:     '#F87171',
 };
