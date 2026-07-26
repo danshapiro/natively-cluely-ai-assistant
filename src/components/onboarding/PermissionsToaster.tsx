@@ -19,7 +19,7 @@ const STARTUP_DELAY_MS = 1_200;
 
 // ─── Design tokens ────────────────────────────────────────────
 const T = {
-  font:    '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+  font:    'var(--font-system)',
   accent:  'var(--accent-primary)',
   green:   '#34D399',
   red:     '#F87171',

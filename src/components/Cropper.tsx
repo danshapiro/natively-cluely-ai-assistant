@@ -247,7 +247,7 @@ const Cropper: React.FC = () => {
                             className="text-sm font-medium"
                             style={{
                                 color: isLightTheme ? '#000000' : '#ffffff',
-                                fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+                                fontFamily: 'var(--font-system)'
                             }}
                         >
                             Select area

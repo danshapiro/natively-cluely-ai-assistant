@@ -601,7 +601,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
         <div
             className="pi-root flex flex-col h-full bg-bg-main relative"
             data-theme={isLight ? 'light' : 'dark'}
-            style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Geist", "Satoshi", system-ui, sans-serif', WebkitFontSmoothing: 'antialiased', MozOsxFontSmoothing: 'grayscale' as any }}
+            style={{ fontFamily: 'var(--font-system)', WebkitFontSmoothing: 'antialiased', MozOsxFontSmoothing: 'grayscale' as any }}
         >
             <style>{PI_CSS}</style>
             <motion.div

@@ -50,3 +50,59 @@ test('font-celeb-light has exactly one consumer: the Launcher brand wordmark', (
     assert.ok(hits[0].startsWith(path.join('src', 'components', 'Launcher.tsx')),
         `BUG: the only font-celeb-light consumer must be src/components/Launcher.tsx, got: ${hits[0]}`);
 });
+
+// ──── Inline font-stack bypass guards (Task 3) ──────────────────────────────────────────────────
+// Every inline fontFamily in renderer sources must be either a deliberate
+// monospace stack (code/transcript surfaces) or the global var(--font-system).
+// Hardcoded system-font stacks silently bypass Atkinson.
+
+const FORBIDDEN_FAMILY_TOKENS = ['-apple-system', 'BlinkMacSystemFont', 'SF Pro', 'Satoshi', 'Geist'];
+
+test('no hardcoded system font families remain in src/ TS/TSX (Atkinson reachable everywhere)', () => {
+    const offenders = [];
+    for (const file of walkSources(path.join(ROOT, 'src'))) {
+        if (!/\.(ts|tsx)$/.test(file)) continue;
+        const lines = readFileSync(file, 'utf8').split('\n');
+        lines.forEach((line, i) => {
+            for (const tok of FORBIDDEN_FAMILY_TOKENS) {
+                if (line.includes(tok)) {
+                    offenders.push(`${path.relative(ROOT, file)}:${i + 1}: ${line.trim()}`);
+                    break;
+                }
+            }
+        });
+    }
+    assert.deepEqual(offenders, [],
+        'BUG: hardcoded system-font stacks bypass the global Atkinson stack; use var(--font-system) (or a deliberate monospace stack)');
+});
+
+test('every inline fontFamily is a monospace stack, var(--font-system), or the T.font token', () => {
+    const offenders = [];
+    // Matches fontFamily: <quoted string> or fontFamily: <identifier expression>
+    const re = /fontFamily:\s*('([^']*)'|"([^"]*)"|`([^`]*)`|([A-Za-z_$][\w.$]*))/g;
+    for (const file of walkSources(path.join(ROOT, 'src'))) {
+        if (!/\.(ts|tsx)$/.test(file)) continue;
+        const text = readFileSync(file, 'utf8');
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            const quoted = m[2] ?? m[3] ?? m[4];
+            const identifier = m[5];
+            const value = quoted ?? identifier;
+            const ok = quoted !== undefined
+                ? (quoted.includes('monospace') || quoted === 'var(--font-system)')
+                : identifier === 'T.font';
+            if (!ok) {
+                const lineNo = text.slice(0, m.index).split('\n').length;
+                offenders.push(`${path.relative(ROOT, file)}:${lineNo}: fontFamily: ${value}`);
+            }
+        }
+    }
+    assert.deepEqual(offenders, [],
+        'BUG: inline fontFamily must be a deliberate monospace stack, var(--font-system), or the (fixed) T.font token');
+});
+
+test('the PermissionsToaster T.font design token resolves to the global stack', () => {
+    const toaster = read('src/components/onboarding/PermissionsToaster.tsx');
+    assert.match(toaster, /font:\s*'var\(--font-system\)'/,
+        'BUG: T.font must be var(--font-system) so both toaster fontFamily: T.font sites inherit Atkinson');
+});
