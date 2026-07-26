@@ -47,7 +47,7 @@ Rules: never `--test-force-exit` the full sweep (it nondeterministically drops w
 | File | Role in this plan |
 |---|---|
 | `src/index.css` | Modify — new `--launcher-cta-grad-*` tokens (T2); `.warning-banner-surface`/`.warning-banner-button` classes + modern override, orange override deletion, yellow override comment (T3); `--overlay-card-*` tokens + `.overlay-card-surface` (T9); Atkinson `@font-face` + `--font-system` (T10); IagoInterfaceCard comment reword (T8) |
-| `src/components/Launcher.tsx` | Modify — CTA idle gradient + stale comment (T2); `data-settings-toggle` + close-if-open listener (T4) |
+| `src/components/Launcher.tsx` | Modify — CTA idle gradient + stale comment (T2); close-if-open listener, deliberately NO `data-settings-toggle` (T4) |
 | `src/components/IagoInterface.tsx` | Modify — both warning banners (T3); gear `data-settings-toggle` + settings close-if-open effect (T4); AI-card token class + user-bubble intent comment (T9) |
 | `electron/SettingsWindowHelper.ts` | Modify — remove blur-close, add `closeIfOpen()` (T4) |
 | `electron/ipcHandlers.ts` | Modify — `settings:close-if-open` handler (T4) |
@@ -625,12 +625,12 @@ MSG
 - Modify: `electron/preload.ts` (interface ~line 357, impl ~line 1703)
 - Modify: `src/types/electron.d.ts` (after line 111)
 - Modify: `src/components/IagoInterface.tsx` (new effect after line 5814; gear button at 6861)
-- Modify: `src/components/Launcher.tsx` (new effect; settings button at 664-672)
+- Modify: `src/components/Launcher.tsx` (new effect only — its settings button at 664-672 deliberately gets NO guard attribute; see Step 7)
 - Test: `electron/audio/__tests__/SettingsCloseIfOpen.test.mjs` (create)
 
 **Interfaces:**
 - Consumes: `SettingsWindowHelper.closeWindow(): void` (line 136), `lastBlurTime` guard read at line 71, ModelSelector's pattern: renderer capture handler `IagoInterface.tsx:5805-5814` → `ipcHandlers.ts:4087-4092`
-- Produces: `public closeIfOpen(): void` on `SettingsWindowHelper` (Task 5 calls it from main.ts); IPC channel `settings:close-if-open`; renderer API `window.electronAPI.settingsCloseIfOpen(): Promise<void>`; guard attribute `data-settings-toggle="true"` on both toggle buttons
+- Produces: `public closeIfOpen(): void` on `SettingsWindowHelper` (Task 5 calls it from main.ts); IPC channel `settings:close-if-open`; renderer API `window.electronAPI.settingsCloseIfOpen(): Promise<void>`; guard attribute `data-settings-toggle="true"` on the overlay gear button ONLY (the popup's sole toggler — the launcher gear opens the in-window `SettingsOverlay`, not this popup, and is deliberately NOT exempt)
 
 Diagnosis (verified): the settings window's SOLE close path is `on('blur')` (`SettingsWindowHelper.ts:243-247`). It is a stealth NSPanel (`type:'panel'` line 185, `applyStealthToWindow` line 227) parented to the overlay; `WindowHelper.syncOverlayInteractionPolicy` flips `setFocusable(true)` on the overlay as the pointer crosses painted content en route to the popup → spurious blur → instant close. ModelSelector already solved this by removing blur-close and using a renderer mousedown-capture close.
 
@@ -672,14 +672,22 @@ test('settings:close-if-open IPC is wired end-to-end', () => {
   assert.match(read('src/types/electron.d.ts'), /settingsCloseIfOpen: \(\) => Promise<void>/);
 });
 
-test('outside-click close is registered in BOTH renderer windows, with toggle guards', () => {
+test('outside-click close is registered in BOTH renderer windows; guard attr on overlay gear ONLY', () => {
   const overlay = read('src/components/IagoInterface.tsx');
   const launcher = read('src/components/Launcher.tsx');
   for (const [name, src] of [['IagoInterface', overlay], ['Launcher', launcher]]) {
     assert.ok(src.includes('settingsCloseIfOpen'), `BUG: ${name} must fire settings:close-if-open on mousedown`);
     assert.ok(src.includes('[data-settings-toggle="true"]'), `BUG: ${name} capture handler must skip the toggle button`);
-    assert.ok(src.includes('data-settings-toggle="true"'), `BUG: ${name} toggle button needs the guard attribute`);
   }
+  // Occurrence counting: the closest() selector string itself contains
+  // data-settings-toggle="true", so a bare includes() cannot see the JSX
+  // attribute. The overlay gear (the popup's SOLE toggler) must carry it
+  // (selector + JSX attribute = 2 occurrences). The launcher gear must
+  // NOT: it opens the in-window SettingsOverlay, not the popup, and
+  // exempting it would strand a screenshot-restored popup open.
+  const count = (src) => src.split('data-settings-toggle="true"').length - 1;
+  assert.ok(count(overlay) >= 2, 'BUG: IagoInterface gear button needs the JSX guard attribute');
+  assert.equal(count(launcher), 1, 'BUG: Launcher must contain only the selector occurrence — its gear gets NO guard attribute');
 });
 ```
 
@@ -720,7 +728,10 @@ with:
         // button to the panel. Close paths instead:
         //   • renderer mousedown-capture in IagoInterface.tsx AND
         //     Launcher.tsx fires `settings:close-if-open` for outside
-        //     clicks (guarded by data-settings-toggle).
+        //     clicks. data-settings-toggle exempts only the overlay
+        //     gear (this window's sole toggler); the launcher gear is
+        //     NOT exempt — it opens the in-window SettingsOverlay, not
+        //     this window.
         //   • main.ts app-level 'browser-window-blur' (+ macOS
         //     'did-resign-active') closes it when the user switches apps.
         //   • the gear button toggles it closed via toggle-settings-window.
@@ -810,12 +821,17 @@ In the implementation object next to `toggleSettingsWindow` (~line 1703), add:
   }, []);
 ```
 
-`src/components/Launcher.tsx` — add the identical effect inside the component body near its other `useEffect` hooks (settings opens from the launcher too, so a click in the launcher must also dismiss the detached popup; confirm `useEffect` is already imported from `react` — it is used elsewhere in the file):
+`src/components/Launcher.tsx` — add the identical effect inside the component body near its other `useEffect` hooks. Why the launcher needs it (verified 2026-07-25): the launcher gear does NOT open the detached popup — it calls `onOpenSettings()` → the in-window `SettingsOverlay` (`App.tsx:538,545`); every `toggleSettingsWindow` caller lives in `IagoInterface.tsx`. But popup-over-launcher IS a code-supported state: `restoreWindowsAfterScreenshot` (`electron/main.ts:6693-6699`) re-shows a popup that was visible at screenshot time even when the same restore calls `switchToLauncher`, and `WindowHelper.ts:518-531` repositions the popup on launcher move/resize for exactly that state — while nothing in `switchToLauncher`/`hideMainWindow`/`showMainWindow` closes it. This listener is that orphaned popup's only outside-click close path. Confirm `useEffect` is already imported from `react` — it is used elsewhere in the file:
 
 ```tsx
     // Settings popup click-outside close — see IagoInterface.tsx. The
-    // launcher can also have the detached settings popup open, so clicks
-    // here must dismiss it too (guarded by data-settings-toggle).
+    // launcher gear never opens the detached popup (it opens the
+    // in-window SettingsOverlay), but restoreWindowsAfterScreenshot
+    // (main.ts) can re-show a still-open popup alongside the launcher,
+    // and nothing else closes it here — so launcher clicks must dismiss
+    // it too. No launcher element carries data-settings-toggle (the
+    // gear is deliberately NOT exempt); the closest() check just keeps
+    // this effect identical to the overlay's.
     useEffect(() => {
         if (!window.electronAPI?.settingsCloseIfOpen) return;
         const onMouseDown = (e: MouseEvent) => {
@@ -828,7 +844,7 @@ In the implementation object next to `toggleSettingsWindow` (~line 1703), add:
     }, []);
 ```
 
-- [ ] **Step 7: Add the guard attribute to both toggle buttons**
+- [ ] **Step 7: Add the guard attribute to the overlay gear button ONLY**
 
 `src/components/IagoInterface.tsx:6861` — the gear button opens as:
 
@@ -845,24 +861,7 @@ becomes:
                         onClick={(e) => {
 ```
 
-`src/components/Launcher.tsx:664-667` — old:
-
-```tsx
-                    <button
-                        onClick={() => {
-                            onOpenSettings();
-                        }}
-```
-
-new:
-
-```tsx
-                    <button
-                        data-settings-toggle="true"
-                        onClick={() => {
-                            onOpenSettings();
-                        }}
-```
+Do NOT add the attribute to the launcher's settings button (`Launcher.tsx:664-672`): it opens the in-window `SettingsOverlay`, not the detached popup, so it is not a toggle button for this window. Exempting it would leave a screenshot-restore-orphaned popup floating while the launcher's own settings UI opens on top; treating the gear click as an ordinary outside click (popup closes, then `SettingsOverlay` opens) is the desired behavior. The Step 1 guard test pins this asymmetry via attribute occurrence counts.
 
 - [ ] **Step 8: Run tests + typechecks — verify pass**
 
@@ -886,10 +885,13 @@ The popup's sole close path was on('blur') — a stealth NSPanel may never
 become key, and the overlay's setFocusable(true) hover churn fired
 spurious blurs that closed the popup while the mouse travelled toward
 it. Adopt ModelSelector's design: renderer mousedown-capture fires a
-settings:close-if-open IPC in both the overlay and launcher windows,
-guarded by data-settings-toggle on the toggle buttons. closeIfOpen()
-arms the existing 250ms lastBlurTime toggle-race guard so gear-toggle
-semantics are preserved.
+settings:close-if-open IPC in both the overlay and launcher windows
+(the screenshot-restore flow can re-show the popup alongside the
+launcher, where nothing else closed it). data-settings-toggle exempts
+only the overlay gear — the popup's sole toggler; the launcher gear
+opens the in-window SettingsOverlay and is deliberately not exempt.
+closeIfOpen() arms the existing 250ms lastBlurTime toggle-race guard
+so gear-toggle semantics are preserved.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -915,7 +917,7 @@ Verified: `ModelSelectorWindowHelper.ts:224-226` documents a main.ts app-level b
 Load-bearing validation findings (2026-07-25, full evidence in the workflow logs):
 - `did-resign-active` is real AND typed in Electron 33.4.11 (`electron.d.ts:457`, `docs/api/app.md:161`) — use the plain typed `app.on(...)`; no cast.
 - **macOS stealth caveat (verified limitation):** this app applies `_setPreventsActivation` + `becomesKeyOnlyIfNeeded` unconditionally, so the app may never become "active" on macOS. The settings popup is shown with `focus()` (default `activate=true`) and is expected to become key → its blur→null path should fire on app-switch. The model selector's sole invoker passes `activate:false` and the window has no text inputs, so it likely NEVER receives blur and `did-resign-active` never fires while the app was never active — **on macOS in stealth flow, this handler is expected to be a no-op for the model selector**. Do NOT word tests/comments as fixing the macOS model-selector case; the real future fix is an `NSWorkspace.didActivateApplication` observer (out of scope here). Windows behavior (the platform this plan's QA gate covers) is unaffected.
-- **Native-dialog hazard (checked, currently safe):** Electron native dialogs (`dialog.showOpenDialog`) leave `getFocusedWindow() === null` while the user is still in the app. All 3 dialog sites in this repo (`ipcHandlers.ts:5156/5713/6344`) are launcher-window-only UI, and the launcher and overlay (the only popup toggler) are mutually exclusive — so no dialog can coexist with a visible popup at HEAD. The handler comment below documents this so future dialog additions know to add a guard.
+- **Native-dialog interaction (checked, acceptable — analysis corrected 2026-07-25):** Electron native dialogs (`dialog.showOpenDialog`) leave `getFocusedWindow() === null` while the user is still in the app, so a dialog opened while a popup is visible closes that popup through this handler. All 3 dialog sites in this repo (`ipcHandlers.ts:5156/5713/6344`) are launcher-window-only UI. The popup toggles only from the overlay, but launcher+popup coexistence IS reachable: `restoreWindowsAfterScreenshot` (`main.ts:6693-6699`) re-shows a popup that was visible at screenshot time even when the same restore switches to the launcher (and `WindowHelper.ts:518-531` repositions the popup on launcher move/resize for exactly that state). In that orphaned-popup state a dialog-triggered close is consistent with the outside-click design — Task 4's launcher listener would close the popup on the next launcher mousedown anyway — an acceptable benign close, not a hazard. The handler comment below documents this so a future dialog reachable from a popup itself knows to add a guard.
 
 - [ ] **Step 1: Write the failing guard test**
 
@@ -987,11 +989,14 @@ Insert immediately BEFORE that block:
   //
   // KNOWN LIMITS (load-bearing review, 2026-07-25):
   // - Native dialogs (dialog.showOpenDialog) leave getFocusedWindow()
-  //   null while the user is still in the app. Safe today: all 3 dialog
-  //   sites are launcher-only UI and launcher/overlay are mutually
-  //   exclusive, so no dialog can coexist with a visible popup. If you
-  //   add a dialog reachable while a popup is open, add an open-dialog
-  //   guard here.
+  //   null while the user is still in the app, so a dialog opened while
+  //   a popup is visible closes it. Acceptable today: all 3 dialog
+  //   sites are launcher-only UI, and the only launcher+popup
+  //   coexistence is a popup re-shown over the launcher by the
+  //   screenshot-restore flow (restoreWindowsAfterScreenshot) — closing
+  //   that orphaned popup matches the outside-click design. If you add
+  //   a dialog reachable from a popup itself, add an open-dialog guard
+  //   here.
   // - macOS stealth (_setPreventsActivation + becomesKeyOnlyIfNeeded):
   //   the app may never become active, so 'did-resign-active' may never
   //   fire, and the model selector (shown with activate:false, no text
@@ -2096,9 +2101,17 @@ grep -n 'fonts.googleapis\|fonts.gstatic' index.html                 # expect: n
 grep -n '"Inter"' tailwind.config.js src/index.css                   # expect: no output
 test ! -e src/components/IagoInterfaceCard.tsx && echo CARD-GONE     # expect: CARD-GONE
 test ! -e src/font/Inter-4.1 && echo INTER-DIR-GONE                  # expect: INTER-DIR-GONE
-grep -rn 'bg-\[#1E1E1E\]/80' src/                                    # expect: no output
+grep -n 'bg-\[#1E1E1E\]/80' src/components/SettingsPopup.tsx src/components/ModelSelectorWindow.tsx # expect: no output
 grep -ri 'inter' src/index.css tailwind.config.js index.html | grep -viE 'interface|interactive|interaction|internal|pointer|intersect|winter|printer|center' # expect: no output
 ```
+
+The `bg-[#1E1E1E]/80` gate is deliberately scoped to the two detached-popup
+shells Task 8 edits. `src/components/Launcher.tsx:960` (the per-meeting kebab
+dropdown menu) keeps the same literal by design — launcher-window menus/modals
+with hardcoded alpha are explicitly exempt (Global Constraints: "hardcoded
+alpha is fine in normal windows") — so a `src/`-wide grep would always emit
+that line and can never be the gate. Do NOT "fix" Launcher.tsx to satisfy a
+wider grep.
 
 The exclusion alternation MUST include `interactive` — `src/index.css` has 7
 pre-existing, in-scope-untouched `interactive`/`Interactive` lines (e.g.
