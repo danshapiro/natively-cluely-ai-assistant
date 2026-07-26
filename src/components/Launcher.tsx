@@ -902,7 +902,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                             transition={{ duration: 0.22, ease: 'easeOut' }}
                                                             className="flex items-center gap-3"
                                                         >
-                                                            <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.1)] text-[20px] leading-none">Start <span className="font-brand">Iago</span></span>
+                                                            <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.1)] text-[20px] leading-none">Start Meeting</span>
                                                         </motion.div>
                                                     )}
                                                 </AnimatePresence>

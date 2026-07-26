@@ -1,4 +1,4 @@
-// Static source-text guards for the Launcher 'Start Iago' CTA idle fill.
+// Static source-text guards for the Launcher 'Start Meeting' CTA idle fill.
 // Post-rebrand QA: the shared jelly gradient's #D66600 deep-amber tail read
 // as brown/dark on the large launcher pill, so the CTA gets a dedicated
 // light-gold band (#F0C020 -> #F0A000) with near-black text (>=7:1 on both

@@ -4,7 +4,7 @@ Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm 
 
 - [ ] Launcher wordmark "Iago" (hero h1) ×2: renders in Aladin — a distinctive rounded display face, clearly DIFFERENT from the body text and from the old CelebMF Light; all four letters in the same face (no mid-word family switch — a mixed face means the subset glyphs failed)
 - [ ] Launcher header layout ×2: the wordmark's visual footprint is comparable to before (Aladin's metrics differ from CelebMF and faux-bolding was dropped to real weight 400) — flag if it reads too small/large or tracking looks off; size/tracking utilities on the h1 are the tuning knobs
-- [ ] Launcher "Start Iago" CTA: "Start " renders in Atkinson Hyperlegible and ONLY the word "Iago" renders in Aladin — compare the two a's ("Start" vs "Iago": they must look clearly different); "Meeting ongoing" state (during an active meeting) is plain Atkinson, no brand styling
+- [ ] Launcher "Start Meeting" CTA: entire label renders in Atkinson Hyperlegible (no brand styling — label changed from "Start Iago" 2026-07-26); "Meeting ongoing" state (during an active meeting) is also plain Atkinson
 - [ ] Brand font degrades gracefully: in the installed app open DevTools on the launcher (if available in this build; otherwise verify in the Windows checkout via `npm start`), inspect the wordmark h1 → computed font-family must be "Iago Brand", Atkinson Hyperlegible, ... — then in the Network tab block/simulate a failed `aladin-iago-subset` request and reload: the wordmark must render in Atkinson (readable, no tofu boxes)
 - [ ] Non-brand "Iago" mentions unchanged: Help → About/Getting Started body text and onboarding copy render "Iago" in the UI font (Atkinson), NOT in Aladin
 

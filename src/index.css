@@ -112,7 +112,7 @@
      the full crimson tail (3:1 non-text bar). */
   --accent-gradient-text-to: #D66600;
   --accent-gradient-hover-text-to: #E06A10;
-  /* Launcher 'Start Iago' CTA idle fill — dedicated light-gold band, NOT the
+  /* Launcher 'Start Meeting' CTA idle fill — dedicated light-gold band, NOT the
      shared jelly gradient: the #D66600 deep-amber tail read as brown/dark on
      the large launcher pill. Both stops keep the #1A1A1A label >=7:1
      (#F0C020 ~10.2:1, #F0A000 ~8.1:1). Do NOT repurpose

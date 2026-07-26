@@ -13,7 +13,7 @@ are preserved — 'Iago Brand' is a Modified Version of Aladin and remains
 licensed under the OFL 1.1 (it cannot be relicensed).
 
 'Iago Brand' is used ONLY for the brand word "Iago" (the launcher wordmark
-h1 and the "Start Iago" CTA span). No other characters have glyphs; the
+h1). No other characters have glyphs; the
 Tailwind `font-brand` stack falls back to Atkinson Hyperlegible for missing
 glyphs and load failures.
 

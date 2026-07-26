@@ -1,7 +1,7 @@
 // Guards for the app font policy (docs/plans/2026-07-26-aladin-brand-font.md).
 // Policy: the 'Iago' brand word renders in 'Iago Brand' (Tailwind font-brand —
-// a 4-glyph Aladin woff2 subset) in exactly two places in Launcher.tsx: the
-// wordmark h1 and the 'Start Iago' CTA span. CelebMF is deleted; everything
+// a 4-glyph Aladin woff2 subset) in exactly one place in Launcher.tsx: the
+// wordmark h1. CelebMF is deleted; everything
 // else inherits the global Atkinson Hyperlegible stack (var(--font-system) /
 // Tailwind font-sans).
 // Siblings: FontMigrationAtkinson.test.mjs (Atkinson faces, stack order, CSP)
@@ -37,7 +37,7 @@ test('font-celeb utilities have zero consumers anywhere in src/ (CelebMF is dele
         'BUG: font-celeb utilities no longer exist; the brand word uses font-brand (Iago Brand / Aladin subset)');
 });
 
-test('font-brand is reserved for the two brand-word sites in Launcher.tsx (wordmark h1 + CTA Iago span)', () => {
+test('font-brand is reserved for the brand wordmark h1 in Launcher.tsx', () => {
     const hits = [];
     for (const file of walkSources(path.join(ROOT, 'src'))) {
         const lines = readFileSync(file, 'utf8').split('\n');
@@ -47,8 +47,8 @@ test('font-brand is reserved for the two brand-word sites in Launcher.tsx (wordm
             }
         });
     }
-    assert.equal(hits.length, 2,
-        `BUG: font-brand must have exactly two consumers (wordmark h1 + CTA Iago span), got: ${hits.map((h) => h.where).join(', ') || 'none'}`);
+    assert.equal(hits.length, 1,
+        `BUG: font-brand must have exactly one consumer (the wordmark h1), got: ${hits.map((h) => h.where).join(', ') || 'none'}`);
     for (const h of hits) {
         assert.ok(h.where.startsWith(path.join('src', 'components', 'Launcher.tsx')),
             `BUG: font-brand consumers must be in src/components/Launcher.tsx, got: ${h.where}`);
@@ -57,8 +57,6 @@ test('font-brand is reserved for the two brand-word sites in Launcher.tsx (wordm
     }
     assert.ok(hits.some((h) => h.line.includes('>Iago</h1>')),
         'BUG: the brand wordmark h1 must use font-brand');
-    assert.ok(hits.some((h) => h.line.includes('>Iago</span>')),
-        'BUG: the CTA must wrap ONLY the word Iago in a font-brand span (the subset has just I/a/g/o glyphs — applying the family to "Start Iago" would render the a in Start in Aladin while S/t/r fall back)');
 });
 
 // ──── Inline font-stack bypass guards (Task 3) ──────────────────────────────────────────────────
