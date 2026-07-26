@@ -190,3 +190,24 @@ test('iago-browser popup: gold mini-theme, no blue accent', () => {
   assert.match(html, /--accent-hover:\s*#8F4E00/i);
   assert.ok(!/#3b82f6|#2563EB|rgba\(\s*59,\s*130,\s*246|rgba\(\s*30,\s*58,\s*138|rgba\(\s*96,\s*165,\s*250/i.test(html), 'blue accent left in popup.html');
 });
+
+test('ACCEPTANCE: zero blue accent literals/classes across src/ (Google G allowlisted)', () => {
+  for (const rel of walkSources('src')) {
+    assertNoBlueAccents(rel, rel.endsWith('FollowUpEmailModal.tsx') ? [GOOGLE_G_ALLOW] : []);
+  }
+  assertNoBlueAccents('tailwind.config.js');
+  assertNoBlueAccents('iago-browser/src/popup.html');
+});
+
+test('ACCEPTANCE: no text-white on solid accent fills (dark theme needs near-black on gold)', () => {
+  const SOLID_FILL_RE = /bg-(?:accent-primary|button-primary-bg)(?![\w/-])/;
+  const offenders = [];
+  for (const rel of walkSources('src')) {
+    read(rel).split('\n').forEach((line, i) => {
+      if (SOLID_FILL_RE.test(line) && line.includes('text-white')) {
+        offenders.push(`${rel}:${i + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, [], `use text-accent-on-accent on accent fills:\n${offenders.join('\n')}`);
+});
