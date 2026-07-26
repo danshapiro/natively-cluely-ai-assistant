@@ -1,9 +1,11 @@
-// Guards for the Atkinson font FOLLOW-UPS (docs/plans/2026-07-26-atkinson-font-followups.md).
-// Policy: CelebMF (font-celeb / font-celeb-light) is reserved EXCLUSIVELY for the
-// 'Iago' brand wordmark h1 in Launcher.tsx; everything else inherits the global
-// Atkinson Hyperlegible stack (var(--font-system) / Tailwind font-sans).
-// Sibling of FontMigrationAtkinson.test.mjs, which pins the @font-face set, the
-// stack order, the CSP, and the wordmark's font-celeb-light.
+// Guards for the app font policy (docs/plans/2026-07-26-aladin-brand-font.md).
+// Policy: the 'Iago' brand word renders in 'Iago Brand' (Tailwind font-brand —
+// a 4-glyph Aladin woff2 subset) in exactly two places in Launcher.tsx: the
+// wordmark h1 and the 'Start Iago' CTA span. CelebMF is deleted; everything
+// else inherits the global Atkinson Hyperlegible stack (var(--font-system) /
+// Tailwind font-sans).
+// Siblings: FontMigrationAtkinson.test.mjs (Atkinson faces, stack order, CSP)
+// and BrandFontAladin.test.mjs (brand font assets + declarations).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -21,34 +23,42 @@ function* walkSources(dir) {
     }
 }
 
-test('font-celeb (CelebMF Medium) has zero consumers in src/ — Atkinson everywhere except the wordmark', () => {
+test('font-celeb utilities have zero consumers anywhere in src/ (CelebMF is deleted)', () => {
     const offenders = [];
     for (const file of walkSources(path.join(ROOT, 'src'))) {
         const lines = readFileSync(file, 'utf8').split('\n');
         lines.forEach((line, i) => {
-            if (/font-celeb(?!-light)/.test(line)) {
+            if (/font-celeb/.test(line)) {
                 offenders.push(`${path.relative(ROOT, file)}:${i + 1}: ${line.trim()}`);
             }
         });
     }
     assert.deepEqual(offenders, [],
-        'BUG: font-celeb (CelebMF) is reserved for the brand wordmark, which uses font-celeb-light; every other element must inherit Atkinson');
+        'BUG: font-celeb utilities no longer exist; the brand word uses font-brand (Iago Brand / Aladin subset)');
 });
 
-test('font-celeb-light has exactly one consumer: the Launcher brand wordmark', () => {
+test('font-brand is reserved for the two brand-word sites in Launcher.tsx (wordmark h1 + CTA Iago span)', () => {
     const hits = [];
     for (const file of walkSources(path.join(ROOT, 'src'))) {
         const lines = readFileSync(file, 'utf8').split('\n');
         lines.forEach((line, i) => {
-            if (line.includes('font-celeb-light')) {
-                hits.push(`${path.relative(ROOT, file)}:${i + 1}`);
+            if (line.includes('font-brand')) {
+                hits.push({ where: `${path.relative(ROOT, file)}:${i + 1}`, line });
             }
         });
     }
-    assert.equal(hits.length, 1,
-        `BUG: font-celeb-light must have exactly one consumer (the Launcher wordmark h1), got: ${hits.join(', ') || 'none'}`);
-    assert.ok(hits[0].startsWith(path.join('src', 'components', 'Launcher.tsx')),
-        `BUG: the only font-celeb-light consumer must be src/components/Launcher.tsx, got: ${hits[0]}`);
+    assert.equal(hits.length, 2,
+        `BUG: font-brand must have exactly two consumers (wordmark h1 + CTA Iago span), got: ${hits.map((h) => h.where).join(', ') || 'none'}`);
+    for (const h of hits) {
+        assert.ok(h.where.startsWith(path.join('src', 'components', 'Launcher.tsx')),
+            `BUG: font-brand consumers must be in src/components/Launcher.tsx, got: ${h.where}`);
+        assert.ok(!/\b(uppercase|lowercase|capitalize)\b/.test(h.line),
+            `BUG: text-transform on a brand-word element requests characters outside the 4-glyph (I/a/g/o) subset — per-character fallback soup: ${h.where}`);
+    }
+    assert.ok(hits.some((h) => h.line.includes('>Iago</h1>')),
+        'BUG: the brand wordmark h1 must use font-brand');
+    assert.ok(hits.some((h) => h.line.includes('>Iago</span>')),
+        'BUG: the CTA must wrap ONLY the word Iago in a font-brand span (the subset has just I/a/g/o glyphs — applying the family to "Start Iago" would render the a in Start in Aladin while S/t/r fall back)');
 });
 
 // ──── Inline font-stack bypass guards (Task 3) ──────────────────────────────────────────────────

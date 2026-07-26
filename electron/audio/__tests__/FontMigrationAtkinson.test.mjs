@@ -78,9 +78,10 @@ test('the two non-brand Iago labels use the standard UI font at a real Atkinson 
     'BUG: HelpSettings Iago label must be font-bold (700) on the standard UI font');
   assert.ok(read('src/components/onboarding/PermissionsOnboardingFull.tsx').includes('fontWeight: 700, color: COLORS.charcoalInk'),
     'BUG: onboarding Iago label must be weight 700 (Atkinson has no 650 face)');
-  // Brand wordmark untouched:
+  // Brand wordmark renders in the brand face (pinned in detail by
+  // FontUniversalAtkinson.test.mjs and BrandFontAladin.test.mjs):
   const launcher = read('src/components/Launcher.tsx');
   const wordmark = launcher.split('\n').find((l) => l.includes('>Iago</h1>'));
-  assert.ok(wordmark && wordmark.includes('font-celeb-light'),
-    'BUG: the Launcher brand wordmark must stay CelebMF Light');
+  assert.ok(wordmark && wordmark.includes('font-brand'),
+    'BUG: the Launcher brand wordmark must render in Iago Brand (the Aladin subset)');
 });
