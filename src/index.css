@@ -1,24 +1,7 @@
-@font-face {
-  font-family: 'CelebMF';
-  src: url('./font/Masterfont - Celeb MF Medium.otf') format('opentype');
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'CelebMFLight';
-  src: url('./font/Masterfont - Celeb MF Light.otf') format('opentype');
-  font-weight: 300;
-  font-style: normal;
-  font-display: swap;
-}
-
 /* Atkinson Hyperlegible — the app UI font (self-hosted, OFL; see
    src/font/atkinson-hyperlegible/OFL.txt). Chosen for character
-   disambiguation: 'Iago' must not read as 'lago'. Bundled by Vite like
-   the CelebMF .otf files above — no remote font origin (CSP: font-src
-   'self'). */
+   disambiguation: 'Iago' must not read as 'lago'. Self-hosted and
+   bundled by Vite — no remote font origin (CSP: font-src 'self'). */
 @font-face {
   font-family: 'Atkinson Hyperlegible';
   src: url('./font/atkinson-hyperlegible/atkinson-hyperlegible-regular.woff2') format('woff2');

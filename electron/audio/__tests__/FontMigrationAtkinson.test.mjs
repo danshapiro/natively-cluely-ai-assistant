@@ -1,8 +1,7 @@
 // Structural guards for the Inter -> Atkinson Hyperlegible migration.
-// Atkinson is self-hosted (OFL) and bundled by Vite exactly like the
-// CelebMF .otf files; the UI font must load with no remote origin.
-// Task 11 extends this file with the removal-side guards (no Google
-// Fonts link, no Inter references, CSP tightened).
+// Atkinson is self-hosted (OFL) and bundled by Vite; the UI font must
+// load with no remote origin (no Google Fonts link, no Inter references,
+// CSP tightened).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';

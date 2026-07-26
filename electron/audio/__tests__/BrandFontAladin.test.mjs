@@ -51,3 +51,14 @@ test('vite config never inlines woff2 (a data: font would be blocked by CSP font
   assert.match(read('vite.config.mts'), /assetsInlineLimit[^,]*woff2/,
     "BUG: vite's default assetsInlineLimit (4096) would inline the ~1 kB subset as a data: URI, which CSP font-src 'self' blocks — vite.config.mts must exclude .woff2 from inlining");
 });
+
+test('CelebMF is fully deleted: css, tailwind config, and font binaries', () => {
+  assert.ok(!/celeb|masterfont/i.test(read('src/index.css')),
+    'BUG: CelebMF @font-face blocks (and any comment references) must be gone from index.css');
+  assert.ok(!/celeb/i.test(read('tailwind.config.js')),
+    'BUG: the celeb/celeb-light Tailwind utilities must be gone');
+  assert.ok(!existsSync(path.join(ROOT, 'src/font/Masterfont - Celeb MF Medium.otf')),
+    'BUG: the CelebMF Medium .otf must be deleted');
+  assert.ok(!existsSync(path.join(ROOT, 'src/font/Masterfont - Celeb MF Light.otf')),
+    'BUG: the CelebMF Light .otf must be deleted');
+});
