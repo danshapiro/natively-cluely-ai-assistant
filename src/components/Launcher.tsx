@@ -839,9 +839,9 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                 transition: 'box-shadow 0.5s ease-out',
                                             }}
                                         >
-                                            {/* Blue gradient layer (idle) */}
+                                            {/* Gold gradient layer (idle) — dedicated light-gold band, see --launcher-cta-grad-* in index.css */}
                                             <div
-                                                className="absolute inset-0 bg-gradient-to-b from-accent-grad-from via-accent-grad-mid to-[var(--accent-gradient-text-to)] transition-opacity duration-500 ease-out"
+                                                className="absolute inset-0 bg-gradient-to-b from-[var(--launcher-cta-grad-from)] to-[var(--launcher-cta-grad-to)] transition-opacity duration-500 ease-out"
                                                 style={{ opacity: isMeetingActive ? 0 : 1 }}
                                             />
                                             {/* Green gradient layer (meeting active) */}
