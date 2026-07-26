@@ -21,7 +21,7 @@ Visual checks:
 - [ ] "Transcription Not Configured" banner ×4: same neutral treatment
 - [ ] Both banners stay fully legible with the overlay opacity slider at minimum (35%) — they are deliberately opacity-independent
 - [ ] Settings popup + model selector: drag the opacity slider with each open — their panels track it live (no longer pinned at 65%)
-- [ ] AI message cards in the meeting overlay dim/brighten with the opacity slider ×4
+- [ ] AI message cards in the meeting overlay dim/brighten with the opacity slider ×2 (default skin only, dark + light; modern-skin cards are deliberately static like the rest of the modern material)
 - [ ] User chat bubble does NOT change with the slider (deliberate brand-accent fill)
 - [ ] Whole UI renders Atkinson Hyperlegible — "Iago" reads unambiguously (capital I ≠ lowercase l) in HelpSettings and onboarding
 - [ ] Launcher wordmark "Iago" is still CelebMF Light (brand display font)
@@ -33,3 +33,6 @@ Visual checks:
 > never becomes key, and the app never resigns active). See the Task 5
 > KNOWN LIMITS comment in `electron/main.ts`; the follow-up fix, if it
 > matters, is an NSWorkspace.didActivateApplication observer.
+> Modern-skin note: AI message cards use a static fill under the modern skin
+> (deliberate — modern surfaces get fixed values like their sibling tokens),
+> so the opacity-slider card check applies to the default skin only.
