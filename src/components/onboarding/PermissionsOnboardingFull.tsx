@@ -32,7 +32,7 @@ const COLORS = {
   rule:        'rgba(0,0,0,0.06)',
   iosGreen:    '#34D399',
   iosGray:     '#E9E9EA',
-  activeBlue:  '#007AFF',
+  activeAccent: 'var(--accent-primary)',
 };
 
 const SPRING_EASE = [0.23, 1, 0.32, 1] as [number, number, number, number];
@@ -454,17 +454,17 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   gap: '8px',
                   padding: '0 24px',
                   background: btnConfig.active
-                    ? 'linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)'
+                    ? 'linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-text-to) 100%)'
                     : '#E5E7EB',
                   opacity: canClick ? 1 : 0.85,
                   boxShadow: btnConfig.active
-                    ? '0 8px 24px rgba(37,99,235,0.35), inset 0 1px 0 rgba(255,255,255,0.2)'
+                    ? '0 8px 24px rgb(var(--accent-glow-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.2)'
                     : 'none',
                   transition: 'background 200ms, box-shadow 200ms, opacity 200ms, transform 150ms cubic-bezier(0.23, 1, 0.32, 1)',
                   fontFamily: "'Inter', sans-serif",
                   fontSize: '15.5px',
                   fontWeight: 600,
-                  color: btnConfig.active ? '#FFFFFF' : '#9CA3AF',
+                  color: btnConfig.active ? '#1A1A1A' : '#9CA3AF',
                   position: 'relative',
                   overflow: 'hidden',
                 }}
@@ -475,7 +475,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                 )}
 
                 <span style={{ position: 'relative', zIndex: 20 }}>{btnConfig.label}</span>
-                <ArrowRight size={18} strokeWidth={2.5} color={btnConfig.active ? '#FFFFFF' : '#9CA3AF'} style={{ position: 'relative', zIndex: 20 }} />
+                <ArrowRight size={18} strokeWidth={2.5} color={btnConfig.active ? '#1A1A1A' : '#9CA3AF'} style={{ position: 'relative', zIndex: 20 }} />
               </motion.button>
               
             </motion.div>
@@ -620,7 +620,7 @@ export const PermissionsOnboardingFull: React.FC<Props> = ({ isOpen, onDismiss }
                   style={{
                     padding: '7px 12px',
                     borderRadius: '8px',
-                    backgroundColor: COLORS.activeBlue,
+                    backgroundColor: COLORS.activeAccent,
                     border: 'none',
                     fontSize: '11px',
                     fontWeight: 600,

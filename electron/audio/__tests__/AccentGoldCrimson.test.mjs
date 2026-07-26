@@ -175,3 +175,10 @@ test('small components: no blue accents remain (Google G wordmark allowlisted)',
   assertNoBlueAccents('src/components/Cropper.tsx');
   assertNoBlueAccents('src/components/ProfileIntelligenceSettings.tsx');
 });
+
+test('iOS-blue inline cluster: no blue accents remain', () => {
+  assertNoBlueAccents('src/components/UpdateModal.tsx');
+  assertNoBlueAccents('src/components/onboarding/PermissionsToaster.tsx');
+  assertNoBlueAccents('src/components/onboarding/PermissionsOnboardingFull.tsx');
+  assertNoBlueAccents('src/components/IagoInterfaceCard.tsx');
+});

@@ -20,8 +20,8 @@ const STARTUP_DELAY_MS = 1_200;
 // ─── Design tokens ────────────────────────────────────────────
 const T = {
   font:    '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
-  blue:    '#007AFF',
-  blueG:   'rgba(0,122,255,0.15)',
+  accent:  'var(--accent-primary)',
+  accentG: 'rgb(var(--accent-rgb) / 0.15)',
   green:   '#34D399',
   red:     '#F87171',
 };
@@ -284,11 +284,11 @@ export const PermissionsToaster: React.FC<Props> = ({ isOpen, onDismiss }) => {
                     style={{
                       width: '100%', height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
                       padding: '0 20px', borderRadius: '11px', border: 'none', cursor: 'pointer',
-                      background: 'linear-gradient(160deg, #5B8EF0 0%, #3B6FE8 50%, #2D5FD4 100%)',
+                      background: 'linear-gradient(160deg, var(--accent-gradient-from) 0%, var(--accent-gradient-mid) 50%, var(--accent-gradient-text-to) 100%)',
                       boxShadow: isLight
-                        ? '0 6px 18px rgba(37,99,235,0.25), inset 0 1px 0 rgba(255,255,255,0.2)'
-                        : '0 8px 24px rgba(37,99,235,0.35), inset 0 1px 0 rgba(255,255,255,0.2)',
-                      fontFamily: T.font, fontSize: '14px', fontWeight: 600, color: '#fff',
+                        ? '0 6px 18px rgb(var(--accent-glow-rgb) / 0.25), inset 0 1px 0 rgba(255,255,255,0.2)'
+                        : '0 8px 24px rgb(var(--accent-glow-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.2)',
+                      fontFamily: T.font, fontSize: '14px', fontWeight: 600, color: '#1A1A1A',
                       letterSpacing: '-0.01em',
                       position: 'relative',
                       overflow: 'hidden',
@@ -408,7 +408,7 @@ export const PermissionsToaster: React.FC<Props> = ({ isOpen, onDismiss }) => {
                         >
                           Open Settings
                         </motion.div>
-                        <div style={{ padding: '4px 8px', borderRadius: '5px', background: '#007AFF', fontSize: '8px', fontWeight: 600, color: '#FFFFFF', letterSpacing: '-0.01em', boxShadow: '0 2px 6px rgba(0,122,255,0.3)' }}>
+                        <div style={{ padding: '4px 8px', borderRadius: '5px', background: 'var(--accent-primary)', fontSize: '8px', fontWeight: 600, color: 'var(--accent-on-accent)', letterSpacing: '-0.01em', boxShadow: '0 2px 6px rgb(var(--accent-rgb) / 0.3)' }}>
                           Deny
                         </div>
                       </div>
@@ -541,10 +541,10 @@ function PermItem({
       <div style={{
         width: '38px', height: '38px', borderRadius: '10px', flexShrink: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: isGranted ? 'rgba(52,211,153,0.12)' : isDenied ? 'rgba(248,113,113,0.1)' : 'rgba(0,122,255,0.1)',
-        border: `1px solid ${isGranted ? 'rgba(52,211,153,0.2)' : isDenied ? 'rgba(248,113,113,0.15)' : 'rgba(0,122,255,0.15)'}`,
+        background: isGranted ? 'rgba(52,211,153,0.12)' : isDenied ? 'rgba(248,113,113,0.1)' : 'rgb(var(--accent-rgb) / 0.1)',
+        border: `1px solid ${isGranted ? 'rgba(52,211,153,0.2)' : isDenied ? 'rgba(248,113,113,0.15)' : 'rgb(var(--accent-rgb) / 0.15)'}`,
       }}>
-        <Icon size={17} strokeWidth={1.75} color={isGranted ? T.green : isDenied ? T.red : '#007AFF'} />
+        <Icon size={17} strokeWidth={1.75} color={isGranted ? T.green : isDenied ? T.red : T.accent} />
       </div>
 
       {/* Text */}
