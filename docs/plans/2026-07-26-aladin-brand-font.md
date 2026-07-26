@@ -243,10 +243,12 @@ Then rename the internal name table (RFN compliance — see above):
     f.save('aladin-iago-subset.woff2')
     EOF
 
-Verify exactly 4 glyphs and no 'Aladin' in the naming name records:
+Verify exactly 4 glyphs and that no identifying name record says 'Aladin':
 
     python3 -c "from fontTools.ttLib import TTFont; f = TTFont('aladin-iago-subset.woff2'); print(sorted(chr(c) for c in f.getBestCmap())); print([(r.nameID, r.toUnicode()) for r in f['name'].names if r.nameID in (1,3,4,6,16,17)])"
-    # expected: ['I', 'a', 'g', 'o'] and no 'Aladin' in any printed record
+    # expected: ['I', 'a', 'g', 'o']; nameID 3 keeps its "subset of Aladin
+    # Regular" provenance mention (that does not identify the font as
+    # 'Aladin'), and every OTHER printed record (1/4/6/16/17) is 'Aladin'-free
 ```
 
 - [ ] **Step 5: Verify the shipped subset (glyphs + renamed name table) and re-run the test**
@@ -260,7 +262,12 @@ cm = sorted(chr(c) for c in f.getBestCmap())
 names = [(r.nameID, r.toUnicode()) for r in f['name'].names if r.nameID in (1, 3, 4, 6, 16, 17)]
 print(cm); print(names)
 assert cm == ['I', 'a', 'g', 'o'], cm
-assert not any('Aladin' in s for _, s in names), names
+# nameID 3 (unique font identifier) deliberately keeps a "subset of Aladin
+# Regular" provenance mention (Step 4's rename) — a provenance mention does
+# not IDENTIFY the font as 'Aladin'. Every identifying record (1/4/6/16/17)
+# must be 'Aladin'-free, and nameID 3 must carry the renamed prefix.
+assert not any('Aladin' in s for nid, s in names if nid != 3), names
+assert any(nid == 3 and s.startswith('IagoBrand-Regular') for nid, s in names), names
 print('NAME-TABLE-CLEAN')
 EOF
 node --test electron/audio/__tests__/BrandFontAladin.test.mjs
