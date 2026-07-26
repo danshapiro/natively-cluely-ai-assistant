@@ -355,6 +355,7 @@ interface ElectronAPI {
 
   // Settings Window
   toggleSettingsWindow: (coords?: { x: number; y: number }) => Promise<void>;
+  settingsCloseIfOpen: () => Promise<void>;
 
   // Groq Fast Text Mode
   getGroqFastTextMode: () => Promise<{ enabled: boolean }>;
@@ -1702,6 +1703,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Settings Window
   toggleSettingsWindow: (coords?: { x: number; y: number }) =>
     ipcRenderer.invoke('toggle-settings-window', coords),
+  settingsCloseIfOpen: () => ipcRenderer.invoke('settings:close-if-open'),
 
   // Groq Fast Text Mode
   getGroqFastTextMode: () => ipcRenderer.invoke('get-groq-fast-text-mode'),

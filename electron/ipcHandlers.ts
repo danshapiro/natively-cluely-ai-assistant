@@ -2170,6 +2170,12 @@ export function initializeIpcHandlers(appState: AppState): void {
     appState.settingsWindowHelper.closeWindow();
   });
 
+  // Outside-click / app-switch close for the Settings popup — mirrors
+  // model-selector:close-if-open below (~:4087). No-op when closed.
+  safeHandle('settings:close-if-open', () => {
+    appState.settingsWindowHelper.closeIfOpen();
+  });
+
   safeHandle('set-undetectable', async (_, state: boolean) => {
     appState.setUndetectable(state);
     // Return the AUTHORITATIVE final state so the renderer can reconcile / roll

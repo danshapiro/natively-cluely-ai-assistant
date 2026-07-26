@@ -140,6 +140,20 @@ export class SettingsWindowHelper {
         }
     }
 
+    /**
+     * Close only if currently visible — the outside-click / app-switch
+     * path. Arms lastBlurTime so an outside mousedown that lands within
+     * 250ms of a gear click can't instantly re-open the window (same
+     * toggle-race guard semantics the old blur path used — see the guard
+     * read in toggleWindow()).
+     */
+    public closeIfOpen(): void {
+        if (this.settingsWindow && !this.settingsWindow.isDestroyed() && this.settingsWindow.isVisible()) {
+            this.lastBlurTime = Date.now();
+            this.closeWindow();
+        }
+    }
+
     private emitVisibilityChange(isVisible: boolean): void {
         const mainWindow = this.windowHelper?.getMainWindow() ?? null;
         if (!mainWindow) {
@@ -235,16 +249,22 @@ export class SettingsWindowHelper {
             }
         })
 
-        // Hide on blur instead of close, to keep state?
-        // Or just let user close it.
-        // User asked for "independent window", maybe sticky?
-        // Let's keep it simple: clicks outside close it if we want "popover" behavior.
-        // For now, let it stay open until toggled or ESC.
-        this.settingsWindow.on('blur', () => {
-            if (this.ignoreBlur) return;
-            this.lastBlurTime = Date.now();
-            this.closeWindow();
-        })
+        // Close-on-blur is intentionally NOT wired up here (mirrors
+        // ModelSelectorWindowHelper). Under NSPanel-nonactivating +
+        // becomesKeyOnlyIfNeeded the panel may never become key, so blur is
+        // unreliable — and the overlay's setFocusable(true) hover churn
+        // (WindowHelper.syncOverlayInteractionPolicy) fired spurious blurs
+        // that closed the popup while the pointer travelled from the gear
+        // button to the panel. Close paths instead:
+        //   • renderer mousedown-capture in IagoInterface.tsx AND
+        //     Launcher.tsx fires `settings:close-if-open` for outside
+        //     clicks. data-settings-toggle exempts only the overlay
+        //     gear (this window's sole toggler); the launcher gear is
+        //     NOT exempt — it opens the in-window SettingsOverlay, not
+        //     this window.
+        //   • main.ts app-level 'browser-window-blur' (+ macOS
+        //     'did-resign-active') closes it when the user switches apps.
+        //   • the gear button toggles it closed via toggle-settings-window.
 
         // ROUND 3 FIX (#1): when Settings becomes visible, stop the
         // CGEventTap. Otherwise the tap intercepts every plain keystroke at

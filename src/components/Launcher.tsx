@@ -309,6 +309,25 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
         }
     }, [selectedMeeting, isGlobalChatOpen, onPageChange]);
 
+    // Settings popup click-outside close — see IagoInterface.tsx. The
+    // launcher gear never opens the detached popup (it opens the
+    // in-window SettingsOverlay), but restoreWindowsAfterScreenshot
+    // (main.ts) can re-show a still-open popup alongside the launcher,
+    // and nothing else closes it here — so launcher clicks must dismiss
+    // it too. No launcher element carries data-settings-toggle (the
+    // gear is deliberately NOT exempt); the closest() check just keeps
+    // this effect identical to the overlay's.
+    useEffect(() => {
+        if (!window.electronAPI?.settingsCloseIfOpen) return;
+        const onMouseDown = (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('[data-settings-toggle="true"]')) return;
+            window.electronAPI.settingsCloseIfOpen().catch(() => {});
+        };
+        document.addEventListener('mousedown', onMouseDown, true);
+        return () => document.removeEventListener('mousedown', onMouseDown, true);
+    }, []);
+
     const handleOpenMeeting = async (meeting: Meeting) => {
         setForwardMeeting(null); // Clear forward history on new navigation
         console.log("[Launcher] Opening meeting:", meeting.id);

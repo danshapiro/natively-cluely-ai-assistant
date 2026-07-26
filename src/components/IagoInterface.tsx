@@ -5813,6 +5813,24 @@ Provide only the answer, nothing else.`;
     return () => document.removeEventListener('mousedown', onMouseDown, true);
   }, []);
 
+  // ── Settings popup click-outside close ──
+  //
+  // Mirrors the ModelSelector fix above: the settings NSPanel may never
+  // become key, so blur cannot be trusted (and the overlay's
+  // setFocusable(true) hover churn used to blur-close it mid-mouse-travel).
+  // Fire close-if-open on every overlay mousedown EXCEPT the gear button
+  // (data-settings-toggle), which toggles via toggle-settings-window.
+  useEffect(() => {
+    if (!window.electronAPI?.settingsCloseIfOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-settings-toggle="true"]')) return;
+      window.electronAPI.settingsCloseIfOpen().catch(() => {});
+    };
+    document.addEventListener('mousedown', onMouseDown, true); // capture phase
+    return () => document.removeEventListener('mousedown', onMouseDown, true);
+  }, []);
+
   // ── Input-click DOM-focus block ──
   //
   // When the user clicks the chat input, the browser tries to focus the
@@ -6863,6 +6881,7 @@ Provide only the answer, nothing else.`;
 
                     <div className="relative">
                       <button
+                        data-settings-toggle="true"
                         onClick={(e) => {
                           if (isSettingsOpen) {
                             // If open, just close it (toggle will handle logic but we can be explicit or just toggle)
