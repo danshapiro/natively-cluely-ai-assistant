@@ -33,6 +33,15 @@ const App: React.FC = () => {
   // Default to launcher if not specified (dev mode safety)
   const isDefault = !isSettingsWindow && !isOverlayWindow && !isModelSelectorWindow && !isCropperWindow;
 
+  // Overlay-family windows (meeting overlay, detached settings popup,
+  // model selector) all render token-driven overlay surfaces
+  // (.overlay-shell-surface etc.), so ALL of them must track the user's
+  // opacity slider — not just the meeting overlay. Initial value comes
+  // from shared localStorage (below); live updates arrive via the
+  // overlay-opacity-changed broadcast (main sends it to every
+  // BrowserWindow — see ipcHandlers set-overlay-opacity).
+  const isOverlayFamilyWindow = isOverlayWindow || isSettingsWindow || isModelSelectorWindow;
+
   // Initialize Analytics
   useEffect(() => {
     // Only init if we are in a main window context to avoid duplicate events from helper windows
@@ -105,9 +114,9 @@ const App: React.FC = () => {
   // wrapper has no effect on them (CSS custom properties resolve where they
   // are declared, and descendants inherit the already-computed value).
   useEffect(() => {
-    if (!isOverlayWindow) return;
+    if (!isOverlayFamilyWindow) return;
     document.documentElement.style.setProperty('--overlay-opacity', String(clampOverlayOpacity(overlayOpacity)));
-  }, [isOverlayWindow, overlayOpacity]);
+  }, [isOverlayFamilyWindow, overlayOpacity]);
 
   const [meetingInterfaceTheme, setMeetingInterfaceThemeState] = useState<MeetingInterfaceTheme>(getMeetingInterfaceTheme);
 
@@ -277,16 +286,16 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Listen for overlay opacity changes — scoped to overlay window only
+  // Listen for overlay opacity changes — scoped to overlay-family windows
   useEffect(() => {
-    if (!isOverlayWindow) return;
+    if (!isOverlayFamilyWindow) return;
     const removeOpacityListener = window.electronAPI?.onOverlayOpacityChanged?.((opacity) => {
       setOverlayOpacity(opacity);
     });
     return () => {
       if (removeOpacityListener) removeOpacityListener();
     };
-  }, [isOverlayWindow]);
+  }, [isOverlayFamilyWindow]);
 
   // When the theme switches and no user preference is stored, reset to theme-aware default
   useEffect(() => {
