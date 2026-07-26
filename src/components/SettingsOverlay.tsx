@@ -2176,7 +2176,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         : 'bg-bg-input border-border-subtle text-text-secondary hover:text-text-primary hover:bg-bg-subtle-hover'
                                                         } ${isUndetectable ? 'cursor-not-allowed' : ''}`}
                                                 >
-                                                    <div className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${disguiseMode === option.id ? 'bg-white/20 text-white' : 'bg-bg-item-surface text-text-secondary'
+                                                    <div className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${disguiseMode === option.id ? 'bg-white/20 text-accent-on-accent' : 'bg-bg-item-surface text-text-secondary'
                                                         }`}>
                                                         {option.icon}
                                                     </div>
@@ -2434,7 +2434,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                     }`}
                                                             >
                                                                 <span className="text-sm font-medium block">{m.label}</span>
-                                                                <span className={`text-[11px] transition-colors ${groqSttModel === m.id ? 'text-white/70' : 'text-text-tertiary'
+                                                                <span className={`text-[11px] transition-colors ${groqSttModel === m.id ? 'text-accent-on-accent/70' : 'text-text-tertiary'
                                                                     }`}>{m.desc}</span>
                                                             </button>
                                                         ))}
