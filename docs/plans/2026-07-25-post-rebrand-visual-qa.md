@@ -15,7 +15,7 @@
 
 - WSL editing checkout: `/home/dan/code/iago/.worktrees/post-rebrand-visual-qa` (branch `post-rebrand-visual-qa`). ALLOWED: `npm install`, `npm run build:electron`, `node --test` (targeted files + the SUITE REGRESSION PROTOCOL), `npx tsc --noEmit`, `npm run typecheck:electron`, `npm run build` (tsc + vite build), `curl` (Task 10 font download only). FORBIDDEN: `npm run dist`, `npm start`, plain `npm test` (it NEVER terminates in WSL — `electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs` leaks open handles), `npm run test:ci` (transitively runs `npm test`), launching the app.
 - Windows fixture-smoke + visual QA happen manually afterward via the Task 12 checklist. Rendered contrast cannot be proven in WSL.
-- Main carries ~120-121 pre-existing failing top-level tests. Only NEW failing names count. Baseline is captured once in Task 1 as the UNION of TWO sweep runs.
+- Main carries ~120-121 pre-existing failing top-level tests. Only NEW failing names count. Baseline is captured once in Task 1 as the UNION of TWO sweep runs. The baseline/sweep extraction captures failing names at ALL nesting depths (indent-tolerant grep), not just top level: a failing `describe` reports only its own name at top level, so a NEW regression nested inside one of the ~120 already-failing suites would otherwise be invisible to the diff (verified false-green risk).
 - New guard tests go in `electron/audio/__tests__/*.test.mjs` (that directory is inside the `npm test`/sweep globs; renderer structural guards live there by repo convention — see `AccentGoldCrimson.test.mjs`). They are pure source-text tests: run them directly with `node --test <file>` — no build needed.
 - Every commit: conventional-commit subject + the Amplifier co-author trailer (exact block shown in each commit step).
 - No scratch files. `/tmp` protocol artifacts are never committed. Disk has ~3GB free in WSL — no large artifacts (the Atkinson woff2 set is ~100KB; deleting `src/font/Inter-4.1/` frees 60MB).
@@ -29,7 +29,10 @@ cd /home/dan/code/iago/.worktrees/post-rebrand-visual-qa
 npm run build:electron
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/sweep.tap 2>&1 || true
-grep '^not ok' /tmp/sweep.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/sweep-failures.txt
+# Indent-tolerant + sort -u: captures NESTED failing subtest names too (a failing
+# describe rolls nested regressions up under its own already-failing top-level name,
+# which would otherwise false-green the diff), and dedupes repeated names.
+grep -E '^ *not ok' /tmp/sweep.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort -u > /tmp/sweep-failures.txt
 comm -13 /tmp/test-baseline-failures.txt /tmp/sweep-failures.txt   # PASS criterion: empty (no NEW failing names)
 # If comm -13 is NON-empty: re-run the sweep once (same command) into /tmp/sweep2.tap,
 # extract /tmp/sweep2-failures.txt the same way, and comm -13 against the baseline again.
@@ -95,11 +98,13 @@ npm run build:electron
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/base1.tap 2>&1 || true
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/base2.tap 2>&1 || true
-grep -h '^not ok' /tmp/base1.tap /tmp/base2.tap | sed 's/^not ok [0-9]* - //' | sort -u > /tmp/test-baseline-failures.txt
+# Indent-tolerant (captures nested subtest failure names too — matches the
+# SUITE REGRESSION PROTOCOL extraction exactly; see Global Constraints).
+grep -hE '^ *not ok' /tmp/base1.tap /tmp/base2.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort -u > /tmp/test-baseline-failures.txt
 wc -l /tmp/test-baseline-failures.txt
 ```
 
-Expected: ~120-121 lines (reference run: `1..1482`, 4309 tests, ~25s per run). Do NOT commit anything from `/tmp`.
+Expected: on the order of ~120-121 top-level failing names PLUS their nested subtest names (total line count varies and is NOT the contract — the name-diff protocol is; reference run: `1..1482`, 4309 tests, ~25s per run, though the current tree registers ~1509 top-level tests, so mild drift from the reference numbers is expected). Do NOT commit anything from `/tmp`.
 
 ---
 
@@ -896,6 +901,11 @@ MSG
 
 Verified: `ModelSelectorWindowHelper.ts:224-226` documents a main.ts app-level blur fallback that DOES NOT EXIST (grep: the only hits are the comment itself). Consequence: the model selector stays open when the user clicks another application — the inverse of the settings bug. This task implements the documented handler ONCE for both popups.
 
+Load-bearing validation findings (2026-07-25, full evidence in the workflow logs):
+- `did-resign-active` is real AND typed in Electron 33.4.11 (`electron.d.ts:457`, `docs/api/app.md:161`) — use the plain typed `app.on(...)`; no cast.
+- **macOS stealth caveat (verified limitation):** this app applies `_setPreventsActivation` + `becomesKeyOnlyIfNeeded` unconditionally, so the app may never become "active" on macOS. The settings popup is shown with `focus()` (default `activate=true`) and is expected to become key → its blur→null path should fire on app-switch. The model selector's sole invoker passes `activate:false` and the window has no text inputs, so it likely NEVER receives blur and `did-resign-active` never fires while the app was never active — **on macOS in stealth flow, this handler is expected to be a no-op for the model selector**. Do NOT word tests/comments as fixing the macOS model-selector case; the real future fix is an `NSWorkspace.didActivateApplication` observer (out of scope here). Windows behavior (the platform this plan's QA gate covers) is unaffected.
+- **Native-dialog hazard (checked, currently safe):** Electron native dialogs (`dialog.showOpenDialog`) leave `getFocusedWindow() === null` while the user is still in the app. All 3 dialog sites in this repo (`ipcHandlers.ts:5156/5713/6344`) are launcher-window-only UI, and the launcher and overlay (the only popup toggler) are mutually exclusive — so no dialog can coexist with a visible popup at HEAD. The handler comment below documents this so future dialog additions know to add a guard.
+
 - [ ] **Step 1: Write the failing guard test**
 
 Create `electron/audio/__tests__/PopupAppSwitchClose.test.mjs`:
@@ -963,8 +973,24 @@ Insert immediately BEFORE that block:
   // newly-focused window means focus left the app. macOS: nonactivating
   // panels may produce no blur at all, so 'did-resign-active' catches the
   // app deactivation directly.
+  //
+  // KNOWN LIMITS (load-bearing review, 2026-07-25):
+  // - Native dialogs (dialog.showOpenDialog) leave getFocusedWindow()
+  //   null while the user is still in the app. Safe today: all 3 dialog
+  //   sites are launcher-only UI and launcher/overlay are mutually
+  //   exclusive, so no dialog can coexist with a visible popup. If you
+  //   add a dialog reachable while a popup is open, add an open-dialog
+  //   guard here.
+  // - macOS stealth (_setPreventsActivation + becomesKeyOnlyIfNeeded):
+  //   the app may never become active, so 'did-resign-active' may never
+  //   fire, and the model selector (shown with activate:false, no text
+  //   inputs) may never blur — this handler is expected to be a NO-OP
+  //   for the model selector on macOS. Real fix if it matters:
+  //   NSWorkspace.didActivateApplication observer.
   const closePopupsOnAppLeave = () => {
     try {
+      // Deliberate log: QA observability for the focus-heuristic checks.
+      console.log('[Main] app-switch detected — closing popup panels');
       const st = AppState.getInstance();
       st.settingsWindowHelper.closeIfOpen();
       const msWin = st.modelSelectorWindowHelper.getWindow();
@@ -978,18 +1004,18 @@ Insert immediately BEFORE that block:
   app.on('browser-window-blur', () => {
     // Defer one tick: during intra-app focus transfers getFocusedWindow()
     // is transiently null; after the tick it points at the newly-focused
-    // window (or stays null when the user really left the app).
+    // window (or stays null when the user really left the app). NOTE:
+    // this ordering is empirically reliable but not a documented Electron
+    // guarantee — it is the FIRST thing the Windows manual QA checklist
+    // exercises.
     setTimeout(() => {
       if (BrowserWindow.getFocusedWindow() === null) closePopupsOnAppLeave();
     }, 0);
   });
   if (process.platform === 'darwin') {
-    // 'did-resign-active' fires when the app loses active status. Cast:
-    // the event may postdate the repo's Electron type definitions.
-    (app as unknown as { on(event: string, listener: () => void): void }).on(
-      'did-resign-active',
-      () => closePopupsOnAppLeave(),
-    );
+    // 'did-resign-active' is a typed app event in Electron 33.4.11
+    // (electron.d.ts:457) — no cast needed.
+    app.on('did-resign-active', () => closePopupsOnAppLeave());
   }
 ```
 
@@ -1058,7 +1084,10 @@ never implemented, so the model selector stayed open when the user
 clicked into another application (the settings popup only closed by
 accident of its unreliable blur path, now removed). Implement the
 documented handler once for both popups and correct the two stale
-comments that described nonexistent close paths.
+comments that described nonexistent close paths. macOS stealth caveat:
+the model selector is expected to remain uncovered there (nonactivating
+panel shown with activate:false never blurs and the app never resigns
+active — see the KNOWN LIMITS comment).
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1086,8 +1115,10 @@ Create `electron/audio/__tests__/OverlayFocusChurnGuard.test.mjs`:
 // Structural guard: syncOverlayInteractionPolicy must not flip
 // setFocusable(true) on the overlay while the settings popup is visible.
 // That flip fires as the pointer crosses painted overlay content en route
-// to the popup; before Task 4 it blur-closed the popup, and it remains
-// pointless focus churn while the panel is open.
+// to the popup; on Windows, Electron's SetFocusable unconditionally
+// Deactivates the widget, shoving foreground focus away from the popup —
+// before Task 4 that blur-closed it, and it remains pointless focus
+// churn while the panel is open.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -1134,9 +1165,11 @@ New:
       this.overlayWindow.setIgnoreMouseEvents(false);
       // Restore full interactivity when capturing clicks — but NOT while
       // the settings panel is open: flipping setFocusable(true) as the
-      // pointer crosses painted content en route to the popup re-focuses
-      // the overlay, which used to spuriously blur-close the panel (and is
-      // pointless focus churn now that blur-close is gone).
+      // pointer crosses painted content en route to the popup makes
+      // Electron's SetFocusable Deactivate the overlay widget on Windows,
+      // shoving foreground focus away from the popup — which used to
+      // spuriously blur-close the panel (and is pointless focus churn now
+      // that blur-close is gone).
       const settingsWin = this.appState.settingsWindowHelper?.getSettingsWindow();
       if (!settingsWin || settingsWin.isDestroyed() || !settingsWin.isVisible()) {
         this.overlayWindow.setFocusable(true);
@@ -1163,9 +1196,10 @@ fix(windows): skip overlay setFocusable churn while settings popup open
 
 syncOverlayInteractionPolicy flipped setFocusable(true) on the overlay
 whenever the pointer crossed painted content — including mid-travel from
-the gear button to the settings panel, which re-focused the overlay and
-(pre-redesign) blur-closed the popup. Gate the flip on the settings
-window not being visible.
+the gear button to the settings panel. On Windows, Electron's
+SetFocusable unconditionally Deactivates the widget, shoving foreground
+focus away from the popup, which (pre-redesign) blur-closed it. Gate
+the flip on the settings window not being visible.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -2089,21 +2123,37 @@ Create `docs/plans/verification/2026-07-25-post-rebrand-visual-qa-manual-checkli
 
 Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm run dist` → install). First run `npm run test:fixture-smoke` in the Windows checkout (audio→STT→mode pipeline, ~2-4 min; re-check `build/Release` native binaries per AGENTS.md if it fails). Where marked ×4, check all four combinations: dark/light (Settings → theme) × default/modern (meeting interface theme).
 
+FIRST — focus-model checks (these exercise the one-tick `getFocusedWindow()===null`
+heuristic, which is empirically reliable but not an Electron-documented guarantee;
+run them before anything else and watch the main-process log for
+`[Main] app-switch detected` lines to confirm the handler is the thing firing):
+
+- [ ] Settings popup: open via gear, then move the mouse from the gear INTO the popup — it must NOT vanish mid-travel
+- [ ] Settings popup: click elsewhere in the overlay → closes; clicking the gear while open → closes (toggle)
+- [ ] Settings popup: click into another application (or Alt-Tab) → closes; log shows the app-switch line, and it does NOT appear during intra-app focus moves
+- [ ] Model selector: click into another application → closes (new behavior); outside-click and item-pick closes still work
+- [ ] Launcher file picker (e.g. profile import in Settings): opening and cancelling a native dialog causes no popup-related errors or unexpected closes elsewhere
+
+Visual checks:
+
 - [ ] Launcher "Start Iago" CTA (idle): light-gold band (#F0C020→#F0A000), no brown/dark lower edge; near-black label crisply legible
 - [ ] Launcher CTA (meeting active): unchanged — white text on emerald/green
 - [ ] "Audio Capture Issue" banner ×4: neutral glass container, amber icon + title only, body text neutral, buttons neutral
 - [ ] "Transcription Not Configured" banner ×4: same neutral treatment
 - [ ] Both banners stay fully legible with the overlay opacity slider at minimum (35%) — they are deliberately opacity-independent
-- [ ] Settings popup: open via gear, then move the mouse from the gear INTO the popup — it must NOT vanish mid-travel
-- [ ] Settings popup: click elsewhere in the overlay → closes; clicking the gear while open → closes (toggle)
-- [ ] Settings popup: click into another application (or Alt-Tab) → closes
-- [ ] Model selector: click into another application → closes (new behavior); outside-click and item-pick closes still work
 - [ ] Settings popup + model selector: drag the opacity slider with each open — their panels track it live (no longer pinned at 65%)
 - [ ] AI message cards in the meeting overlay dim/brighten with the opacity slider ×4
 - [ ] User chat bubble does NOT change with the slider (deliberate brand-accent fill)
 - [ ] Whole UI renders Atkinson Hyperlegible — "Iago" reads unambiguously (capital I ≠ lowercase l) in HelpSettings and onboarding
 - [ ] Launcher wordmark "Iago" is still CelebMF Light (brand display font)
 - [ ] Disconnect network → relaunch app → no fallback-font flash and no missing fonts (all fonts bundled)
+
+> macOS (NOT covered by this Windows checklist): the app-switch close path is
+> expected to work for the settings popup but is a KNOWN no-op for the model
+> selector in stealth flow (nonactivating panel shown with `activate:false`
+> never becomes key, and the app never resigns active). See the Task 5
+> KNOWN LIMITS comment in `electron/main.ts`; the follow-up fix, if it
+> matters, is an NSWorkspace.didActivateApplication observer.
 ```
 
 - [ ] **Step 6: Commit**
