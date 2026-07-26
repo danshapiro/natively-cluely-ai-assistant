@@ -850,7 +850,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                             whileHover={{ scale: 1.01, filter: 'brightness(1.1)' }}
                                             whileTap={{ scale: 0.99 }}
                                             transition={{ duration: 0.18, ease: 'easeOut' }}
-                                            className={`group relative overflow-hidden ${isMeetingActive ? 'text-white' : 'text-[#1A1A1A]'} px-6 py-3 rounded-full font-celeb font-medium tracking-normal flex items-center justify-center gap-3 backdrop-blur-xl shrink-0`}
+                                            className={`group relative overflow-hidden ${isMeetingActive ? 'text-white' : 'text-[#1A1A1A]'} px-6 py-3 rounded-full font-medium tracking-normal flex items-center justify-center gap-3 backdrop-blur-xl shrink-0`}
                                             style={{
                                                 boxShadow: isMeetingActive
                                                     ? 'inset 0 1px 1px rgba(255,255,255,0.7), inset 0 -1px 2px rgba(0,0,0,0.1), 0 2px 10px rgba(16,185,129,0.45), 0 0 0 1px rgba(255,255,255,0.15)'
