@@ -2097,10 +2097,19 @@ grep -n '"Inter"' tailwind.config.js src/index.css                   # expect: n
 test ! -e src/components/IagoInterfaceCard.tsx && echo CARD-GONE     # expect: CARD-GONE
 test ! -e src/font/Inter-4.1 && echo INTER-DIR-GONE                  # expect: INTER-DIR-GONE
 grep -rn 'bg-\[#1E1E1E\]/80' src/                                    # expect: no output
-grep -ri 'inter' src/index.css tailwind.config.js index.html | grep -viE 'interface|interaction|internal|pointer|intersect|winter|printer|center' # expect: no output (only non-font 'inter' substrings exist)
+grep -ri 'inter' src/index.css tailwind.config.js index.html | grep -viE 'interface|interactive|interaction|internal|pointer|intersect|winter|printer|center' # expect: no output
 ```
 
-If the final grep produces output, each line must be a deliberate non-font leftover with a written justification in the commit message — otherwise fix it.
+The exclusion alternation MUST include `interactive` — `src/index.css` has 7
+pre-existing, in-scope-untouched `interactive`/`Interactive` lines (e.g.
+`.overlay-text-interactive`, `.interactive,`, and comments) that are not font
+references; without that word the gate emits them and can never be empty.
+Verified against this worktree: with `interactive` in the filter, the only
+remaining output is the two genuine Inter font references (`tailwind.config.js`
+sans stack, `index.html` Google Fonts link) that Tasks 10/12 remove — so after
+implementation the expected output is exactly empty. If the final grep still
+produces output, a real font reference survived: fix the leftover reference
+itself; do NOT widen the exclusion filter to silence it.
 
 - [ ] **Step 2: Run every new guard test explicitly**
 
