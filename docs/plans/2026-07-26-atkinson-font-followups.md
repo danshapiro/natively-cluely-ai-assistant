@@ -13,6 +13,8 @@
 
 ## Root-cause findings (verified 2026-07-26; re-verified against worktree tip d1273d3)
 
+> Load-bearing validation (2026-07-26, worktree tip d55756b): all 17 standalone load-bearing assumptions of this plan were independently verified (0 falsified) — window topology (all three fixed components mount in the single `index.html` document that loads `index.css`), the `.mjs`+`.d.mts` house pattern (12 existing pairs), the empty-array chain, the exactly-7 site census, git-history intent for the blank keybind baseline and the three leftover stacks, and the node v22 TAP/glob behavior. Ledger with evidence: `.worktrees/.the-usual-logs/atkinson-font-followups/load-bearing-ledger.md`. Note: the verbatim "Old:" single-line snippets below are shown with leading indentation stripped — match on content, not indentation.
+
 **Defect 1 — CTA font.** `src/components/Launcher.tsx:853` carries `font-celeb` (CelebMF, weight-500 display face), overriding the global Atkinson sans. Policy (user-approved): CelebMF (`font-celeb`/`font-celeb-light`) is reserved EXCLUSIVELY for the 'Iago' brand wordmark h1 at `src/components/Launcher.tsx:735` (which uses `font-celeb-light` and is already pinned by `electron/audio/__tests__/FontMigrationAtkinson.test.mjs:82-85`).
 
 **Full bypass sweep result** (26 `fontFamily`/`font-family` hits in `src/` classified):
@@ -22,9 +24,10 @@
   - `src/components/onboarding/PermissionsToaster.tsx:210` and `:290` — both use `T.font`; the `T` design-token object is defined locally at `PermissionsToaster.tsx:21-26` with `font: '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif'`. One edit at `:22` fixes both sites.
 - **Deliberate monospace — KEEP (3 sites + 66 `font-mono` classes):** `src/components/MeetingChatOverlay.tsx:262`, `src/components/IagoInterface.tsx:301`, `src/components/MeetingDetails.tsx:1416` (all `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` on syntax highlighters).
 - **Already correct (12 sites, no change):** `var(--font-system)` at `src/components/ErrorBoundary.tsx:82` and 11 sites in `src/components/onboarding/PermissionsOnboardingFull.tsx`.
+- **Side benefit of the repoint:** `--font-system` (`src/index.css:61`) includes `"Segoe UI Symbol"` in its chain while Tailwind's `font-sans` omits it, so the repointed sites gain slightly better symbol-glyph fallback than `font-sans` surfaces. Residual guard gap (accepted): two currently font-free JSX `<style>` blocks in `src/` are covered by the forbidden-token guard for system-font stacks, but a hypothetical future `font-family: SomeOtherFace` inside them would escape the `fontFamily:` object-syntax guard — out of scope.
 - **Out of app scope:** `electron/services/phoneMirrorClient.ts:39` (CSS injected into a phone-browser page that cannot see bundled fonts — leave alone); `renderer/` (dead CRA scaffold, not built, not Tailwind-scanned — do not touch).
 
-**Weight/fallback verification (spec item 1c).** The shipped set is `src/font/atkinson-hyperlegible/{regular,bold,italic,bolditalic}.woff2` declared at `src/index.css:22-52` as exactly 400/700 × normal/italic — no 500/600 face, no variable range. Per CSS Fonts 4 weight matching, family resolution happens BEFORE weight matching: a `font-medium` (500) or `font-semibold` (600) request still resolves to the 'Atkinson Hyperlegible' family (500 → synthesized from the 400 face; 600 → the real 700 face). It can never fall through to a different family for a supported glyph. `font-synthesis` is set nowhere, so synthesis is on (browser default) — faux weights are acceptable per the spec. Rendered confirmation is a Windows checklist item (Task 6); the built-CSS check is a step in Task 3.
+**Weight/fallback verification (spec item 1c).** The shipped set is `src/font/atkinson-hyperlegible/{regular,bold,italic,bolditalic}.woff2` declared at `src/index.css:22-52` as exactly 400/700 × normal/italic — no 500/600 face, no variable range. Per CSS Fonts 4 weight matching, family resolution happens BEFORE weight matching: a `font-medium` (500) or `font-semibold` (600) request still resolves to the 'Atkinson Hyperlegible' family (500 → the real 400 face — for desired weights ≤500 the CSSF4 search descends first, so NO synthesis occurs and `font-medium` renders pixel-identical to regular; 600 → the real 700 face — for ≥600 the search ascends first). It can never fall through to a different family for a supported glyph. `font-synthesis` is set nowhere but is moot here: no faux weights are actually produced. Verified against the shipped binaries (fc-query: exactly 400/700 × normal/italic) and Electron 33.4.11 → Chromium 130, which implements CSSF4 matching. Rendered confirmation is a Windows checklist item (Task 6); the built-CSS check is a step in Task 3.
 
 **Defect 2 — missing shortcut chips (PRIMARY suspect CONFIRMED).** `ShortcutConfig` fields are non-optional `string[]` (`src/hooks/useShortcuts.ts:6-36`), initialized to `[]` (`:38-68`, `:123`). `KeybindManager.load()` (`electron/services/KeybindManager.ts:151`) sets `accelerator: ''` for EVERY keybind as the baseline — the recommended set (`CommandOrControl+Shift+H` for `general:selective-screenshot`, `KeybindManager.ts:28`) is opt-in via `applyRecommendedKeybinds()`. `acceleratorToKeys('')` returns `[]` (`src/utils/keyboardUtils.ts:8`) → `useShortcuts.ts:164` assigns `[]`. **Empty arrays are truthy**, so `shortcuts.selectiveScreenshot || fallback` at `src/components/IagoInterface.tsx:6823` never engages and `.map` renders zero chips. Clearing via `SettingsOverlay.tsx:2313` (`onClear={() => updateShortcut('selectiveScreenshot', [])}`) persists `accelerator: ''` and reproduces the same state.
 
@@ -50,7 +53,7 @@ Related sites also unified in Task 5: the static placeholder mock at `HelpSettin
 - Main carries ~120-121 pre-existing failing top-level tests. **Only NEW failing names count.** Baseline is captured once in Task 1 as the UNION of TWO sweep runs; extraction is indent-tolerant (captures nested subtest names) — see SUITE REGRESSION PROTOCOL below.
 - New renderer guard tests go in `electron/audio/__tests__/*.test.mjs` (inside the sweep globs; repo convention for renderer source-text guards — precedent: `FontMigrationAtkinson.test.mjs`, `AccentGoldCrimson.test.mjs`). Pure logic goes in `.mjs` modules under `src/lib/` with a `.d.mts` type stub, tests in `src/lib/__tests__/` (NOT in sweep globs — run explicitly). Imports of `.mjs` modules MUST include the `.mjs` extension (precedent: `src/components/IagoInterface.tsx:126` imports `'../lib/overlayActionDedup.mjs'`).
 - CelebMF policy: `font-celeb`/`font-celeb-light` reserved EXCLUSIVELY for the wordmark h1 at `Launcher.tsx:735`. Keep the `celeb`/`celeb-light` Tailwind keys and both CelebMF `@font-face` blocks (the wordmark needs them).
-- Do not add new font files; the shipped Atkinson woff2 set (400/700 normal+italic) is the palette. Faux-weight synthesis of 500/600 is acceptable. Do NOT add a 5th `@font-face` — `FontMigrationAtkinson.test.mjs` pins exactly 4 Atkinson blocks.
+- Do not add new font files; the shipped Atkinson woff2 set (400/700 normal+italic) is the palette. The CSSF4 weight mapping (500 → real 400 face, 600 → real 700 face; no synthesis actually occurs) is acceptable. Do NOT add a 5th `@font-face` — `FontMigrationAtkinson.test.mjs` pins exactly 4 Atkinson blocks.
 - No color/token changes. No STT/model changes. `renderer/` stays untouched (dead legacy code). `electron/services/phoneMirrorClient.ts` stays untouched.
 - Every commit: conventional `type(scope): lowercase subject`, a hard-wrapped why-body, and the Amplifier co-author trailer (exact block shown in each commit step).
 - README.md and other end-user docs are NOT modified; the only doc outputs are this plan and the Task 6 manual QA checklist under `docs/plans/verification/`.
@@ -67,13 +70,16 @@ node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVeri
 # which would otherwise false-green the diff), and dedupes repeated names.
 grep -E '^ *not ok' /tmp/sweep.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort -u > /tmp/sweep-failures.txt
 comm -13 /tmp/test-baseline-failures.txt /tmp/sweep-failures.txt   # PASS criterion: empty (no NEW failing names)
+# Sweep-size guard (verified: node v22 SILENTLY ignores zero-match globs AND missing
+# literal paths — a rotted path shrinks the sweep invisibly and comm -13 cannot see it):
+grep -E '^# tests' /tmp/sweep.tap | tail -1   # must NOT be materially below the baseline count in /tmp/test-baseline-count.txt
 # If comm -13 is NON-empty: re-run the sweep once (same command) into /tmp/sweep2.tap,
 # extract /tmp/sweep2-failures.txt the same way, and comm -13 against the baseline again.
 # Only names present in BOTH post-change runs count as NEW failures.
 node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs   # run the excluded file alone; expect pass
 ```
 
-Rules: never `--test-force-exit` the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). PASS = empty `comm -13` (or, after the mandated single re-run, no name in BOTH post-change runs) AND the excluded file passes alone.
+Rules: never `--test-force-exit` the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). The grep pipeline is only valid on REDIRECTED output (node v22 uses the spec reporter on a TTY — zero `not ok` matches interactively is meaningless). PASS = empty `comm -13` (or, after the mandated single re-run, no name in BOTH post-change runs) AND the excluded file passes alone AND the sweep's `# tests` count has not dropped materially below the baseline count.
 
 ---
 
@@ -93,7 +99,7 @@ cd /home/dan/code/iago/.worktrees/atkinson-font-followups
 [ -d node_modules ] || npm install
 ```
 
-Expected: `node_modules/` present (install takes a few minutes on first run; native rebuilds via prebuilts are normal).
+Expected: `node_modules/` present (install takes a few minutes on first run; native rebuilds via prebuilts are normal; the postinstall model download needs network). Contingency if postinstall fails in WSL (pattern proven in the sibling worktrees): `npm ci --ignore-scripts && npm rebuild better-sqlite3 keytar sharp`.
 
 - [ ] **Step 2: Capture the baseline (UNION of TWO runs — a known flaky name otherwise false-reds later diffs)**
 
@@ -104,6 +110,9 @@ node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVeri
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/base2.tap 2>&1 || true
 grep -hE '^ *not ok' /tmp/base1.tap /tmp/base2.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort -u > /tmp/test-baseline-failures.txt
 wc -l /tmp/test-baseline-failures.txt
+# Baseline sweep-size count (used by every later SUITE REGRESSION PROTOCOL run's shrinkage guard)
+grep -E '^# tests' /tmp/base1.tap | tail -1 | grep -oE '[0-9]+' > /tmp/test-baseline-count.txt
+cat /tmp/test-baseline-count.txt
 ```
 
 Expected: on the order of ~120-121 top-level failing names PLUS their nested subtest names (total line count varies and is NOT the contract — the name-diff protocol is). Do NOT commit anything from `/tmp`.
@@ -115,6 +124,14 @@ node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScre
 ```
 
 Expected: PASS (it hangs the runner via open handles but its tests pass).
+
+- [ ] **Step 4: Capture the typecheck baseline**
+
+```bash
+npx tsc --noEmit > /tmp/tsc-baseline.txt 2>&1; echo "tsc exit: $?"
+```
+
+Expected: exit 0 with empty output (evidence: `dist/` in the sibling `post-rebrand-visual-qa` worktree was built from code tip `ae0587d` via the `&&`-chained `clean && tsc && vite build`, so tsc was clean there; the two commits since are docs-only). If it is NOT 0: do not stop — every later task's "npx tsc --noEmit, expected exit 0" gate is downgraded to "no NEW errors vs /tmp/tsc-baseline.txt" (compare with `diff`), and the pre-existing errors are reported in the Task 6 summary.
 
 No commit for this task (nothing modified).
 
@@ -212,7 +229,7 @@ New:
 className={`group relative overflow-hidden ${isMeetingActive ? 'text-white' : 'text-[#1A1A1A]'} px-6 py-3 rounded-full font-medium tracking-normal flex items-center justify-center gap-3 backdrop-blur-xl shrink-0`}
 ```
 
-Notes: only `font-celeb ` is removed. Keep `font-medium` (500 → synthesized from Atkinson 400 — acceptable per spec) and keep `tracking-normal` (explicit letter-spacing: 0; it was a CelebMF-era override but is a neutral value for Atkinson — whether the CTA wants tighter tracking is a rendered-visual judgment, covered by a Task 6 Windows checklist item, not a WSL-side code change). Do NOT touch the wordmark at line 735.
+Notes: only `font-celeb ` is removed. Keep `font-medium` (500 resolves to the real Atkinson 400 face per CSS Fonts 4 — it renders identical to regular weight; if the Task 6 rendered check finds the CTA too light, `font-semibold` — the real 700 face — is the sanctioned no-new-files remedy) and keep `tracking-normal` (explicit letter-spacing: 0; it was a CelebMF-era override but is a neutral value for Atkinson — whether the CTA wants tighter tracking is a rendered-visual judgment, covered by a Task 6 Windows checklist item, not a WSL-side code change). Do NOT touch the wordmark at line 735.
 
 - [ ] **Step 4: Run the guard tests to verify they pass**
 
@@ -388,7 +405,7 @@ ls dist/assets/ | grep -ci "atkinson"
 grep -o "font-weight:[^;}]*" dist/assets/*.css | sort | uniq -c | head -30
 ```
 
-Expected: `npm run build` exits 0 (tsc + vite build). The first grep ≥ 5 (four `@font-face` blocks + the `--font-system` var + Tailwind `font-sans`). The `ls` shows 4 hashed Atkinson `.woff2` assets (17-19 KB each; above Vite's inline threshold). The font-weight survey shows the Atkinson faces at 400/700 only — confirming a 500/600 request synthesizes within the family (family matching precedes weight matching per CSS Fonts 4) and cannot fall through to a different family.
+Expected: `npm run build` exits 0 (tsc + vite build). The first grep ≥ 5 (four `@font-face` blocks + the `--font-system` var + Tailwind `font-sans`). The `ls` shows 4 hashed Atkinson `.woff2` assets (17-19 KB each; above Vite's inline threshold). The font-weight survey shows the Atkinson faces at 400/700 only — confirming a 500/600 request resolves within the family (family matching precedes weight matching per CSS Fonts 4; 500 → the real 400 face, 600 → the real 700 face) and cannot fall through to a different family.
 
 - [ ] **Step 6: Commit**
 
@@ -465,6 +482,11 @@ test('normalizeKeysForPlatform: arrow glyphs become words on Windows/Linux (Atki
     assert.deepEqual(normalizeKeysForPlatform(['↓', '←', '→'], false), ['Down', 'Left', 'Right']);
 });
 
+test('normalizeKeysForPlatform: return glyph becomes Enter on Windows/Linux (↵ appears in the static Help card data and escapes the old inline normalizer)', () => {
+    assert.deepEqual(normalizeKeysForPlatform(['⌃', '↵'], false), ['Ctrl', 'Enter']);
+    assert.deepEqual(normalizeKeysForPlatform(['↵'], true), ['↵']);
+});
+
 test('normalizeKeysForPlatform: on macOS, glyphs and arrows pass through; word forms become glyphs', () => {
     assert.deepEqual(normalizeKeysForPlatform(['⌘', '⇧', '↑'], true), ['⌘', '⇧', '↑']);
     assert.deepEqual(normalizeKeysForPlatform(['Cmd', 'Shift', 'H'], true), ['⌘', '⇧', 'H']);
@@ -524,10 +546,11 @@ Create `src/lib/shortcutDisplay.mjs` with exactly this content:
  *  1. Falsy-empty: ShortcutConfig fields are always string[] (never
  *     undefined), so `shortcuts.x || fallback` never engages on [] —
  *     resolveShortcutKeys is length-safe instead.
- *  2. Missing glyphs: stored keys may carry mac symbols (⌘ ⇧ ⌥ ⌃) or
- *     arrow glyphs (↑ ↓ ← →) that Atkinson Hyperlegible (Latin-focused)
- *     does not cover on Windows/Linux — normalizeKeysForPlatform maps
- *     them to text labels off-mac, eliminating the tofu class entirely.
+ *  2. Missing glyphs: stored keys may carry mac symbols (⌘ ⇧ ⌥ ⌃),
+ *     arrow glyphs (↑ ↓ ← →), or the return glyph (↵) that the shipped
+ *     Atkinson Hyperlegible woff2 (a ~231-codepoint latin subset) does
+ *     not cover on Windows/Linux — normalizeKeysForPlatform maps them
+ *     to text labels off-mac, eliminating the missing-glyph class.
  *
  * Plain .mjs so it is importable under bare `node --test` (no bundler);
  * platform is a PARAMETER — no window/navigator access at module scope
@@ -580,6 +603,7 @@ export function normalizeKeysForPlatform(keys, isMac) {
             if (key === '↓') return 'Down';
             if (key === '←') return 'Left';
             if (key === '→') return 'Right';
+            if (key === '↵' || key === '⏎') return 'Enter';
         }
         return key;
     });
@@ -1028,8 +1052,9 @@ Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm 
 - [ ] Chat input placeholder after clearing the shortcut (Settings → Hotkeys → Selective Screenshot → trash icon): fallback chips Ctrl + Shift + H still shown immediately (no restart)
 - [ ] All shortcut chips (chat placeholder, Settings popup footer shortcuts, Help → Global System Shortcuts): readable text labels (Ctrl/Alt/Shift), no missing-glyph tofu boxes, no mac symbols (⌘ ⇧ ⌥) on Windows
 - [ ] Help → Getting Started mock chat input: its chips match the real chat placeholder exactly (same keys, same labels)
+- [ ] Product ratification — chips-as-hint: with no keybind registered, the placeholder/Help chips advertise the RECOMMENDED hotkey (pressing it does nothing until the user opts in via Settings). Git history confirms the blank opt-in baseline is deliberate design, but this hint UX has no prior written sign-off — judge it in the rendered app and flag if it misleads (registration-aware chips would be a backend/IPC follow-up, out of this plan's scope)
 
-> Known limits / deliberate behavior: fallback chips advertise the RECOMMENDED hotkey even when no keybind is registered (blank opt-in baseline) — the chips are a hint, not a registration claim. Faux weights are expected: Atkinson ships 400/700 only, so font-medium (500) is synthesized from the 400 face and font-semibold (600) uses the real 700 face — verify the FAMILY is Atkinson, not that 500/600 are distinct faces.
+> Known limits / deliberate behavior: fallback chips advertise the RECOMMENDED hotkey even when no keybind is registered (blank opt-in baseline) — the chips are a hint, not a registration claim. Weight mapping is expected: Atkinson ships 400/700 only, so font-medium (500) resolves to the REAL 400 face (renders identical to regular — no synthesis occurs) and font-semibold (600) uses the real 700 face — verify the FAMILY is Atkinson, and flag if the CTA reads too light (font-semibold is the no-new-files remedy).
 ```
 
 - [ ] **Step 5: Commit**
@@ -1058,7 +1083,7 @@ EOF
 
 - **1a (CTA font-celeb removal, tracking re-eval):** Task 2 (removal + policy guard; tracking-normal kept as the neutral value, rendered judgment escalated to the Task 6 checklist item).
 - **1b (sweep ALL bypasses; monospace + wordmark exempt; T palette; report each):** Task 3 + the Findings section (all 26 hits classified; 4 bypasses fixed via one uniform `var(--font-system)` repoint; monospace and the 12 already-correct sites kept; guard prevents regressions and catches any site the sweep re-verification surfaces).
-- **1c (weight fallback / built CSS / no family fall-through):** Findings section analysis + Task 3 Step 5 built-CSS verification + existing FontMigrationAtkinson pins (exactly 4 faces, stack order) + Task 6 checklist faux-weight note.
+- **1c (weight fallback / built CSS / no family fall-through):** Findings section analysis (corrected by load-bearing validation: 500 → real 400 face, no synthesis) + Task 3 Step 5 built-CSS verification + existing FontMigrationAtkinson pins (exactly 4 faces, stack order) + Task 6 checklist weight-mapping note.
 - **2 primary suspect verification:** Findings section — empty-array root cause CONFIRMED at source level with the full persistence chain; the "load-bearing" runtime confirmation on the user's Windows profile is inherently a Windows-side step and is covered by the checklist's fresh-profile and clear-shortcut items (fix is correct for both the confirmed default-blank case and the cleared case).
 - **2a (length-safe fallback + audit ALL sites, shared helper):** Tasks 4-5 (all 7 sites + static mock + third normalizer unified on one helper; guard forbids the `||` pattern repo-wide).
 - **2b (display normalization via getPlatformShortcut or equivalent):** Task 4's `normalizeKeysForPlatform` is the node-testable equivalent (supersedes and deletes the zero-call-site `getPlatformShortcut`; also handles arrows, which it didn't).
