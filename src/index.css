@@ -780,6 +780,26 @@
     0 2px 8px rgba(0, 0, 0, 0.18) !important;
 }
 
+/* Warning banners under the modern skin — same neutral white-tinted
+   treatment as .overlay-subtle-surface above (fixed alphas; deliberately
+   opacity-independent, see .warning-banner-surface). */
+[data-interface-theme="modern"] .warning-banner-surface {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.18) !important;
+}
+
+[data-interface-theme="modern"] .warning-banner-button {
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+[data-interface-theme="modern"] .warning-banner-button:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
+}
+
 /* ─── DIFFERENTIATION OVERRIDES ──────────────────────────────────────────
    Two cases: quiet kbd badges + dominant gold/crimson send button + matching
    user-question bubble.
@@ -941,8 +961,10 @@
     0 2px 5px rgba(0, 0, 0, 0.18) !important;
 }
 
-/* Yellow — system-audio permission warning. Mirrors Liquid Glass recipe
-   but uses the 160deg sheen direction Modern adopts elsewhere. */
+/* Yellow gold-glass recipe for bg-yellow-500/10 chips (settings-window
+   surfaces: ProfileIntelligenceSettings, AIProvidersSettings). The overlay
+   warning banners no longer use this — they use .warning-banner-surface
+   (neutral glass). */
 [data-interface-theme="modern"] [class*="bg-yellow-500/10"] {
   background:
     linear-gradient(160deg,
@@ -957,24 +979,6 @@
     inset 0 -1px 0 rgba(0, 0, 0, 0.14),
     inset 0 0 0 1px rgba(255, 255, 255, 0.10),
     0 6px 16px rgba(234, 179, 8, 0.28),
-    0 2px 5px rgba(0, 0, 0, 0.18) !important;
-}
-
-/* Orange — STT warning callout. */
-[data-interface-theme="modern"] [class*="bg-orange-500/10"] {
-  background:
-    linear-gradient(160deg,
-      rgba(255, 255, 255, 0.18) 0%,
-      rgba(255, 255, 255, 0.00) 45%,
-      rgba(0, 0, 0, 0.08) 100%
-    ),
-    rgba(249, 115, 22, 0.22) !important;
-  border-color: rgba(249, 115, 22, 0.32) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.38),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.14),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.10),
-    0 6px 16px rgba(249, 115, 22, 0.28),
     0 2px 5px rgba(0, 0, 0, 0.18) !important;
 }
 
@@ -1212,6 +1216,40 @@ body {
 .overlay-subtle-surface {
   background: var(--overlay-chip-bg);
   border-color: var(--overlay-border-soft);
+}
+
+/* Warning banners (Audio Capture Issue / Transcription Not Configured).
+   DELIBERATELY opacity-INDEPENDENT: warnings must stay legible even at
+   minimum overlay opacity, so these use fixed alphas — do NOT switch them
+   to the --overlay-strength-reactive tokens above. Neutral glass so the
+   amber/orange icon + title carry the warning semantics (post-rebrand fix:
+   amber-on-amber-on-amber blended into the gold brand chrome). */
+.warning-banner-surface {
+  background: rgba(56, 61, 73, 0.92);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+[data-theme='light'] .warning-banner-surface {
+  background: rgba(255, 251, 248, 0.92);
+  border-color: rgba(0, 0, 0, 0.10);
+}
+
+.warning-banner-button {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.warning-banner-button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+[data-theme='light'] .warning-banner-button {
+  background: rgba(0, 0, 0, 0.05);
+  border-color: rgba(0, 0, 0, 0.10);
+}
+
+[data-theme='light'] .warning-banner-button:hover {
+  background: rgba(0, 0, 0, 0.09);
 }
 
 /* Status pills (STT summary / page-context chips in the overlay header) and

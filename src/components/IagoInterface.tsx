@@ -6134,8 +6134,11 @@ Provide only the answer, nothing else.`;
               )}
 
               {/* System Audio / Screen Recording Warning Banner */}
+              {/* Warning banners are DELIBERATELY opacity-independent
+                  (fixed alphas in index.css, not --overlay-strength tokens):
+                  warnings must stay legible at low overlay opacity. */}
               {systemAudioWarning && (
-                <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 bg-yellow-500/10 border border-yellow-500/20 rounded-[12px] shadow-sm relative no-drag group/warning">
+                <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 warning-banner-surface border rounded-[12px] shadow-sm relative no-drag group/warning">
                   <div className="flex flex-col gap-1 pr-3">
                     <div className="flex items-center gap-2 text-[12.5px] text-yellow-600 dark:text-yellow-400/90 font-medium leading-tight">
                       <div className="shrink-0 p-1 bg-yellow-500/20 rounded-full">
@@ -6159,7 +6162,7 @@ Provide only the answer, nothing else.`;
                           : 'Audio Capture Issue'}
                       </span>
                     </div>
-                    <p className="text-[11px] text-yellow-600/70 dark:text-yellow-400/60 leading-snug pl-[26px]">
+                    <p className="text-[11px] overlay-text-secondary leading-snug pl-[26px]">
                       {systemAudioWarning.message}
                     </p>
                   </div>
@@ -6199,7 +6202,7 @@ Provide only the answer, nothing else.`;
                                 window.electronAPI?.toggleSettingsWindow?.();
                               }
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-yellow-500/15 hover:bg-yellow-500/25 text-yellow-700 dark:text-yellow-500 text-[11px] font-semibold transition-all active:scale-95 border border-yellow-500/20 shadow-sm"
+                            className="px-3 py-1.5 rounded-lg warning-banner-button overlay-text-primary text-[11px] font-semibold transition-all active:scale-95 border shadow-sm"
                             title={
                               deepLinkUrl
                                 ? wantsMicrophonePane
@@ -6248,7 +6251,7 @@ Provide only the answer, nothing else.`;
                                 }
                               }}
                               disabled={tccRepairing}
-                              className="px-3 py-1.5 rounded-lg bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-700 dark:text-yellow-500 text-[11px] font-medium transition-all active:scale-95 border border-yellow-500/15 disabled:opacity-60 disabled:cursor-not-allowed"
+                              className="px-3 py-1.5 rounded-lg warning-banner-button overlay-text-primary text-[11px] font-medium transition-all active:scale-95 border disabled:opacity-60 disabled:cursor-not-allowed"
                               title="Reset macOS permission entries for Iago (you will need to grant them again after relaunch)"
                             >
                               {tccRepairing ? 'Resetting…' : 'Repair Permissions'}
@@ -6259,7 +6262,7 @@ Provide only the answer, nothing else.`;
                     })()}
                     <button
                       onClick={() => setSystemAudioWarning(null)}
-                      className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-yellow-600/50 hover:text-yellow-700 dark:text-yellow-500/50 dark:hover:text-yellow-400 transition-colors absolute top-1 right-1 opacity-0 group-hover/warning:opacity-100"
+                      className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 overlay-text-muted transition-colors absolute top-1 right-1 opacity-0 group-hover/warning:opacity-100"
                       title="Dismiss"
                     >
                       <X className="w-3 h-3" />
@@ -6269,8 +6272,9 @@ Provide only the answer, nothing else.`;
               )}
 
               {/* PR #173: STT Not Configured Warning Banner */}
+              {/* Deliberately opacity-independent — see the Audio Capture banner note above. */}
               {sttNotConfigured && (
-                <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 bg-orange-500/10 border border-orange-500/20 rounded-[12px] shadow-sm relative no-drag group/stt-warning">
+                <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 warning-banner-surface border rounded-[12px] shadow-sm relative no-drag group/stt-warning">
                   <div className="flex flex-col gap-1 pr-3">
                     <div className="flex items-center gap-2 text-[12.5px] text-orange-600 dark:text-orange-400/90 font-medium leading-tight">
                       <div className="shrink-0 p-1 bg-orange-500/20 rounded-full">
@@ -6290,7 +6294,7 @@ Provide only the answer, nothing else.`;
                       </div>
                       <span>Transcription Not Configured</span>
                     </div>
-                    <p className="text-[11px] text-orange-600/70 dark:text-orange-400/60 leading-snug pl-[26px]">
+                    <p className="text-[11px] overlay-text-secondary leading-snug pl-[26px]">
                       No STT provider selected. Open Settings → Audio to pick one.
                     </p>
                   </div>
@@ -6299,13 +6303,13 @@ Provide only the answer, nothing else.`;
                       onClick={() => {
                         window.electronAPI?.toggleSettingsWindow?.();
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-orange-700 dark:text-orange-500 text-[11px] font-semibold transition-all active:scale-95 border border-orange-500/20 shadow-sm"
+                      className="px-3 py-1.5 rounded-lg warning-banner-button overlay-text-primary text-[11px] font-semibold transition-all active:scale-95 border shadow-sm"
                     >
                       Open Settings
                     </button>
                     <button
                       onClick={() => setSttNotConfigured(false)}
-                      className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-orange-600/50 hover:text-orange-700 dark:text-orange-500/50 dark:hover:text-orange-400 transition-colors absolute top-1 right-1 opacity-0 group-hover/stt-warning:opacity-100"
+                      className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 overlay-text-muted transition-colors absolute top-1 right-1 opacity-0 group-hover/stt-warning:opacity-100"
                       title="Dismiss"
                     >
                       <X className="w-3 h-3" />
