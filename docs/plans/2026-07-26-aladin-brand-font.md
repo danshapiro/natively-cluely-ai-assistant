@@ -15,10 +15,11 @@
 
 - Work in the WSL worktree `/home/dan/code/iago/.worktrees/aladin-brand-font` (branch `aladin-brand-font`). Windows-only steps (installed-app QA) go in the manual checklist, not in tasks.
 - FORBIDDEN in WSL: plain `npm test` (never terminates — `IntelligenceEngineScreenContext.test.mjs` leaks handles), `npm run test:ci` (runs `npm test` transitively), `npm run dist`, `npm start`, `npm run test:fixture-smoke` (PowerShell/Windows-only). Allowed: `npm install`, `npm run build:electron`, `npm run build`, `node --test <files>`, `npx tsc`.
-- Spike artifacts (pre-built, verified 2026-07-26) live at `/home/dan/aladin-spike/`: `aladin-iago-subset.woff2` (996 bytes; contains EXACTLY the glyphs I, a, g, o), `OFL.txt` (SIL OFL 1.1, Reserved Font Name 'Aladin'), `Aladin-Regular.ttf` (full source font — do NOT commit; only the subset ships).
+- Spike artifacts live at `/home/dan/aladin-spike/`: `Aladin-Regular.ttf` (~42 kB full source font — do NOT commit; only the subset ships), `OFL.txt` (SIL OFL 1.1, Reserved Font Name 'Aladin'), and `aladin-iago-subset.woff2` (996 bytes; cmap verified = exactly I/a/g/o; render-verified 2026-07-26 in headless Chromium 148 AND this repo's Electron 33.4.11 via the FontFace API — OTS accepts the fontTools `--no-hinting` output). The spike woff2 is a render-proof REFERENCE ONLY and must NOT ship: its internal name table still says 'Aladin' (see the OFL bullet below). Task 1 regenerates the shipped subset from the TTF with the name table renamed.
 - The CSS family name is **'Iago Brand'**, never 'Aladin' — the OFL reserves the name 'Aladin' for the unmodified font; our subset is a Modified Version.
 - The subset has ONLY I/a/g/o glyphs. The brand family may only ever be applied to the exact word "Iago" (per-word span), and no `text-transform` (`uppercase`/`lowercase`/`capitalize`) may apply to a brand-word element (transformed characters like 'IAGO' have no glyphs and fall back per-character). Verified during planning: no text-transform currently applies to the wordmark or CTA (0 matches in `Launcher.tsx` and `src/index.css`); a guard test added in Task 3 enforces this permanently.
-- The subset's internal name table still carries 'Aladin' names — that is fine and expected; CSS `font-family` resolution uses only the family name we declare in `@font-face`.
+- OFL name-table requirement (verified 2026-07-26 against the SIL OFL-FAQ 1.1-update7, FAQ 2.6 / 3.1 / 3.8 / 5.3 — https://openfontlicense.org/ofl-faq/): a subset IS a Modified Version, and a Modified Version of an RFN font must NOT identify itself as 'Aladin' in its internal name table — CSS `font-family` aliasing alone does NOT satisfy the license (anyone downloading the woff2 would install it as "Aladin"). Task 1's regeneration therefore renames nameIDs 1/16 → 'Iago Brand', 4 → 'Iago Brand Regular', 6/3 → 'IagoBrand-Regular…'. nameID 0 (the original copyright, which mentions the RFN) MUST be preserved and `OFL.txt` ships alongside — both OFL condition-2 requirements. 'Iago Brand' remains OFL 1.1 licensed (a Modified Version cannot be relicensed).
+- Vite WILL inline a ~1 kB woff2 as a base64 `data:` URI by default: vite 5.4.21's `DEFAULT_ASSETS_INLINE_LIMIT = 4096` applies to CSS `url()` refs and `vite.config.mts` sets no override (verified in the installed Vite source), and the CSP `font-src 'self'` (`index.html:27`) blocks `data:` fonts — silently breaking the brand font in production while every source-text guard stays green. Task 2 adds an `assetsInlineLimit` exclusion for `.woff2` to `vite.config.mts`. (The Atkinson woff2s never hit this: at 17–18.5 kB they clear the limit on size alone — the precedent does not transfer.)
 - New renderer guard tests go in `electron/audio/__tests__/*.test.mjs` (inside the `npm test` sweep globs; repo convention for renderer source-text guards — precedent: `FontMigrationAtkinson.test.mjs`, `FontUniversalAtkinson.test.mjs`, `AccentGoldCrimson.test.mjs`). Idiom: `ROOT = path.resolve(dirname(fileURLToPath(import.meta.url)), '..','..','..')`, `walkSources` generator, `assert.deepEqual(offenders, [], 'BUG: ...')`.
 - Fast inner loop for font work (pure source-text, no build needed):
 
@@ -56,7 +57,7 @@ grep -E '^# tests' /tmp/sweep.tap | tail -1   # must NOT be materially below the
 node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs   # run the excluded file alone; expect pass
 ```
 
-Rules: never `--test-force-exit` the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). The grep pipeline is only valid on REDIRECTED output (node v22 uses the spec reporter on a TTY — zero `not ok` matches interactively is meaningless). PASS = empty `comm -13` (or, after the mandated single re-run, no name in BOTH post-change runs) AND the excluded file passes alone AND the sweep's `# tests` count has not dropped materially below the baseline count.
+Rules: never `--test-force-exit` the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). The grep pipeline is only valid on REDIRECTED output (node v22 uses the spec reporter on a TTY — zero `not ok` matches interactively is meaningless). PASS = empty `comm -13` (or, after the mandated single re-run, no name in BOTH post-change runs) AND the excluded file passes alone AND the sweep's `# tests` count has not dropped materially below the baseline count. (TAP-on-redirect, in-process expansion of quoted globs, SILENT skipping of zero-match globs AND missing literal paths — exit 0, no warning — and the `# tests` leaf-count line were all verified on this machine's node v22.21.1, 2026-07-26; a failing describe also emits its own `not ok` suite-name line, which the union + `sort -u` handling tolerates.)
 
 ---
 
@@ -70,17 +71,18 @@ Rules: never `--test-force-exit` the full sweep (it nondeterministically drops w
   `<h1 className="text-3xl font-celeb-light font-medium text-text-primary tracking-wide drop-shadow-sm">Iago</h1>`
 - `src/components/Launcher.tsx:835-910` — the launcher CTA `<motion.button>`. Exactly TWO label states, driven only by `isMeetingActive`: `<span ...>Meeting ongoing</span>` (:894 — no "Iago", untouched) and `<span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.1)] text-[20px] leading-none">Start Iago</span>` (:905 — the only CTA label containing "Iago"). No loading/disabled third label exists.
 - Guard tests: `electron/audio/__tests__/FontUniversalAtkinson.test.mjs` (celeb-exclusivity + inline-fontFamily sweeps) and `FontMigrationAtkinson.test.mjs` (Atkinson faces/stacks/CSP + the wordmark's `font-celeb-light` assertion at its final test).
-- Vite needs NO config change for a new font: `.woff2` is a built-in asset type, `url()` resolves relative to `src/index.css`, output lands in `dist/assets/<basename>-<hash>.woff2`. CSP `index.html:27` is `font-src 'self';` (self-hosted only — satisfied). `.gitattributes` already covers `.woff2`.
+- Vite treats `.woff2` as a built-in asset type: `url()` resolves relative to `src/index.css`, output lands in `dist/assets/<basename>-<hash>.woff2` — BUT only for assets ≥ 4096 bytes. `vite.config.mts` (which has a `build` section with `chunkSizeWarningLimit` + `rollupOptions` and NO `assetsInlineLimit`) would inline our ~1 kB subset as a `data:` URI, which the CSP blocks — the original "no config change" claim was falsified during load-bearing validation; Task 2 adds the exclusion. CSP `index.html:27` is `font-src 'self';` (satisfied by a real emitted file; blocks `data:` fonts). `.gitattributes` already covers `.woff2`.
 
 ## File Structure
 
 | File | Action | Responsibility |
 |---|---|---|
-| `src/font/aladin/aladin-iago-subset.woff2` | Create (copy from spike) | the 4-glyph brand font binary |
+| `src/font/aladin/aladin-iago-subset.woff2` | Create (regenerate: subset the spike TTF + rename the RFN name table) | the 4-glyph brand font binary |
 | `src/font/aladin/OFL.txt` | Create (copy from spike) | SIL OFL 1.1 license (Reserved Font Name 'Aladin') |
 | `src/font/aladin/README.md` | Create | provenance, license note, subset nature, regeneration command |
 | `src/index.css` | Modify | delete CelebMF `@font-face` (:1-15), reword Atkinson comment (:20), add 'Iago Brand' `@font-face` |
 | `tailwind.config.js` | Modify | delete `celeb`/`celeb-light` keys, add `brand` stack |
+| `vite.config.mts` | Modify | exclude `.woff2` from asset inlining (`data:` fonts are CSP-blocked) |
 | `src/components/Launcher.tsx` | Modify | wordmark h1 → `font-brand`; CTA "Start Iago" → per-word `font-brand` span |
 | `src/font/Masterfont - Celeb MF Light.otf`, `src/font/Masterfont - Celeb MF Medium.otf` | Delete | CelebMF binaries gone |
 | `electron/audio/__tests__/BrandFontAladin.test.mjs` | Create | new-setup guards: assets on disk, README content, @font-face, Tailwind stack, CelebMF-is-deleted |
@@ -93,7 +95,7 @@ Rules: never `--test-force-exit` the full sweep (it nondeterministically drops w
 ### Task 1: Baseline capture + brand font assets in `src/font/aladin/`
 
 **Files:**
-- Create: `src/font/aladin/aladin-iago-subset.woff2` (byte-identical copy of `/home/dan/aladin-spike/aladin-iago-subset.woff2`)
+- Create: `src/font/aladin/aladin-iago-subset.woff2` (regenerated from `/home/dan/aladin-spike/Aladin-Regular.ttf`: 4-glyph subset + OFL name-table rename — the pre-built spike woff2 still says 'Aladin' internally and must NOT ship)
 - Create: `src/font/aladin/OFL.txt` (copy of `/home/dan/aladin-spike/OFL.txt`)
 - Create: `src/font/aladin/README.md`
 - Test: `electron/audio/__tests__/BrandFontAladin.test.mjs` (new file)
@@ -122,13 +124,14 @@ cat /tmp/test-baseline-count.txt
 
 Expected: on the order of ~120 failing names (exact count varies — the name-diff protocol is the contract, not the count). Do NOT commit anything from `/tmp`.
 
-- [ ] **Step 1: Verify the spike artifacts exist and are the expected sizes**
+- [ ] **Step 1: Verify the spike source artifacts and the fontTools toolchain**
 
 ```bash
-ls -l /home/dan/aladin-spike/aladin-iago-subset.woff2 /home/dan/aladin-spike/OFL.txt
+ls -l /home/dan/aladin-spike/Aladin-Regular.ttf /home/dan/aladin-spike/OFL.txt
+python3 -c "import fontTools, brotli; print(fontTools.version)"
 ```
 
-Expected: `aladin-iago-subset.woff2` is 996 bytes; `OFL.txt` is non-empty. If the spike directory is missing, regenerate the subset first: download `https://github.com/google/fonts/raw/main/ofl/aladin/Aladin-Regular.ttf` and its sibling `OFL.txt` from the same directory, run `python3 -m fontTools.subset Aladin-Regular.ttf --text="Iago" --flavor=woff2 --output-file=aladin-iago-subset.woff2 --no-hinting`, then verify the cmap contains exactly I/a/g/o: `python3 -c "from fontTools.ttLib import TTFont; f = TTFont('aladin-iago-subset.woff2'); print(sorted(chr(c) for c in f.getBestCmap()))"` must print `['I', 'a', 'g', 'o']`.
+Expected: `Aladin-Regular.ttf` is ~42 kB; `OFL.txt` is non-empty; fontTools (4.x) and brotli import cleanly. If the spike directory is missing, download `https://github.com/google/fonts/raw/main/ofl/aladin/Aladin-Regular.ttf` and its sibling `OFL.txt` from the same directory first. (The spike's pre-built `aladin-iago-subset.woff2` is a render-verified reference only — its name table still says 'Aladin', so Step 4 regenerates the shipped subset with the name table renamed.)
 
 - [ ] **Step 2: Write the failing guard test**
 
@@ -176,12 +179,26 @@ test('the README documents provenance, the subset nature, and the regeneration c
 Run: `node --test electron/audio/__tests__/BrandFontAladin.test.mjs`
 Expected: FAIL — both tests, `missing src/font/aladin/aladin-iago-subset.woff2` and ENOENT on the README.
 
-- [ ] **Step 4: Copy the assets and write the README**
+- [ ] **Step 4: Generate the renamed subset, copy the license, and write the README**
 
 ```bash
 mkdir -p src/font/aladin
-cp /home/dan/aladin-spike/aladin-iago-subset.woff2 src/font/aladin/
 cp /home/dan/aladin-spike/OFL.txt src/font/aladin/
+python3 -m fontTools.subset /home/dan/aladin-spike/Aladin-Regular.ttf --text="Iago" --flavor=woff2 --output-file=src/font/aladin/aladin-iago-subset.woff2 --no-hinting
+python3 - <<'EOF'
+from fontTools.ttLib import TTFont
+p = 'src/font/aladin/aladin-iago-subset.woff2'
+f = TTFont(p)
+# OFL: 'Aladin' is a Reserved Font Name. A subset is a Modified Version and
+# must not identify itself by the RFN (OFL-FAQ 2.6/3.1/3.8/5.3). Rename the
+# name table; keep nameID 0 (copyright) intact per OFL condition 2.
+for rec in f['name'].names:
+    if rec.nameID in (1, 16): rec.string = 'Iago Brand'
+    elif rec.nameID == 4: rec.string = 'Iago Brand Regular'
+    elif rec.nameID == 6: rec.string = 'IagoBrand-Regular'
+    elif rec.nameID == 3: rec.string = 'IagoBrand-Regular: 4-glyph subset of Aladin Regular (OFL 1.1)'
+f.save(p)
+EOF
 ```
 
 Create `src/font/aladin/README.md` with exactly:
@@ -189,14 +206,17 @@ Create `src/font/aladin/README.md` with exactly:
 ```markdown
 # Iago Brand font (Aladin subset)
 
-`aladin-iago-subset.woff2` (996 bytes) is a 4-glyph subset — exactly the
+`aladin-iago-subset.woff2` (~1 kB) is a 4-glyph subset — exactly the
 characters `I`, `a`, `g`, `o` — of **Aladin Regular** from Google Fonts,
 licensed under the SIL Open Font License 1.1 (see `OFL.txt`).
 
-The OFL declares "Aladin" a Reserved Font Name, so this modified (subset)
-version is served under our own CSS family name **'Iago Brand'** (declared
-in `src/index.css`). The subset's internal name table still says "Aladin" —
-that is fine; CSS font-family resolution uses only the declared name.
+The OFL declares "Aladin" a Reserved Font Name and a subset is a Modified
+Version, so this font must not identify itself as "Aladin" (OFL-FAQ
+2.6/3.1/3.8/5.3): its internal name table (nameIDs 1/3/4/6) is renamed to
+**'Iago Brand'** during regeneration, matching the CSS family name declared
+in `src/index.css`. The original copyright notice (nameID 0) and `OFL.txt`
+are preserved — 'Iago Brand' is a Modified Version of Aladin and remains
+licensed under the OFL 1.1 (it cannot be relicensed).
 
 'Iago Brand' is used ONLY for the brand word "Iago" (the launcher wordmark
 h1 and the "Start Iago" CTA span). No other characters have glyphs; the
@@ -210,20 +230,43 @@ Source: https://github.com/google/fonts/raw/main/ofl/aladin/Aladin-Regular.ttf
 
     python3 -m fontTools.subset Aladin-Regular.ttf --text="Iago" --flavor=woff2 --output-file=aladin-iago-subset.woff2 --no-hinting
 
-Verify the result contains exactly the 4 glyphs:
+Then rename the internal name table (RFN compliance — see above):
 
-    python3 -c "from fontTools.ttLib import TTFont; f = TTFont('aladin-iago-subset.woff2'); print(sorted(chr(c) for c in f.getBestCmap()))"
-    # expected: ['I', 'a', 'g', 'o']
+    python3 - <<'EOF'
+    from fontTools.ttLib import TTFont
+    f = TTFont('aladin-iago-subset.woff2')
+    for rec in f['name'].names:
+        if rec.nameID in (1, 16): rec.string = 'Iago Brand'
+        elif rec.nameID == 4: rec.string = 'Iago Brand Regular'
+        elif rec.nameID == 6: rec.string = 'IagoBrand-Regular'
+        elif rec.nameID == 3: rec.string = 'IagoBrand-Regular: 4-glyph subset of Aladin Regular (OFL 1.1)'
+    f.save('aladin-iago-subset.woff2')
+    EOF
+
+Verify exactly 4 glyphs and no 'Aladin' in the naming name records:
+
+    python3 -c "from fontTools.ttLib import TTFont; f = TTFont('aladin-iago-subset.woff2'); print(sorted(chr(c) for c in f.getBestCmap())); print([(r.nameID, r.toUnicode()) for r in f['name'].names if r.nameID in (1,3,4,6,16,17)])"
+    # expected: ['I', 'a', 'g', 'o'] and no 'Aladin' in any printed record
 ```
 
-- [ ] **Step 5: Verify byte-identity with the spike artifact and re-run the test**
+- [ ] **Step 5: Verify the shipped subset (glyphs + renamed name table) and re-run the test**
 
 ```bash
-cmp /home/dan/aladin-spike/aladin-iago-subset.woff2 src/font/aladin/aladin-iago-subset.woff2 && echo IDENTICAL
+ls -l src/font/aladin/aladin-iago-subset.woff2   # expect ~1 kB (must stay well under 4096 regardless — see the Vite bullet in Global Constraints)
+python3 - <<'EOF'
+from fontTools.ttLib import TTFont
+f = TTFont('src/font/aladin/aladin-iago-subset.woff2')
+cm = sorted(chr(c) for c in f.getBestCmap())
+names = [(r.nameID, r.toUnicode()) for r in f['name'].names if r.nameID in (1, 3, 4, 6, 16, 17)]
+print(cm); print(names)
+assert cm == ['I', 'a', 'g', 'o'], cm
+assert not any('Aladin' in s for _, s in names), names
+print('NAME-TABLE-CLEAN')
+EOF
 node --test electron/audio/__tests__/BrandFontAladin.test.mjs
 ```
 
-Expected: `IDENTICAL`, then both tests PASS.
+Expected: `['I', 'a', 'g', 'o']`, `NAME-TABLE-CLEAN`, then both tests PASS.
 
 - [ ] **Step 6: Commit**
 
@@ -231,10 +274,11 @@ Expected: `IDENTICAL`, then both tests PASS.
 git add src/font/aladin/ electron/audio/__tests__/BrandFontAladin.test.mjs
 git commit -m "feat(fonts): add Iago Brand — 4-glyph Aladin subset with OFL + provenance README
 
-The 'Iago' brand word will render in a 996-byte woff2 subset of Aladin
-(Google Fonts, OFL 1.1) containing exactly the glyphs I, a, g, o. Served
-under our own CSS family name 'Iago Brand' (OFL Reserved Font Name).
-Guard test pins assets + README content.
+The 'Iago' brand word will render in a ~1 kB woff2 subset of Aladin
+(Google Fonts, OFL 1.1) containing exactly the glyphs I, a, g, o. The
+subset is a Modified Version, so its internal name table is renamed to
+'Iago Brand' ('Aladin' is an OFL Reserved Font Name); the CSS family
+name matches. Guard test pins assets + README content.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -248,6 +292,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 **Files:**
 - Modify: `src/index.css` (insert one `@font-face` after the last Atkinson block, immediately before the `@tailwind base;` line — currently line 54)
 - Modify: `tailwind.config.js:53-57` (add `brand` key to `theme.extend.fontFamily`)
+- Modify: `vite.config.mts` (exclude `.woff2` from `assetsInlineLimit` inlining — see Global Constraints)
 - Test: `electron/audio/__tests__/BrandFontAladin.test.mjs` (extend)
 
 **Interfaces:**
@@ -272,12 +317,17 @@ test('Tailwind font-brand stack leads with Iago Brand and degrades to Atkinson',
   assert.match(read('tailwind.config.js'), /brand:\s*\["Iago Brand",\s*"Atkinson Hyperlegible"/,
     'BUG: font-brand must be ["Iago Brand", "Atkinson Hyperlegible", ...] so missing glyphs and load failures degrade to the UI font');
 });
+
+test('vite config never inlines woff2 (a data: font would be blocked by CSP font-src self)', () => {
+  assert.match(read('vite.config.mts'), /assetsInlineLimit[^,]*woff2/,
+    "BUG: vite's default assetsInlineLimit (4096) would inline the ~1 kB subset as a data: URI, which CSP font-src 'self' blocks — vite.config.mts must exclude .woff2 from inlining");
+});
 ```
 
 - [ ] **Step 2: Run the test to verify the new tests fail**
 
 Run: `node --test electron/audio/__tests__/BrandFontAladin.test.mjs`
-Expected: the 2 Task-1 tests PASS; the 2 new tests FAIL (no `'Iago Brand'` in `index.css`, no `brand:` in `tailwind.config.js`).
+Expected: the 2 Task-1 tests PASS; the 3 new tests FAIL (no `'Iago Brand'` in `index.css`, no `brand:` in `tailwind.config.js`, no `assetsInlineLimit` in `vite.config.mts`).
 
 - [ ] **Step 3: Add the @font-face**
 
@@ -289,7 +339,7 @@ In `src/index.css`, insert immediately AFTER the last Atkinson `@font-face` bloc
    and src/font/aladin/README.md). The CSS family name is deliberately NOT
    'Aladin': the OFL reserves that name for the unmodified font. Only the
    exact word 'Iago' may use this family — no other characters have glyphs
-   (the Tailwind font-brand stack degrades to Atkinson). */
+   (the Tailwind `brand` utility's stack degrades to Atkinson). */
 @font-face {
   font-family: 'Iago Brand';
   src: url('./font/aladin/aladin-iago-subset.woff2') format('woff2');
@@ -298,6 +348,8 @@ In `src/index.css`, insert immediately AFTER the last Atkinson `@font-face` bloc
   font-display: swap;
 }
 ```
+
+(The comment deliberately avoids the literal token `font-brand`: FontUniversalAtkinson's `walkSources` scans `src/**/*.{ts,tsx,css}` — including `index.css` — and Task 3's exclusivity test counts every line containing that literal; the two Launcher sites must be the ONLY hits.)
 
 - [ ] **Step 4: Add the Tailwind utility**
 
@@ -314,20 +366,34 @@ In `tailwind.config.js`, change the `fontFamily` block (currently lines 53-57):
 
 (The `celeb`/`celeb-light` keys are deleted in Task 4, not here — each task stays independently green.)
 
-- [ ] **Step 5: Run all font guards to verify green**
+- [ ] **Step 5: Exclude woff2 from Vite asset inlining**
+
+In `vite.config.mts`, add to the existing `build: { ... }` section (which currently holds `chunkSizeWarningLimit` and `rollupOptions`):
+
+```ts
+    // Never inline fonts: Vite's default assetsInlineLimit (4096) would turn
+    // the ~1 kB brand subset into a data: URI in the built CSS, and the CSP
+    // font-src 'self' (index.html) blocks data: fonts. Returning undefined
+    // keeps the default behavior for every other asset.
+    assetsInlineLimit: (filePath) => (filePath.endsWith('.woff2') ? false : undefined),
+```
+
+- [ ] **Step 6: Run all font guards to verify green**
 
 Run: `node --test electron/audio/__tests__/BrandFontAladin.test.mjs electron/audio/__tests__/FontUniversalAtkinson.test.mjs electron/audio/__tests__/FontMigrationAtkinson.test.mjs`
 Expected: ALL PASS (the Atkinson "exactly 4 @font-face blocks" test counts only `font-family: 'Atkinson Hyperlegible'` declarations — a different family's block does not trip it; the existing celeb pins are untouched so far).
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/index.css tailwind.config.js electron/audio/__tests__/BrandFontAladin.test.mjs
+git add src/index.css tailwind.config.js vite.config.mts electron/audio/__tests__/BrandFontAladin.test.mjs
 git commit -m "feat(fonts): declare 'Iago Brand' @font-face and Tailwind font-brand stack
 
 Weight 400, woff2, font-display: swap; stack degrades to Atkinson
 Hyperlegible for missing glyphs (subset has only I/a/g/o) and load
-failures. Guard tests pin the declaration and the stack order.
+failures. vite.config.mts excludes woff2 from asset inlining (the ~1 kB
+subset is under the 4096-byte default; a data: font is CSP-blocked).
+Guard tests pin the declaration, the stack order, and the vite exclusion.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -404,7 +470,7 @@ test('font-brand is reserved for the two brand-word sites in Launcher.tsx (wordm
 });
 ```
 
-In `electron/audio/__tests__/FontMigrationAtkinson.test.mjs`, inside the final test (`'the two non-brand Iago labels use the standard UI font at a real Atkinson weight (700)'`), keep the two HelpSettings/onboarding assertions VERBATIM and replace only the trailing wordmark block (the comment `// Brand wordmark untouched:` and the three lines after it) with:
+In `electron/audio/__tests__/FontMigrationAtkinson.test.mjs`, inside the final test (`'the two non-brand Iago labels use the standard UI font at a real Atkinson weight (700)'`), keep the two HelpSettings/onboarding assertions VERBATIM and replace only the trailing wordmark block — the comment `// Brand wordmark untouched:` and the FOUR physical lines after it (two `const` lines plus the two-line `assert.ok(...)` call; replacing fewer lines would orphan the assert's second line and break the file) — with:
 
 ```js
   // Brand wordmark renders in the brand face (pinned in detail by
@@ -573,11 +639,11 @@ In `electron/audio/__tests__/FontMigrationAtkinson.test.mjs`, replace the header
 
 ```bash
 node --test electron/audio/__tests__/BrandFontAladin.test.mjs electron/audio/__tests__/FontUniversalAtkinson.test.mjs electron/audio/__tests__/FontMigrationAtkinson.test.mjs
-grep -rniE 'celeb|masterfont' src tailwind.config.js index.html package.json ; echo "src-scope exit=$?"
-grep -rniE 'celeb|masterfont' electron | grep -v 'audio/__tests__/FontUniversalAtkinson.test.mjs' ; echo "electron-scope exit=$?"
+grep -rniE 'celebmf|masterfont|font-celeb' src tailwind.config.js index.html package.json ; echo "src-scope exit=$?"
+grep -rniE 'celebmf|masterfont|font-celeb' electron | grep -vE 'audio/__tests__/(FontUniversalAtkinson|BrandFontAladin)\.test\.mjs' ; echo "electron-scope exit=$?"
 ```
 
-Expected: all tests PASS; both greps print NO match lines and `exit=1` (no matches). The ONLY permitted `celeb` survivors in live code are inside `FontUniversalAtkinson.test.mjs` — the zero-consumer ban's own regex and message (the enforcement mechanism must name the banned token). Historical `docs/plans/` files and `.trycycle-artifacts/` build logs are exempt (leave those).
+Expected: all tests PASS; both greps print NO match lines and `exit=1` (no matches). The pattern is deliberately `celebmf|masterfont|font-celeb`, NOT bare `celeb`: unrelated English words match bare `celeb` — `electron/llm/prompts.ts:810` "over-celebrate" and `electron/services/__tests__/TranscriptAwareIntentRouting.test.mjs:107` "celebrate" are pre-existing and stay. The only permitted survivors of the banned tokens in live code are the two guard-test files that enforce the ban (`FontUniversalAtkinson.test.mjs` and `BrandFontAladin.test.mjs` — the enforcement mechanism must name the banned tokens), hence the `grep -vE`. Historical `docs/plans/` files and `.trycycle-artifacts/` build logs are exempt (leave those).
 
 - [ ] **Step 6: Commit**
 
@@ -615,9 +681,10 @@ grep -i 'aladin' /tmp/aladin-build.log
 grep -icE 'celeb|masterfont' /tmp/aladin-build.log
 ls dist/assets | grep -i aladin
 ls dist/assets | grep -ic masterfont
+cat dist/assets/*.css | grep -cE 'data:font/|data:application/font'
 ```
 
-Expected: `build exit=0`; the build log lists `dist/assets/aladin-iago-subset-<hash>.woff2` at ~1 kB (Vite emits woff2 through the exact same built-in asset pipeline as the Atkinson woff2s — no config was needed); the celeb/masterfont grep prints `0`; `ls dist/assets` shows one `aladin-iago-subset-*.woff2` and zero Masterfont files.
+Expected: `build exit=0`; the build log lists `dist/assets/aladin-iago-subset-<hash>.woff2` at ~1 kB (emitted as a real file because Task 2's `assetsInlineLimit` exclusion opts `.woff2` out of inlining — without it Vite's 4096-byte default would inline the subset as a `data:` URI that CSP `font-src 'self'` blocks; the Atkinson woff2s clear the limit on size alone); the celeb/masterfont grep prints `0`; `ls dist/assets` shows one `aladin-iago-subset-*.woff2` and zero Masterfont files; the final `data:` font grep prints `0` (no inlined fonts in built CSS).
 
 - [ ] **Step 2: Fast font-guard pass (fresh, full output)**
 
@@ -656,7 +723,7 @@ Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm 
 - [ ] Brand font degrades gracefully: in the installed app open DevTools on the launcher (if available in this build; otherwise verify in the Windows checkout via `npm start`), inspect the wordmark h1 → computed font-family must be "Iago Brand", Atkinson Hyperlegible, ... — then in the Network tab block/simulate a failed `aladin-iago-subset` request and reload: the wordmark must render in Atkinson (readable, no tofu boxes)
 - [ ] Non-brand "Iago" mentions unchanged: Help → About/Getting Started body text and onboarding copy render "Iago" in the UI font (Atkinson), NOT in Aladin
 
-> Known limits / deliberate behavior: the brand face has glyphs for EXACTLY the four characters I, a, g, o — any other character styled font-brand falls back to Atkinson by design (that is why only the exact word "Iago" is ever wrapped). The subset's internal font name still says "Aladin" (OFL Reserved Font Name honored by using the CSS family name "Iago Brand"); font pickers/inspectors showing "Aladin" internals are expected. Wordmark weight is a real 400 (faux-bold font-medium was removed) — a slightly lighter header than the old CelebMF+font-medium composite is expected; flag only if it breaks the layout.
+> Known limits / deliberate behavior: the brand face has glyphs for EXACTLY the four characters I, a, g, o — any other character styled font-brand falls back to Atkinson by design (that is why only the exact word "Iago" is ever wrapped). The subset's internal name table says "Iago Brand" — the OFL reserves "Aladin" for the unmodified font, so the Modified Version is renamed inside the file too; the original Aladin copyright line (nameID 0) and OFL.txt ship alongside, so inspectors showing an "Iago Brand" family with an Aladin/Sudtipos copyright are expected. Wordmark weight is a real 400 (faux-bold font-medium was removed) — a slightly lighter header than the old CelebMF+font-medium composite is expected; flag only if it breaks the layout.
 ```
 
 - [ ] **Step 2: Verify the file matches the established checklist format**
