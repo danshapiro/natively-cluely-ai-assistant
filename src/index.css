@@ -316,11 +316,11 @@
 }
 
 [data-theme='light'] [data-interface-theme="default"] .ai-response-card a {
-  color: #2563eb !important;
+  color: var(--accent-primary) !important;
 }
 
 [data-theme='dark'] [data-interface-theme="default"] .ai-response-card a {
-  color: #60a5fa !important;
+  color: var(--accent-gradient-from) !important; /* lightened gold — dark-mode link */
 }
 
 [data-theme='light'] [data-interface-theme="default"] .ai-response-card .text-\[\#4ade80\],
@@ -400,11 +400,11 @@
 }
 
 [data-theme='light'] [data-interface-theme="modern"] .ai-response-card a {
-  color: #2563eb !important;
+  color: var(--accent-primary) !important;
 }
 
 [data-theme='dark'] [data-interface-theme="modern"] .ai-response-card a {
-  color: #93c5fd !important;
+  color: #F0C020 !important; /* extra-lifted gold — readable on the modern slate surface */
 }
 
 [data-theme='light'] [data-interface-theme="modern"] .ai-response-card .text-\[\#4ade80\],
@@ -422,8 +422,8 @@
 }
 
 /* ── Meeting Interface: Modern Theme ────────────────────────────────────────
-   Polished dark slate/graphite glass with white gloss highlights and a cobalt
-   blue primary action. Modeled after the marketing-site IagoInterfaceCard
+   Polished dark slate/graphite glass with white gloss highlights and a
+   gold/crimson primary action. Modeled after the marketing-site IagoInterfaceCard
    (DARK_GLASS recipe). This panel is intentionally opaque-ish (low backdrop
    blur, 0.88–0.97 alpha base) rather than refractive.
    Applied via data-interface-theme="modern" on the IagoInterface outer
@@ -438,6 +438,9 @@
   --overlay-text-muted:       rgba(255, 255, 255, 0.74);
   --overlay-text-placeholder: rgba(255, 255, 255, 0.50);
   --overlay-text-strong:      #ffffff;
+
+  /* Jelly gradient fills are gold-topped in BOTH themes — force dark text */
+  --accent-on-accent: #1A1A1A;
 
   /* Slate/graphite surfaces — the DARK_GLASS gradient */
   --overlay-panel-bg:           linear-gradient(160deg, rgba(90, 90, 108, 0.88) 0%, rgba(55, 55, 70, 0.93) 50%, rgba(36, 36, 50, 0.97) 100%);
@@ -460,14 +463,21 @@
   --overlay-shell-blur:         3px;   /* Intentionally LIGHT — panel is opaque-ish, not refractive */
   --overlay-pill-blur:          3px;
 
-  /* Focus ring — lifted cobalt to clear WCAG 2.2 SC 2.4.11 (3:1) against
-     the LIGHTEST gradient stop rgba(90,90,108,0.88) (top-left of the
-     panel), not just the dark stops. The brand cobalt #5B8EF0 measures
-     2.40:1 there; #8FB4F7 measures 3.76:1 worst-case while staying in the
-     same hue family. Scoped to the overlay subtree via the attribute
-     selector — never applied to Launcher/Settings/ModelSelector windows
-     (App.tsx wrappers carry no data-interface-theme). */
-  --accent-primary: #8FB4F7;
+  /* Focus ring — lifted gold to clear WCAG 2.2 SC 2.4.11 (3:1) against the
+     LIGHTEST gradient stop rgba(90,90,108,0.88) (top-left of the panel),
+     not just the dark stops. Brand gold #F0A000 measures ~3.1:1 there;
+     #F0B010 measures ~3.5:1 worst-case while staying in the same hue
+     family. Scoped via the [data-interface-theme] attribute selector.
+     NOTE: the Settings-popup and ModelSelector window wrappers in App.tsx
+     (lines 446 and 463) DO carry data-interface-theme="modern" when the
+     modern interface theme is active — this override reaches those
+     windows too. The jelly gradient rules stay off them only because
+     their contents (SettingsPopup, ModelSelectorWindow, ToastViewport)
+     carry none of the jelly hook classes; the lockstep guard test
+     asserts that invariant. Only the Launcher window is truly outside
+     the attribute scope. */
+  --accent-primary: #F0B010;
+  --accent-rgb: 240 176 16;
 }
 
 /* Modern shell — DARK_GLASS gradient + multi-layer shadow.
@@ -763,7 +773,7 @@
 }
 
 /* ─── DIFFERENTIATION OVERRIDES ──────────────────────────────────────────
-   Two cases: quiet kbd badges + dominant blue send button + matching
+   Two cases: quiet kbd badges + dominant gold/crimson send button + matching
    user-question bubble.
    ─────────────────────────────────────────────────────────────────────── */
 
@@ -796,18 +806,21 @@
     0 1px 2px rgba(0, 0, 0, 0.18) !important;
 }
 
-/* Primary send button — Tailwind `bg-[#007AFF]` class kept; replace the iOS
-   blue fill with the cobalt 160deg gradient, deeper outer glow, white drop
-   so it stays unmistakably the primary action. */
-[data-interface-theme="modern"] button[class~="bg-[#007AFF]"] {
+/* Primary send button — Tailwind `bg-button-primary-bg` class is the
+   selector hook (renamed in lockstep from the old hardcoded iOS-blue
+   arbitrary-value class in IagoInterface.tsx; no literal here — this
+   file's sweep test scans comments too); replace the flat fill with the
+   gold/crimson 160deg gradient, deeper outer glow, so it stays
+   unmistakably the primary action. */
+[data-interface-theme="modern"] button[class~="bg-button-primary-bg"] {
   background: linear-gradient(160deg,
-      #5B8EF0 0%,
-      #3B6FE8 50%,
-      #2D5FD4 100%
+      var(--accent-gradient-from) 0%,
+      var(--accent-gradient-mid) 50%,
+      var(--accent-gradient-to) 100%
     ) !important;
   border: 1px solid rgba(255, 255, 255, 0.20) !important;
   box-shadow:
-    0 8px 20px rgba(37, 99, 235, 0.35),
+    0 8px 20px rgb(var(--accent-glow-rgb) / 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.30),
     0 0 0 0.5px rgba(255, 255, 255, 0.10) !important;
   position: relative;
@@ -818,7 +831,7 @@
 }
 
 /* Brighter, denser gloss strip on the primary action — reads as "wet". */
-[data-interface-theme="modern"] button[class~="bg-[#007AFF]"]::before {
+[data-interface-theme="modern"] button[class~="bg-button-primary-bg"]::before {
   content: '';
   position: absolute;
   inset: 2px 4px auto 4px;
@@ -833,49 +846,57 @@
   z-index: 0;
 }
 
-[data-interface-theme="modern"] button[class~="bg-[#007AFF]"]:hover {
+[data-interface-theme="modern"] button[class~="bg-button-primary-bg"]:hover {
   background: linear-gradient(160deg,
-      #6B9CF5 0%,
-      #4A7BEC 50%,
-      #3568D8 100%
+      var(--accent-gradient-hover-from) 0%,
+      var(--accent-gradient-hover-mid) 50%,
+      var(--accent-gradient-hover-to) 100%
     ) !important;
   transform: translateY(-1px);
   box-shadow:
-    0 10px 26px rgba(37, 99, 235, 0.45),
+    0 10px 26px rgb(var(--accent-glow-rgb) / 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.40),
     0 0 0 0.5px rgba(255, 255, 255, 0.16) !important;
 }
 
-[data-interface-theme="modern"] button[class~="bg-[#007AFF]"]:active {
+[data-interface-theme="modern"] button[class~="bg-button-primary-bg"]:active {
   transform: translateY(0) scale(0.96);
   box-shadow:
     inset 0 1px 3px rgba(0, 0, 0, 0.25),
-    0 2px 6px rgba(37, 99, 235, 0.32) !important;
+    0 2px 6px rgb(var(--accent-glow-rgb) / 0.32) !important;
 }
 
-/* User chat-message bubble — the bluish question card the user types.
-   Targets Tailwind `bg-blue-500/10` (light) / `bg-blue-600/20` (dark) so the
-   bubble adopts the same cobalt gradient as the send button. Matching color
-   identity per the website card. */
-[data-interface-theme="modern"] [class*="bg-blue-500/10"],
-[data-interface-theme="modern"] [class*="bg-blue-600/20"] {
+/* User chat-message bubble — the question card the user types.
+   Targets Tailwind `bg-accent-primary/10` (light) / `bg-accent-primary/20`
+   (dark) (renamed in lockstep from the old blue-family /10 and /20
+   classes in IagoInterface.tsx — no literals here; the sweep test scans
+   comments too) so the bubble adopts the send button's gold jelly
+   identity. TEXT-BEARING surface: multiline bubble text spans the full
+   160deg gradient, and #1A1A1A on the crimson stop #B00000 measures
+   2.36:1 — so the bubble's tail is capped at the deep-amber text stop
+   (--accent-gradient-text-to; #1A1A1A stays >=4.77:1). Only the
+   icon-only send button keeps the full crimson tail. If a :hover
+   gradient rule is ever added here, it must end at
+   var(--accent-gradient-hover-text-to) (#1A1A1A >=5.17:1). */
+[data-interface-theme="modern"] [class*="bg-accent-primary/10"],
+[data-interface-theme="modern"] [class*="bg-accent-primary/20"] {
   background: linear-gradient(160deg,
-      #5B8EF0 0%,
-      #3B6FE8 50%,
-      #2D5FD4 100%
+      var(--accent-gradient-from) 0%,
+      var(--accent-gradient-mid) 50%,
+      var(--accent-gradient-text-to) 100%
     ) !important;
   border-color: rgba(255, 255, 255, 0.20) !important;
-  color: #ffffff !important;
+  color: var(--accent-on-accent) !important;
   box-shadow:
-    0 8px 20px rgba(37, 99, 235, 0.35),
+    0 8px 20px rgb(var(--accent-glow-rgb) / 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.20),
     0 0 0 0.5px rgba(255, 255, 255, 0.08) !important;
   position: relative;
   overflow: hidden;
 }
 
-[data-interface-theme="modern"] [class*="bg-blue-500/10"]::before,
-[data-interface-theme="modern"] [class*="bg-blue-600/20"]::before {
+[data-interface-theme="modern"] [class*="bg-accent-primary/10"]::before,
+[data-interface-theme="modern"] [class*="bg-accent-primary/20"]::before {
   content: '';
   position: absolute;
   inset: 2px 4px auto 4px;
@@ -1199,7 +1220,7 @@ body {
   border-color: var(--overlay-dropdown-border);
 }
 
-/* DynamicActionCard primary-suggestion accent - was a hardcoded bg-blue-500/8. */
+/* DynamicActionCard primary-suggestion accent - token-backed (see --overlay-action-primary-bg). */
 .overlay-action-primary-surface {
   background: var(--overlay-action-primary-bg);
 }

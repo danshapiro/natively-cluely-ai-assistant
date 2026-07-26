@@ -93,3 +93,42 @@ test('tailwind.config.js: semantic accent classes are token-backed and alpha-cap
   assert.match(cfg, /'grad-mid':\s*'var\(--accent-gradient-mid\)'/);
   assert.match(cfg, /'grad-to':\s*'var\(--accent-gradient-to\)'/);
 });
+
+test('modern skin: selector hooks match IagoInterface classes (lockstep)', () => {
+  const css = read('src/index.css');
+  const tsx = read('src/components/IagoInterface.tsx');
+  assert.ok(!css.includes('bg-[#007AFF]'), 'stale iOS-blue selector hook in index.css');
+  assert.ok(!/#007AFF|#0071E3/i.test(tsx), 'stale iOS-blue literal in IagoInterface.tsx');
+  const hook = 'button[class~="bg-button-primary-bg"]';
+  assert.ok(css.includes(hook), `index.css must select the send button via ${hook}`);
+  assert.ok(tsx.includes('bg-button-primary-bg'), 'IagoInterface must carry the bg-button-primary-bg token');
+  assert.ok(css.includes('[class*="bg-accent-primary/10"]'), 'bubble selector (light) not updated');
+  assert.ok(css.includes('[class*="bg-accent-primary/20"]'), 'bubble selector (dark) not updated');
+  assert.ok(tsx.includes('bg-accent-primary/10'), 'bubble class (light) missing in TSX');
+  assert.ok(tsx.includes('bg-accent-primary/20'), 'bubble class (dark) missing in TSX');
+  // Text-bearing bubble caps its gradient tail at the deep-amber text stop;
+  // the send button keeps the full crimson tail (Validation amendment 2).
+  assert.ok(css.includes('var(--accent-gradient-text-to)'), 'user bubble must end at --accent-gradient-text-to');
+  // Exclusivity guard: the Settings-popup and ModelSelector window wrappers in
+  // App.tsx DO carry data-interface-theme (App.tsx:446, :463 — "modern" when the
+  // modern interface theme is active). The jelly rules stay off those windows
+  // ONLY because their contents carry none of the hook classes. Assert it:
+  for (const rel of [
+    'src/components/SettingsPopup.tsx',
+    'src/components/ModelSelectorWindow.tsx',
+    'src/components/ui/toast.tsx', // ToastViewport
+  ]) {
+    const winSrc = read(rel);
+    for (const hook of ['bg-button-primary-bg', 'bg-accent-primary/10', 'bg-accent-primary/20']) {
+      assert.ok(!winSrc.includes(hook), `${rel} must not carry jelly hook class ${hook} (would receive the full jelly gradient)`);
+    }
+  }
+});
+
+test('index.css: no blue literals remain anywhere in the file', () => {
+  assertNoBlueAccents('src/index.css');
+});
+
+test('IagoInterface.tsx: no blue accents remain', () => {
+  assertNoBlueAccents('src/components/IagoInterface.tsx');
+});

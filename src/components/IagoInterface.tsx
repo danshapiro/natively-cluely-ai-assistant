@@ -589,8 +589,8 @@ const MessageRow = React.memo(
               ${
                 msg.role === 'user'
                   ? isLightTheme
-                    ? 'bg-blue-500/10 backdrop-blur-md border border-blue-500/20 text-blue-900 rounded-[20px] rounded-tr-[4px] shadow-sm font-medium'
-                    : 'bg-blue-600/20 backdrop-blur-md border border-blue-500/30 text-blue-100 rounded-[20px] rounded-tr-[4px] shadow-sm font-medium'
+                    ? 'bg-accent-primary/10 backdrop-blur-md border border-accent-primary/20 text-accent-primary rounded-[20px] rounded-tr-[4px] shadow-sm font-medium'
+                    : 'bg-accent-primary/20 backdrop-blur-md border border-accent-primary/30 text-accent-primary rounded-[20px] rounded-tr-[4px] shadow-sm font-medium'
                   : ''
               }
               ${
@@ -1456,7 +1456,7 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
         ),
         a: ({ node, ...props }: any) => (
           <a
-            className="hover:underline text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+            className="hover:underline text-accent-primary hover:text-accent-hover"
             target="_blank"
             rel="noopener noreferrer"
             {...props}
@@ -6910,7 +6910,7 @@ Provide only the answer, nothing else.`;
                                                     interaction-base interaction-press
                                                     ${
                                                       isMousePassthrough
-                                                        ? 'overlay-icon-surface overlay-icon-surface-hover text-sky-400 opacity-100'
+                                                        ? 'overlay-icon-surface overlay-icon-surface-hover text-accent-primary opacity-100'
                                                         : 'overlay-icon-surface overlay-icon-surface-hover overlay-text-interactive'
                                                     }
                                                 `}
@@ -6929,7 +6929,7 @@ Provide only the answer, nothing else.`;
                                     interaction-base interaction-press
                                     ${
                                       inputValue.trim()
-                                        ? 'bg-[#007AFF] text-white shadow-lg shadow-blue-500/20 hover:bg-[#0071E3]'
+                                        ? 'bg-button-primary-bg text-accent-on-accent shadow-lg shadow-accent-primary/20 hover:bg-button-primary-hover'
                                         : 'overlay-icon-surface overlay-text-muted cursor-not-allowed'
                                     }
                                 `}
