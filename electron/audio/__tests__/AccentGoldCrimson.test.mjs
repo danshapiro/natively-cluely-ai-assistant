@@ -182,3 +182,11 @@ test('iOS-blue inline cluster: no blue accents remain', () => {
   assertNoBlueAccents('src/components/onboarding/PermissionsOnboardingFull.tsx');
   assertNoBlueAccents('src/components/IagoInterfaceCard.tsx');
 });
+
+test('iago-browser popup: gold mini-theme, no blue accent', () => {
+  const html = read('iago-browser/src/popup.html');
+  assert.match(html, /--accent:\s*#F0A000/i);
+  assert.match(html, /--accent-600:\s*#A55B00/i);
+  assert.match(html, /--accent-hover:\s*#8F4E00/i);
+  assert.ok(!/#3b82f6|#2563EB|rgba\(\s*59,\s*130,\s*246|rgba\(\s*30,\s*58,\s*138|rgba\(\s*96,\s*165,\s*250/i.test(html), 'blue accent left in popup.html');
+});
