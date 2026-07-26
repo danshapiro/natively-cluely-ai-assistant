@@ -51,6 +51,19 @@
   font-display: swap;
 }
 
+/* Iago Brand — the brand wordmark display face: a 4-glyph (I, a, g, o)
+   woff2 subset of Aladin (Google Fonts, OFL — see src/font/aladin/OFL.txt
+   and src/font/aladin/README.md). The CSS family name is deliberately NOT
+   'Aladin': the OFL reserves that name for the unmodified font. Only the
+   exact word 'Iago' may use this family — no other characters have glyphs
+   (the Tailwind `brand` utility's stack degrades to Atkinson). */
+@font-face {
+  font-family: 'Iago Brand';
+  src: url('./font/aladin/aladin-iago-subset.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

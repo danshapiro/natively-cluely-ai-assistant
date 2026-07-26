@@ -30,6 +30,11 @@ export default defineConfig({
     },
     build: {
         chunkSizeWarningLimit: 1000,
+            // Never inline fonts: Vite's default assetsInlineLimit (4096) would turn
+            // the ~1 kB brand subset into a data: URI in the built CSS, and the CSP
+            // font-src 'self' (index.html) blocks data: fonts. Returning undefined
+            // keeps the default behavior for every other asset.
+            assetsInlineLimit: (filePath) => (filePath.endsWith('.woff2') ? false : undefined),
         rollupOptions: {
             output: {
                 manualChunks: {
