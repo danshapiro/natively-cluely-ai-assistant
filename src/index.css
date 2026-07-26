@@ -105,6 +105,11 @@
   --overlay-pill-bg: rgb(24 26 32 / calc(0.10 + (var(--overlay-strength) * 0.88)));
   --overlay-chip-bg: rgb(56 61 73 / calc(0.20 + (var(--overlay-strength) * 0.76)));
   --overlay-chip-hover-bg: rgba(255, 255, 255, 0.11);
+  /* AI message cards (renderMessageText) — alpha curves tuned so slider
+     max (strength 1) matches the pre-token look: zinc-800/60 dark,
+     slate-100/70 light. */
+  --overlay-card-bg: rgb(39 39 42 / calc(0.16 + (var(--overlay-strength) * 0.44)));
+  --overlay-card-border: rgba(63, 63, 70, calc(0.12 + (var(--overlay-strength) * 0.28)));
   --overlay-input-bg: rgb(46 51 63 / calc(0.24 + (var(--overlay-strength) * 0.70)));
   --overlay-input-hover-bg: rgba(255, 255, 255, 0.12);
   --overlay-input-focus-bg: rgba(255, 255, 255, 0.16);
@@ -209,6 +214,8 @@
   --overlay-pill-bg:         rgb(250 234 221 / calc(0.075 + (var(--overlay-strength) * 0.905)));
   --overlay-chip-bg:         rgb(255 251 248 / calc(0.055 + (var(--overlay-strength) * 0.845)));
   --overlay-chip-hover-bg:   rgba(243, 244, 246, 0.32);
+  --overlay-card-bg:         rgb(241 245 249 / calc(0.18 + (var(--overlay-strength) * 0.52)));
+  --overlay-card-border:     rgba(226, 232, 240, calc(0.15 + (var(--overlay-strength) * 0.35)));
   --overlay-input-bg:        rgb(255 251 248 / calc(0.065 + (var(--overlay-strength) * 0.875)));
   --overlay-input-hover-bg:  rgba(255, 255, 255, 0.38);
   --overlay-input-focus-bg:  rgba(255, 246, 239, 0.46);
@@ -457,6 +464,8 @@
   --overlay-border-soft:        rgba(255, 255, 255, 0.10);
   --overlay-chip-bg:            linear-gradient(160deg, rgba(90, 90, 108, 0.88) 0%, rgba(55, 55, 70, 0.93) 50%, rgba(36, 36, 50, 0.97) 100%);
   --overlay-chip-hover-bg:      linear-gradient(160deg, rgba(108, 108, 128, 0.92) 0%, rgba(70, 70, 88, 0.95) 50%, rgba(46, 46, 64, 0.98) 100%);
+  --overlay-card-bg:            rgba(44, 44, 58, 0.88);
+  --overlay-card-border:        rgba(255, 255, 255, 0.12);
   --overlay-input-bg:           rgba(255, 255, 255, 0.05);
   --overlay-input-hover-bg:     rgba(255, 255, 255, 0.08);
   --overlay-input-focus-bg:     rgba(255, 255, 255, 0.10);
@@ -1250,6 +1259,11 @@ body {
 
 [data-theme='light'] .warning-banner-button:hover {
   background: rgba(0, 0, 0, 0.09);
+}
+
+.overlay-card-surface {
+  background: var(--overlay-card-bg);
+  border-color: var(--overlay-card-border);
 }
 
 /* Status pills (STT summary / page-context chips in the overlay header) and

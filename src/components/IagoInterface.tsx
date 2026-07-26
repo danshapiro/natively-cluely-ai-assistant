@@ -583,6 +583,10 @@ const MessageRow = React.memo(
         <div
           className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
         >
+          {/* The user bubble's accent fill is DELIBERATELY
+              opacity-independent (fixed /10–/30 alphas): it is brand-accent
+              identity, not an overlay surface — do not convert it to
+              --overlay-* tokens. */}
           <div
             className={`
               ${bubbleMaxClass} text-[15px] leading-relaxed relative group whitespace-pre-wrap
@@ -4684,9 +4688,12 @@ Provide only the answer, nothing else.`;
   // other deps so its inclusion is mostly defensive.
   const renderMessageText = useCallback(
     (msg: Message) => {
+      // Fill/border via the overlay token system (--overlay-card-* in
+      // index.css) so the cards track the user's opacity slider; text
+      // colors stay theme-literal.
       const cardBgBorderClass = isLightTheme
-        ? 'bg-slate-100/70 backdrop-blur-md border border-slate-200/50 text-slate-900 shadow-sm'
-        : 'bg-zinc-800/60 backdrop-blur-md border border-zinc-700/40 text-zinc-100 shadow-md';
+        ? 'overlay-card-surface backdrop-blur-md border text-slate-900 shadow-sm'
+        : 'overlay-card-surface backdrop-blur-md border text-zinc-100 shadow-md';
 
       const labelColorClass = isLightTheme ? 'text-slate-500' : 'text-slate-400';
       const headerBorderClass = isLightTheme ? 'border-b pb-1.5 border-black/5' : 'border-b pb-1.5 border-white/5';
