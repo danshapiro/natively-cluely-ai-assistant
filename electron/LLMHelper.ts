@@ -2,6 +2,8 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai"
 import Groq from "groq-sdk"
 import OpenAI from "openai"
 import Anthropic from "@anthropic-ai/sdk"
+import { ONECLI_PLACEHOLDER_KEY } from "./services/onecliTransport"
+import type { OneCLIGatewayService } from "./services/OneCLIGatewayService"
 import fs from "fs"
 import path from "path"
 import { app } from "electron"
@@ -262,6 +264,8 @@ export class LLMHelper {
   private activeCurlProvider: CurlProvider | null = null;
   private groqFastTextMode: boolean = false;
   private codexCliConfig: CodexCliConfig = DEFAULT_CODEX_CLI_CONFIG;
+  // OneCLI credential gateway (memory-held reference; may be null in tests).
+  private oneCliGateway: OneCLIGatewayService | null = null;
   private knowledgeOrchestrator: any = null;
   private negotiationCoachingHandler: ((payload: unknown) => void) | null = null;
   private customNotes: string = '';
@@ -383,33 +387,18 @@ export class LLMHelper {
       // contexts without a real app instance; either way, best-effort only.
     }
 
-    // Initialize Groq client if API key provided
-    if (groqApiKey) {
-      this.groqApiKey = groqApiKey
-      this.groqClient = new Groq({ apiKey: groqApiKey })
-      console.log(`[LLMHelper] Groq client initialized with model: ${GROQ_MODEL}`)
-    }
-
-    // Initialize OpenAI client if API key provided
-    if (openaiApiKey) {
-      this.openaiApiKey = openaiApiKey
-      this.openaiClient = new OpenAI({ apiKey: openaiApiKey })
-      console.log(`[LLMHelper] OpenAI client initialized with model: ${OPENAI_MODEL}`)
-    }
-
-    // Initialize Claude client if API key provided
-    if (claudeApiKey) {
-      this.claudeApiKey = claudeApiKey
-      this.claudeClient = new Anthropic({ apiKey: claudeApiKey })
-      console.log(`[LLMHelper] Claude client initialized with model: ${CLAUDE_MODEL}`)
-    }
-
-    // Initialize DeepSeek client if API key provided (OpenAI-compatible)
-    if (deepseekApiKey) {
-      this.deepseekApiKey = deepseekApiKey
-      this.deepseekClient = new OpenAI({ apiKey: deepseekApiKey, baseURL: DEEPSEEK_BASE_URL })
-      console.log(`[LLMHelper] DeepSeek client initialized with model: ${DEEPSEEK_MODEL}`)
-    }
+    // Cloud client construction is centralized in the rebuild* methods so the
+    // OneCLI gateway can re-route them at activation time. At construction the
+    // gateway reference is still null, so these behave exactly like the old
+    // direct `new` calls (stored key or uninitialized).
+    if (groqApiKey) this.groqApiKey = groqApiKey
+    if (openaiApiKey) this.openaiApiKey = openaiApiKey
+    if (claudeApiKey) this.claudeApiKey = claudeApiKey
+    if (deepseekApiKey) this.deepseekApiKey = deepseekApiKey
+    this.rebuildGroqClient()
+    this.rebuildOpenaiClient()
+    this.rebuildClaudeClient()
+    this.rebuildDeepseekClient()
 
     if (useOllama) {
       this.ollamaUrl = ollamaUrl || "http://127.0.0.1:11434"
@@ -458,24 +447,25 @@ export class LLMHelper {
   }
 
   public setGroqApiKey(apiKey: string) {
-    this.groqClient = new Groq({ apiKey });
+    this.groqApiKey = apiKey;
     this._groqLocalDisabled = false;
     this.visionHealth.delete('groq'); // fresh key → retry immediately, skip auth cooldown
     this.textHealth.delete('groq');
+    this.rebuildGroqClient();
     console.log("[LLMHelper] Groq API Key updated.");
   }
 
   public setOpenaiApiKey(apiKey: string) {
     this.openaiApiKey = apiKey;
-    this.openaiClient = new OpenAI({ apiKey });
     this.visionHealth.delete('openai'); // fresh key → retry immediately, skip auth cooldown
+    this.rebuildOpenaiClient();
     console.log("[LLMHelper] OpenAI API Key updated.");
   }
 
   public setClaudeApiKey(apiKey: string) {
     this.claudeApiKey = apiKey;
-    this.claudeClient = new Anthropic({ apiKey });
     this.visionHealth.delete('claude'); // fresh key → retry immediately, skip auth cooldown
+    this.rebuildClaudeClient();
     console.log("[LLMHelper] Claude API Key updated.");
   }
 
@@ -483,12 +473,14 @@ export class LLMHelper {
     const trimmed = (apiKey || '').trim();
     if (!trimmed) {
       this.deepseekApiKey = null;
-      this.deepseekClient = null;
+      // Rebuild on the clear path too: the client must drop to
+      // gateway-or-null instead of keeping a stale keyed client.
+      this.rebuildDeepseekClient();
       console.log("[LLMHelper] DeepSeek API Key cleared.");
       return;
     }
     this.deepseekApiKey = trimmed;
-    this.deepseekClient = new OpenAI({ apiKey: trimmed, baseURL: DEEPSEEK_BASE_URL });
+    this.rebuildDeepseekClient();
     console.log("[LLMHelper] DeepSeek API Key updated.");
   }
 
@@ -702,6 +694,77 @@ export class LLMHelper {
 
   public getCodexCliConfig(): CodexCliConfig {
     return this.codexCliConfig;
+  }
+
+  // ==================== OneCLI credential gateway ====================
+
+  public setOneCLIGateway(gateway: OneCLIGatewayService | null): void {
+    this.oneCliGateway = gateway
+    this.applyGatewayRouting()
+  }
+
+  /**
+   * Re-derives all four cloud clients from current gateway routing + stored
+   * keys. Called on gateway activation/deactivation. Gateway-routed clients
+   * use the placeholder key and an explicit per-client proxy transport; when
+   * the gateway is inactive this reduces to plain stored-key construction, so
+   * a mid-session gateway death reverts to stored keys on the next status
+   * callback (single log line below).
+   */
+  public applyGatewayRouting(): void {
+    this.rebuildOpenaiClient()
+    this.rebuildClaudeClient()
+    this.rebuildGroqClient()
+    this.rebuildDeepseekClient()
+    const routed = this.oneCliGateway?.isActive()
+      ? this.oneCliGateway.getStatus().routedProviders.join(', ') || 'none'
+      : 'none'
+    console.log(`[LLMHelper] OneCLI gateway routing applied (gateway-routed: ${routed})`)
+  }
+
+  private rebuildOpenaiClient(): void {
+    const gw = this.oneCliGateway?.isProviderRouted('openai') ? this.oneCliGateway.openAiStyleFetchConfig() : null
+    if (gw) {
+      this.openaiClient = new OpenAI({ apiKey: ONECLI_PLACEHOLDER_KEY, fetch: gw.fetch, fetchOptions: gw.fetchOptions })
+    } else if (this.openaiApiKey) {
+      this.openaiClient = new OpenAI({ apiKey: this.openaiApiKey })
+    } else {
+      this.openaiClient = null
+    }
+  }
+
+  private rebuildClaudeClient(): void {
+    const gw = this.oneCliGateway?.isProviderRouted('claude') ? this.oneCliGateway.openAiStyleFetchConfig() : null
+    if (gw) {
+      this.claudeClient = new Anthropic({ apiKey: ONECLI_PLACEHOLDER_KEY, fetch: gw.fetch, fetchOptions: gw.fetchOptions })
+    } else if (this.claudeApiKey) {
+      this.claudeClient = new Anthropic({ apiKey: this.claudeApiKey })
+    } else {
+      this.claudeClient = null
+    }
+  }
+
+  private rebuildGroqClient(): void {
+    // groq-sdk bundles node-fetch@2: transport hook is httpAgent, not fetchOptions.
+    const agent = this.oneCliGateway?.isProviderRouted('groq') ? this.oneCliGateway.nodeHttpsAgent() : null
+    if (agent) {
+      this.groqClient = new Groq({ apiKey: ONECLI_PLACEHOLDER_KEY, httpAgent: agent })
+    } else if (this.groqApiKey) {
+      this.groqClient = new Groq({ apiKey: this.groqApiKey })
+    } else {
+      this.groqClient = null
+    }
+  }
+
+  private rebuildDeepseekClient(): void {
+    const gw = this.oneCliGateway?.isProviderRouted('deepseek') ? this.oneCliGateway.openAiStyleFetchConfig() : null
+    if (gw) {
+      this.deepseekClient = new OpenAI({ apiKey: ONECLI_PLACEHOLDER_KEY, baseURL: DEEPSEEK_BASE_URL, fetch: gw.fetch, fetchOptions: gw.fetchOptions })
+    } else if (this.deepseekApiKey) {
+      this.deepseekClient = new OpenAI({ apiKey: this.deepseekApiKey, baseURL: DEEPSEEK_BASE_URL })
+    } else {
+      this.deepseekClient = null
+    }
   }
 
   public getAiResponseLanguage(): string {
