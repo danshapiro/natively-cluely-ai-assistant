@@ -1,6 +1,7 @@
 import { IEmbeddingProvider } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
 import { EMBEDDINGS } from '../../llm/modelRegistry';
+import { resolveOpenAIDirectFetch } from '../../services/onecliTransport';
 
 export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
   readonly name = 'openai';
@@ -22,10 +23,11 @@ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
   }
 
   async embed(text: string): Promise<number[]> {
-    const res = await fetch('https://api.openai.com/v1/embeddings', {
+    const { fetchFn, placeholderKey } = resolveOpenAIDirectFetch();
+    const res = await fetchFn('https://api.openai.com/v1/embeddings', {
       method: 'POST',
-      headers: { 
-        'Authorization': `Bearer ${this.apiKey}`,
+      headers: {
+        'Authorization': `Bearer ${placeholderKey || this.apiKey}`,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ model: this.model, input: text })
@@ -40,10 +42,11 @@ export class OpenAIEmbeddingProvider implements IEmbeddingProvider {
   }
 
   async embedBatch(texts: string[]): Promise<number[][]> {
-    const res = await fetch('https://api.openai.com/v1/embeddings', {
+    const { fetchFn, placeholderKey } = resolveOpenAIDirectFetch();
+    const res = await fetchFn('https://api.openai.com/v1/embeddings', {
       method: 'POST',
-      headers: { 
-        'Authorization': `Bearer ${this.apiKey}`,
+      headers: {
+        'Authorization': `Bearer ${placeholderKey || this.apiKey}`,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ model: this.model, input: texts })

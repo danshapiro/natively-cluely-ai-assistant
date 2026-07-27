@@ -1203,8 +1203,11 @@ export class AppState {
              console.log('[AppState] Ollama model ready, re-evaluating RAG pipeline provider');
              const { CredentialsManager } = require('./services/CredentialsManager');
              const cm = CredentialsManager.getInstance();
+             const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+             const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
              this.ragManager.initializeEmbeddings({
-                openaiKey: cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY || undefined,
+                openaiKey: cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY
+                  || (OneCLIGatewayService.getInstance().isProviderRouted('openai') ? ONECLI_PLACEHOLDER_KEY : undefined),
                 geminiKey: cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || undefined,
                 ollamaUrl: process.env.OLLAMA_URL || "http://localhost:11434",
                 providerDataScopes: (() => { try { const { SettingsManager } = require('./services/SettingsManager'); return SettingsManager.getInstance().get('providerDataScopes'); } catch { return undefined; } })()
@@ -1225,7 +1228,10 @@ export class AppState {
       if (sqliteDb) {
         const { CredentialsManager } = require('./services/CredentialsManager');
         const cm = CredentialsManager.getInstance();
-        const openaiKey = cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY;
+        const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+        const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+        const openaiKey = cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY
+          || (OneCLIGatewayService.getInstance().isProviderRouted('openai') ? ONECLI_PLACEHOLDER_KEY : undefined);
         const geminiKey = cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
 
         const providerDataScopes = (() => { try { const { SettingsManager } = require('./services/SettingsManager'); return SettingsManager.getInstance().get('providerDataScopes'); } catch { return undefined; } })();

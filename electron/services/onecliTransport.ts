@@ -70,3 +70,22 @@ export function createGatewayHttpAgent(proxyUrl: string, agentToken: string, caP
     (agent as any).options.ca = caPem;
     return agent;
 }
+
+/**
+ * Per-request transport resolver for the direct-fetch OpenAI call sites
+ * (embeddings). Resolved on EVERY request so routing follows gateway
+ * activation/death live. Lazy require avoids the transport←service import
+ * cycle (OneCLIGatewayService imports the factories above).
+ */
+export function resolveOpenAIDirectFetch(): { fetchFn: typeof globalThis.fetch; placeholderKey: string | null } {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { OneCLIGatewayService } = require('./OneCLIGatewayService');
+        const service = OneCLIGatewayService.getInstance();
+        if (service.isProviderRouted('openai')) {
+            const config = service.openAiStyleFetchConfig();
+            if (config) return { fetchFn: config.fetch, placeholderKey: ONECLI_PLACEHOLDER_KEY };
+        }
+    } catch { /* service unavailable (unit tests) — fall through */ }
+    return { fetchFn: globalThis.fetch.bind(globalThis) as typeof globalThis.fetch, placeholderKey: null };
+}
