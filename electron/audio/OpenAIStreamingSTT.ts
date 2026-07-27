@@ -59,6 +59,11 @@ const WS_MODELS: readonly WsModelConfig[] = [
 /** Max consecutive WebSocket failures before advancing to next model / REST */
 const MAX_WS_FAILURES_PER_MODEL = 3;
 
+/** Minimum appended real audio before a commit is legal — the server hard-errors
+ *  below this (input_audio_buffer_commit_empty: "buffer too small. Expected at
+ *  least 100ms of audio"; live-verified 2026-07-24). */
+const MIN_COMMIT_MS = 100;
+
 /** Exponential backoff reconnect delays */
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS  = 30_000;
@@ -122,6 +127,13 @@ export class OpenAIStreamingSTT extends EventEmitter {
     // Audio batching state
     private pcmAccumulator: Int16Array[] = [];
     private pcmAccumulatorLen = 0;
+
+    // ── Client commit-engine accounting ────────────────────────────────────
+    // Milliseconds of REAL audio appended to the server input buffer since the
+    // last commit (client-side, from 24kHz samples actually sent). Keepalive
+    // zero-byte frames are deliberately EXCLUDED — they must never trigger or
+    // count toward a commit.
+    private msAppendedSinceCommit = 0;
 
     // Mode
     private mode: Mode = 'ws';
@@ -266,35 +278,13 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
         // Flush any remaining buffered audio to the WS before closing so we
         // don't silently drop up to ~250ms of speech at the end of a session.
-        // Then commit the input buffer so the server transcribes the trailing
-        // audio even if its VAD hasn't tripped on the silence yet.
-        // Split append/commit into separate try blocks: a failed append must NOT
-        // bypass the commit — the server still has buffered audio from prior
-        // _sendWsAudioChunk calls that should be transcribed.
+        // Then commit the input buffer (guarded — the server hard-errors on
+        // commits below 100ms of buffered audio) so the server transcribes the
+        // trailing audio even if its VAD hasn't tripped on the silence yet.
         if (this.mode === 'ws' && this.ws?.readyState === WebSocket.OPEN &&
             this.isSessionReady) {
-            try {
-                if (this.pcmAccumulatorLen > 0) {
-                    const combined = new Int16Array(this.pcmAccumulatorLen);
-                    let offset = 0;
-                    for (const arr of this.pcmAccumulator) {
-                        combined.set(arr, offset);
-                        offset += arr.length;
-                    }
-                    this.ws.send(JSON.stringify({
-                        type:  'input_audio_buffer.append',
-                        audio: Buffer.from(combined.buffer).toString('base64'),
-                    }));
-                }
-            } catch (err) {
-                console.warn('[OpenAIStreaming][WS] Stop append failed (continuing to commit):', err);
-            }
-            try {
-                this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-                console.log('[OpenAIStreaming][WS] Stop — committed input buffer');
-            } catch (err) {
-                console.warn('[OpenAIStreaming][WS] Stop commit failed:', err);
-            }
+            this._flushPcmAccumulator();
+            this._commitIfEligible('stop');
         }
 
         this._clearTimers();
@@ -364,36 +354,13 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
         if (this.ws?.readyState !== WebSocket.OPEN || !this.isSessionReady) return;
 
-        // Split append/commit into separate try blocks — a failed append must
-        // not bypass the commit; server-buffered audio from earlier chunks
-        // should still be transcribed.
-        try {
-            if (this.pcmAccumulatorLen > 0) {
-                const combined = new Int16Array(this.pcmAccumulatorLen);
-                let offset = 0;
-                for (const arr of this.pcmAccumulator) {
-                    combined.set(arr, offset);
-                    offset += arr.length;
-                }
-                this.pcmAccumulator = [];
-                this.pcmAccumulatorLen = 0;
-                this.ws.send(JSON.stringify({
-                    type:  'input_audio_buffer.append',
-                    audio: Buffer.from(combined.buffer).toString('base64'),
-                }));
-            }
-        } catch (err) {
-            console.error('[OpenAIStreaming][WS] Finalize append failed (continuing to commit):', err);
-        }
-        try {
-            this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-            console.log('[OpenAIStreaming][WS] Finalize — committed input buffer');
-        } catch (err) {
-            console.error('[OpenAIStreaming][WS] Finalize commit failed:', err);
-        }
-        // Do not flush the coalescer here — commit triggers server VAD/transcription
-        // and speech_stopped will emit one coalesced final. Flushing here duplicates
-        // the same text as a second final turn downstream.
+        this._flushPcmAccumulator();
+        this._commitIfEligible('finalize');
+        // Do not flush the coalescer here on server-VAD models — commit triggers
+        // server VAD/transcription and speech_stopped will emit one coalesced
+        // final; flushing here would duplicate the same text downstream.
+        // (No-VAD models get their turn-close synthesized inside the commit
+        // path from Task 4 on.)
     }
 
     // ─── WebSocket Path ───────────────────────────────────────────────────────
@@ -673,7 +640,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 break;
             }
             case 'input_audio_buffer.committed':
-                // Audio chunk committed for transcription
+                // Server drained the input buffer (server-VAD auto-commit, or the
+                // ack of our own commit) — reset client accounting so lifecycle
+                // guards don't overcount audio the server already took.
+                this.msAppendedSinceCommit = 0;
                 break;
 
             case 'error': {
@@ -724,6 +694,63 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
     }
 
+    /**
+     * Send ALL accumulated PCM to the server immediately, bypassing the
+     * 6000-sample batch threshold. Counts successful appends toward the
+     * commit guard. No-op when the accumulator is empty or the socket is
+     * not open. Samples whose send throws are NOT counted (the server
+     * never received them).
+     */
+    private _flushPcmAccumulator(): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.pcmAccumulatorLen === 0) return;
+        const combined = new Int16Array(this.pcmAccumulatorLen);
+        let offset = 0;
+        for (const arr of this.pcmAccumulator) {
+            combined.set(arr, offset);
+            offset += arr.length;
+        }
+        this.pcmAccumulator = [];
+        this.pcmAccumulatorLen = 0;
+        try {
+            this.ws.send(JSON.stringify({
+                type:  'input_audio_buffer.append',
+                audio: Buffer.from(combined.buffer).toString('base64'),
+            }));
+        } catch (err) {
+            console.warn('[OpenAIStreaming][WS] Append failed:', err);
+            return;
+        }
+        // (samples * 1000) / rate keeps integer sample counts exact (no float drift).
+        this.msAppendedSinceCommit += (combined.length * 1000) / WS_SAMPLE_RATE;
+    }
+
+    /**
+     * Send input_audio_buffer.commit iff >=MIN_COMMIT_MS of real audio was
+     * appended since the last commit. Below the threshold the trigger is
+     * DROPPED — appended audio stays in the server buffer for the next
+     * trigger; nothing is lost. Replaces the old unconditional lifecycle
+     * commits, which hard-errored (input_audio_buffer_commit_empty) whenever
+     * the buffer held <100ms at session end.
+     */
+    private _commitIfEligible(reason: string): boolean {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isSessionReady) return false;
+        if (this.msAppendedSinceCommit < MIN_COMMIT_MS) {
+            if (this.msAppendedSinceCommit > 0) {
+                console.log(`[OpenAIStreaming][WS] Commit skipped (${reason}) — only ~${Math.round(this.msAppendedSinceCommit)}ms appended since last commit`);
+            }
+            return false;
+        }
+        try {
+            this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+            console.log(`[OpenAIStreaming][WS] Committed input buffer (${reason}, ~${Math.round(this.msAppendedSinceCommit)}ms)`);
+        } catch (err) {
+            console.warn(`[OpenAIStreaming][WS] Commit failed (${reason}):`, err);
+            return false;
+        }
+        this.msAppendedSinceCommit = 0;
+        return true;
+    }
+
     private _sendWsAudioChunk(pcmChunk: Buffer): void {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
@@ -736,28 +763,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.pcmAccumulatorLen += inputS16.length;
 
         if (this.pcmAccumulatorLen >= SEND_THRESHOLD_SAMPLES) {
-            // Combine accumulated chunks
-            const combined = new Int16Array(this.pcmAccumulatorLen);
-            let offset = 0;
-            for (const arr of this.pcmAccumulator) {
-                combined.set(arr, offset);
-                offset += arr.length;
-            }
-
-            // Reset accumulator
-            this.pcmAccumulator = [];
-            this.pcmAccumulatorLen = 0;
-
-            const base64 = Buffer.from(combined.buffer).toString('base64');
-
-            try {
-                this.ws.send(JSON.stringify({
-                    type:  'input_audio_buffer.append',
-                    audio: base64,
-                }));
-            } catch (err) {
-                console.warn('[OpenAIStreaming] WS send failed:', err);
-            }
+            this._flushPcmAccumulator();
         }
     }
 
@@ -774,30 +780,11 @@ export class OpenAIStreamingSTT extends EventEmitter {
         // only exists for the translation subresource. Sending it on intent=transcription
         // produces a server `error` (unknown_type) which would bubble as a meeting-end
         // error on every language change. TCP-level close is sufficient.
-        // For a graceful tear-down (language change) we flush any pending PCM and
-        // commit the input buffer before closing so server-buffered audio isn't dropped.
         if (graceful && this.ws.readyState === WebSocket.OPEN && this.isSessionReady) {
-            try {
-                if (this.pcmAccumulatorLen > 0) {
-                    const combined = new Int16Array(this.pcmAccumulatorLen);
-                    let offset = 0;
-                    for (const arr of this.pcmAccumulator) {
-                        combined.set(arr, offset);
-                        offset += arr.length;
-                    }
-                    this.ws.send(JSON.stringify({
-                        type:  'input_audio_buffer.append',
-                        audio: Buffer.from(combined.buffer).toString('base64'),
-                    }));
-                }
-            } catch (err) {
-                console.warn('[OpenAIStreaming][WS] Graceful append failed:', err);
-            }
-            try {
-                this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-            } catch (err) {
-                console.warn('[OpenAIStreaming][WS] Graceful commit failed:', err);
-            }
+            // Graceful tear-down (language/key change): flush pending PCM and
+            // commit — guarded, so a near-empty buffer no longer hard-errors.
+            this._flushPcmAccumulator();
+            this._commitIfEligible('graceful-close');
         }
         this.ws.removeAllListeners();
         this.ws.close();
@@ -806,6 +793,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.isConnecting = false; // Allow immediate reconnect (e.g. language change)
         this.pcmAccumulator = [];
         this.pcmAccumulatorLen = 0;
+        this.msAppendedSinceCommit = 0; // server buffer died with the socket
         // Timers were already cleared at the top of this method via _clearTimers().
     }
 

@@ -146,32 +146,31 @@ describe('wire format', () => {
 // Behavioral tests (runtime — exercise compiled class with stub WebSocket).
 // ──────────────────────────────────────────────────────────────────────────
 
-describe('lifecycle — unconditional commit', () => {
-    test('stop() commits even when pcmAccumulator is empty', () => {
+describe('lifecycle — guarded commit (>=100ms appended since last commit)', () => {
+    test('stop() does NOT commit when nothing was appended since the last commit', () => {
         const ws = makeStubWs();
         const stt = makeReadySTT({ stubWs: ws, pcmSamples: 0 });
         stt.stop();
         const types = ws.sent.map(m => m.type);
-        assert.ok(types.includes('input_audio_buffer.commit'),
-            `expected commit in sent events, got ${JSON.stringify(types)}`);
+        assert.ok(!types.includes('input_audio_buffer.commit'),
+            'BUG: empty commits hard-error server-side (input_audio_buffer_commit_empty: "buffer too small. Expected at least 100ms of audio")');
         assert.ok(!types.includes('input_audio_buffer.append'),
             'should NOT append when accumulator empty');
     });
 
-    test('finalize() commits even when pcmAccumulator is empty', () => {
-        const ws = makeStubWs();
-        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 0 });
-        stt.finalize();
-        const types = ws.sent.map(m => m.type);
-        assert.ok(types.includes('input_audio_buffer.commit'),
-            `expected commit in sent events, got ${JSON.stringify(types)}`);
-        assert.ok(!types.includes('input_audio_buffer.append'),
-            'should NOT append when accumulator empty');
-    });
-
-    test('stop() appends THEN commits when pcmAccumulator has audio', () => {
+    test('finalize() does NOT commit below the 100ms threshold (1200 samples = 50ms @24kHz)', () => {
         const ws = makeStubWs();
         const stt = makeReadySTT({ stubWs: ws, pcmSamples: 1200 });
+        stt.finalize();
+        const types = ws.sent.map(m => m.type);
+        assert.ok(types.includes('input_audio_buffer.append'), 'trailing audio still appends');
+        assert.ok(!types.includes('input_audio_buffer.commit'),
+            'BUG: committing <100ms hard-errors — drop the trigger, the audio stays buffered');
+    });
+
+    test('stop() appends THEN commits when >=100ms accumulated (4800 samples = 200ms)', () => {
+        const ws = makeStubWs();
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 4800 });
         stt.stop();
         const types = ws.sent.map(m => m.type);
         const appendIdx = types.indexOf('input_audio_buffer.append');
@@ -181,9 +180,9 @@ describe('lifecycle — unconditional commit', () => {
         assert.ok(appendIdx < commitIdx, 'append must precede commit');
     });
 
-    test('finalize() appends THEN commits when pcmAccumulator has audio', () => {
+    test('finalize() appends THEN commits when >=100ms accumulated', () => {
         const ws = makeStubWs();
-        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 1200 });
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 4800 });
         stt.finalize();
         const types = ws.sent.map(m => m.type);
         const appendIdx = types.indexOf('input_audio_buffer.append');
@@ -193,27 +192,45 @@ describe('lifecycle — unconditional commit', () => {
         assert.ok(appendIdx < commitIdx);
     });
 
-    test('stop() commits even when append throws (data-loss prevention)', () => {
-        // Throw on append by type, not call-count — robust to future send-order
-        // refactors where the append is no longer the first send.
+    test('stop() still commits earlier server-buffered audio when the trailing append throws (data-loss prevention)', () => {
         const ws = makeStubWs({ throwOnType: 'input_audio_buffer.append' });
         const stt = makeReadySTT({ stubWs: ws, pcmSamples: 1200 });
+        stt.msAppendedSinceCommit = 5000; // earlier audio already appended to the server
         stt.stop();
         const types = ws.sent.map(m => m.type);
         assert.ok(types.includes('input_audio_buffer.commit'),
-            'commit must fire even if append throws');
+            'commit must fire for earlier appended audio even if the trailing append throws');
         assert.ok(!types.includes('input_audio_buffer.append'),
             'thrown append should not appear in sent log');
     });
 
-    test('finalize() commits even when append throws', () => {
+    test('samples whose append throws are NOT counted toward the guard', () => {
         const ws = makeStubWs({ throwOnType: 'input_audio_buffer.append' });
-        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 1200 });
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 4800 });
         stt.finalize();
         const types = ws.sent.map(m => m.type);
-        assert.ok(types.includes('input_audio_buffer.commit'),
-            'commit must fire even if append throws');
-        assert.ok(!types.includes('input_audio_buffer.append'));
+        assert.ok(!types.includes('input_audio_buffer.commit'),
+            'the server never received the audio — commit must be skipped');
+    });
+
+    test('server-VAD auto-commit resets the client accounting (committed event)', () => {
+        const ws = makeStubWs();
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 0 });
+        // Pin a server-VAD model explicitly: after Task 7 the ladder default
+        // (WS_MODELS[0]) becomes the no-VAD gpt-realtime-whisper, whose committed
+        // handling is different (item_id bookkeeping, Task 4).
+        stt.activeModelCfg = { id: 'gpt-4o-transcribe', turnDetection: true };
+        stt.msAppendedSinceCommit = 5000;
+        stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_x' });
+        assert.strictEqual(stt.msAppendedSinceCommit, 0,
+            'BUG: server VAD commits without a client message — the guard must not overcount');
+    });
+
+    test('keepalive frames never count toward or trigger commits (source shape)', () => {
+        const block = source.match(/private _startKeepAlive\(\)[\s\S]*?\n    \}/);
+        assert.ok(block, 'expected _startKeepAlive to exist');
+        assert.doesNotMatch(block[0], /msAppendedSinceCommit|_flushPcmAccumulator|_commitIfEligible/,
+            'BUG: the 8-zero-byte keepalive is not real audio — it must not touch commit accounting');
     });
 });
 
@@ -657,7 +674,10 @@ describe('lifecycle — close behavior', () => {
 
     test('_closeWs(graceful=true) flushes pcm + commit before closing', () => {
         const ws = makeStubWs();
-        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 800 });
+        // 4800 samples = 200ms @24kHz — clears the >=100ms commit guard, so the
+        // graceful-close commit still fires. Sub-threshold suppression is covered
+        // by the guarded-commit describe block above.
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 4800 });
         stt._closeWs(true);
         const types = ws.sent.map(m => m.type);
         assert.ok(types.includes('input_audio_buffer.append'),
