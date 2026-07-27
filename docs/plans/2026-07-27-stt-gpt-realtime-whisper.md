@@ -7,7 +7,7 @@
 
 **Goal:** Make `gpt-realtime-whisper` (OpenAI's recommended streaming transcription model) the primary WebSocket STT model in `OpenAIStreamingSTT`, driven by a client-side commit engine (the model rejects server VAD), while keeping the existing `gpt-4o-transcribe` → `gpt-4o-mini-transcribe` → whisper-1 REST ladder as fallback.
 
-**Architecture:** `WS_MODELS` becomes a per-model config table (`turnDetection` flag + `delay` hint). The `session.update` payload builder branches per model: no-VAD models omit `turn_detection` entirely and send `delay:'low'`. A commit engine tracks milliseconds of real audio appended since the last commit (keepalive excluded) and sends `input_audio_buffer.commit` on the native-VAD `notifySpeechEnded()` trigger (≥100ms guard) or a 30s force-commit; commits synthesize the turn coalescer's `onSpeechStopped()` so finals emit immediately, with per-`item_id` bookkeeping to reconcile out-of-order `.completed` events. Config-rejection errors advance the model ladder immediately; no-VAD sessions proactively restart at ~50 minutes. Everything else (ladder retries, REST fallback, ring buffer, gateway transport, keepalive) is reused unchanged.
+**Architecture:** `WS_MODELS` becomes a per-model config table (`turnDetection` flag + `delay` hint). The `session.update` payload builder branches per model: no-VAD models omit `turn_detection` entirely and send `delay:'low'`. A commit engine tracks milliseconds of real audio appended since the last commit (keepalive excluded) and sends `input_audio_buffer.commit` on the native-VAD `notifySpeechEnded()` trigger (≥100ms guard) or a 30s force-commit; commits synthesize the turn coalescer's `onSpeechStopped()` so finals emit immediately, with per-`item_id` bookkeeping (deltas carry a server-pre-assigned `item_id` BEFORE the `committed` ack; commit-scoped errors NACK the pending pairing) to reconcile out-of-order `.completed` events — a differing authoritative `.completed` upgrades the commit-time final. Config-rejection errors (classified by error `code`+`param`, never `type` alone) advance the model ladder immediately; no-VAD sessions proactively restart at ~50 minutes and on in-band `session_expired` errors. Everything else (ladder retries, REST fallback, ring buffer, gateway transport, keepalive) is reused unchanged.
 
 **Tech Stack:** TypeScript (Electron main process), `ws` package, Node built-in test runner (`node --test`, `*.test.mjs` under `__tests__/`), esbuild via `npm run build:electron`, `tsc --noEmit` via `npm run typecheck:electron`.
 
@@ -19,18 +19,18 @@
   npm run build:electron
   files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
   node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/sweep.tap 2>&1 || true
-  grep '^not ok' /tmp/sweep.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/sweep-failures.txt
+  grep -E '^ *not ok' /tmp/sweep.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort > /tmp/sweep-failures.txt
   comm -13 /tmp/test-baseline-failures.txt /tmp/sweep-failures.txt   # PASS criterion: empty (no NEW failing names)
   node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs   # excluded file alone; expect pass
   ```
-  PASS = the `comm` output is empty AND the excluded file passes. Never use `--test-force-exit` on the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). The baseline `/tmp/test-baseline-failures.txt` is captured in Task 1 (and re-captured after the Task 1 test fix — see Task 1).
-- LANDMINE (resolved in Task 1, first): `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs` asserts the OLD beta wire format (`transcription_session.update`, `input_audio_format: 'pcm16'`) and forbids `type: 'session.update'` — but the CURRENT source sends the GA shape and the live API accepts it (spike-verified 2026-07-24/27). The live-verified GA source shape is authoritative; Task 1 fixes the stale test, never the working source.
-- All file:line anchors in this plan were verified 2026-07-27 at HEAD `4c7a57a` — they may drift; re-verify each anchor with a read before editing.
+  PASS = the `comm` output is empty AND the excluded file passes. The all-depth `grep -E '^ *not ok'` is deliberate: `node --test` nests subtests, and a top-level-only grep would miss a NEW failing subtest inside an already-failing file — use the SAME extraction for the baseline and every sweep so the names compare. The full sweep takes ~30s (measured 2026-07-27), so re-running it per task is cheap. Never use `--test-force-exit` on the full sweep (it nondeterministically drops whole files' TAP output — false-green risk). The baseline `/tmp/test-baseline-failures.txt` is captured in Task 1 (and re-captured after the Task 1 test fix — see Task 1).
+- LANDMINE (resolved in Task 1, first): `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs` asserts the OLD beta wire format (`transcription_session.update`, `input_audio_format: 'pcm16'`) and forbids `type: 'session.update'` — but the CURRENT source sends the GA shape and the live API accepts it (spike-verified 2026-07-24/27). The live-verified GA source shape is authoritative; Task 1 fixes the stale test, never the working source. The file fails exactly FOUR stale tests at HEAD (validated by direct run 2026-07-27); the fifth originally-suspected test (`_connectWs() clears stale connectionTimeoutTimer before re-arming`) exists and PASSES — leave it alone.
+- All file:line anchors in this plan were verified 2026-07-27 at HEAD `4c7a57a` — they may drift; re-verify each anchor with a read before editing. (The worktree HEAD is now `9f8c981`, a docs-only plan commit atop `4c7a57a`; source anchors unaffected.)
 - LIVE-VERIFIED protocol facts (2026-07-24 and 2026-07-27, real API, incl. via the OneCLI gateway) — treat as ground truth: (1) `session.update` with `session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{model:'gpt-realtime-whisper',language:'en',delay:'low'},noise_reduction:{type:'near_field'}}}}` and turn_detection OMITTED is accepted; sending `turn_detection` is rejected ("Turn detection is not supported for this transcription model"). (2) `delay` sent but NOT echoed back in `session.updated` — best-effort only; enum `minimal|low|medium|high|xhigh`. (3) Without commit: continuous `...transcription.delta` events, NO spontaneous `.completed`. (4) `input_audio_buffer.commit` → `input_audio_buffer.committed` (with `item_id`) → `.completed` ~0.4s later with full transcript. Manual commit is the ONLY finalization path. (5) Empty commit → hard error `input_audio_buffer_commit_empty` ("buffer too small. Expected at least 100ms of audio"); keepalive's 8 zero-bytes do NOT count as real audio. (6) The gateway transport (placeholder Bearer + agent + CA, `OpenAIStreamingSTT.ts:397-400`) works for this model — do not touch the WS construction. (7) `gpt-realtime-whisper`: `prompt` NOT supported (never send), `language` ISO-639-1 supported, 16k context / 2k max output per item, no diarization. (8) 60-minute session cap documented for realtime conversation sessions, unconfirmed for transcription — treat as real.
 - OneCLI gateway compatibility: construct the WS exactly as the current code does post-`e745404` (`streamingStttWsOptions` + `{agent, ca}` spread at `OpenAIStreamingSTT.ts:397-400`); the transport wiring is orthogonal and must keep working for both model modes. The documented stale-transport limitation (gateway dies mid-meeting) stays as-is.
-- No settings UI changes; the ladder stays internal. `IAGO_FIXTURE_STT='openai'` must exercise the new path (it does automatically — the fixture override selects the `openai` provider branch at `main.ts:2701`, which constructs `OpenAIStreamingSTT`; no code change needed, verified via checklist in Task 8).
+- No settings UI changes; the ladder stays internal. `IAGO_FIXTURE_STT='openai'` must exercise the new path — but NOT via a shell-set env var: `scripts/fixture-smoke.ps1:18` declares a `[string]$Stt = "local-whisper"` param and `:55`/`:160` unconditionally set `$env:IAGO_FIXTURE_STT = $Stt` before spawning the app, so a shell-set `IAGO_FIXTURE_STT=openai` is CLOBBERED and never reaches it. The correct invocation is `npm run test:fixture-smoke -- -Stt openai` (verified 2026-07-27; chain: package.json → fixture-smoke.ps1 `-Stt` → FixtureRun.ts:127-135 → the `openai` provider branch at `main.ts:2701`, which constructs `OpenAIStreamingSTT`; no code change needed, verified via checklist in Task 8).
 - OUT OF SCOPE: `gpt-4o-transcribe-diarize`, other STT providers, Google STT, the REST whisper-1 shape, `src/config/stt.constants.ts` provider-registry restructuring, OneCLI service internals.
-- Live-network tests: opt-in/manual only — NO automated live tests in this plan. The end-to-end production proof is the user's post-merge Windows run: build + install + `npm run test:fixture-smoke`, including a run with `IAGO_FIXTURE_STT=openai` (real audio through the new path). Task 8's manual checklist documents exactly that; the spec assigns its execution to the user post-merge.
+- Live-network tests: opt-in/manual only — NO automated live tests in this plan. The end-to-end production proof is the user's post-merge Windows run: build + install + `npm run test:fixture-smoke`, including a run with `-Stt openai` (real audio through the new path). Task 8's manual checklist documents exactly that; the spec assigns its execution to the user post-merge.
 - When adding a new `*.test.mjs` file, also run `node --test electron/services/__tests__/TestDiscovery.test.mjs` (after `npm run build:electron` if it needs dist) — it guards test-discovery counts; if it pins numbers, update it per its own instructions in the same commit.
 - Every test that triggers `session.created` / `transcription_session.created` handling must clear `keepAliveTimer` (and, from Task 6 on, `sessionRestartTimer`) before the process can exit — real timers keep the Node event loop alive and hang the suite. Use the `trackStt()` + `after()` teardown idiom shown in each task.
 - Conventional commits with the Amplifier co-author trailer on every commit:
@@ -42,6 +42,10 @@
 - No scratch files committed. README.md untouched; the only docs touched are `docs/katas/2026-07-26-stt-gpt-realtime-whisper.md`, the new manual checklist, and this plan.
 - GITIGNORE TRAP: `.gitignore:372` ignores `docs/` wholesale, yet plan/kata/checklist docs are deliberately tracked (see `git ls-files docs/`). Adding a NEW file under `docs/` requires `git add -f <file>` (already-tracked files stage normally). Task 8's two doc adds need `-f`.
 
+## Load-bearing validation (2026-07-27)
+
+All load-bearing assumptions in this plan were validated before execution. Two were FALSIFIED and are fixed in this revision: the fixture-smoke invocation (a shell-set `IAGO_FIXTURE_STT` is clobbered by the harness — use `npm run test:fixture-smoke -- -Stt openai`) and the Task 1 landmine (4 stale tests, not 5, plus the all-depth `not ok` grep protocol). Five were accepted with hedges now baked into the tasks: item_id-keyed delta accumulation + commit-error NACK (Task 4), `.completed` upgrade + delta-completeness instrumentation (Tasks 4/8), in-band `session_expired` restart trigger (Task 6), model-gated server-VAD handlers (Task 4), and adversarial coalescer interleaving tests (Task 4). Full evidence ledger: `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-gpt-realtime-whisper/load-bearing-ledger.md`.
+
 ## File Structure
 
 | File | Change | Responsibility |
@@ -49,7 +53,7 @@
 | `electron/audio/OpenAIStreamingSTT.ts` | modify | All behavior: model config table, per-model `session.update` builder, commit engine, coalescer re-keying, ladder advance on config rejection, session restart. (~1113 lines today; already the established home for all WS STT logic — no split, follow existing structure.) |
 | `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs` | modify | Task 1: reconcile stale beta-shape assertions with the live-verified GA source. Task 3: lifecycle commit tests become guarded-commit tests. |
 | `electron/audio/__tests__/OpenAISessionUpdatePayload.test.mjs` | create | Per-model `session.update` payload shapes + ladder-order guard. |
-| `electron/audio/__tests__/OpenAIManualCommitEngine.test.mjs` | create | Commit engine: notifySpeechEnded trigger, 100ms guard drop, 30s force-commit, coalescer re-keying, item_id bookkeeping, end-to-end no-VAD flow. |
+| `electron/audio/__tests__/OpenAIManualCommitEngine.test.mjs` | create | Commit engine: notifySpeechEnded trigger, 100ms guard drop, 30s force-commit, coalescer re-keying, item_id bookkeeping, `.completed` upgrade path, commit-error NACK, model-gated VAD events, adversarial interleavings, end-to-end no-VAD flow. |
 | `electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs` | create | Ladder-advance-on-config-rejection classification. |
 | `electron/audio/__tests__/OpenAISessionRestart.test.mjs` | create | Proactive ~50min session restart arming/behavior. |
 | `electron/main.ts` | modify (comment/log only) | Update the `openai` branch comment (`:2702`) to name the new ladder. No wiring changes. |
@@ -85,8 +89,8 @@ Expected: build completes, `dist-electron/electron/audio/OpenAIStreamingSTT.js` 
 ```bash
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/test-baseline.tap 2>&1 || true
-grep '^not ok' /tmp/test-baseline.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/test-baseline-failures.txt
-wc -l /tmp/test-baseline-failures.txt   # expect roughly ~120-126 (the ~121 documented pre-existing + up to 5 from this landmine file)
+grep -E '^ *not ok' /tmp/test-baseline.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort > /tmp/test-baseline-failures.txt
+wc -l /tmp/test-baseline-failures.txt   # expect ~120 top-level / ~340 all-depth names (this command extracts all depths); the exact value IS the baseline (two consecutive sweeps measured identical 2026-07-27)
 ```
 
 - [ ] **Step 3: Run the landmine file alone and confirm the known failures**
@@ -94,9 +98,9 @@ wc -l /tmp/test-baseline-failures.txt   # expect roughly ~120-126 (the ~121 docu
 ```bash
 node --test electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs
 ```
-Expected FAILING (5 tests): `sends transcription_session.update not session.update`; `uses GA input_audio_format field not beta audio.input.format`; `does not fall through session.created to transcription_session.created handler`; `inbound session.created (general-intent event) is inert on transcription session`; `_connectWs() clears stale connectionTimeoutTimer before re-arming`. If the actual failure set differs, STOP and re-read the source before proceeding — do not build on an ununderstood baseline.
+Expected FAILING (4 tests): `sends transcription_session.update not session.update`; `uses GA input_audio_format field not beta audio.input.format`; `does not fall through session.created to transcription_session.created handler`; `inbound session.created (general-intent event) is inert on transcription session`. (The previously-suspected fifth test, `_connectWs() clears stale connectionTimeoutTimer before re-arming`, exists and PASSES at HEAD — validated by direct run 2026-07-27; do not touch it.) If the actual failure set differs, STOP and re-read the source before proceeding — do not build on an ununderstood baseline.
 
-- [ ] **Step 4: Fix the five stale tests to match the live-verified GA source**
+- [ ] **Step 4: Fix the four stale tests to match the live-verified GA source**
 
 In `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`:
 
@@ -161,17 +165,7 @@ In `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`:
 ```
 (Read `_flushRingBuffer` `:890-898` first; if it does not empty `ringBuffer`/reset `ringBufferBytes`, adjust the two ring-buffer assertions to what it actually does.)
 
-(4e) In the test at ~`:326-390` (`_connectWs() clears stale connectionTimeoutTimer before re-arming`), replace ONLY the stale inline-regex assertion (the `assert.match(source, /private _connectWs\(\)[\s\S]*?if \(this\.connectionTimeoutTimer\)...` block) with:
-
-```javascript
-        // The cleanup was refactored into a named helper — assert _connectWs calls
-        // it, and that the helper clears both timers.
-        assert.match(source,
-            /private _connectWs\(\)[\s\S]*?this\._clearConnectAndSessionTimers\(\);/);
-        assert.match(source,
-            /private _clearConnectAndSessionTimers\(\)[\s\S]*?clearTimeout\(this\.connectionTimeoutTimer\)[\s\S]*?this\.connectionTimeoutTimer = null;[\s\S]*?clearTimeout\(this\.sessionSetupTimer\)/);
-```
-(Read the helper at `:835-844` first and adjust the second regex to its actual body shape.)
+(The `_connectWs() clears stale connectionTimeoutTimer before re-arming` test needs NO edit — it already passes at HEAD, validated by direct run 2026-07-27.)
 
 - [ ] **Step 5: Run the file to verify it passes**
 
@@ -182,11 +176,11 @@ Expected: PASS (all tests in the file).
 
 - [ ] **Step 6: Run the SUITE REGRESSION PROTOCOL, then re-capture the baseline post-fix**
 
-Run the protocol (Global Constraints). Expected: `comm -13` output contains no NEW names (names may only DISAPPEAR vs. the Step 2 baseline — the 5 fixed ones). Then re-capture so later tasks compare against the healthy baseline:
+Run the protocol (Global Constraints). Expected: `comm -13` output contains no NEW names (names may only DISAPPEAR vs. the Step 2 baseline — the 4 fixed ones plus their now-green parent suite lines). Then re-capture so later tasks compare against the healthy baseline:
 
 ```bash
 cp /tmp/sweep-failures.txt /tmp/test-baseline-failures.txt
-wc -l /tmp/test-baseline-failures.txt   # expect ~120-121
+wc -l /tmp/test-baseline-failures.txt   # approximate: the Step 2 count minus the landmine file's fixed names (~118 top-level / ~335 all-depth)
 ```
 
 - [ ] **Step 7: Commit**
@@ -197,7 +191,7 @@ git commit -m "test(stt): reconcile GA-protocol test with live-verified session.
 
 The source moved to the GA session.update nested-audio.input shape in 9fa8ce1
 (live-verified against the real API 2026-07-24/27) but the test still asserted
-the beta transcription_session.update shape. Fix the five stale assertions;
+the beta transcription_session.update shape. Fix the four stale assertions;
 the working source is authoritative.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
@@ -717,15 +711,16 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 ### Task 4: Client-driven commit turn handling for no-VAD models
 
 **Files:**
-- Modify: `electron/audio/OpenAIStreamingSTT.ts` (constants `:44` area, fields, `notifySpeechEnded()` `:329-336`, `start()` `:210-238` resets, `_flushPcmAccumulator`, `_commitIfEligible`, `committed` case, `completed` case `:575-580`, `_closeWs` tail)
+- Modify: `electron/audio/OpenAIStreamingSTT.ts` (constants `:44` area, fields, `notifySpeechEnded()` `:329-336`, `start()` `:210-238` resets, `_flushPcmAccumulator`, `_commitIfEligible`, `committed` case, `delta` case `:567-573`, `completed` case `:575-580`, `speech_started`/`speech_stopped` cases `:625-641`, `error` case `:646` area, `_emitTranscript` `:665-684`, `_closeWs` tail)
 - Test: `electron/audio/__tests__/OpenAIManualCommitEngine.test.mjs` (create)
 
 **Interfaces:**
-- Consumes: Task 2 `activeModelCfg: WsModelConfig`; Task 3 `MIN_COMMIT_MS`, `msAppendedSinceCommit`, `_flushPcmAccumulator()`, `_commitIfEligible(reason)`; existing `turnCoalescer` API (`onSpeechStarted(): string|null`, `onDelta`, `onCompleted`, `onSpeechStopped(): string|null`), `_emitTranscript(text, isFinal)`.
+- Consumes: Task 2 `activeModelCfg: WsModelConfig`; Task 3 `MIN_COMMIT_MS`, `msAppendedSinceCommit`, `_flushPcmAccumulator()`, `_commitIfEligible(reason)`; existing `turnCoalescer` API (`onSpeechStarted(): string|null`, `onDelta`, `onCompleted`, `onSpeechStopped(): string|null`), `_emitTranscript(text, isFinal)` (extended in this task with an optional `upgradeOfItemId` param).
 - Produces (Task 6/7 depend on these EXACT names):
   - `const FORCE_COMMIT_MS = 30_000;`
   - `private _isManualCommitModel(): boolean` — `this.mode === 'ws' && !this.activeModelCfg.turnDetection`
-  - fields `private speechOpenSinceCommit = false;`, `private pendingCommitFinals: Array<string | null> = [];`, `private committedItemFinals = new Map<string, string | null>();`
+  - fields `private speechOpenSinceCommit = false;`, `private activeDeltaItemId: string | null = null;`, `private pendingCommitFinals: Array<{ itemId: string | null; text: string | null }> = [];`, `private committedItemFinals = new Map<string, string | null>();`
+  - `_emitTranscript(text, isFinal, upgradeOfItemId?)` — optional third param; when set, the emitted transcript event carries `upgradeOfItemId` (an item_id-keyed correction/upgrade of the commit-time final, never a brand-new turn)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -854,28 +849,30 @@ describe('manual commit engine (no-VAD models)', () => {
         assert.strictEqual(stt.msAppendedSinceCommit, 0);
     });
 
-    test('completed for an already-finalized item is dropped, keyed by item_id even out of order', () => {
+    test('completed reconciliation is item_id-keyed even out of order: identical text deduped, differing text upgrades exactly once', () => {
         const ws = makeStubWs();
         const stt = makeManualModeSTT(ws);
         const finals = [];
-        stt.on('transcript', t => { if (t.isFinal) finals.push(t.text); });
-        // Utterance A
+        stt.on('transcript', t => { if (t.isFinal) finals.push({ text: t.text, up: t.upgradeOfItemId ?? null }); });
+        // Utterance A (deltas carry the server-PRE-ASSIGNED item_id before any ack)
         appendSamples(stt, 6000);
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', delta: 'first turn' });
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: 'first turn' });
         stt.notifySpeechEnded();
         // Utterance B
         appendSamples(stt, 6000);
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', delta: 'second turn' });
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_B', delta: 'second turn' });
         stt.notifySpeechEnded();
-        assert.deepStrictEqual(finals, ['first turn', 'second turn']);
         // Acks arrive in commit order...
         stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_A' });
         stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_B' });
         // ...but completed events arrive OUT OF ORDER (documented API caveat).
         stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_B', transcript: 'second turn (authoritative)' });
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_A', transcript: 'first turn (authoritative)' });
-        assert.deepStrictEqual(finals, ['first turn', 'second turn'],
-            'completed for already-finalized items must not duplicate finals');
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_A', transcript: 'first turn' });
+        assert.deepStrictEqual(finals, [
+            { text: 'first turn', up: null },
+            { text: 'second turn', up: null },
+            { text: 'second turn (authoritative)', up: 'item_B' },
+        ], 'identical completed is dropped (per-item compare; FINAL_DEDUPE_MS also suppresses identical re-emits); differing completed upgrades the SAME item exactly once, never a brand-new turn');
     });
 
     test('completed is the fallback final when the commit closed an empty coalescer (deltas raced)', () => {
@@ -907,32 +904,124 @@ describe('manual commit engine (no-VAD models)', () => {
             'VAD-mode completed events remain interim (final comes from speech_stopped)');
     });
 
-    test('end-to-end no-VAD flow: appends → deltas → speech_ended → committed → completed, one final per utterance', () => {
+    test('end-to-end no-VAD flow: appends → deltas → speech_ended → committed → completed, one final per utterance (+ upgrade)', () => {
         const ws = makeStubWs();
         const stt = makeManualModeSTT(ws);
         const finals = [];
         const interims = [];
-        stt.on('transcript', t => (t.isFinal ? finals : interims).push(t.text));
+        stt.on('transcript', t => (t.isFinal ? finals : interims).push({ text: t.text, up: t.upgradeOfItemId ?? null }));
 
         appendSamples(stt, 6000);
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', delta: 'hello' });
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', delta: ' there' });
-        assert.deepStrictEqual(interims, ['hello', 'hello there']);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', delta: 'hello' });
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', delta: ' there' });
+        assert.deepStrictEqual(interims.map(i => i.text), ['hello', 'hello there']);
 
         stt.notifySpeechEnded();
-        assert.deepStrictEqual(finals, ['hello there']);
+        assert.deepStrictEqual(finals, [{ text: 'hello there', up: null }]);
 
         stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_1' });
         stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: 'hello there.' });
-        assert.deepStrictEqual(finals, ['hello there'], 'authoritative completed must not double-emit');
+        assert.deepStrictEqual(finals, [
+            { text: 'hello there', up: null },
+            { text: 'hello there.', up: 'item_1' },
+        ], 'a DIFFERING authoritative completed upgrades the commit-time final (item_id-keyed), never a brand-new turn');
 
         appendSamples(stt, 6000);
-        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', delta: 'second utterance' });
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_2', delta: 'second utterance' });
         stt.notifySpeechEnded();
-        assert.deepStrictEqual(finals, ['hello there', 'second utterance']);
+        assert.deepStrictEqual(finals.at(-1), { text: 'second utterance', up: null });
 
         const commits = ws.sent.map(m => m.type).filter(t => t === 'input_audio_buffer.commit');
         assert.strictEqual(commits.length, 2, 'exactly one commit per utterance');
+    });
+
+    test('late deltas for an already-committed item do not pollute the next turn (item_id-keyed accumulation)', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        const finals = [];
+        stt.on('transcript', t => { if (t.isFinal) finals.push(t.text); });
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: 'first turn' });
+        stt.notifySpeechEnded();
+        assert.deepStrictEqual(finals, ['first turn']);
+        // LATE delta for item_A: transcription continues ~0.4s after the commit,
+        // so stragglers can arrive before AND after the committed ack.
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: ' (late tail)' });
+        stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_A' });
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: ' (later tail)' });
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_B', delta: 'second turn' });
+        stt.notifySpeechEnded();
+        assert.deepStrictEqual(finals, ['first turn', 'second turn'],
+            'BUG: a late delta for a committed item must not leak stale text into the next turn — its .completed reconciles that item instead');
+    });
+
+    test('an ineligible sub-100ms commit attempt leaves the turn open without corrupting bookkeeping', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        const finals = [];
+        stt.on('transcript', t => { if (t.isFinal) finals.push(t.text); });
+        appendSamples(stt, 1200); // 50ms — below MIN_COMMIT_MS
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: 'short' });
+        stt.notifySpeechEnded(); // trigger dropped
+        assert.deepStrictEqual(finals, [], 'no commit → the turn must not close');
+        assert.strictEqual(stt.pendingCommitFinals.length, 0, 'a dropped trigger must not enqueue a pending-commit entry');
+        assert.strictEqual(stt.speechOpenSinceCommit, true, 'the turn stays open');
+        // More audio makes the next trigger eligible; the whole utterance emits as ONE final.
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: ' utterance' });
+        stt.notifySpeechEnded();
+        assert.deepStrictEqual(finals, ['short utterance']);
+        assert.strictEqual(stt.pendingCommitFinals.length, 1, 'exactly one pending entry for the one commit actually sent');
+    });
+
+    test('deltas for a not-yet-committed (unknown) item_id are accepted and bound at the committed ack', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        const finals = [];
+        stt.on('transcript', t => { if (t.isFinal) finals.push(t.text); });
+        appendSamples(stt, 6000);
+        // The server PRE-assigns item_ids: deltas name an item no committed ack has named yet.
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_new', delta: 'pre-ack text' });
+        stt.notifySpeechEnded();
+        assert.deepStrictEqual(finals, ['pre-ack text'], 'deltas for unknown item_ids must be accepted, not dropped');
+        stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_new' });
+        assert.strictEqual(stt.committedItemFinals.get('item_new'), 'pre-ack text',
+            'the commit→item binding is established at the ack, not assumed at accumulation time');
+    });
+
+    test('a commit-scoped error (input_audio_buffer_commit_empty) NACKs the pending FIFO entry', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        // Commit 1 gets rejected server-side (emits error, NO committed ack).
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: 'rejected turn' });
+        stt.notifySpeechEnded();
+        stt._handleWsMessage({ type: 'error', error: { type: 'invalid_request_error', code: 'input_audio_buffer_commit_empty', message: 'buffer too small. Expected at least 100ms of audio.' } });
+        // Commit 2 succeeds; its ack must pair with commit 2's final, not commit 1's.
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_B', delta: 'good turn' });
+        stt.notifySpeechEnded();
+        stt._handleWsMessage({ type: 'input_audio_buffer.committed', item_id: 'item_B' });
+        assert.strictEqual(stt.committedItemFinals.get('item_B'), 'good turn',
+            'BUG: a rejected commit emits NO committed ack — without a NACK pop, every later commit→item pairing shifts by one');
+        assert.strictEqual(stt.pendingCommitFinals.length, 0);
+    });
+
+    test('stray server VAD events are inert on no-VAD models (model-conditional gate)', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        const finals = [];
+        stt.on('transcript', t => { if (t.isFinal) finals.push(t.text); });
+        appendSamples(stt, 6000);
+        stt._handleWsMessage({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_A', delta: 'mid-utterance' });
+        // speech_started/speech_stopped are documented as server_vad-mode-only, but
+        // the guarantee is MODEL-conditional — a stray event must not close the open turn.
+        stt._handleWsMessage({ type: 'input_audio_buffer.speech_stopped' });
+        stt._handleWsMessage({ type: 'input_audio_buffer.speech_started' });
+        assert.deepStrictEqual(finals, [], 'stray VAD events must not close the turn on a no-VAD model');
+        stt.notifySpeechEnded();
+        assert.deepStrictEqual(finals, ['mid-utterance'], 'the commit engine still owns the turn boundary');
     });
 });
 ```
@@ -942,7 +1031,7 @@ describe('manual commit engine (no-VAD models)', () => {
 ```bash
 npm run build:electron && node --test electron/audio/__tests__/OpenAIManualCommitEngine.test.mjs
 ```
-Expected: FAIL (no commits sent from `notifySpeechEnded`, `speechOpenSinceCommit` undefined, completed still emits interim in manual mode, etc.).
+Expected: FAIL (no commits sent from `notifySpeechEnded`, `speechOpenSinceCommit` undefined, completed still emits interim in manual mode, no `upgradeOfItemId` on transcript events, stray VAD events still close the turn, etc.).
 
 - [ ] **Step 3: Implement**
 
@@ -962,9 +1051,16 @@ const FORCE_COMMIT_MS = 30_000;
 ```ts
     /** Has the coalescer been opened (onSpeechStarted) since the last commit? (no-VAD models) */
     private speechOpenSinceCommit = false;
-    /** Finals (or null) emitted at commit-send time, awaiting their
-     *  input_audio_buffer.committed ack, FIFO (acks arrive in commit order). */
-    private pendingCommitFinals: Array<string | null> = [];
+    /** Server-PRE-ASSIGNED item_id observed on deltas for the CURRENT (not yet
+     *  committed) buffer — deltas arrive BEFORE the committed ack that names
+     *  their item (guide-verified 2026-07-27). Bound to the commit at ack time. */
+    private activeDeltaItemId: string | null = null;
+    /** One entry per commit SENT, awaiting its input_audio_buffer.committed ack,
+     *  FIFO (acks arrive in commit order). itemId = the pre-assigned id seen on
+     *  deltas (null when none carried one); text = the final emitted at commit
+     *  time (null = none emitted). A commit the server REJECTS emits an error
+     *  instead of an ack — the error handler NACK-pops the entry (see 3l). */
+    private pendingCommitFinals: Array<{ itemId: string | null; text: string | null }> = [];
     /** item_id → final text emitted at commit time (null = none emitted).
      *  `.completed` events may arrive OUT OF ORDER across commits — always keyed
      *  by item_id, never by arrival order (documented API caveat). */
@@ -1003,11 +1099,13 @@ const FORCE_COMMIT_MS = 30_000;
             // No server speech_stopped exists on this model — close the turn NOW
             // (low latency). The authoritative .completed for this item arrives
             // ~0.4s later and is reconciled via item_id (committed/completed
-            // handlers): dropped if we emitted here, emitted as the final if the
-            // coalescer was empty (deltas raced the commit).
+            // handlers): dropped when identical to what we emitted here, emitted
+            // as an item_id-keyed UPGRADE when it differs, emitted as THE final
+            // if the coalescer was empty (deltas raced the commit).
             this.speechOpenSinceCommit = false;
             const finalText = this.turnCoalescer.onSpeechStopped();
-            this.pendingCommitFinals.push(finalText);
+            this.pendingCommitFinals.push({ itemId: this.activeDeltaItemId, text: finalText });
+            this.activeDeltaItemId = null;
             if (finalText) this._emitTranscript(finalText, true);
         }
 ```
@@ -1044,17 +1142,22 @@ const FORCE_COMMIT_MS = 30_000;
 ```ts
             case 'input_audio_buffer.committed': {
                 if (this._isManualCommitModel()) {
-                    // Ack of one of OUR commits (no server VAD on this model): pair the
-                    // item_id with the final emitted at commit-send time so the later
-                    // .completed reconciles out-of-order-safe. Counter was already
-                    // reset at send time — do NOT reset here (audio appended between
-                    // our send and this ack belongs to the NEXT item).
+                    // Ack of one of OUR commits (no server VAD on this model): bind the
+                    // server-named item_id to the final emitted at commit-send time so
+                    // the later .completed reconciles out-of-order-safe. Deltas carry a
+                    // PRE-ASSIGNED item_id before this ack — the commit→item binding is
+                    // established HERE, not assumed at accumulation time. Counter was
+                    // already reset at send time — do NOT reset here (audio appended
+                    // between our send and this ack belongs to the NEXT item).
                     const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
-                    const emitted = this.pendingCommitFinals.length > 0
+                    const pending = this.pendingCommitFinals.length > 0
                         ? this.pendingCommitFinals.shift()!
-                        : null;
+                        : { itemId: null, text: null };
+                    if (pending.itemId && itemId && pending.itemId !== itemId) {
+                        console.warn(`[OpenAIStreaming][WS] Commit ack item_id mismatch (expected ${pending.itemId}, got ${itemId}) — pairing resynced from the ack`);
+                    }
                     if (itemId) {
-                        this.committedItemFinals.set(itemId, emitted);
+                        this.committedItemFinals.set(itemId, pending.text);
                         // Bound the map — .completed normally deletes entries; the cap
                         // protects against items whose .completed never arrives.
                         if (this.committedItemFinals.size > 50) {
@@ -1070,21 +1173,59 @@ const FORCE_COMMIT_MS = 30_000;
             }
 ```
 
-(3h) Replace the `case 'conversation.item.input_audio_transcription.completed':` body (`:575-580`) with:
+(3h) Replace the `case 'conversation.item.input_audio_transcription.delta':` body (`:567-573`) with:
+
+```ts
+            case 'conversation.item.input_audio_transcription.delta': {
+                if (this._isManualCommitModel()) {
+                    const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
+                    // Deltas carry a server-PRE-ASSIGNED item_id and arrive BEFORE the
+                    // committed ack that names it — accept deltas for unknown item_ids
+                    // (the ack binds them later, see 3g). A LATE delta for an item we
+                    // already committed must NOT pollute the next turn's accumulation:
+                    // its authoritative .completed reconciles that item's text instead.
+                    if (itemId && (this.committedItemFinals.has(itemId) ||
+                        this.pendingCommitFinals.some(p => p.itemId === itemId))) {
+                        break; // late delta for an already-committed item — drop
+                    }
+                    if (itemId) this.activeDeltaItemId = itemId;
+                }
+                const partial = this.turnCoalescer.onDelta(msg.delta ?? '');
+                if (partial) {
+                    this._emitTranscript(partial, false);
+                }
+                break;
+            }
+```
+
+(3i) Replace the `case 'conversation.item.input_audio_transcription.completed':` body (`:575-580`) with:
 
 ```ts
             case 'conversation.item.input_audio_transcription.completed': {
                 const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
                 if (this._isManualCommitModel() && itemId && this.committedItemFinals.has(itemId)) {
                     // Authoritative transcript for an item WE committed. Keyed by
-                    // item_id (completed events may arrive out of order). If the
-                    // commit-time final was empty (deltas raced the commit), emit it
-                    // now; otherwise drop it — the final already went out.
+                    // item_id (completed events may arrive out of order).
                     const emittedAtCommit = this.committedItemFinals.get(itemId);
                     this.committedItemFinals.delete(itemId);
                     const transcript = String(msg.transcript ?? '').trim();
+                    // Cheap instrumentation — the direct measurement of delta
+                    // completeness at commit time that nobody has (docs refuse to
+                    // quantify delta lag); the post-merge Windows run collects it.
+                    console.log(`[OpenAIStreaming][WS] completed(${itemId}): commitFinalLen=${emittedAtCommit?.length ?? 0} completedLen=${transcript.length}`);
                     if (!emittedAtCommit && transcript) {
+                        // Deltas raced the commit — the authoritative transcript IS the final.
                         this._emitTranscript(transcript, true);
+                    } else if (emittedAtCommit && transcript && transcript !== emittedAtCommit) {
+                        // Docs warn deltas can be truncated/delayed and later text can
+                        // correct earlier text. Emit an item_id-keyed UPGRADE of the
+                        // commit-time final — exactly once (the map entry was deleted
+                        // above), and never through the coalescer (which would bleed
+                        // the text into the NEXT turn). Identical text never reaches
+                        // here (compared above; FINAL_DEDUPE_MS also suppresses
+                        // identical re-emits) — only genuinely differing text upgrades.
+                        console.log(`[OpenAIStreaming][WS] Upgrading commit-time final for ${itemId} (authoritative transcript differs)`);
+                        this._emitTranscript(transcript, true, itemId);
                     }
                     break;
                 }
@@ -1096,17 +1237,60 @@ const FORCE_COMMIT_MS = 30_000;
             }
 ```
 
-(3i) Reset the new state alongside existing resets:
+(3j) Extend `_emitTranscript` (`:665-684`) with the optional upgrade key — signature `private _emitTranscript(text: string, isFinal: boolean, upgradeOfItemId?: string): void` — and spread the field into the emitted event:
+
+```ts
+        this.emit('transcript', {
+            text:       trimmed,
+            isFinal,
+            confidence: 1.0,
+            ...(upgradeOfItemId ? { upgradeOfItemId } : {}),
+        });
+```
+(The dedupe block above the emit stays unchanged. Existing consumers in `main.ts` ignore the extra field — an upgrade renders as a corrected follow-up final today; the key lets consumers/tests coalesce it onto the same turn.)
+
+(3k) Gate the server-VAD event handlers per model config. In the `input_audio_buffer.speech_started` case (`:625`) and the `input_audio_buffer.speech_stopped` case (`:633`), add as the FIRST line of each case body:
+
+```ts
+                if (!this.activeModelCfg.turnDetection) break; // model-conditional gate — see comment below
+```
+and update the shared comment above the two cases to:
+
+```ts
+            // VAD events emitted by the server. Documented as server_vad-mode-only,
+            // but the guarantee is MODEL-conditional (gpt-realtime-whisper rejects VAD
+            // outright; other models may default VAD on) — gate on the active model
+            // config, not on "we omitted turn_detection".
+```
+
+(3l) In the `case 'error':` body (`:646-656`), directly after the `const errMsg = ...` line, add the commit-NACK guard:
+
+```ts
+                // A commit the server REJECTS (e.g. input_audio_buffer_commit_empty)
+                // emits NO committed ack — treat it as a NACK and pop the pending
+                // FIFO entry, or every later commit→item pairing shifts by one.
+                // Recoverable: log-only, no user-facing error emit (an onError here
+                // would also hard-fail the fixture-smoke verifier).
+                if (this._isManualCommitModel() && msg.error?.code === 'input_audio_buffer_commit_empty') {
+                    console.warn(`[OpenAIStreaming][WS] Commit rejected by server (NACK): ${errMsg}`);
+                    this.pendingCommitFinals.shift();
+                    break;
+                }
+```
+
+(3m) Reset the new state alongside existing resets:
 - In `start()` (`:210-238`), next to `this.turnCoalescer.reset();` (`:226`), add:
   ```ts
         this.msAppendedSinceCommit = 0;
         this.speechOpenSinceCommit = false;
+        this.activeDeltaItemId = null;
         this.pendingCommitFinals = [];
         this.committedItemFinals.clear();
   ```
 - In `_closeWs()`'s common tail (next to the Task 3 `msAppendedSinceCommit = 0`), add:
   ```ts
         this.speechOpenSinceCommit = false;
+        this.activeDeltaItemId = null;
         this.pendingCommitFinals = [];
         this.committedItemFinals.clear(); // events for the dead socket can no longer arrive
   ```
@@ -1134,9 +1318,13 @@ git commit -m "feat(stt): client-driven commit turn handling for no-VAD transcri
 
 notifySpeechEnded (native Rust VAD, already wired on both channels) becomes the
 primary commit trigger; 30s force-commit bounds item size. Commits synthesize
-the coalescer turn-close so finals emit immediately; .completed events are
-reconciled per item_id (out-of-order-safe), with the authoritative transcript
-as fallback when deltas raced the commit. Server-VAD rungs unchanged.
+the coalescer turn-close so finals emit immediately; deltas are keyed by their
+server-pre-assigned item_id (bound to the commit at the committed ack), late
+deltas for committed items are dropped, commit-scoped errors NACK the pending
+FIFO, and the authoritative .completed is reconciled per item_id
+(out-of-order-safe): identical text deduped, differing text emitted as an
+item_id-keyed upgrade, fallback final when deltas raced the commit. Server-VAD
+event handlers are gated per model config; server-VAD rungs unchanged.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1212,7 +1400,14 @@ function makeConnectingSTT() {
     return { stt, ws };
 }
 
-const REJECTION = { type: 'error', error: { message: 'Turn detection is not supported for this transcription model.' } };
+// Exact GA rejection shape (community repro 2026-05, forum 1380937; matches our
+// live-verified message): the error arrives with NO session.updated ack.
+const REJECTION = { type: 'error', error: {
+    type: 'invalid_request_error',
+    code: 'invalid_value',
+    message: 'Turn detection is not supported for this transcription model.',
+    param: 'session.audio.input.turn_detection',
+} };
 
 describe('ladder advance on session-config rejection', () => {
     test('config rejection before session.updated advances the ladder immediately, without an error emit', () => {
@@ -1249,18 +1444,37 @@ describe('ladder advance on session-config rejection', () => {
         assert.strictEqual(errors.length, 1, 'post-config errors keep the existing emit path');
     });
 
-    test('a generic pre-config error does not advance the ladder', () => {
+    test('a transient pre-config error (rate_limit_exceeded) does not advance the ladder', () => {
         const { stt } = makeConnectingSTT();
         let reconnects = 0;
         stt._scheduleWsReconnect = () => { reconnects++; };
         const errors = [];
         stt.on('error', e => errors.push(e));
 
-        stt._handleWsMessage({ type: 'error', error: { message: 'Rate limit exceeded, retry later' } });
+        stt._handleWsMessage({ type: 'error', error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded, retry later' } });
 
         assert.strictEqual(stt.wsModelIndex, 0, 'transient errors keep the existing retry/backoff path');
         assert.strictEqual(reconnects, 0);
         assert.strictEqual(errors.length, 1);
+    });
+
+    test('session_expired (ALSO type invalid_request_error) never advances the ladder', () => {
+        const { stt } = makeConnectingSTT();
+        let reconnects = 0;
+        stt._scheduleWsReconnect = () => { reconnects++; };
+        stt.on('error', () => { /* swallow — the emit path is not under test here */ });
+        // Task 6 wires code:'session_expired' → _performSessionRestart(); stub it
+        // so this test never opens a real socket once that wiring lands.
+        stt._performSessionRestart = () => {};
+
+        stt._handleWsMessage({ type: 'error', error: {
+            type: 'invalid_request_error', code: 'session_expired',
+            message: 'Your session hit the maximum duration of 60 minutes.', param: null,
+        } });
+
+        assert.strictEqual(stt.wsModelIndex, 0,
+            'BUG: classifying on error.type alone would burn a ladder rung at the 60-min mark — session_expired shares type invalid_request_error with config rejections');
+        assert.strictEqual(reconnects, 0);
     });
 
     test('rejection on the last rung falls back to REST and surfaces an error', () => {
@@ -1309,17 +1523,31 @@ In `electron/audio/OpenAIStreamingSTT.ts`:
                 break;
 ```
 
-(3d) In the `error` case (`:646-656`), after the `const errMsg = ...` line and before the `console.error`, add:
+(3d) In the `error` case (`:646-656`), after the Task 4 commit-NACK block (which follows the `const errMsg = ...` line) and before the `console.error`, add:
 
 ```ts
-                // A session.update rejection (config this model will NEVER accept,
-                // e.g. "Turn detection is not supported for this transcription
-                // model") must advance the ladder immediately instead of burning
+                // A session.update rejection (config this model will NEVER accept)
+                // must advance the ladder immediately instead of burning
                 // MAX_WS_FAILURES_PER_MODEL generic retries against a config that
                 // can never work. Only classify while our session.update is
                 // unacknowledged; transport closes keep the existing retry/backoff.
+                // Classify on code+param (plus the known-fatal message), NEVER on
+                // error.type alone: session_expired ALSO arrives as
+                // type:'invalid_request_error' (GA repro 2026-07-27: the rejection is
+                // type:'invalid_request_error', code:'invalid_value',
+                // param:'session.audio.input.turn_detection', message "Turn detection
+                // is not supported for this transcription model", and NO
+                // session.updated ack), and transient codes (server_error,
+                // rate_limit_exceeded) must keep the existing retry path.
+                const errObj = (msg.error ?? {}) as { type?: string; code?: string; param?: string };
+                const FATAL_CONFIG_CODES = ['invalid_value', 'unknown_parameter', 'invalid_model', 'missing_required_parameter'];
                 const isConfigRejection = this.mode === 'ws' && !this.sessionConfigApplied &&
-                    /not supported for this transcription model|unsupported[_ ]?(parameter|model|value|field)|unknown[_ ]?parameter|invalid[_ ]?(parameter|value|model)/i.test(errMsg);
+                    errObj.code !== 'session_expired' && errObj.code !== 'rate_limit_exceeded' &&
+                    (
+                        (FATAL_CONFIG_CODES.includes(errObj.code ?? '') &&
+                            typeof errObj.param === 'string' && errObj.param.startsWith('session.')) ||
+                        /not supported for this transcription model/i.test(errMsg)
+                    );
                 if (isConfigRejection) {
                     console.warn(`[OpenAIStreaming] Session config rejected — advancing model ladder: ${errMsg}`);
                     this._advanceModelLadder(`config rejected: ${errMsg}`);
@@ -1374,10 +1602,11 @@ Expected: `comm` output empty.
 git add electron/audio/OpenAIStreamingSTT.ts electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs
 git commit -m "feat(stt): advance the WS model ladder immediately on session-config rejection
 
-A server error matching config-rejection wording that arrives before the
-session.updated ack closes the socket and moves straight to the next rung
-(or REST when exhausted) instead of burning 3 generic retries. Transport
-closes keep the existing retry/backoff.
+A server error whose code+param identify a fatal session-config rejection
+(never error.type alone — session_expired shares invalid_request_error) that
+arrives before the session.updated ack closes the socket and moves straight to
+the next rung (or REST when exhausted) instead of burning 3 generic retries.
+Transient codes and transport closes keep the existing retry/backoff.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1389,7 +1618,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 ### Task 6: Proactive ~50-minute session restart for no-VAD sessions
 
 **Files:**
-- Modify: `electron/audio/OpenAIStreamingSTT.ts` (constant, field, `session.created` case `:553-565`, `_handleWsClose` `:504-511`, `_clearTimers` `:846-853`, new methods)
+- Modify: `electron/audio/OpenAIStreamingSTT.ts` (constant, fields, `session.created` case `:553-565`, `error` case (in-band `session_expired` trigger), `_handleWsClose` `:504-511`, `_clearTimers` `:846-853`, new methods)
 - Modify: `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs` (extend the `after()` teardown with `sessionRestartTimer`)
 - Test: `electron/audio/__tests__/OpenAISessionRestart.test.mjs` (create)
 
@@ -1397,8 +1626,9 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 - Consumes: Task 3 `_flushPcmAccumulator()`/`_commitIfEligible()`, Task 4 `_isManualCommitModel()`, existing `_closeWs(false)`, `_connectWs()`, ring-buffer behavior of `write()` (audio buffered while `isSessionReady === false` — no audio lost across the gap).
 - Produces:
   - `const SESSION_RESTART_MS = 50 * 60_000;`
-  - field `private sessionRestartTimer: NodeJS.Timeout | null = null;`
-  - `private _armSessionRestart(): void`, `private _clearSessionRestart(): void`, `private _performSessionRestart(): void`
+  - fields `private sessionRestartTimer: NodeJS.Timeout | null = null;`, `private sessionRestartInFlight = false;`
+  - `private _armSessionRestart(): void`, `private _clearSessionRestart(): void`, `private _performSessionRestart(): void` (idempotent while a restart is in flight)
+  - in-band `error {code:'session_expired'}` → immediate `_performSessionRestart()` (expiry may present as repeated in-band errors with the socket left OPEN — community-observed; close-only reconnect logic would silently stall). The proactive ~50min timer stays the primary defense.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1513,6 +1743,38 @@ describe('proactive session restart (~50min, no-VAD sessions)', () => {
         await sleep(1300);
         assert.ok(reconnected);
     });
+
+    test('in-band session_expired error triggers an immediate restart (socket may stay OPEN)', () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        let restarts = 0;
+        stt._performSessionRestart = () => { restarts++; };
+        const errors = [];
+        stt.on('error', e => errors.push(e));
+
+        stt._handleWsMessage({ type: 'error', error: {
+            type: 'invalid_request_error', code: 'session_expired',
+            message: 'Your session hit the maximum duration of 60 minutes.', param: null,
+        } });
+
+        assert.strictEqual(restarts, 1,
+            'BUG: expiry can present as repeated in-band errors with the WS left open (community-observed) — close-only reconnect logic would silently stall');
+        assert.strictEqual(errors.length, 0,
+            'expiry is handled by restarting, not surfaced as a user-facing error every minute');
+    });
+
+    test('repeated restart triggers do not stack (in-flight guard)', async () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        let reconnects = 0;
+        stt._connectWs = () => { reconnects++; };
+
+        stt._performSessionRestart();
+        stt._performSessionRestart(); // e.g. the server repeats session_expired once a minute
+
+        await sleep(1300);
+        assert.strictEqual(reconnects, 1, 'restart must be idempotent while one is in flight');
+    });
 });
 ```
 
@@ -1521,7 +1783,7 @@ describe('proactive session restart (~50min, no-VAD sessions)', () => {
 ```bash
 npm run build:electron && node --test electron/audio/__tests__/OpenAISessionRestart.test.mjs
 ```
-Expected: FAIL (`sessionRestartTimer` never set, `_performSessionRestart` not a function).
+Expected: FAIL (`sessionRestartTimer` never set, `_performSessionRestart` not a function, `session_expired` errors not handled).
 
 - [ ] **Step 3: Implement**
 
@@ -1536,10 +1798,14 @@ In `electron/audio/OpenAIStreamingSTT.ts`:
 const SESSION_RESTART_MS = 50 * 60_000;
 ```
 
-(3b) Field next to `keepAliveTimer` (`:101`):
+(3b) Fields next to `keepAliveTimer` (`:101`):
 
 ```ts
     private sessionRestartTimer: NodeJS.Timeout | null = null;
+    /** True while a restart's close→reconnect drain is pending — repeated
+     *  triggers (e.g. the server repeating session_expired once a minute)
+     *  must not stack restarts. */
+    private sessionRestartInFlight = false;
 ```
 
 (3c) Methods (place next to `_startKeepAlive`/`_clearKeepAlive`):
@@ -1570,10 +1836,13 @@ const SESSION_RESTART_MS = 50 * 60_000;
      */
     private _performSessionRestart(): void {
         if (!this.isActive || this.mode !== 'ws') return;
+        if (this.sessionRestartInFlight) return; // repeated triggers (e.g. session_expired once a minute) must not stack restarts
+        this.sessionRestartInFlight = true;
         console.log('[OpenAIStreaming] Proactive session restart (~50min) — committing and reconnecting');
         this._flushPcmAccumulator();
         this._commitIfEligible('session-restart');
         setTimeout(() => {
+            this.sessionRestartInFlight = false;
             if (!this.isActive || this.mode !== 'ws') return;
             this._closeWs(false);
             this._connectWs();
@@ -1589,7 +1858,24 @@ const SESSION_RESTART_MS = 50 * 60_000;
 
 (3e) Add `this._clearSessionRestart();` in BOTH: `_handleWsClose` (next to `this._clearKeepAlive();` at `:510`) and `_clearTimers()` (`:846-853`, alongside the other clears — read the method body first and match its style). `_closeWs` calls `_clearTimers()` at its top, so it is covered.
 
-(3f) In `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`, extend the `after()` teardown (at ~`:96-104`) with one more line alongside the keepAlive/reconnect clears:
+(3f) In the `case 'error':` body, after the Task 5 config-rejection block and before the generic `console.error`/`emit('error')`, add the in-band expiry trigger:
+
+```ts
+                // Session expiry may present as repeated in-band errors with the
+                // socket left OPEN (community-observed 2024-10: code:'session_expired'
+                // once a minute, no WS close) — close-only reconnect logic would
+                // silently stall. Restart immediately (idempotent via the in-flight
+                // guard); the proactive ~50min timer stays the primary defense. Not
+                // surfaced as a user-facing error — the restart IS the handling.
+                if (msg.error?.code === 'session_expired') {
+                    console.warn('[OpenAIStreaming] Session expired in-band — restarting session now');
+                    this._clearSessionRestart();
+                    this._performSessionRestart();
+                    break;
+                }
+```
+
+(3g) In `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`, extend the `after()` teardown (at ~`:96-104`) with one more line alongside the keepAlive/reconnect clears:
 
 ```javascript
         try { if (stt.sessionRestartTimer) { clearTimeout(stt.sessionRestartTimer); stt.sessionRestartTimer = null; } } catch { /* noop */ }
@@ -1617,7 +1903,9 @@ git commit -m "feat(stt): proactive ~50min session restart for no-VAD transcript
 
 Commit pending audio (guarded), drain briefly, then reconnect through the
 existing _closeWs/_connectWs machinery; the ring buffer carries audio across
-the gap. Guards against the documented 60-min realtime session cap.
+the gap. Guards against the documented 60-min realtime session cap. In-band
+error {code:'session_expired'} triggers the same restart immediately (expiry
+can present with the socket left open — close-only logic would stall).
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1736,7 +2024,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 - Create: `docs/plans/verification/2026-07-27-stt-gpt-realtime-whisper-manual-checklist.md`
 
 **Interfaces:**
-- Consumes: the shipped behavior from Tasks 1-7 (log strings referenced below must match the implemented ones: `Connecting WebSocket (model=gpt-realtime-whisper`, `Committed input buffer (speech_ended`, `Advancing to next WebSocket model:`, `Proactive session restart (~50min)`, `[STT] OpenAI streaming STT routed via OneCLI gateway`).
+- Consumes: the shipped behavior from Tasks 1-7 (log strings referenced below must match the implemented ones: `Connecting WebSocket (model=gpt-realtime-whisper`, `Committed input buffer (speech_ended`, `Advancing to next WebSocket model:`, `Proactive session restart (~50min)`, `commitFinalLen=` (per-commit delta-completeness instrumentation), `[STT] OpenAI streaming STT routed via OneCLI gateway`).
 - Produces: docs only.
 
 - [ ] **Step 1: Update the kata**
@@ -1756,17 +2044,21 @@ Create `docs/plans/verification/2026-07-27-stt-gpt-realtime-whisper-manual-check
 ```markdown
 # STT gpt-realtime-whisper — Manual Checklist (Windows build)
 
-Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm run dist` → install; re-check the better-sqlite3/keytar `build/Release` stale-binary pitfall after every `dist` before fixture-smoke). PRECONDITION: a stored OpenAI STT key with quota, or the OneCLI gateway active in WSL. In the PowerShell shell, explicitly clear any stale key first: `Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue`. First run the default `npm run test:fixture-smoke` (deepgram path must be unaffected), then run it again with `$env:IAGO_FIXTURE_STT='openai'` to exercise the new gpt-realtime-whisper path end-to-end with real audio.
+Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm run dist` → install; re-check the better-sqlite3/keytar `build/Release` stale-binary pitfall after every `dist` before fixture-smoke). PRECONDITION: a stored OpenAI STT key with quota, or the OneCLI gateway active in WSL. For the DEFAULT run only, explicitly clear any stale key first: `Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue`. First run the default `npm run test:fixture-smoke` (deepgram path must be unaffected), then run `npm run test:fixture-smoke -- -Stt openai` to exercise the new gpt-realtime-whisper path end-to-end with real audio. The openai run REQUIRES `OPENAI_API_KEY` set in the shell (`FixtureRun.ts:163` seeds the stored key from it into the fresh fixture userData) — set the real key before that run. Do NOT use `$env:IAGO_FIXTURE_STT='openai'` — `fixture-smoke.ps1` (`:18`/`:55`/`:160`) clobbers the env var with its `-Stt` param (default `local-whisper`); only the `-- -Stt openai` argument reaches the app.
 
-- [ ] EARLY — Fixture smoke (openai): `$env:IAGO_FIXTURE_STT='openai'; npm run test:fixture-smoke` — run passes; the app log shows `Connecting WebSocket (model=gpt-realtime-whisper` and at least one `Committed input buffer (speech_ended` line; transcript rows appear for the fixture speech.
+- [ ] EARLY — Fixture smoke (openai): `npm run test:fixture-smoke -- -Stt openai` — run passes; the run JSONL's `run_start` line shows `resolvedSttProvider: 'openai'` (positive proof the openai branch actually ran); the app log shows `Connecting WebSocket (model=gpt-realtime-whisper` and at least one `Committed input buffer (speech_ended` line; transcript rows appear for the fixture speech.
 - [ ] Live meeting finals: start a meeting with STT provider `openai`, speak several sentences with natural pauses — a final transcript row appears shortly after each pause with sensible segment boundaries (one row per utterance, not one word per row), and no row stays interim forever.
+- [ ] Domain-terms QA: gpt-realtime-whisper does not support prompt/vocabulary steering — during the live meeting, verify domain terms, proper nouns, and numbers transcribe acceptably.
+- [ ] System-channel commit cadence: with real remote speech on the SYSTEM channel, a boundary commit lands ~1-2s after the remote speaker stops (`Committed input buffer (speech_ended` on that channel); after long silences boundaries still occur — if system-channel finals only ever arrive via `force-commit-30s`, the loopback backend may stop delivering frames during silence (investigate). Continuous music/screen-share audio riding the 30s force-commit is acceptable.
 - [ ] No empty-commit errors: after ending the meeting, the log contains no `input_audio_buffer_commit_empty` / "buffer too small" server errors (including at meeting end).
 - [ ] Fallback ladder (if feasible): in a throwaway local build, change the first `WS_MODELS` entry's id to `gpt-realtime-whisper-bogus` and start a meeting — the log shows the ladder advancing (config-rejection fast path `Advancing to next WebSocket model: gpt-4o-transcribe`, or the 3-failure walk) and transcription continues via server VAD; discard the build afterwards.
 - [ ] Gateway routing unaffected: with the OneCLI gateway active and no stored OpenAI key, an `openai`-provider meeting still transcribes and the log shows `[STT] OpenAI streaming STT routed via OneCLI gateway`.
 - [ ] Long meeting (optional, ~55 min): the log shows `Proactive session restart (~50min)` once and transcription continues afterwards without losing audio.
 
+> Note — verify-run.mjs hard-fails on ANY `stage:'stt'` error line. If the openai smoke fails ONLY on stage:'stt' errors while transcripts look fine, a recoverable WS→REST fallback surfaced an error via onError — investigate the error path rather than assuming the STT path is broken.
 > Known limit — delay hint is best-effort: `delay:'low'` is sent but the server did not echo it back in session.updated (live-verified 2026-07-24); latency tuning may be a server-side no-op.
-> Known limit — finals are delta-derived: finals emit at commit time from accumulated deltas for low latency; the authoritative `.completed` transcript (~0.4s later) is only emitted when no deltas arrived before the commit, otherwise dropped (item_id-keyed).
+> Known limit — finals are delta-derived, then upgraded: finals emit at commit time from accumulated deltas for low latency; the authoritative `.completed` transcript (~0.4s later) is compared per item_id — identical text is dropped (deduped), DIFFERING text re-emits as an item_id-keyed upgrade final (`upgradeOfItemId` on the transcript event; today's UI renders it as a corrected follow-up row), and it becomes THE final when no deltas arrived before the commit. Collect the per-commit `commitFinalLen=`/`completedLen=` log lines from this run — they are the direct measurement of delta completeness.
+> Known limit — cost & quality gate: ~$0.017/min per session (~3x gpt-4o-transcribe; ~$2/hr for two channels) — accepted. Quality regression does NOT trigger the ladder (it advances only on connection/config failure), so this checklist IS the quality gate; reverting to gpt-4o-transcribe-primary is a one-line WS_MODELS reorder.
 > Known limit — utterance tails under 100ms at meeting end are dropped rather than committed (the server hard-rejects sub-100ms commits); at most a syllable.
 > Known limit (pre-existing) — mid-meeting gateway death leaves the streaming-STT session on the stale transport until the meeting/STT session restarts (see the 2026-07-27 onecli-gateway checklist).
 ```
@@ -1802,14 +2094,15 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 | 30s bounded force-commit at next append | Task 4 |
 | Client-side ms accounting from samples sent; keepalive excluded | Task 3 |
 | Lifecycle commits (stop/finalize/_closeWs) guarded | Task 3 |
-| Coalescer re-keying: synthetic onSpeechStopped after commit, onSpeechStarted on first append; item_id keying, out-of-order-safe; VAD path coexists | Task 4 |
-| Ladder-advance-immediately on session.update rejection; transport closes keep retry/backoff | Task 5 |
-| Proactive ~50min restart reusing existing reconnect/ring-buffer machinery | Task 6 |
+| Coalescer re-keying: synthetic onSpeechStopped after commit, onSpeechStarted on first append; item_id keying from the first (pre-ack) delta, bound at the committed ack, out-of-order-safe; commit-error NACK; differing `.completed` upgrades the commit-time final (+ delta-completeness instrumentation); VAD path coexists | Task 4 |
+| Server-VAD event handlers gated per model config (inert on no-VAD models) | Task 4 |
+| Ladder-advance-immediately on session.update rejection (classified by error code+param, never type alone; session_expired/transients excluded); transport closes keep retry/backoff | Task 5 |
+| Proactive ~50min restart reusing existing reconnect/ring-buffer machinery + in-band session_expired restart trigger (idempotent) | Task 6 |
 | Keepalive unchanged, never triggers/counts commits | Task 3 (+ source-shape test) |
 | OneCLI gateway compat (WS construction untouched, both modes) | Guarded by untouched `:397-400` + `OneCLISttWs.test.mjs` in Tasks 2/7 |
-| No settings UI; ladder internal; IAGO_FIXTURE_STT='openai' exercises new path | Global constraint + Task 8 checklist item |
+| No settings UI; ladder internal; the fixture openai path is exercised via `npm run test:fixture-smoke -- -Stt openai` (a shell-set IAGO_FIXTURE_STT is clobbered by the harness) | Global constraint + Task 8 checklist item |
 | Landmine resolved first; exclude-and-baseline test protocol | Task 1 + Global Constraints |
 | Unit tests: commit-guard accounting / coalescer re-keying / per-model payloads / ladder-advance | Tasks 3, 4, 2, 5 |
 | Kata status + Windows manual QA checklist (incl. fallback-sim + openai meeting) | Task 8 |
-| Live-network tests opt-in/manual only; end-to-end proof = user's post-merge Windows fixture-smoke with IAGO_FIXTURE_STT=openai | Global Constraints + Task 8 checklist (spec assigns execution to the user post-merge) |
+| Live-network tests opt-in/manual only; end-to-end proof = user's post-merge Windows fixture-smoke with `-Stt openai` | Global Constraints + Task 8 checklist (spec assigns execution to the user post-merge) |
 | Conventional commits + Amplifier trailer; no scratch files | Every task |
