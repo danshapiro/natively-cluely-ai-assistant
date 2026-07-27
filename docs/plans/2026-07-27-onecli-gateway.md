@@ -1152,6 +1152,43 @@ test('onStatusChange fires on activation and the unsubscribe function works', as
   }
 });
 
+test('configure({mode:off}) landing mid-detection queues a follow-up pass — the stale pass cannot leave routing active', async () => {
+  const { server, url } = await startMockDashboard();
+  try {
+    // Stall the FIRST /v1/health so configure({mode:'off'}) lands while the
+    // detection is in flight (real detections take multiple seconds; without
+    // the queued follow-up pass the stale detection completes activation and
+    // "off" is silently swallowed).
+    let releaseHealth;
+    const healthGate = new Promise((resolve) => { releaseHealth = resolve; });
+    let stalled = false;
+    const stallingFetch = async (input, init) => {
+      if (!stalled && String(input).endsWith('/v1/health')) {
+        stalled = true;
+        await healthGate;
+      }
+      return globalThis.fetch(input, init);
+    };
+    const svc = new OneCLIGatewayService({
+      fetchImpl: stallingFetch,
+      coverageResolver: async () => ({ openai: true }),
+      wsProbe: async () => false,
+      scheduleTimers: false,
+    });
+    svc.configure({ mode: 'auto', dashboardUrl: url }); // starts the in-flight pass
+    const firstPass = svc.redetect();                    // joins it
+    svc.configure({ mode: 'off' });                      // lands mid-detection — must queue
+    releaseHealth();
+    await firstPass;          // stale pass settles (it may even have activated)
+    await svc.redetect();     // joins the queued corrective pass and awaits it
+    assert.equal(svc.getStatus().mode, 'off');
+    assert.equal(svc.isActive(), false);
+    assert.equal(svc.isProviderRouted('openai'), false);
+  } finally {
+    server.close();
+  }
+});
+
 test('GUARD: service source never touches persistent storage and never logs the token', () => {
   const source = fs.readFileSync(path.join(root, 'electron/services/OneCLIGatewayService.ts'), 'utf8');
   // The agent token and placeholder must never be persisted.
@@ -1280,6 +1317,7 @@ export class OneCLIGatewayService {
     private reprobeTimer: ReturnType<typeof setTimeout> | null = null;
     private reprobeDelayMs = REPROBE_BASE_MS;
     private detectInFlight: Promise<void> | null = null;
+    private redetectQueued = false;
     private loggedAuthFailure = false;
     private loggedUnavailable = false;
 
@@ -1320,8 +1358,24 @@ export class OneCLIGatewayService {
     }
 
     public redetect(): Promise<void> {
-        if (this.detectInFlight) return this.detectInFlight;
-        this.detectInFlight = this.detect().finally(() => { this.detectInFlight = null; });
+        if (this.detectInFlight) {
+            // A configure()/reconnect landed while a detection is in flight.
+            // The in-flight pass read mode/dashboardUrl at ITS start, so it
+            // may be stale — queue exactly ONE follow-up pass that re-reads
+            // current state after it settles. Without this, flipping mode to
+            // 'off' during a multi-second detection window is silently
+            // swallowed and the stale pass can leave the gateway actively
+            // routing — violating the "`off` disables entirely" contract.
+            this.redetectQueued = true;
+            return this.detectInFlight;
+        }
+        this.detectInFlight = this.detect().finally(() => {
+            this.detectInFlight = null;
+            if (this.redetectQueued) {
+                this.redetectQueued = false;
+                void this.redetect();
+            }
+        });
         return this.detectInFlight;
     }
 
@@ -1678,7 +1732,7 @@ export class OneCLIGatewayService {
 npm run build:electron
 node --test electron/services/__tests__/OneCLIGatewayService.test.mjs
 ```
-Expected: PASS (9 tests).
+Expected: PASS (10 tests).
 
 Verification note (A15a residual from the validation pass): destroy-mid-stream semantics were verified against RAW undici (consumer for-await rejects catchably); the SDK-level surfacing is assumed equivalent but unproven. During implementation add ONE integration test (may live in this task's test file or Task 6's) that starts an SDK-style stream against a local mock server via a dispatcher, calls `dispatcher.destroy()` mid-stream, and asserts the consumer's for-await rejects catchably with no unhandled rejection. Also note: the close-orphan behavior is undici-6.25-specific — the dep stays pinned in the ^6.21 range; re-verify the teardown rule on any undici major upgrade.
 
@@ -2813,6 +2867,16 @@ test('createSTTProvider gates the gateway WS path on the runtime realtime-WS pro
   const idx = source.indexOf('isRealtimeWsRoutable()');
   const region = source.slice(Math.max(0, idx - 2000), idx + 2000);
   assert.match(region, /ONECLI_PLACEHOLDER_KEY/);
+  // The stored-key gate is EXTENDED: gateway routability substitutes for a
+  // stored key (Task 13 asserts streaming STT works with NO stored key).
+  assert.match(region, /apiKey \|\| sttGatewayTransport/);
+});
+
+test('whisper-1 REST fallback rides the gateway transport (placeholder key must never go direct)', () => {
+  const source = read('electron/audio/OpenAIStreamingSTT.ts');
+  // _restUpload's axios options gain the agent + proxy:false ONLY when the
+  // gateway transport is present; the direct path stays untouched.
+  assert.match(source, /this\.gatewayTransport \? \{ httpsAgent: this\.gatewayTransport\.agent as any, proxy: false as const \} : \{\}/);
 });
 
 test('deepgram/soniox/elevenlabs streaming STT are untouched (fixture-smoke safety)', () => {
@@ -2858,26 +2922,66 @@ Expected: FAIL.
 
 (Note: with an `agent` present, ws ignores its own `createConnection`, so the helper's `lookup`/`family: 4` pinning applies to the proxy host — which is 127.0.0.1, so IPv4 pinning is moot on the gateway path.)
 
-3b. `electron/main.ts` — in `createSTTProvider` (`:2624-2734`), at the branch that constructs `OpenAIStreamingSTT` for provider `'openai'`, wrap the construction:
+- The class's built-in whisper-1 REST degradation ladder MUST ride the gateway too. When all WS models fail (`_handleWsClose` logs `'All WebSocket transcription models failed — falling back to whisper-1 REST'` at `:527` and calls `_switchToRest()`; REST is terminal per instance), every subsequent chunk goes through `_restUpload` (`:997-1021`), whose axios call today passes ONLY `headers` + `timeout` — a DIRECT request to `api.openai.com` with `Authorization: Bearer ${this.apiKey}` (`:1012`). With `this.apiKey` set to the placeholder, that direct call is a guaranteed 401: mid-meeting WS degradation would silently kill transcription. Thread the transport into the axios options at `:1005-1013`:
+
+```ts
+        const response = await axios.post(this.restEndpoint, form, {
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                ...form.getHeaders(),
+            },
+            timeout: 30_000,
+            // OneCLI gateway path: tunnel via the gateway agent (it carries the
+            // MITM CA on agent.options.ca — Task 2), so the placeholder key is
+            // valid on the REST fallback too. `proxy: false` stops axios's own
+            // env-proxy handling from fighting the explicit agent (same rule as
+            // Task 10's RestSTT edit). Direct path (no transport): unchanged.
+            ...(this.gatewayTransport ? { httpsAgent: this.gatewayTransport.agent as any, proxy: false as const } : {}),
+        });
+```
+
+(adapt to the exact existing statement shape at `:1005-1013` — only the options object gains the conditional spread. The other `_switchToRest` caller, the custom-endpoint short-circuit at `:228`, never coexists with a gateway transport: 3b below refuses to engage the gateway when a custom baseUrl is set.)
+
+3b. `electron/main.ts` — in `createSTTProvider` (`:2624-2734`), restructure the `'openai'` branch. Today it is gated on the stored key ALONE (`:2674-2686`):
+
+```ts
+        const apiKey = ...getOpenAiSttApiKey();
+        const baseUrl = ...getOpenAiSttBaseUrl();
+        if (apiKey) {
+          stt = new OpenAIStreamingSTT(apiKey, baseUrl);
+        } else {
+          console.warn('[Main] No API key for OpenAI STT, falling back to GoogleSTT');
+          stt = new GoogleSTT(speaker);
+        }
+```
+
+`getOpenAiSttApiKey()` is a pure stored-credential read (no env fallback), so with no stored key that branch silently substitutes GoogleSTT — the gateway transport would never engage, and Task 13's checklist line "transcription works with no stored OpenAI key" would be unachievable. The gate must be EXTENDED so gateway-routability substitutes for a stored key:
 
 ```ts
         const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
         const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
         const oneCliGw = OneCLIGatewayService.getInstance();
         let sttGatewayTransport: { agent: unknown; ca: string } | null = null;
-        let effectiveSttKey = apiKey; // the existing key variable in this branch
-        if (oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
+        // A custom non-default baseUrl bypasses WS entirely today (the class
+        // forces REST-only against that endpoint) — keep that behavior: never
+        // engage the gateway when a custom endpoint is configured.
+        const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
+        if (isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
           const agent = oneCliGw.nodeHttpsAgent();
           const ca = oneCliGw.getCaCertificate();
-          if (agent && ca) {
-            sttGatewayTransport = { agent, ca };
-            effectiveSttKey = ONECLI_PLACEHOLDER_KEY;
-            console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
-          }
+          if (agent && ca) sttGatewayTransport = { agent, ca };
+        }
+        if (apiKey || sttGatewayTransport) {
+          const effectiveSttKey = sttGatewayTransport ? ONECLI_PLACEHOLDER_KEY : apiKey;
+          if (sttGatewayTransport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
+          stt = new OpenAIStreamingSTT(effectiveSttKey, baseUrl, sttGatewayTransport);
+        } else {
+          console.warn('[Main] No API key for OpenAI STT, falling back to GoogleSTT');
+          stt = new GoogleSTT(speaker);
         }
 ```
 
-…and construct with `new OpenAIStreamingSTT(effectiveSttKey, <existing baseUrl arg>, sttGatewayTransport)` (adapt the existing local variable names; the existing stored-key/baseUrl logic stays as the fallback). If a custom non-default `baseUrl` is set for this provider (which already bypasses WS entirely), do NOT engage the gateway transport — keep the existing behavior.
+(adapt to the branch's exact local variable names and assignment shape — only the gate condition, the effective key, and the third constructor argument are new; the stored-key path and the GoogleSTT fallback are byte-identical to today's behavior when the gateway is not engaged.)
 
 - [ ] **Step 4: Verify**
 
@@ -2885,7 +2989,7 @@ Expected: FAIL.
 npm run typecheck:electron && npm run build:electron
 node --test electron/audio/__tests__/OneCLISttWs.test.mjs
 ```
-Expected: PASS (3 tests).
+Expected: PASS (4 tests).
 
 - [ ] **Step 5: Re-run the live script's WS check** (uses the real gateway; confirms this machine's verdict for the QA checklist):
 
@@ -3177,7 +3281,7 @@ git commit -m "test(qa): manual Windows checklist for the OneCLI credential gate
 
 ---
 
-## Self-Review (performed 2026-07-27, fixes applied inline; RE-RUN 2026-07-27 after the load-bearing-assumption validation pass — six falsified assumptions [A4 https-proxy-agent ctor-ca, A8 no-introspection-endpoint, A10 container-config shape, A12 dashboard-health-tracks-proxy, A15 close()-teardown, A16 WS-open-gate] incorporated into Tasks 2–5, 11, 13 and the global sections)
+## Self-Review (performed 2026-07-27, fixes applied inline; RE-RUN 2026-07-27 after the load-bearing-assumption validation pass — six falsified assumptions [A4 https-proxy-agent ctor-ca, A8 no-introspection-endpoint, A10 container-config shape, A12 dashboard-health-tracks-proxy, A15 close()-teardown, A16 WS-open-gate] incorporated into Tasks 2–5, 11, 13 and the global sections; RE-RUN 2026-07-27 over Tasks 4/11 after independent fresh-eyes review iteration 2 — three blockers fixed: [1] redetect() now queues exactly one follow-up pass when configure()/reconnect lands mid-detection, so mode `off` can never be swallowed by a stale in-flight pass (new unit test, Task 4 count 9→10); [2] Task 11 threads the gateway transport into OpenAIStreamingSTT's `_restUpload` so the placeholder key never rides a DIRECT whisper-1 REST fallback call (new guard test); [3] Task 11 3b extends createSTTProvider's stored-key-only gate to `apiKey || sttGatewayTransport`, making Task 13's "works with no stored OpenAI key" checklist line achievable (guard-test assertion added, Task 11 count 3→4))
 
 **1. Spec coverage (still complete after the redesigns)** — detection precedence setting→env→probe (Tasks 1/4/7); aoc_ recognition + corporate-proxy rejection (Task 1); token via env or `/v1/agents` with graceful 401 (Task 4, incl. the NEXTAUTH_SECRET caveat comment); CA via `/v1/container-config` (single usable PEM — verified), memory-cached, backoff re-probe, container-perspective `host.docker.internal` proxy-host rewrite with a dedicated mock-dashboard test (Task 4); never auto-start / never persist token or placeholder (guard tests, Tasks 4/12); token scrubbing = regex + exact-match redaction of the in-memory token (Task 4); per-provider coverage via `/v1/secrets` introspection with probe fallback + verified gateway-body classifier + per-session cache + reconnect refresh (Tasks 3/4); CA plumbing on the https-proxy-agent family via post-construction `agent.options.ca` with the unit test asserting the socket that origin TLS actually reads (Task 2); destroy()-only teardown with the undici 6.25 rationale encoded in spec text + code comment (Task 4); health loop on the proxy's own `/healthz`, status-code-only (Task 4); LLMHelper constructor AND all setter construction sites for openai/claude/groq/deepseek incl. stream/vision/structured/meeting-summary (Task 6 — all those paths call the four rebuilt client fields); embeddings (Task 9); key-test probes (Task 8); REST STT + whisper probe (Task 10); streaming WS verify-or-defer as a runtime probe gated on `session.created` (model `gpt-realtime`, no beta header) with live verification (Tasks 3/5/11); UI mode select + status + per-provider hints, keys never hidden/overwritten (Task 12); `on`-mode visible warning (Tasks 4/12); mid-session death → revert with single log (Task 4 health loop + Task 6 applyGatewayRouting); Electron-Node undici/CA proof (Task 5 ELECTRON_RUN_AS_NODE run); missing-CA negative control (`SELF_SIGNED_CERT_IN_CHAIN`) + groq transport-vs-injection classification in the live script (Task 5); 60s CONNECT-cache comment (Task 4); fixture-smoke safety (Task 10/11 scoping + checklist preamble); QA checklist incl. the WSL-before-launch precondition and the early packaged-asar/undici item (Task 13); test protocol + baseline (Task 1 Step 0 + per-task sweeps); commits + trailer (Global Constraints). Out-of-scope items (Codex/custom/LiteLLM/Ollama/gemini-routing/OneCLI-repo) are explicitly excluded with guard assertions where cheap (Task 6); gemini's exclusion is documented as transport-side and coverage-independent (Task 3).
 
