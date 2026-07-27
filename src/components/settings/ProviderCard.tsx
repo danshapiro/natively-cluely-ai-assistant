@@ -23,6 +23,8 @@ interface ProviderCardProps {
     keyPlaceholder: string;
     keyUrl: string;
     onPreferredModelChange?: (modelId: string) => void;
+    /** True when this provider's traffic is currently routed via the OneCLI gateway. */
+    gatewayManaged?: boolean;
 }
 
 export const ProviderCard: React.FC<ProviderCardProps> = ({
@@ -42,6 +44,7 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
     keyPlaceholder,
     keyUrl,
     onPreferredModelChange,
+    gatewayManaged,
 }) => {
     const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
     const [isFetching, setIsFetching] = useState(false);
@@ -186,6 +189,12 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                     </button>
                 )}
             </div>
+
+            {gatewayManaged && (
+                <p className="text-xs text-text-tertiary mt-1">
+                    Managed by OneCLI gateway — requests use the local credential gateway. Your stored key is kept as the fallback.
+                </p>
+            )}
 
             {/* Action Row: Test Connection + Conditional Dropdown + Fetch Models */}
             <div className="flex items-center justify-between mb-3 w-full">

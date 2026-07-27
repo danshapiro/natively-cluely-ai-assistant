@@ -175,6 +175,48 @@ export const AIProvidersSettings: React.FC = () => {
     const [ollamaRestarted, setOllamaRestarted] = useState(false);
     const [isRefreshingOllama, setIsRefreshingOllama] = useState(false);
 
+    // --- OneCLI Credential Gateway ---
+    type OneCLIStatusView = {
+        mode: 'auto' | 'on' | 'off';
+        detected: boolean;
+        active: boolean;
+        dashboardUrl: string;
+        proxyUrl: string | null;
+        routedProviders: string[];
+        realtimeWsRoutable: boolean | null;
+        warning: string | null;
+        lastError: string | null;
+    };
+    const [onecliConfig, setOnecliConfig] = useState<{ mode: 'auto' | 'on' | 'off'; dashboardUrl: string }>({
+        mode: 'auto',
+        dashboardUrl: 'http://127.0.0.1:10254',
+    });
+    const [onecliStatus, setOnecliStatus] = useState<OneCLIStatusView | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            const config = await window.electronAPI?.getOneCLIGatewayConfig?.();
+            if (config && !cancelled) setOnecliConfig(config);
+            const status = await window.electronAPI?.getOneCLIGatewayStatus?.();
+            if (status && !cancelled) setOnecliStatus(status as OneCLIStatusView);
+        })();
+        const unsubscribe = window.electronAPI?.onOneCLIGatewayStatusChanged?.((status) => {
+            setOnecliStatus(status as OneCLIStatusView);
+        });
+        return () => { cancelled = true; unsubscribe?.(); };
+    }, []);
+
+    const saveOnecliConfig = async (next: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string }) => {
+        setOnecliConfig(next);
+        const result = await window.electronAPI?.setOneCLIGatewayConfig?.(next);
+        if (result?.config) setOnecliConfig(result.config);
+        const status = await window.electronAPI?.getOneCLIGatewayStatus?.();
+        if (status) setOnecliStatus(status as OneCLIStatusView);
+    };
+
+    const onecliRouted = onecliStatus?.active ? onecliStatus.routedProviders : [];
+
     // --- Local (Codex CLI) ---
     const [codexCliConfig, setCodexCliConfig] = useState({ enabled: false, path: 'codex', model: CODEX.default, fastModel: CODEX.fastSpark, timeoutMs: 60000, sandboxMode: 'read-only' as string, serviceTier: 'default', modelReasoningEffort: undefined as string | undefined });
     const [codexCliStatus, setCodexCliStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
@@ -750,6 +792,7 @@ export const AIProvidersSettings: React.FC = () => {
                         keyPlaceholder="AIzaSy..."
                         keyUrl="https://aistudio.google.com/app/apikey"
                         onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, gemini: model }))}
+                        gatewayManaged={onecliRouted.includes('gemini')}
                     />
 
                     {/* Groq */}
@@ -770,6 +813,7 @@ export const AIProvidersSettings: React.FC = () => {
                         keyPlaceholder="gsk_..."
                         keyUrl="https://console.groq.com/keys"
                         onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, groq: model }))}
+                        gatewayManaged={onecliRouted.includes('groq')}
                     />
 
                     {/* OpenAI */}
@@ -790,6 +834,7 @@ export const AIProvidersSettings: React.FC = () => {
                         keyPlaceholder="sk-..."
                         keyUrl="https://platform.openai.com/api-keys"
                         onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, openai: model }))}
+                        gatewayManaged={onecliRouted.includes('openai')}
                     />
 
                     {/* Claude */}
@@ -810,6 +855,7 @@ export const AIProvidersSettings: React.FC = () => {
                         keyPlaceholder="sk-ant-..."
                         keyUrl="https://console.anthropic.com/settings/keys"
                         onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, claude: model }))}
+                        gatewayManaged={onecliRouted.includes('claude')}
                     />
 
                     {/* DeepSeek — text-only; intentionally not part of the screenshot/vision fallback chain. */}
@@ -830,6 +876,7 @@ export const AIProvidersSettings: React.FC = () => {
                         keyPlaceholder="sk-..."
                         keyUrl="https://platform.deepseek.com/api_keys"
                         onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, deepseek: model }))}
+                        gatewayManaged={onecliRouted.includes('deepseek')}
                     />
 
                     {/* LiteLLM — OpenAI-compatible AI gateway (100+ providers via one proxy).
@@ -1028,6 +1075,57 @@ export const AIProvidersSettings: React.FC = () => {
                             {codexCliStatus === 'testing' ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle size={14} />}
                             Test CLI
                         </button>
+                    </div>
+                </div>
+            </div>
+
+            {/* OneCLI Credential Gateway */}
+            <div className="space-y-5">
+                <div>
+                    <h3 className="text-sm font-bold text-text-primary mb-1">OneCLI Credential Gateway</h3>
+                    <p className="text-xs text-text-secondary">Route cloud AI requests through a local credential gateway that injects API keys in transit. When active, gateway routing takes precedence over stored keys (stored keys remain the fallback).</p>
+                </div>
+
+                <div className="bg-bg-item-surface rounded-xl p-5 border border-border-subtle space-y-4">
+                    <div>
+                        <label className="block text-xs font-medium text-text-secondary mb-1">Mode</label>
+                        <select
+                            value={onecliConfig.mode}
+                            onChange={(e) => saveOnecliConfig({ ...onecliConfig, mode: e.target.value as 'auto' | 'on' | 'off' })}
+                            className="w-full bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary"
+                        >
+                            <option value="auto">Auto — use the gateway when detected</option>
+                            <option value="on">On — require the gateway (warn if missing)</option>
+                            <option value="off">Off — never use the gateway</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-medium text-text-secondary mb-1">Dashboard URL</label>
+                        <input
+                            type="text"
+                            value={onecliConfig.dashboardUrl}
+                            onChange={(e) => setOnecliConfig({ ...onecliConfig, dashboardUrl: e.target.value })}
+                            onBlur={() => saveOnecliConfig(onecliConfig)}
+                            className="w-full bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary"
+                        />
+                    </div>
+
+                    {onecliStatus?.warning && (
+                        <div className="text-xs text-amber-400">{onecliStatus.warning}</div>
+                    )}
+                    <div className="text-xs text-text-secondary">
+                        {onecliConfig.mode === 'off' ? (
+                            <span>Gateway disabled — all providers use stored keys.</span>
+                        ) : onecliStatus?.active ? (
+                            <span className="text-green-400">
+                                Gateway active at {onecliStatus.proxyUrl} — routed: {onecliStatus.routedProviders.length > 0 ? onecliStatus.routedProviders.join(', ') : 'none'}; stored keys for the rest.
+                            </span>
+                        ) : onecliStatus?.detected ? (
+                            <span>Gateway detected, activation incomplete{onecliStatus.lastError ? ` (${onecliStatus.lastError})` : ''}.</span>
+                        ) : (
+                            <span>No gateway detected — all providers use stored keys.</span>
+                        )}
                     </div>
                 </div>
             </div>
