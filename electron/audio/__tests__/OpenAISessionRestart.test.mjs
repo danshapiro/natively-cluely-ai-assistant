@@ -126,6 +126,45 @@ describe('proactive session restart (~50min, no-VAD sessions)', () => {
             'expiry is handled by restarting, not surfaced as a user-facing error every minute');
     });
 
+    test('audio written during the drain window ring-buffers and flushes into the new session (lossless restart)', async () => {
+        const ws = makeStubWs();
+        const stt = makeManualModeSTT(ws);
+        stt.msAppendedSinceCommit = 5000;
+        let newWs = null;
+        stt._connectWs = () => {
+            // Simulate the reconnect path: fresh socket + session.created
+            // (which flushes the ring buffer into the new session).
+            newWs = makeStubWs();
+            stt.ws = newWs;
+            stt._handleWsMessage({ type: 'session.created' });
+        };
+
+        stt._performSessionRestart();
+        const appendsAtDrainStart = ws.sent.filter(m => m.type === 'input_audio_buffer.append').length;
+
+        // Speech arriving DURING the ~1s drain. 16000 bytes = 8000 samples
+        // @16kHz input -> 12000 samples after resample to 24kHz, above the
+        // 6000-sample send threshold, so a flush WOULD be visible if it
+        // (wrongly) went to the dying socket.
+        stt.write(Buffer.alloc(16_000, 1));
+
+        assert.strictEqual(
+            ws.sent.filter(m => m.type === 'input_audio_buffer.append').length,
+            appendsAtDrainStart,
+            'BUG: audio written during the drain must NOT be appended to the dying socket — it dies uncommitted at _closeWs');
+        assert.ok(stt.ringBufferBytes > 0, 'drain-window audio must ring-buffer instead');
+        assert.strictEqual(stt.ws, ws,
+            'write() during the drain must not lazy-connect a second socket alongside the draining one');
+
+        await sleep(1300);
+        assert.ok(newWs, 'must reconnect after the drain');
+        assert.ok(newWs.sent.some(m => m.type === 'input_audio_buffer.append'),
+            'ring-buffered drain audio must be flushed into the NEW session on session.created');
+        assert.strictEqual(stt.ringBufferBytes, 0, 'ring buffer fully drained into the new session');
+        clearTimeout(stt.sessionRestartTimer); stt.sessionRestartTimer = null;
+        clearInterval(stt.keepAliveTimer); stt.keepAliveTimer = null;
+    });
+
     test('repeated restart triggers do not stack (in-flight guard)', async () => {
         const ws = makeStubWs();
         const stt = makeManualModeSTT(ws);

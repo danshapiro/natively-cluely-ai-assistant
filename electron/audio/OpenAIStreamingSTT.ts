@@ -362,8 +362,12 @@ export class OpenAIStreamingSTT extends EventEmitter {
             // Always push to ring-buffer while not yet connected (pre-buffer)
             if (!this.isSessionReady) {
                 this._ringBufferPush(chunk);
-                // Trigger lazy connect if not already in progress
-                if (!this.isConnecting && this.shouldReconnect && !this.reconnectTimer) {
+                // Trigger lazy connect if not already in progress. Suppressed
+                // while a session restart's drain is pending — the restart owns
+                // the close→reconnect, and connecting here would open a second
+                // socket alongside the still-draining one.
+                if (!this.isConnecting && this.shouldReconnect && !this.reconnectTimer &&
+                    !this.sessionRestartInFlight) {
                     this._connectWs();
                 }
                 return;
@@ -1105,9 +1109,12 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
     /**
      * Proactive restart: commit what we have (guarded), give the in-flight
-     * commit a brief drain, then reconnect via the existing paths. write()
-     * ring-buffers audio while isSessionReady=false, so no audio is lost
-     * across the gap.
+     * commit a brief drain, then reconnect via the existing paths.
+     * isSessionReady is flipped false at drain start — immediately after the
+     * final commit — so write() ring-buffers ALL audio arriving during the
+     * drain as well as across the close→reconnect gap; the ring buffer is
+     * flushed into the new session on session.created. No audio is lost
+     * across the restart.
      */
     private _performSessionRestart(): void {
         if (!this.isActive || this.mode !== 'ws') return;
@@ -1116,6 +1123,14 @@ export class OpenAIStreamingSTT extends EventEmitter {
         console.log('[OpenAIStreaming] Proactive session restart (~50min) — committing and reconnecting');
         this._flushPcmAccumulator();
         this._commitIfEligible('session-restart');
+        // Flip NOW, not at close time: with isSessionReady left true during the
+        // drain, write() would keep appending to the dying socket AFTER the
+        // final commit above — audio that dies uncommitted with the socket at
+        // _closeWs(). With the flag down, write() ring-buffers instead (the
+        // in-flight guard suppresses write()'s lazy connect so the restart owns
+        // the reconnect). Incoming finals for the committed audio still process:
+        // the delta/completed/committed handlers don't gate on isSessionReady.
+        this.isSessionReady = false;
         setTimeout(() => {
             this.sessionRestartInFlight = false;
             if (!this.isActive || this.mode !== 'ws') return;
