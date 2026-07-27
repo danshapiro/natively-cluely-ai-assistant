@@ -36,9 +36,25 @@ function deriveRestEndpoint(baseUrl: string): string {
         : `${trimmed}/v1/audio/transcriptions`;
 }
 
+/** Per-model WebSocket session configuration.
+ *  turnDetection:true  → server_vad drives turn boundaries (existing behavior).
+ *  turnDetection:false → the model REJECTS turn_detection (live-verified 2026-07-24:
+ *                        "Turn detection is not supported for this transcription model");
+ *                        the client commit engine drives finalization instead. */
+interface WsModelConfig {
+    id: string;
+    turnDetection: boolean;
+    /** Transcription delay hint for no-VAD models (docs enum: minimal|low|medium|high|xhigh).
+     *  Best-effort: the live spike (2026-07-24) sent 'low' but session.updated did NOT echo
+     *  it back — unverified whether the server applies it. */
+    delay?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+}
+
 /** WebSocket model priority order */
-const WS_MODELS = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'] as const;
-type WsModel = typeof WS_MODELS[number];
+const WS_MODELS: readonly WsModelConfig[] = [
+    { id: 'gpt-4o-transcribe', turnDetection: true },
+    { id: 'gpt-4o-mini-transcribe', turnDetection: true },
+];
 
 /** Max consecutive WebSocket failures before advancing to next model / REST */
 const MAX_WS_FAILURES_PER_MODEL = 3;
@@ -139,6 +155,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
     // Coalesce word-level GA completed events into one final turn per utterance.
     private turnCoalescer = new OpenAITranscriptTurnCoalescer();
+
+    /** Ladder entry for the current/most-recent WS connection (set in _connectWs).
+     *  Tests set this directly to exercise per-model behavior. */
+    private activeModelCfg: WsModelConfig = WS_MODELS[0];
 
     // Suppress duplicate final emits (finalize flush + speech_stopped, etc.).
     private lastFinalEmitText = '';
@@ -390,8 +410,9 @@ export class OpenAIStreamingSTT extends EventEmitter {
         // new socket out of nowhere.
         this._clearConnectAndSessionTimers();
 
-        const model: WsModel = WS_MODELS[this.wsModelIndex] ?? WS_MODELS[0];
-        console.log(`[OpenAIStreaming] Connecting WebSocket (model=${model}, attempt=${this.reconnectAttempts + 1})...`);
+        const modelCfg: WsModelConfig = WS_MODELS[this.wsModelIndex] ?? WS_MODELS[0];
+        this.activeModelCfg = modelCfg;
+        console.log(`[OpenAIStreaming] Connecting WebSocket (model=${modelCfg.id}, attempt=${this.reconnectAttempts + 1})...`);
 
         // streamingStttWsOptions: IPv4-only DNS + 15s handshake cap (dnsHelpers.ts).
         this.ws = new WebSocket(REALTIME_WS_URL, streamingStttWsOptions({
@@ -416,7 +437,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 clearTimeout(this.connectionTimeoutTimer);
                 this.connectionTimeoutTimer = null;
             }
-            console.log(`[OpenAIStreaming] WebSocket open — sending session config (model=${model})`);
+            console.log(`[OpenAIStreaming] WebSocket open — sending session config (model=${modelCfg.id})`);
             this.isConnecting      = false;
             this.reconnectAttempts = 0;
 
@@ -436,39 +457,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 }
             }, 5_000);
 
-            // Configure the transcription session
-            // 'auto' key → empty string so Whisper/gpt-4o-transcribe auto-detects the language
-            const lang = (this.languageKey && this.languageKey !== 'auto')
-                ? (RECOGNITION_LANGUAGES[this.languageKey]?.iso639 ?? '')
-                : '';
-
-            const transcription: { model: string; language?: string } = { model };
-            if (lang) transcription.language = lang;
-
-            this.ws!.send(JSON.stringify({
-                type: 'session.update',
-                session: {
-                    type: 'transcription',
-                    audio: {
-                        input: {
-                            format: {
-                                type: 'audio/pcm',
-                                rate: WS_SAMPLE_RATE,
-                            },
-                            transcription,
-                            noise_reduction: { type: 'near_field' },
-                            turn_detection: {
-                                type:                'server_vad',
-                                threshold:           0.5,
-                                prefix_padding_ms:   300,
-                                // 1000ms reduces micro-turns that fragment one sentence into
-                                // many word-sized completed events (overlay queue rows).
-                                silence_duration_ms: 1000,
-                            },
-                        },
-                    },
-                },
-            }));
+            this.ws!.send(JSON.stringify(this._buildSessionUpdatePayload(modelCfg)));
         });
 
         this.ws.on('message', (raw: WebSocket.Data) => {
@@ -499,6 +488,50 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.ws.on('close', (code: number, reason: Buffer) => {
             this._handleWsClose(code, reason);
         });
+    }
+
+    /**
+     * Build the GA session.update payload for a ladder entry.
+     * - turnDetection:true  → server_vad block (threshold 0.5 / prefix 300ms / silence 1000ms).
+     * - turnDetection:false → turn_detection OMITTED entirely (the model rejects it —
+     *   live-verified 2026-07-24) plus the best-effort `delay` hint. Never send `prompt`:
+     *   gpt-realtime-whisper does not support prompt steering.
+     */
+    private _buildSessionUpdatePayload(modelCfg: WsModelConfig): Record<string, unknown> {
+        // 'auto' key → empty string so the model auto-detects the language
+        const lang = (this.languageKey && this.languageKey !== 'auto')
+            ? (RECOGNITION_LANGUAGES[this.languageKey]?.iso639 ?? '')
+            : '';
+        const transcription: { model: string; language?: string; delay?: string } = { model: modelCfg.id };
+        if (lang) transcription.language = lang;
+        const input: Record<string, unknown> = {
+            format: {
+                type: 'audio/pcm',
+                rate: WS_SAMPLE_RATE,
+            },
+            transcription,
+            noise_reduction: { type: 'near_field' },
+        };
+        if (modelCfg.turnDetection) {
+            input.turn_detection = {
+                type:                'server_vad',
+                threshold:           0.5,
+                prefix_padding_ms:   300,
+                // 1000ms reduces micro-turns that fragment one sentence into
+                // many word-sized completed events (overlay queue rows).
+                silence_duration_ms: 1000,
+            };
+        } else if (modelCfg.delay) {
+            // Best-effort latency hint — not echoed back by session.updated (2026-07-24 spike).
+            transcription.delay = modelCfg.delay;
+        }
+        return {
+            type: 'session.update',
+            session: {
+                type: 'transcription',
+                audio: { input },
+            },
+        };
     }
 
     private _handleWsClose(code: number, reason: Buffer): void {
@@ -532,7 +565,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 this.emit('error', new Error(msg));
                 this._switchToRest();
             } else {
-                const nextModel = WS_MODELS[this.wsModelIndex];
+                const nextModel = WS_MODELS[this.wsModelIndex].id;
                 console.warn(`[OpenAIStreaming] Switching to next WebSocket model: ${nextModel}`);
                 this.reconnectAttempts = 0;
                 this._scheduleWsReconnect();
