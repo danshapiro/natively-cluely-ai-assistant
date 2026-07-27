@@ -3784,7 +3784,19 @@ export function initializeIpcHandlers(appState: AppState): void {
     async (_, provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek', apiKey?: string) => {
       console.log(`[IPC] Received test-llm-connection request for provider: ${provider}`);
       try {
-        if (!apiKey || !apiKey.trim()) {
+        const explicitKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
+        const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+        const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+        const oneCli = OneCLIGatewayService.getInstance();
+        // Gateway-first (user decision): with no explicit key to validate, test
+        // the transport the app will actually use.
+        const viaGateway = !explicitKey && oneCli.isProviderRouted(provider);
+        const gatewayAxiosOpts = viaGateway
+          ? { httpsAgent: oneCli.nodeHttpsAgent(), proxy: false as const }
+          : {};
+        if (viaGateway) apiKey = ONECLI_PLACEHOLDER_KEY;
+
+        if (!viaGateway && !explicitKey) {
           const { CredentialsManager } = require('./services/CredentialsManager');
           const creds = CredentialsManager.getInstance();
           if (provider === 'gemini') apiKey = creds.getGeminiApiKey();
@@ -3794,7 +3806,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           else if (provider === 'deepseek') apiKey = creds.getDeepseekApiKey();
         }
 
-        if (!apiKey || !apiKey.trim()) {
+        if ((!apiKey || !apiKey.trim()) && !viaGateway) {
           return { success: false, error: 'No API key provided' };
         }
 
@@ -3814,6 +3826,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             {
               headers: { 'x-goog-api-key': apiKey },
               timeout: 15000,
+              ...gatewayAxiosOpts,
             },
           );
         } else if (provider === 'groq') {
@@ -3826,6 +3839,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             {
               headers: { Authorization: `Bearer ${apiKey}` },
               timeout: 15000,
+              ...gatewayAxiosOpts,
             },
           );
         } else if (provider === 'openai') {
@@ -3846,6 +3860,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             {
               headers: { Authorization: `Bearer ${apiKey}` },
               timeout: 15000,
+              ...gatewayAxiosOpts,
             },
           );
         } else if (provider === 'claude') {
@@ -3863,6 +3878,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 'content-type': 'application/json',
               },
               timeout: 15000,
+              ...gatewayAxiosOpts,
             },
           );
         } else if (provider === 'deepseek') {
@@ -3879,6 +3895,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 'content-type': 'application/json',
               },
               timeout: 15000,
+              ...gatewayAxiosOpts,
             },
           );
         }
