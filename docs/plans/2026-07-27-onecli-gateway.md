@@ -1189,6 +1189,69 @@ test('configure({mode:off}) landing mid-detection queues a follow-up pass — th
   }
 });
 
+test('configure() with an unchanged config is a no-op (no redundant detection pass)', async () => {
+  const { server, url } = await startMockDashboard();
+  try {
+    let healthHits = 0;
+    const countingFetch = async (input, init) => {
+      if (String(input).endsWith('/v1/health')) healthHits += 1;
+      return globalThis.fetch(input, init);
+    };
+    const svc = new OneCLIGatewayService({
+      env: {},
+      fetchImpl: countingFetch,
+      coverageResolver: async () => ({ openai: true }),
+      wsProbe: async () => false,
+      scheduleTimers: false,
+    });
+    svc.configure({ mode: 'auto', dashboardUrl: url }); // changed -> fires the one pass
+    await svc.redetect(); // joins that in-flight pass (plain joins never queue)
+    assert.equal(svc.isActive(), true);
+    assert.equal(healthHits, 1);
+    // The settings UI re-saves on every blur even when nothing changed —
+    // an unchanged configure() must not fire another full pass.
+    svc.configure({ mode: 'auto', dashboardUrl: url });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(healthHits, 1);
+    assert.equal(svc.isActive(), true);
+  } finally {
+    server.close();
+  }
+});
+
+test('re-activation while active destroys the old transports and never publishes an emptied routed map', async () => {
+  const { server, url } = await startMockDashboard();
+  try {
+    const svc = new OneCLIGatewayService({
+      env: {},
+      coverageResolver: async () => ({ openai: true }),
+      wsProbe: async () => false,
+      scheduleTimers: false,
+    });
+    svc.configure({ mode: 'auto', dashboardUrl: url });
+    await svc.redetect();
+    assert.equal(svc.isActive(), true);
+    const oldDispatcher = svc.openAiStyleFetchConfig().fetchOptions.dispatcher;
+    const oldAgent = svc.nodeHttpsAgent();
+    const sawEmptyRoutedWhileActive = [];
+    svc.onStatusChange(() => {
+      if (svc.isActive()) sawEmptyRoutedWhileActive.push(svc.getStatus().routedProviders.length === 0);
+    });
+    await svc.redetect(); // second full pass over an already-active service
+    assert.equal(svc.isActive(), true);
+    // The coverage-resolution window must keep the PREVIOUS map — an emit
+    // with an emptied map would rebuild routed-but-keyless providers with
+    // null clients until coverage resolves.
+    assert.ok(!sawEmptyRoutedWhileActive.includes(true), 'routed map was emptied during the coverage window');
+    // Old transports are replaced AND destroyed (undici exposes .destroyed).
+    assert.notEqual(svc.openAiStyleFetchConfig().fetchOptions.dispatcher, oldDispatcher);
+    assert.notEqual(svc.nodeHttpsAgent(), oldAgent);
+    assert.equal(oldDispatcher.destroyed, true);
+  } finally {
+    server.close();
+  }
+});
+
 test('GUARD: service source never touches persistent storage and never logs the token', () => {
   const source = fs.readFileSync(path.join(root, 'electron/services/OneCLIGatewayService.ts'), 'utf8');
   // The agent token and placeholder must never be persisted.
@@ -1342,14 +1405,36 @@ export class OneCLIGatewayService {
     }
 
     public configure(config: { mode: OneCLIMode; dashboardUrl?: string | null }): void {
-        this.mode = normalizeOneCLIMode(config.mode);
-        this.configuredDashboardUrl = (config.dashboardUrl || '').trim().replace(/\/+$/, '') || null;
+        const mode = normalizeOneCLIMode(config.mode);
+        const dashboardUrl = (config.dashboardUrl || '').trim().replace(/\/+$/, '') || null;
+        const changed = mode !== this.mode || dashboardUrl !== this.configuredDashboardUrl;
+        this.mode = mode;
+        this.configuredDashboardUrl = dashboardUrl;
+        // The settings UI re-saves on every input blur even when nothing
+        // changed, and boot calls configure() then start() — an unchanged
+        // configure() must NOT fire a redundant full detection pass (each
+        // pass includes a live realtime-WS probe against OpenAI).
+        if (!changed) return;
+        if (this.detectInFlight) {
+            // A config change landed while a detection is in flight. The
+            // in-flight pass read mode/dashboardUrl at ITS start, so it may
+            // be stale — queue exactly ONE corrective pass that re-reads
+            // current state after it settles. Without this, flipping mode to
+            // 'off' during a multi-second detection window is silently
+            // swallowed and the stale pass can leave the gateway actively
+            // routing — violating the "`off` disables entirely" contract.
+            this.redetectQueued = true;
+            return;
+        }
         void this.redetect();
     }
 
     public start(): void {
         // Fire-and-forget: detection runs async; routing is applied via the
-        // status callback when (if) the gateway activates.
+        // status callback when (if) the gateway activates. If configure()
+        // already fired a pass (boot calls configure() then start()), this
+        // simply joins it — redetect() never queues a duplicate on plain
+        // joins, so exactly ONE detection pass runs at boot.
         void this.redetect();
     }
 
@@ -1359,14 +1444,17 @@ export class OneCLIGatewayService {
 
     public redetect(): Promise<void> {
         if (this.detectInFlight) {
-            // A configure()/reconnect landed while a detection is in flight.
-            // The in-flight pass read mode/dashboardUrl at ITS start, so it
-            // may be stale — queue exactly ONE follow-up pass that re-reads
-            // current state after it settles. Without this, flipping mode to
-            // 'off' during a multi-second detection window is silently
-            // swallowed and the stale pass can leave the gateway actively
-            // routing — violating the "`off` disables entirely" contract.
-            this.redetectQueued = true;
+            // Plain re-detection requests (boot start(), reprobe timer,
+            // reconnect) landing mid-flight simply JOIN the in-flight pass —
+            // it is already doing identical work against identical config,
+            // and every full pass includes a live realtime-WS probe, so
+            // queuing a duplicate here would double that cost on every boot.
+            // Corrective follow-up passes are queued ONLY by configure()
+            // (via redetectQueued) when the config actually changed
+            // mid-flight. NOTE: the returned promise is the IN-FLIGHT pass,
+            // not any queued corrective one — callers that just changed
+            // config must await redetect() again to observe the corrected
+            // state (the unit tests deliberately double-await).
             return this.detectInFlight;
         }
         this.detectInFlight = this.detect().finally(() => {
@@ -1688,13 +1776,22 @@ export class OneCLIGatewayService {
             return;
         }
 
-        // Activate.
+        // Activate. RE-activation over an already-active service (settings
+        // save, reprobe) needs two guards: (1) destroy the OLD transports
+        // before replacing them — same teardown rule as deactivate();
+        // silently overwriting orphans the previous ProxyAgent/agent pair and
+        // leaks sockets; (2) KEEP the previous coverage map until the new one
+        // resolves below — resetting it to {} here would make the emit()
+        // rebuild every client WITHOUT the gateway during the coverage
+        // window, leaving a routed-but-keyless provider with a null client.
+        // (On first activation this.routed is already {} — no behavior change.)
+        if (this.dispatcher) { try { void this.dispatcher.destroy(); } catch { /* ignore */ } }
+        if (this.httpsAgent) { try { this.httpsAgent.destroy(); } catch { /* ignore */ } }
         this.agentToken = agentToken;
         this.caCertificate = caCertificate;
         this.proxyUrl = proxyUrl;
         this.dispatcher = createGatewayDispatcher(proxyUrl, agentToken, caCertificate);
         this.httpsAgent = createGatewayHttpAgent(proxyUrl, agentToken, caCertificate);
-        this.routed = {};
         for (const provider of GATEWAY_TRANSPORT_UNSUPPORTED) this.routed[provider] = false;
         this.active = true;
         this.warning = null;
@@ -1732,7 +1829,7 @@ export class OneCLIGatewayService {
 npm run build:electron
 node --test electron/services/__tests__/OneCLIGatewayService.test.mjs
 ```
-Expected: PASS (10 tests).
+Expected: PASS (12 tests).
 
 Verification note (A15a residual from the validation pass): destroy-mid-stream semantics were verified against RAW undici (consumer for-await rejects catchably); the SDK-level surfacing is assumed equivalent but unproven. During implementation add ONE integration test (may live in this task's test file or Task 6's) that starts an SDK-style stream against a local mock server via a dispatcher, calls `dispatcher.destroy()` mid-stream, and asserts the consumer's for-await rejects catchably with no unhandled rejection. Also note: the close-orphan behavior is undici-6.25-specific — the dep stays pinned in the ^6.21 range; re-verify the teardown rule on any undici major upgrade.
 
@@ -2331,7 +2428,10 @@ Then in the AppState constructor, immediately after the `llmHelper.setCodexCliCo
         mode: normalizeOneCLIMode(settingsManager.get('onecliMode')),
         dashboardUrl: settingsManager.get('onecliDashboardUrl'),
       });
-      oneCliGateway.start(); // fire-and-forget; never blocks startup
+      oneCliGateway.start(); // fire-and-forget; never blocks startup. If the
+      // configure() above already fired a detection pass (stored config
+      // differs from defaults), start() just JOINS it — redetect() never
+      // queues a duplicate on plain joins, so exactly one pass runs at boot.
 ```
 
 (`BrowserWindow` is already imported in main.ts; verify, otherwise add it to the existing electron import.)
@@ -2731,6 +2831,15 @@ test('RestSTT resolves a gateway agent + placeholder key for openai/groq only', 
   // Both upload paths must spread the gateway axios options.
   const uploads = source.match(/\.\.\.this\.gatewayAxiosOpts/g) || [];
   assert.ok(uploads.length >= 2, `expected both upload methods patched, found ${uploads.length}`);
+  // The placeholder must actually reach the wire: each upload overrides the
+  // PREBAKED authHeader with a per-upload Authorization spread (order is
+  // load-bearing — the override must come AFTER ...this.config.authHeader,
+  // since the later spread wins).
+  const overrides = source.match(/\.\.\.\(placeholderKey \? \{ Authorization: `Bearer \$\{placeholderKey\}` \} : \{\}\)/g) || [];
+  assert.ok(overrides.length >= 2, `expected the Authorization override in both upload methods, found ${overrides.length}`);
+  const authHeaderIdx = source.indexOf('...this.config.authHeader');
+  const overrideIdx = source.indexOf('...(placeholderKey ?');
+  assert.ok(authHeaderIdx >= 0 && overrideIdx > authHeaderIdx, 'override spread must follow the prebaked authHeader spread');
   // Env-proxy leakage guard.
   assert.match(source, /proxy:\s*false/);
 });
@@ -2790,7 +2899,18 @@ Expected: FAIL.
   }
 ```
 
-Then, in `uploadMultipart` (`:388-394`) and `uploadBinary` (`:403-409`): call `const { placeholderKey } = this.gatewayTransportFor(<the provider field used to pick PROVIDER_CONFIGS>);` before building the request; use `placeholderKey || <existing key>` where the auth header value is computed from the stored key; and spread `...this.gatewayAxiosOpts` into each axios config object (alongside the existing `timeout: 30000`). Only the Bearer-style providers can ever be routed (openai/groq per the eligibility gate), so non-Bearer header schemes are unreachable with a placeholder.
+Then, in `uploadMultipart` (`:388-394`) and `uploadBinary` (`:403-409`): call `const { placeholderKey } = this.gatewayTransportFor(<the provider field used to pick PROVIDER_CONFIGS>);` before building the request. NOTE (verified against RestSTT.ts): neither method computes an auth value from the stored key — the auth header arrives as the PREBAKED `...this.config.authHeader` object spread, built once by `PROVIDER_CONFIGS` at construction/key-change time — so there is nothing inline to substitute `placeholderKey ||` into, and patching the `PROVIDER_CONFIGS` factory instead would freeze gateway state at construction (contradicting the per-upload resolution above). Instead, override the header per upload: in EACH method's request `headers` object, keep all existing entries and add the placeholder override spread AFTER `...this.config.authHeader` (spread order is load-bearing — the later spread wins):
+
+```ts
+        headers: {
+          ...this.config.authHeader,
+          ...(placeholderKey ? { Authorization: `Bearer ${placeholderKey}` } : {}),
+          // ...keep the method's other existing header entries unchanged...
+        },
+        ...this.gatewayAxiosOpts,
+```
+
+Also spread `...this.gatewayAxiosOpts` into each axios config object (alongside the existing `timeout: 30000`), as shown. Only the Bearer-style providers can ever be routed (openai/groq per the eligibility gate), so the `Authorization` override never fires for non-Bearer header schemes.
 
 3b. `electron/ipcHandlers.ts` — in the `test-stt-connection` handler's whisper/openai probe (`:3580-3612`), mirror Task 8: before the probe, compute
 
