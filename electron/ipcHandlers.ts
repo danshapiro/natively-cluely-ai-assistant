@@ -3599,16 +3599,33 @@ export function initializeIpcHandlers(appState: AppState): void {
               : openAiEndpoint;
           const model = provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1';
 
+          // Gateway-first (user decision, mirrors test-llm-connection): with no
+          // explicit key to validate, probe the transport the app will actually use.
+          const hasExplicitKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
+          const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+          const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+          const oneCliStt = OneCLIGatewayService.getInstance();
+          const sttViaGateway =
+            !hasExplicitKey &&
+            (provider === 'groq'
+              ? oneCliStt.isProviderRouted('groq')
+              : oneCliStt.isProviderRouted('openai'));
+          const sttGatewayOpts = sttViaGateway
+            ? { httpsAgent: oneCliStt.nodeHttpsAgent(), proxy: false as const }
+            : {};
+          const sttEffectiveKey = sttViaGateway ? ONECLI_PLACEHOLDER_KEY : apiKey;
+
           const form = new FormData();
           form.append('file', testWav, { filename: 'test.wav', contentType: 'audio/wav' });
           form.append('model', model);
 
           await axios.post(endpoint, form, {
             headers: {
-              Authorization: `Bearer ${apiKey}`,
+              Authorization: `Bearer ${sttEffectiveKey}`,
               ...form.getHeaders(),
             },
             timeout: 15000,
+            ...sttGatewayOpts,
           });
         }
 

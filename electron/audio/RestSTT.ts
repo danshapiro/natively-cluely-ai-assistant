@@ -132,6 +132,35 @@ export class RestSTT extends EventEmitter {
     private region?: string;
     private config: RestSttProviderConfig;
 
+    /**
+     * OneCLI gateway transport for REST STT. Only providers whose API host has
+     * gateway key-injection coverage (openai, groq — same hosts as chat) are
+     * eligible; everything else (deepgram default included) is untouched.
+     * Resolved per upload so routing follows the gateway live.
+     */
+    private gatewayAxiosOpts: Record<string, unknown> = {};
+
+    private gatewayTransportFor(provider: string): { placeholderKey: string | null } {
+        this.gatewayAxiosOpts = {};
+        const eligible = provider === 'openai' || provider === 'groq';
+        if (!eligible) return { placeholderKey: null };
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { OneCLIGatewayService } = require('../services/OneCLIGatewayService');
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { ONECLI_PLACEHOLDER_KEY } = require('../services/onecliTransport');
+            const service = OneCLIGatewayService.getInstance();
+            if (service.isProviderRouted(provider)) {
+                const agent = service.nodeHttpsAgent();
+                if (agent) {
+                    this.gatewayAxiosOpts = { httpsAgent: agent, proxy: false };
+                    return { placeholderKey: ONECLI_PLACEHOLDER_KEY };
+                }
+            }
+        } catch { /* service unavailable — stored key path */ }
+        return { placeholderKey: null };
+    }
+
     private chunks: Buffer[] = [];
     private totalBufferedBytes = 0;
     private safetyNetTimer: NodeJS.Timeout | null = null;
@@ -385,12 +414,16 @@ export class RestSTT extends EventEmitter {
             }
         }
 
+        const { placeholderKey } = this.gatewayTransportFor(this.provider);
+
         const response = await axios.post(this.config.endpoint, form, {
             headers: {
                 ...this.config.authHeader,
+                ...(placeholderKey ? { Authorization: `Bearer ${placeholderKey}` } : {}),
                 ...form.getHeaders(),
             },
             timeout: 30000,
+            ...this.gatewayAxiosOpts,
         });
 
         return this.config.extractTranscript(response.data);
@@ -400,12 +433,16 @@ export class RestSTT extends EventEmitter {
      * Upload via raw binary body (Azure, IBM Watson)
      */
     private async uploadBinary(wavBuffer: Buffer): Promise<string> {
+        const { placeholderKey } = this.gatewayTransportFor(this.provider);
+
         const response = await axios.post(this.config.endpoint, wavBuffer, {
             headers: {
                 ...this.config.authHeader,
+                ...(placeholderKey ? { Authorization: `Bearer ${placeholderKey}` } : {}),
                 'Content-Type': 'audio/wav',
             },
             timeout: 30000,
+            ...this.gatewayAxiosOpts,
         });
 
         return this.config.extractTranscript(response.data);
