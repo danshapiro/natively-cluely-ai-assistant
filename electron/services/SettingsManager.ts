@@ -28,6 +28,14 @@ export interface AppSettings {
     hindsightAutoStart?: boolean;
     hindsightServerCommand?: string;
     hindsightLlmProvider?: string;
+    // OneCLI credential gateway (local MITM proxy that injects real provider
+    // keys). 'auto' = route via gateway when detected + provider covered;
+    // 'on' = same, but detection failure surfaces a visible warning;
+    // 'off' = never use the gateway. Dashboard URL is overridable for
+    // non-default installs (env ONECLI_URL wins over this setting).
+    // The agent token is NEVER stored — memory only, re-fetched each run.
+    onecliMode?: 'auto' | 'on' | 'off';
+    onecliDashboardUrl?: string;
     knowledgeMode?: boolean;
     phoneMirrorEnabled?: boolean;
     phoneMirrorExposeOnLan?: boolean;

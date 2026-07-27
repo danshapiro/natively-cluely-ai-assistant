@@ -331,6 +331,26 @@ export interface ElectronAPI {
   setCodexCliConfig: (config: { enabled: boolean; path: string; model: string; fastModel: string; timeoutMs: number; sandboxMode?: string; serviceTier?: string; modelReasoningEffort?: string }) => Promise<{ success: boolean; error?: string; config?: { enabled: boolean; path: string; model: string; fastModel: string; timeoutMs: number; sandboxMode: string; serviceTier?: string; modelReasoningEffort?: string } }>;
   testCodexCli: (config?: { enabled?: boolean; path?: string; model?: string; fastModel?: string; timeoutMs?: number; sandboxMode?: string; serviceTier?: string; modelReasoningEffort?: string }) => Promise<{ success: boolean; error?: string; resolvedPath?: string; config?: { enabled: boolean; path: string; model: string; fastModel: string; timeoutMs: number; sandboxMode: string; serviceTier?: string; modelReasoningEffort?: string } }>;
 
+  // OneCLI credential gateway
+  getOneCLIGatewayConfig: () => Promise<{ mode: 'auto' | 'on' | 'off'; dashboardUrl: string }>;
+  setOneCLIGatewayConfig: (config: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string }) => Promise<{
+    success: boolean;
+    error?: string;
+    config?: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string };
+  }>;
+  getOneCLIGatewayStatus: () => Promise<{
+    mode: 'auto' | 'on' | 'off';
+    detected: boolean;
+    active: boolean;
+    dashboardUrl: string;
+    proxyUrl: string | null;
+    routedProviders: string[];
+    realtimeWsRoutable: boolean | null;
+    warning: string | null;
+    lastError: string | null;
+  }>;
+  onOneCLIGatewayStatusChanged: (callback: (status: unknown) => void) => () => void;
+
   // Demo
   seedDemo: () => Promise<{ success: boolean }>;
 

@@ -505,6 +505,8 @@ try {
 
 import { CredentialsManager } from "./services/CredentialsManager"
 import { SettingsManager } from "./services/SettingsManager"
+import { OneCLIGatewayService } from "./services/OneCLIGatewayService"
+import { normalizeOneCLIMode } from "./services/onecliDetection"
 import { PhoneMirrorService } from "./services/PhoneMirrorService"
 import { setVerboseLoggingFlag } from "./verboseLog"
 import { ReleaseNotesManager } from "./update/ReleaseNotesManager"
@@ -984,6 +986,25 @@ export class AppState {
         serviceTier: settingsManager.get('codexCliServiceTier') || 'default',
         modelReasoningEffort: settingsManager.get('codexCliModelReasoningEffort'),
       });
+      // OneCLI credential gateway: restore config, wire routing callback,
+      // kick off non-blocking detection. Routing is (re)applied whenever the
+      // gateway activates, resolves coverage, or dies mid-session.
+      const oneCliGateway = OneCLIGatewayService.getInstance();
+      llmHelper.setOneCLIGateway(oneCliGateway);
+      oneCliGateway.onStatusChange(() => {
+        llmHelper.applyGatewayRouting();
+        BrowserWindow.getAllWindows().forEach((win) => {
+          win.webContents.send('onecli-gateway-status-changed', oneCliGateway.getStatus());
+        });
+      });
+      oneCliGateway.configure({
+        mode: normalizeOneCLIMode(settingsManager.get('onecliMode')),
+        dashboardUrl: settingsManager.get('onecliDashboardUrl'),
+      });
+      oneCliGateway.start(); // fire-and-forget; never blocks startup. If the
+      // configure() above already fired a detection pass (stored config
+      // differs from defaults), start() just JOINS it — redetect() never
+      // queues a duplicate on plain joins, so exactly one pass runs at boot.
       // Restore custom notes and persona for non-premium path
       try {
         const savedNotes = DatabaseManager.getInstance().getCustomNotes();

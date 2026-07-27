@@ -403,6 +403,26 @@ interface ElectronAPI {
     };
   }>;
 
+  // OneCLI credential gateway
+  getOneCLIGatewayConfig: () => Promise<{ mode: 'auto' | 'on' | 'off'; dashboardUrl: string }>;
+  setOneCLIGatewayConfig: (config: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string }) => Promise<{
+    success: boolean;
+    error?: string;
+    config?: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string };
+  }>;
+  getOneCLIGatewayStatus: () => Promise<{
+    mode: 'auto' | 'on' | 'off';
+    detected: boolean;
+    active: boolean;
+    dashboardUrl: string;
+    proxyUrl: string | null;
+    routedProviders: string[];
+    realtimeWsRoutable: boolean | null;
+    warning: string | null;
+    lastError: string | null;
+  }>;
+  onOneCLIGatewayStatusChanged: (callback: (status: unknown) => void) => () => void;
+
   // Demo
   seedDemo: () => Promise<{ success: boolean }>;
 
@@ -1723,6 +1743,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     fastModel?: string;
     timeoutMs?: number;
   }) => ipcRenderer.invoke('test-codex-cli', config),
+
+  // OneCLI credential gateway
+  getOneCLIGatewayConfig: () => ipcRenderer.invoke('get-onecli-gateway-config'),
+  setOneCLIGatewayConfig: (config: { mode: 'auto' | 'on' | 'off'; dashboardUrl: string }) =>
+    ipcRenderer.invoke('set-onecli-gateway-config', config),
+  getOneCLIGatewayStatus: () => ipcRenderer.invoke('get-onecli-gateway-status'),
+  onOneCLIGatewayStatusChanged: (callback: (status: unknown) => void) => {
+    const subscription = (_event: unknown, status: unknown) => callback(status);
+    ipcRenderer.on('onecli-gateway-status-changed', subscription);
+    return () => ipcRenderer.removeListener('onecli-gateway-status-changed', subscription);
+  },
 
   // Demo
   seedDemo: () => ipcRenderer.invoke('seed-demo'),

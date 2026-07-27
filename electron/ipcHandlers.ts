@@ -3994,6 +3994,39 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  // ==================== OneCLI credential gateway ====================
+  safeHandle('get-onecli-gateway-config', () => {
+    const { SettingsManager } = require('./services/SettingsManager');
+    const { normalizeOneCLIMode } = require('./services/onecliDetection');
+    const sm = SettingsManager.getInstance();
+    return {
+      mode: normalizeOneCLIMode(sm.get('onecliMode')),
+      dashboardUrl: sm.get('onecliDashboardUrl') || 'http://127.0.0.1:10254',
+    };
+  });
+
+  safeHandle('set-onecli-gateway-config', (_, config: any) => {
+    try {
+      const { SettingsManager } = require('./services/SettingsManager');
+      const { normalizeOneCLIMode } = require('./services/onecliDetection');
+      const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+      const mode = normalizeOneCLIMode(config?.mode);
+      const dashboardUrl = String(config?.dashboardUrl || '').trim() || 'http://127.0.0.1:10254';
+      const sm = SettingsManager.getInstance();
+      sm.set('onecliMode', mode);
+      sm.set('onecliDashboardUrl', dashboardUrl);
+      OneCLIGatewayService.getInstance().configure({ mode, dashboardUrl });
+      return { success: true, config: { mode, dashboardUrl } };
+    } catch (error: any) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  safeHandle('get-onecli-gateway-status', () => {
+    const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+    return OneCLIGatewayService.getInstance().getStatus();
+  });
+
   safeHandle('set-model', async (_, modelId: string) => {
     try {
       const llmHelper = appState.processingHelper.getLLMHelper();
