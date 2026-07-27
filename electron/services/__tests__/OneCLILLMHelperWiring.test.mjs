@@ -30,14 +30,45 @@ test('gateway routing takes precedence over stored keys, and the placeholder is 
     openai.indexOf('ONECLI_PLACEHOLDER_KEY') < openai.indexOf('this.openaiApiKey'),
     'gateway branch must precede stored-key branch (gateway-first precedence)',
   );
+  
   const claude = methodBody('private rebuildClaudeClient');
   assert.match(claude, /isProviderRouted\('claude'\)/);
-  const deepseek = methodBody('private rebuildDeepseekClient');
-  assert.match(deepseek, /isProviderRouted\('deepseek'\)/);
-  assert.match(deepseek, /DEEPSEEK_BASE_URL/); // baseURL preserved in BOTH branches
+  assert.match(claude, /ONECLI_PLACEHOLDER_KEY/);
+  // Claude gateway branch must come BEFORE stored-key branch.
+  assert.ok(
+    claude.indexOf('ONECLI_PLACEHOLDER_KEY') < claude.indexOf('this.claudeApiKey'),
+    'claude gateway branch must precede stored-key branch (gateway-first precedence)',
+  );
+  
   const groq = methodBody('private rebuildGroqClient');
   assert.match(groq, /isProviderRouted\('groq'\)/);
+  assert.match(groq, /ONECLI_PLACEHOLDER_KEY/);
   assert.match(groq, /httpAgent/); // groq-sdk uses httpAgent, not fetchOptions
+  // Groq gateway branch must come BEFORE stored-key branch.
+  assert.ok(
+    groq.indexOf('ONECLI_PLACEHOLDER_KEY') < groq.indexOf('this.groqApiKey'),
+    'groq gateway branch must precede stored-key branch (gateway-first precedence)',
+  );
+  
+  const deepseek = methodBody('private rebuildDeepseekClient');
+  assert.match(deepseek, /isProviderRouted\('deepseek'\)/);
+  assert.match(deepseek, /ONECLI_PLACEHOLDER_KEY/);
+  // Deepseek gateway branch must come BEFORE stored-key branch.
+  assert.ok(
+    deepseek.indexOf('ONECLI_PLACEHOLDER_KEY') < deepseek.indexOf('this.deepseekApiKey'),
+    'deepseek gateway branch must precede stored-key branch (gateway-first precedence)',
+  );
+  // baseURL preserved in BOTH branches: gateway branch and stored-key branch
+  const deepseekBaseUrlMatches = [];
+  let idx = deepseek.indexOf('DEEPSEEK_BASE_URL');
+  while (idx >= 0) {
+    deepseekBaseUrlMatches.push(idx);
+    idx = deepseek.indexOf('DEEPSEEK_BASE_URL', idx + 1);
+  }
+  assert.ok(
+    deepseekBaseUrlMatches.length >= 2,
+    `deepseek must have DEEPSEEK_BASE_URL in both branches (gateway and stored-key), found ${deepseekBaseUrlMatches.length}`,
+  );
 });
 
 test('OpenAI-style gateway clients pass BOTH the gateway fetch and the dispatcher', () => {
