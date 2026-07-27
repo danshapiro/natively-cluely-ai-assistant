@@ -112,6 +112,11 @@ export interface AppSettings {
     // ── Configurable trigger system ──────────────────────────────────────
     // Per-mode trigger configuration for auto-suggestions.
     triggerConfigs?: Record<string, TriggerConfig>;
+
+    // Debug meeting-audio recording (docs/designs/meeting-audio-recording.md).
+    // Hand-edited flag, no settings UI: when true, each meeting's per-channel
+    // STT audio is recorded to <os.tmpdir()>/iago-recordings/ for local evals.
+    debugRecordMeetings?: boolean;
 }
 
 export interface TriggerCriterion {

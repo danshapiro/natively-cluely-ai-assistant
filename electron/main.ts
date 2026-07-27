@@ -8,6 +8,7 @@ import "./appIdentity"
 import "./fixtureUserData"
 import * as crypto from "crypto"
 import path from "path"
+import os from "os"
 import fs from "fs"
 import util from "util"
 import dns from "dns"
@@ -477,6 +478,14 @@ interface SttStatusPayload {
   channel: 'user' | 'interviewer';
   reconnectAttempts?: number;
 }
+
+// Debug meeting-audio recording indicator payload (docs/designs/meeting-audio-recording.md).
+// Mirrored structurally in preload.ts and src/types/electron.d.ts -- the
+// renderer never imports from electron/*.
+interface RecordingStatusPayload {
+  recording: boolean;
+  directory?: string;
+}
 type ScreenshotCaptureKind = 'full' | 'selective';
 
 interface ScreenshotCaptureSession {
@@ -516,6 +525,7 @@ import { AudioDiscoveryCoordinator } from './audio/AudioDiscoveryCoordinator'
 import type { Side, DiscoveryDeps, DiscoveryEffect } from './audio/AudioDiscoveryCoordinator'
 import { DEFAULT_CONFIG as DISCOVERY_DEFAULT_CONFIG } from './audio/audioDiscoveryCore.mjs'
 import { convertProbeSamplesToPcm16 } from './audio/probePcm.mjs'
+import { MeetingAudioRecorder } from './audio/MeetingAudioRecorder'
 import {
   initPollPlannerState,
   resetSide as resetPollPlannerSide,
@@ -1143,6 +1153,28 @@ export class AppState {
     this.sendToMeetingSurfaces('stt-status', payload);
   }
 
+  private sendRecordingStatus(payload: RecordingStatusPayload): void {
+    this.sendToMeetingSurfaces('recording-status', payload);
+  }
+
+  public getMeetingRecordingDirectory(): string | null {
+    return this.meetingAudioRecorder?.directory ?? this._lastRecordingDirectory;
+  }
+
+  // Authoritative pull-side counterpart of the 'recording-status' push
+  // (ledger A10): a one-shot webContents.send can fire before the overlay's
+  // listener exists (boot race, calendar auto-start near boot, window
+  // recreation), so the overlay pulls this once on mount -- mirroring the
+  // isMeetingActive + safeHandle('get-meeting-active') pairing the Launcher
+  // already uses.
+  public getMeetingRecordingStatus(): RecordingStatusPayload {
+    const recorder = this.meetingAudioRecorder;
+    if (recorder?.active && recorder.directory) {
+      return { recording: true, directory: recorder.directory };
+    }
+    return { recording: false };
+  }
+
   // Public so initializeApp's startup permission checks (UX1) can emit the
   // banner symmetrically with sendSystemAudioPermissionDenied. Other in-class
   // call sites are unaffected.
@@ -1730,6 +1762,13 @@ export class AppState {
   private _audioTestStarting = false;               // P2-12: in-flight guard against concurrent calls
   private googleSTT: STTProvider | null = null; // Interviewer
   private googleSTT_User: STTProvider | null = null; // User
+  // Debug meeting-audio recorder (docs/designs/meeting-audio-recording.md).
+  // Lives on AppState (not the wire* closures) because wireSystemCapture /
+  // wireMicCapture are re-created several times per meeting on
+  // reconfigure/recovery/resume. _lastRecordingDirectory keeps the
+  // open-folder IPC handler working for the rest of the app session.
+  private meetingAudioRecorder: MeetingAudioRecorder | null = null;
+  private _lastRecordingDirectory: string | null = null;
 
   /**
    * Audio auto-selection (docs/designs/audio-device-auto-selection.md
@@ -1911,6 +1950,15 @@ export class AppState {
    * a deeper pipeline change.
    */
   private discoveryPendingPreroll: Record<Side, Buffer | null> = { mic: null, speaker: null };
+  // Debug meeting-audio recording (rate-integrity gate, ledger A3): the rate
+  // of the pending pre-roll above -- probe-NATIVE on live hardware (no
+  // resampler exists in the probe path), 16000 in discovery-fixture mode,
+  // null when unknown. Stamped alongside the buffer in discoveryOpenStt;
+  // consumed + cleared together with it by the pre-roll seams in
+  // wireSystemCapture/wireMicCapture. (The other sites that null the buffer
+  // leave a stale rate behind, which is unreadable: the seams gate on the
+  // buffer being non-null.)
+  private discoveryPendingPrerollRate: Record<Side, number | null> = { mic: null, speaker: null };
 
   /**
    * DiscoveryDeps.openCandidates: open one native probe per candidate device
@@ -2240,6 +2288,21 @@ export class AppState {
         const probeBuffer = winningProbe.takeBuffered(latchIndex);
         if (probeBuffer?.samples?.length) {
           this.discoveryPendingPreroll[side] = convertProbeSamplesToPcm16(probeBuffer.samples);
+          // Debug meeting-audio recording (rate-integrity gate, ledger A3):
+          // remember the pre-roll's ACTUAL rate so the tee seams can compare
+          // it against the live stream's locked rate. Native probes capture
+          // at the device's NATIVE hardware rate (AudioProbe.get_sample_rate;
+          // there is no resampler anywhere in the probe path);
+          // FixtureAudioProbe exposes no getSampleRate and runs at the
+          // canonical 16000 (DISCOVERY_FIXTURE_SAMPLE_RATE,
+          // FixtureAudioProbe.ts); anything else is unknown -> null, and the
+          // seams then skip the tee rather than guess.
+          this.discoveryPendingPrerollRate[side] =
+            typeof winningProbe.getSampleRate === 'function'
+              ? winningProbe.getSampleRate()
+              : isDiscoveryFixtureMode()
+                ? 16000
+                : null;
         }
         if (typeof winningProbe.getResolvedDeviceId === 'function') {
           const nativeResolvedId = winningProbe.getResolvedDeviceId();
@@ -3324,10 +3387,29 @@ export class AppState {
       if (chunkCount === 1 && this.discoveryPendingPreroll.speaker) {
         const preroll = this.discoveryPendingPreroll.speaker;
         this.discoveryPendingPreroll.speaker = null;
+        const prerollRate = this.discoveryPendingPrerollRate.speaker;
+        this.discoveryPendingPrerollRate.speaker = null;
         console.log(`${prefix}Prepending discovery pre-roll (${preroll.length}B) to Interviewer STT stream.`);
+        // Debug-recording tee: the pre-roll is part of what STT hears, so it
+        // belongs in the WAV -- but ONLY when its rate matches the stream's
+        // locked rate (ledger A3). On live hardware the discovery pre-roll is
+        // at the probe's NATIVE rate (~48kHz; no resampler exists in the
+        // probe path -- microphone.rs, probePcm.mjs) while this stream is
+        // locked at capture.getSampleRate() (16k), so recording it would
+        // embed ~3x-slow audio in a 16k-labeled WAV. In fixture mode probe
+        // and capture are both genuinely 16k, so the pre-roll IS recorded.
+        // The skip mirrors a PRE-EXISTING product bug (ledger N2): the
+        // native-rate pre-roll is fed to the 16k-locked STT stream today
+        // (chipmunked pre-roll) -- follow-up outside this change.
+        if (prerollRate === capture.getSampleRate()) {
+          this.meetingAudioRecorder?.writeChunk('system', preroll, prerollRate);
+        } else if (this.meetingAudioRecorder) {
+          console.warn(`${prefix}debugRecordMeetings: NOT recording discovery pre-roll (rate ${prerollRate ?? 'unknown'}Hz != locked ${capture.getSampleRate()}Hz) -- mirrors the pre-existing chipmunked-preroll STT bug.`);
+        }
         this.googleSTT?.write(preroll);
       }
 
+      this.meetingAudioRecorder?.writeChunk('system', chunk, capture.getSampleRate());
       this.googleSTT?.write(chunk);
     });
     capture.on('sample_rate_changed', (rate: number) => {
@@ -3428,7 +3510,16 @@ export class AppState {
       if (chunkCount === 1 && this.discoveryPendingPreroll.mic) {
         const preroll = this.discoveryPendingPreroll.mic;
         this.discoveryPendingPreroll.mic = null;
+        const prerollRate = this.discoveryPendingPrerollRate.mic;
+        this.discoveryPendingPrerollRate.mic = null;
         console.log(`${prefix}Prepending discovery pre-roll (${preroll.length}B) to User STT stream.`);
+        // Debug-recording tee + rate gate -- mirror of wireSystemCapture's
+        // (see that handler's comment for the full rationale).
+        if (prerollRate === capture.getSampleRate()) {
+          this.meetingAudioRecorder?.writeChunk('mic', preroll, prerollRate);
+        } else if (this.meetingAudioRecorder) {
+          console.warn(`${prefix}debugRecordMeetings: NOT recording discovery pre-roll (rate ${prerollRate ?? 'unknown'}Hz != locked ${capture.getSampleRate()}Hz) -- mirrors the pre-existing chipmunked-preroll STT bug.`);
+        }
         this.googleSTT_User?.write(preroll);
       }
       if (!this._micSttRateApplied && this.googleSTT_User && this.microphoneCapture === capture) {
@@ -3533,6 +3624,7 @@ export class AppState {
         }
       }
 
+      this.meetingAudioRecorder?.writeChunk('mic', chunk, capture.getSampleRate());
       this.googleSTT_User?.write(chunk);
     });
     capture.on('sample_rate_changed', (rate: number) => {
@@ -5742,6 +5834,57 @@ export class AppState {
     const meetingGeneration = ++this._meetingGeneration;
     this.isMeetingActive = true;
     this.broadcastMeetingState()
+    // Debug meeting-audio recording (docs/designs/meeting-audio-recording.md):
+    // when the hand-edited settings.json flag is on, tee exactly the bytes
+    // STT hears into per-channel WAVs for replay as local evals. Strictly
+    // best-effort -- failure must never interrupt capture or STT. Started
+    // before the audio-init IIFE below so the very first chunk is teed.
+    try {
+      // Idempotent start (ledger A13): startMeeting has NO re-entrancy guard
+      // (unlike endMeeting's _endMeetingInFlight), and both the calendar
+      // notification click and the start-meeting IPC can re-enter it while a
+      // meeting is already active. The audio pipeline self-heals via
+      // _meetingGeneration; the recorder must not double-start or leak the
+      // stale instance -- stop it loudly and start fresh.
+      if (this.meetingAudioRecorder) {
+        console.warn('[Main] debugRecordMeetings: re-entrant startMeeting with a recorder still active -- stopping the stale recorder before starting fresh.');
+        this.meetingAudioRecorder.stop();
+        this.meetingAudioRecorder = null;
+        this.sendRecordingStatus({ recording: false });
+      }
+      if (SettingsManager.getInstance().get('debugRecordMeetings') === true) {
+        // Privacy gate (ledger A7 -- extends MeetingPersistence.stopMeeting's
+        // fail-secure posture to meeting START): when the user asked for no
+        // persistence -- globally (meetingRetention 'never') or per-meeting
+        // (metadata.doNotPersist, stamped by the launcher at start) -- audio,
+        // which is strictly MORE sensitive than the transcript that gate
+        // protects, must not hit the disk either. Loud skip-log so a
+        // developer expecting a recording knows exactly why there is none.
+        const retentionNever = SettingsManager.getInstance().get('meetingRetention') === 'never';
+        const doNotPersistMeeting = metadata?.doNotPersist === true;
+        if (retentionNever || doNotPersistMeeting) {
+          console.warn(
+            `[Main] debugRecordMeetings: NOT recording this meeting -- ${retentionNever ? "meetingRetention is 'never'" : 'meeting metadata sets doNotPersist'}, which takes precedence over the debug flag (privacy gate).`,
+          );
+        } else {
+          const recorder = new MeetingAudioRecorder({
+            baseDir: path.join(os.tmpdir(), 'iago-recordings'),
+            onFailure: () => {
+              // Recorder already tore itself down and logged; clear the UI note.
+              this.meetingAudioRecorder = null;
+              this.sendRecordingStatus({ recording: false });
+            },
+          });
+          if (recorder.start() && recorder.directory) {
+            this.meetingAudioRecorder = recorder;
+            this._lastRecordingDirectory = recorder.directory;
+            this.sendRecordingStatus({ recording: true, directory: recorder.directory });
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[Main] debugRecordMeetings: failed to start meeting audio recorder:', e);
+    }
     if (metadata) {
       this.intelligenceManager.setMeetingMetadata(metadata);
     }
@@ -6090,6 +6233,16 @@ export class AppState {
     const dyingMicrophoneCapture = this.microphoneCapture;
     this.systemAudioCapture = null;
     this.microphoneCapture = null;
+    // Debug meeting-audio recording: stop now that the captures are detached
+    // (writeChunk is a safe no-op for any straggler 'data' events from the
+    // dying captures). Keep a handle so meta.json can be stamped with the
+    // meeting id once persistence mints it below.
+    const finishedRecorder = this.meetingAudioRecorder;
+    this.meetingAudioRecorder = null;
+    if (finishedRecorder) {
+      finishedRecorder.stop();
+      this.sendRecordingStatus({ recording: false });
+    }
     const captureTeardownPromise = Promise.all([
       Promise.resolve(dyingSystemCapture?.destroy()).catch((e) => {
         console.error('[Main] System capture teardown failed:', e);
@@ -6189,6 +6342,12 @@ export class AppState {
         // 3. Snapshot transcript + persist placeholder + queue title/summary LLM.
         //    intelligenceManager.stopMeeting itself runs LLM in background.
         const meetingId = await this.intelligenceManager.stopMeeting();
+
+        // Debug meeting-audio recording: pair the recording with its
+        // transcript. The id is null for <1s meetings or retention 'never'.
+        if (meetingId && finishedRecorder) {
+          finishedRecorder.setMeetingId(meetingId);
+        }
 
         // 5. RAG cleanup — same logic as before, just inside the BG IIFE.
         if (meetingId) {
