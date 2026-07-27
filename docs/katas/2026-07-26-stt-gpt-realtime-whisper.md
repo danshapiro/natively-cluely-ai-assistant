@@ -2,6 +2,7 @@
 
 **Filed**: 2026-07-26
 **Severity**: MEDIUM — current models work, but we're off OpenAI's recommended streaming path
+**Status**: RESOLVED 2026-07-27 — implemented per docs/plans/2026-07-27-stt-gpt-realtime-whisper.md (gpt-realtime-whisper primary with client commit engine; gpt-4o ladder + whisper-1 REST retained as fallback)
 
 ## Evidence
 
