@@ -5,9 +5,9 @@
 > quality review after each task. Steps use checkbox (`- [ ]`) syntax
 > for tracking.
 
-**Goal:** When the OneCLI credential-injection gateway is present on the machine, route Iago's cloud LLM provider traffic through it **in preference to** locally stored API keys, with per-provider empirical coverage probes, graceful fallback to stored keys, and a settings UI showing what is routed where.
+**Goal:** When the OneCLI credential-injection gateway is present on the machine, route Iago's cloud LLM provider traffic through it **in preference to** locally stored API keys, with per-provider coverage resolved by gateway secret introspection (empirical probes as fallback), graceful fallback to stored keys, and a settings UI showing what is routed where.
 
-**Architecture:** A new stateful singleton `OneCLIGatewayService` (main process) owns detection (settings mode → env signals → health probe), agent-token + CA acquisition from the OneCLI dashboard API, per-provider coverage probes through the gateway, and a health loop with backoff. `LLMHelper` client construction is refactored into per-provider `rebuild*Client()` methods that consult the service: when a provider is gateway-routed, the SDK client is constructed with the placeholder key `onecli-managed` and an **explicit per-client proxy transport** (undici `ProxyAgent` dispatcher for OpenAI/Anthropic/DeepSeek, `HttpsProxyAgent` for groq-sdk/axios/ws) that trusts the gateway CA **only on those requests**. Embeddings, key-test probes, REST STT, and streaming-WS STT get the same treatment. Gemini is permanently stored-key (its SDK has no transport hook — verified).
+**Architecture:** A new stateful singleton `OneCLIGatewayService` (main process) owns detection (settings mode → env signals → health probe), agent-token + CA acquisition from the OneCLI dashboard API, per-provider coverage via `GET /v1/secrets` introspection (empirical probes as the fallback/validity check), and a health loop with backoff that probes the proxy's own `/healthz` (the dashboard's `/v1/health` is static-ok and never reflects proxy death). `LLMHelper` client construction is refactored into per-provider `rebuild*Client()` methods that consult the service: when a provider is gateway-routed, the SDK client is constructed with the placeholder key `onecli-managed` and an **explicit per-client proxy transport** (undici `ProxyAgent` dispatcher for OpenAI/Anthropic/DeepSeek, `HttpsProxyAgent` for groq-sdk/axios/ws) that trusts the gateway CA **only on those requests**. Embeddings, key-test probes, REST STT, and streaming-WS STT get the same treatment. Gemini is permanently stored-key (its SDK has no transport hook — verified).
 
 **Tech Stack:** TypeScript (Electron 33 main = Node 20.18.3 + React renderer), `undici` (ProxyAgent + fetch, new direct dep), `https-proxy-agent` (new direct dep, already hoisted transitively at 7.0.6), Node built-in test runner (`node --test`, `.test.mjs`).
 
@@ -32,11 +32,11 @@ Every task's requirements implicitly include this section.
 - **Never persist the placeholder key or the agent token** into CredentialsManager, SettingsManager, `.env`, or any file. Agent token is memory-only, re-fetched each run.
 - **Never log agent tokens.** Sanitize error text with `aoc_[A-Za-z0-9_\-]+` → `aoc_[REDACTED]`.
 - **Gateway CA trusted per-transport only** (undici `requestTls.ca` / agent `ca` option). Never `NODE_EXTRA_CA_CERTS`, never global dispatcher, never system CA install.
-- **Precedence (THE user decision, deliberately inverting onecli.md guidance):** a provider routes via gateway when the gateway is detected AND that provider's coverage probe passes — even if the user has a stored/env key. `off` disables entirely; `on` forces detection failure to surface as a visible warning instead of silent fallback.
+- **Precedence (THE user decision, deliberately inverting onecli.md guidance):** a provider routes via gateway when the gateway is detected AND that provider is covered (per `/v1/secrets` introspection, or the probe fallback) — even if the user has a stored/env key. `off` disables entirely; `on` forces detection failure to surface as a visible warning instead of silent fallback.
 - **Placeholder key literal:** `onecli-managed` (exported as `ONECLI_PLACEHOLDER_KEY`). Do not redact it in logs (it is not a secret).
 - **Out of scope:** Codex CLI path, custom/cURL providers, LiteLLM, Ollama/local models, Gemini gateway routing (SDK transport-unsupported), STT model-ladder modernization, modifying OneCLI.
 - **Existing SDK timeouts stay as-is** (the gateway adds a hop; do not change `withTimeout`/axios timeouts).
-- **Live gateway is available in WSL** (dashboard `http://127.0.0.1:10254`, health `GET /v1/health`; this machine runs AUTH_MODE=local). Live tests MUST unset/ignore env provider keys (`OPENAI_API_KEY` may linger stale in the parent env).
+- **Live gateway is available in WSL** (dashboard `http://127.0.0.1:10254`, proxy `http://127.0.0.1:10255`; this machine runs AUTH_MODE=local). Proxy liveness = `GET http://127.0.0.1:10255/healthz` (200, EMPTY body — status-code check only); the dashboard's `/v1/health` returns ok unconditionally and must never be used as a proxy-liveness signal. Live tests MUST unset/ignore env provider keys (`OPENAI_API_KEY` may linger stale in the parent env).
 - **Live-network tests are opt-in/manual** — the live script is named `*.manual.mjs` so the `*.test.mjs` globs never pick it up.
 - **IPC additions go in THREE places:** `electron/ipcHandlers.ts`, `electron/preload.ts` (interface + `exposeInMainWorld`), `src/types/electron.d.ts`.
 - **Commits:** conventional commits; every commit body ends with (verbatim, including the blank line between the two lines):
@@ -45,7 +45,7 @@ Every task's requirements implicitly include this section.
 
   Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>
   ```
-- Key reference facts (verified 2026-07-27): `openai@6.38.0` / `@anthropic-ai/sdk@0.74.0` accept `fetch` + `fetchOptions` (undici `dispatcher`), NOT `httpAgent`; `groq-sdk@0.37.0` bundles node-fetch@2 and accepts `httpAgent` only; `@google/genai@1.52.0` has NO transport hook; Electron 33.4.11 main process = Node 20.18.3 with global fetch (bundled undici 6.21.1 — which is why we pass npm-undici's own `fetch` alongside its `dispatcher`).
+- Key reference facts (verified 2026-07-27, incl. live-validation pass): `openai@6.38.0` / `@anthropic-ai/sdk@0.74.0` accept `fetch` + `fetchOptions` (undici `dispatcher`), NOT `httpAgent`; `groq-sdk@0.37.0` bundles node-fetch@2 and accepts `httpAgent` only; `@google/genai@1.52.0` has NO transport hook; Electron 33.4.11 main process = Node 20.18.3 with global fetch (bundled undici 6.21.1 — which is why we pass npm-undici's own `fetch` alongside its `dispatcher`). Live-verified: undici `ProxyAgent {uri, token, requestTls:{ca}}` works E2E against the real gateway under BOTH node and Electron-as-node; https-proxy-agent@7.0.6's ctor `{ca}` never reaches origin TLS — set `agent.options.ca = caPem` post-construction (missing-CA failure class is `SELF_SIGNED_CERT_IN_CHAIN`); the gateway relays SSE unbuffered (per-chunk timing + forward.rs `bytes_stream()`); `GET /v1/secrets` enumerates configured injection (hostPattern + injectionConfig) — the coverage introspection endpoint; realtime WS: model `gpt-realtime`, NO `OpenAI-Beta` header, success gate = first server event `session.created`; container-config env proxy URLs use host `host.docker.internal` (container-perspective) — rewrite to the dashboard host before use.
 
 **Scope check:** this is one subsystem (gateway routing) with integration points (LLMHelper, embeddings, STT, UI) that only make sense together against the same service; one plan, with the end-to-end proof carried by the live verification script (Task 5) plus the Windows manual QA checklist (Task 13).
 
@@ -57,8 +57,8 @@ Every task's requirements implicitly include this section.
 |---|---|---|
 | `electron/services/onecliDetection.ts` | create | Pure detection functions: env-signal parsing, `aoc_` proxy-URL recognition, mode normalization. Zero Electron imports (behaviorally testable). |
 | `electron/services/onecliTransport.ts` | create | Placeholder constant + transport factories: undici `ProxyAgent` dispatcher, gateway-bound `fetch`, `HttpsProxyAgent`, per-request OpenAI fetch resolver for embeddings. |
-| `electron/services/onecliCoverage.ts` | create | Per-provider coverage probe targets + runner, realtime-WS probe, `GATEWAY_TRANSPORT_UNSUPPORTED` (gemini). |
-| `electron/services/OneCLIGatewayService.ts` | create | Stateful singleton: detection→activation lifecycle, token+CA acquisition (401-safe), health loop + backoff, routing table, status, change events. |
+| `electron/services/onecliCoverage.ts` | create | Coverage via `/v1/secrets` introspection (primary) + probe fallback/validity runner with gateway-body classifier, realtime-WS probe (`session.created` gate), `GATEWAY_TRANSPORT_UNSUPPORTED` (gemini). |
+| `electron/services/OneCLIGatewayService.ts` | create | Stateful singleton: detection→activation lifecycle, token+CA acquisition (401-safe), proxy `/healthz` health loop + backoff, routing table, status, change events. |
 | `electron/services/SettingsManager.ts` | modify | Add `onecliMode` / `onecliDashboardUrl` to `AppSettings` (non-secret only). |
 | `electron/LLMHelper.ts` | modify | Per-provider `rebuild*Client()` methods consulted by constructor + setters; `setOneCLIGateway` / `applyGatewayRouting`. |
 | `electron/main.ts` | modify | Boot wiring in `AppState` ctor; status→rebuild+broadcast; RAG embeddings key fallback; STT provider gateway wiring. |
@@ -351,10 +351,10 @@ test('buildProxyAuthorization is Basic base64("x:<token>") — the gateway proxy
   );
 });
 
-test('createGatewayDispatcher returns a live undici dispatcher (has dispatch/close)', async () => {
+test('createGatewayDispatcher returns a live undici dispatcher (has dispatch/destroy)', async () => {
   const d = createGatewayDispatcher('http://127.0.0.1:10255', 'aoc_tok', FAKE_CA);
   assert.equal(typeof d.dispatch, 'function');
-  await d.close();
+  await d.destroy(); // destroy(), never close() — see Task 4 teardown rule
 });
 
 test('createGatewayFetch binds the dispatcher and preserves caller init options', async () => {
@@ -368,15 +368,21 @@ test('createGatewayFetch binds the dispatcher and preserves caller init options'
   await assert.rejects(
     gwFetch('https://api.openai.com/v1/models', { method: 'GET', signal: AbortSignal.timeout(1500) }),
   );
-  await d.close();
+  await d.destroy();
 });
 
-test('createGatewayHttpAgent embeds x:<token> credentials and the CA option', () => {
+test('createGatewayHttpAgent embeds x:<token> credentials and puts the CA where origin TLS reads it', () => {
   const agent = createGatewayHttpAgent('http://127.0.0.1:10255', 'aoc_tok', FAKE_CA);
   // https-proxy-agent exposes the parsed proxy URL on .proxy
   assert.equal(agent.proxy.username, 'x');
   assert.equal(decodeURIComponent(agent.proxy.password), 'aoc_tok');
-  assert.equal(agent.connectOpts.ca, FAKE_CA);
+  // LOAD-BEARING (validated 2026-07-27, A4 falsified): the ctor `{ ca }` lands
+  // only in connectOpts — the PLAINTEXT proxy socket, where ca is inert. A
+  // previous draft asserted `agent.connectOpts.ca`, which passes while runtime
+  // origin TLS fails SELF_SIGNED_CERT_IN_CHAIN. The option that actually
+  // reaches the tunneled origin tls.connect() is `agent.options` (merged by
+  // http.Agent into per-request opts) — assert THAT.
+  assert.equal(agent.options.ca, FAKE_CA);
   agent.destroy();
 });
 ```
@@ -418,7 +424,7 @@ export function buildProxyAuthorization(agentToken: string): string {
 
 /**
  * undici ProxyAgent for the OpenAI/Anthropic/DeepSeek SDK clients
- * (fetchOptions.dispatcher) and for coverage probes.
+ * (fetchOptions.dispatcher) and for the coverage probe fallback.
  * requestTls.ca trusts the gateway's MITM CA for the tunneled origin TLS on
  * THIS dispatcher only.
  */
@@ -445,14 +451,25 @@ export function createGatewayFetch(dispatcher: ProxyAgent): typeof globalThis.fe
 /**
  * Node-style Agent for the transports that predate undici dispatchers:
  * groq-sdk (node-fetch@2 httpAgent), axios (httpsAgent + proxy:false), and
- * the ws upgrade request. Credentials ride in the proxy URL userinfo; the CA
- * option is applied to the tunneled TLS connection (live-verified in Task 5).
+ * the ws upgrade request. Credentials ride in the proxy URL userinfo.
+ *
+ * CA plumbing (live-verified 2026-07-27, node 20/22 AND Electron-as-node):
+ * https-proxy-agent@7.0.6's constructor `{ ca }` NEVER reaches the tunneled
+ * ORIGIN TLS — dist/index.js:64 overwrites `this.options` right after
+ * super(opts), so ctor opts land only in `connectOpts`, which is used solely
+ * for the PLAINTEXT proxy socket (net.connect) where `ca` is inert. The origin
+ * upgrade (tls.connect over the tunnel) merges from `agent.options`, so we set
+ * the CA there post-construction. Without this, every request fails
+ * SELF_SIGNED_CERT_IN_CHAIN. (200 through the real gateway with this fix.)
  */
 export function createGatewayHttpAgent(proxyUrl: string, agentToken: string, caPem: string): HttpsProxyAgent<string> {
     const url = new URL(proxyUrl);
     url.username = 'x';
     url.password = agentToken;
-    return new HttpsProxyAgent(url.toString(), { ca: caPem });
+    const agent = new HttpsProxyAgent(url.toString());
+    // Post-construction assignment is the load-bearing step — see comment above.
+    (agent as any).options.ca = caPem;
+    return agent;
 }
 ```
 
@@ -462,7 +479,7 @@ export function createGatewayHttpAgent(proxyUrl: string, agentToken: string, caP
 npm run build:electron
 node --test electron/services/__tests__/OneCLITransport.test.mjs
 ```
-Expected: PASS (5 tests). If the `agent.connectOpts.ca` assertion fails because your installed https-proxy-agent exposes options differently, inspect `node_modules/https-proxy-agent/dist/index.js` and assert on the actual property that stores constructor opts (v7 stores them as `connectOpts`) — do not weaken the test to "agent exists".
+Expected: PASS (5 tests). Do NOT "simplify" `createGatewayHttpAgent` back to a ctor `{ ca }` (and do not assert `connectOpts.ca` — that is the plaintext proxy socket's options bag; a ctor-ca agent passes that assertion while failing origin TLS at runtime with `SELF_SIGNED_CERT_IN_CHAIN`). If `agent.options` is shaped differently on your installed https-proxy-agent, inspect `node_modules/https-proxy-agent/dist/index.js` and keep the assertion on whatever bag feeds the origin `tls.connect` merge — do not weaken the test to "agent exists".
 
 - [ ] **Step 5: Commit**
 
@@ -473,19 +490,26 @@ git commit -m "feat(onecli): explicit per-client gateway transports (undici disp
 
 ---
 
-### Task 3: Coverage probe module (per-provider + realtime WS)
+### Task 3: Coverage module — `/v1/secrets` introspection first, probes as fallback/validity, realtime WS
+
+Redesigned after the 2026-07-27 validation pass (A8 falsified): the dashboard DOES enumerate coverage. `GET <dashboardUrl>/v1/secrets` exists (unauthenticated under AUTH_MODE=local today; the live response enumerated 12 secrets, each with `hostPattern` + `injectionConfig{headerName,valueFormat}`), and its host patterns matched the empirical probe results exactly. Introspection is therefore the PRIMARY coverage source — a provider is "covered" iff a secret's `hostPattern` matches its API host. The per-provider probe runner stays, but demoted to (a) fallback when `/v1/secrets` returns non-200 (it may gain auth later) and (b) optional key-validity confirmation. Net effect: the module gets SIMPLER (probes become cheap GETs of the providers' models endpoints; no request bodies, no model registry dependency).
 
 **Files:**
 - Create: `electron/services/onecliCoverage.ts`
 - Test: `electron/services/__tests__/OneCLICoverage.test.mjs`
 
 **Interfaces:**
-- Consumes: `ONECLI_PLACEHOLDER_KEY` (Task 2), `MODELS` from `electron/llm/modelRegistry` (existing; keys `openai|claude|gemini|groq|deepseek`, each with `.default`), `ws` package.
+- Consumes: `ONECLI_PLACEHOLDER_KEY` (Task 2), `ws` package.
 - Produces (imported by Task 4 from `./onecliCoverage`):
   - `type CloudProvider = 'openai' | 'claude' | 'groq' | 'deepseek' | 'gemini'`
   - `GATEWAY_TRANSPORT_UNSUPPORTED: CloudProvider[]` (contains exactly `'gemini'`)
-  - `coverageProbeTargets(): Array<{ provider: Exclude<CloudProvider, 'gemini'>; url: string; headers: Record<string, string>; body: unknown }>`
-  - `runCoverageProbes(gatewayFetch: typeof globalThis.fetch): Promise<Partial<Record<CloudProvider, boolean>>>`
+  - `PROVIDER_API_HOSTS: Record<Exclude<CloudProvider, 'gemini'>, string>`
+  - `hostPatternMatches(pattern: string, host: string): boolean`
+  - `coverageFromSecrets(secrets: GatewaySecret[]): Partial<Record<CloudProvider, boolean>>`
+  - `resolveCoverage(options: { dashboardUrl: string; fetchImpl: typeof globalThis.fetch; gatewayFetch: typeof globalThis.fetch; headers?: Record<string, string> }): Promise<Partial<Record<CloudProvider, boolean>>>` — the entry point Task 4 uses (introspection first, probe fallback)
+  - `coverageProbeTargets(): Array<{ provider: Exclude<CloudProvider, 'gemini'>; url: string; headers: Record<string, string> }>`
+  - `classifyProbeResponse(status: number, bodyText: string): 'covered' | 'not_covered' | 'invalid_key' | 'indeterminate'`
+  - `runCoverageProbes(gatewayFetch: typeof globalThis.fetch, opts?: { attempts?: number; backoffMs?: number }): Promise<Partial<Record<CloudProvider, boolean>>>`
   - `probeRealtimeWsThroughGateway(agent: unknown, caPem: string): Promise<boolean>`
 
 - [ ] **Step 1: Write the failing test**
@@ -497,48 +521,110 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GATEWAY_TRANSPORT_UNSUPPORTED,
+  hostPatternMatches,
+  coverageFromSecrets,
+  resolveCoverage,
   coverageProbeTargets,
+  classifyProbeResponse,
   runCoverageProbes,
 } from '../../../dist-electron/electron/services/onecliCoverage.js';
 
-test('gemini is permanently transport-unsupported (SDK has no fetch/agent/dispatcher hook)', () => {
+// Mirrors the REAL /v1/secrets shape captured live 2026-07-27 (each secret:
+// type/name/scope + hostPattern + pathPattern + injectionConfig{headerName,
+// valueFormat}). This machine's live response had 12 secrets incl. openai,
+// deepseek, and gemini — no anthropic, no groq.
+const LIVE_SHAPED_SECRETS = [
+  { type: 'openai', name: 'OpenAI', scope: 'user', hostPattern: 'api.openai.com', pathPattern: '*', injectionConfig: { headerName: 'Authorization', valueFormat: 'Bearer {value}' } },
+  { type: 'generic', name: 'DeepSeek', scope: 'user', hostPattern: 'api.deepseek.com', pathPattern: '*', injectionConfig: { headerName: 'Authorization', valueFormat: 'Bearer {value}' } },
+  { type: 'generic', name: 'Gemini', scope: 'user', hostPattern: 'generativelanguage.googleapis.com', pathPattern: '*', injectionConfig: { headerName: 'x-goog-api-key', valueFormat: '{value}' } },
+];
+
+test('gemini is permanently transport-unsupported (SDK-side; independent of coverage)', () => {
   assert.deepEqual(GATEWAY_TRANSPORT_UNSUPPORTED, ['gemini']);
 });
 
-test('coverage probes target exactly the four proxyable cloud providers with placeholder auth', () => {
+test('hostPatternMatches: exact and *.suffix wildcard (OneCLI host_matches semantics)', () => {
+  assert.equal(hostPatternMatches('api.openai.com', 'api.openai.com'), true);
+  assert.equal(hostPatternMatches('*.openai.com', 'api.openai.com'), true);
+  assert.equal(hostPatternMatches('api.openai.com', 'api.groq.com'), false);
+  assert.equal(hostPatternMatches('', 'api.openai.com'), false);
+});
+
+test('coverageFromSecrets maps hostPatterns onto the four proxyable providers', () => {
+  const coverage = coverageFromSecrets(LIVE_SHAPED_SECRETS);
+  assert.equal(coverage.openai, true);
+  assert.equal(coverage.deepseek, true);
+  assert.equal(coverage.claude, false); // no anthropic secret configured
+  assert.equal(coverage.groq, false);
+});
+
+test('resolveCoverage uses /v1/secrets introspection as primary and never probes when it answers', async () => {
+  let probed = false;
+  const fetchImpl = async (url) => {
+    assert.match(String(url), /\/v1\/secrets$/);
+    return { status: 200, json: async () => LIVE_SHAPED_SECRETS };
+  };
+  const gatewayFetch = async () => { probed = true; throw new Error('must not probe'); };
+  const coverage = await resolveCoverage({ dashboardUrl: 'http://127.0.0.1:10254', fetchImpl, gatewayFetch });
+  assert.equal(coverage.openai, true);
+  assert.equal(coverage.claude, false);
+  assert.equal(probed, false);
+});
+
+test('resolveCoverage falls back to empirical probes when /v1/secrets is unavailable (it may gain auth later)', async () => {
+  const fetchImpl = async () => ({ status: 401, json: async () => ({}) });
+  const seen = [];
+  const gatewayFetch = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes('api.openai.com')) return { status: 200, text: async () => '{}' };
+    // Verified no-key taxonomy: upstream status PRESERVED, body REWRITTEN to gateway JSON.
+    return { status: 401, text: async () => JSON.stringify({ error: 'credential_not_found', hostname: 'x' }) };
+  };
+  const coverage = await resolveCoverage({ dashboardUrl: 'http://127.0.0.1:10254', fetchImpl, gatewayFetch });
+  assert.equal(coverage.openai, true);
+  assert.equal(coverage.claude, false);
+  assert.equal(coverage.groq, false);
+  assert.equal(coverage.deepseek, false);
+  assert.equal(seen.length, 4);
+});
+
+test('probe targets: anthropic sends BOTH x-api-key AND Authorization placeholders (OAuth-type secrets replace Authorization only)', () => {
   const targets = coverageProbeTargets();
   assert.deepEqual(targets.map((t) => t.provider).sort(), ['claude', 'deepseek', 'groq', 'openai']);
   const byProvider = Object.fromEntries(targets.map((t) => [t.provider, t]));
-  assert.equal(byProvider.openai.url, 'https://api.openai.com/v1/chat/completions');
-  assert.equal(byProvider.claude.url, 'https://api.anthropic.com/v1/messages');
-  assert.equal(byProvider.groq.url, 'https://api.groq.com/openai/v1/chat/completions');
-  assert.equal(byProvider.deepseek.url, 'https://api.deepseek.com/chat/completions');
+  // Cheap, non-metered GETs of the providers' models endpoints (all auth-required).
+  assert.equal(byProvider.openai.url, 'https://api.openai.com/v1/models');
+  assert.equal(byProvider.claude.url, 'https://api.anthropic.com/v1/models');
+  assert.equal(byProvider.groq.url, 'https://api.groq.com/openai/v1/models');
+  assert.equal(byProvider.deepseek.url, 'https://api.deepseek.com/models');
   assert.equal(byProvider.openai.headers.Authorization, 'Bearer onecli-managed');
+  // Anthropic API-key secrets inject via x-api-key; OAuth-type secrets inject
+  // via Authorization REPLACEMENT only — an x-api-key-only probe would
+  // false-negative on OAuth secrets, so send both placeholders.
   assert.equal(byProvider.claude.headers['x-api-key'], 'onecli-managed');
+  assert.equal(byProvider.claude.headers.Authorization, 'Bearer onecli-managed');
   assert.equal(byProvider.claude.headers['anthropic-version'], '2023-06-01');
-  // Cheap probes: tiny prompt, capped output where the API supports it
-  assert.equal(byProvider.claude.body.max_tokens, 10);
-  assert.equal(byProvider.openai.body.reasoning_effort, 'none');
 });
 
-test('runCoverageProbes maps HTTP 200/201 to routed=true and everything else to false', async () => {
-  const seen = [];
-  const fakeFetch = async (url) => {
-    seen.push(String(url));
-    if (String(url).includes('api.openai.com')) {
-      return { status: 200, text: async () => '{}' };
-    }
-    if (String(url).includes('api.anthropic.com')) {
-      return { status: 401, text: async () => '{}' };
-    }
-    throw new Error('ECONNREFUSED');
-  };
-  const results = await runCoverageProbes(fakeFetch);
-  assert.equal(results.openai, true);
-  assert.equal(results.claude, false);
-  assert.equal(results.groq, false);
-  assert.equal(results.deepseek, false);
-  assert.equal(seen.length, 4);
+test('classifyProbeResponse implements the verified gateway response taxonomy', () => {
+  assert.equal(classifyProbeResponse(200, '{}'), 'covered');
+  // Gateway rewrote the body (no key to inject): NOT covered, deterministic.
+  assert.equal(classifyProbeResponse(401, JSON.stringify({ error: 'credential_not_found' })), 'not_covered');
+  assert.equal(classifyProbeResponse(403, JSON.stringify({ error: 'access_restricted' })), 'not_covered');
+  assert.equal(classifyProbeResponse(400, JSON.stringify({ error: 'app_not_connected' })), 'not_covered');
+  // Bare provider 401 (no gateway JSON marker): a key IS configured but invalid.
+  assert.equal(classifyProbeResponse(401, JSON.stringify({ error: { message: 'Incorrect API key provided' } })), 'invalid_key');
+  // Transient statuses are never a permanent verdict.
+  assert.equal(classifyProbeResponse(429, ''), 'indeterminate');
+  assert.equal(classifyProbeResponse(502, JSON.stringify({ error: 'bad_gateway' })), 'indeterminate');
+});
+
+test('indeterminate probes get a bounded retry and never a permanent verdict', async () => {
+  let calls = 0;
+  const gatewayFetch = async () => { calls += 1; throw new Error('ECONNREFUSED'); };
+  const results = await runCoverageProbes(gatewayFetch, { attempts: 2, backoffMs: 1 });
+  assert.equal(results.openai, false); // not routed THIS pass; service backoff re-probes
+  assert.equal(calls, 8); // 4 providers x 2 bounded attempts
 });
 ```
 
@@ -554,13 +640,23 @@ Expected: FAIL — module not found.
 Create `electron/services/onecliCoverage.ts`:
 
 ```ts
-// Per-provider empirical coverage probes: injection is configured per secret
-// per host inside OneCLI, so the only reliable way to know whether a provider
-// can be gateway-routed on THIS machine is to send a real (cheap) request
-// through the gateway with the placeholder key and see whether it succeeds.
+// Provider coverage for the OneCLI gateway — INTROSPECTION-FIRST.
+//
+// PRIMARY source (live-verified 2026-07-27): GET <dashboardUrl>/v1/secrets
+// enumerates every configured secret with `hostPattern` + `injectionConfig
+// {headerName, valueFormat}`. A provider is covered iff a secret's
+// hostPattern matches its API host. The endpoint is unauthenticated under
+// AUTH_MODE=local today but may gain auth later — a non-200 falls back to the
+// empirical probe runner below, which also doubles as an optional
+// key-validity confirmation.
+//
+// NOTE: coverage is per-agent when an agent's secretMode is "selective"; this
+// service operates as the DEFAULT agent, so coverage reflects that agent's
+// access (a gateway `access_restricted` body means "grant the agent access",
+// not "add a key").
+//
 // Results are cached per session by OneCLIGatewayService and refreshed on
 // gateway reconnect.
-import { MODELS } from '../llm/modelRegistry';
 import { ONECLI_PLACEHOLDER_KEY } from './onecliTransport';
 
 export type CloudProvider = 'openai' | 'claude' | 'groq' | 'deepseek' | 'gemini';
@@ -570,91 +666,209 @@ export type CloudProvider = 'openai' | 'claude' | 'groq' | 'deepseek' | 'gemini'
  * is impossible without a global dispatcher (which we refuse — it would proxy
  * unrelated traffic). @google/genai@1.x httpOptions has only
  * baseUrl/apiVersion/headers/timeout/extraBody/retryOptions.
+ *
+ * This exclusion is TRANSPORT-side and independent of coverage: the live
+ * gateway on this machine even has a gemini secret configured
+ * (generativelanguage.googleapis.com via x-goog-api-key) — the SDK just has
+ * no place to attach the proxy.
  */
 export const GATEWAY_TRANSPORT_UNSUPPORTED: CloudProvider[] = ['gemini'];
 
 export const COVERAGE_PROBE_TIMEOUT_MS = 10_000;
 
+export const PROVIDER_API_HOSTS: Record<Exclude<CloudProvider, 'gemini'>, string> = {
+    openai: 'api.openai.com',
+    claude: 'api.anthropic.com',
+    groq: 'api.groq.com',
+    deepseek: 'api.deepseek.com',
+};
+
+/** OneCLI host matching (mirrors gateway connect.rs host_matches): exact, or `*.suffix` wildcard. */
+export function hostPatternMatches(pattern: string, host: string): boolean {
+    const p = (pattern || '').trim().toLowerCase();
+    const h = host.toLowerCase();
+    if (!p) return false;
+    if (p.startsWith('*.')) return h === p.slice(2) || h.endsWith(p.slice(1));
+    return p === h;
+}
+
+export interface GatewaySecret {
+    hostPattern?: string;
+    injectionConfig?: { headerName?: string; valueFormat?: string } | null;
+}
+
+export function coverageFromSecrets(secrets: GatewaySecret[]): Partial<Record<CloudProvider, boolean>> {
+    const results: Partial<Record<CloudProvider, boolean>> = {};
+    for (const provider of Object.keys(PROVIDER_API_HOSTS) as Array<Exclude<CloudProvider, 'gemini'>>) {
+        results[provider] = secrets.some((s) => hostPatternMatches(s?.hostPattern || '', PROVIDER_API_HOSTS[provider]));
+    }
+    return results;
+}
+
+export interface CoverageOptions {
+    dashboardUrl: string;
+    /** Plain (non-gateway) fetch for the dashboard API. */
+    fetchImpl: typeof globalThis.fetch;
+    /** Gateway-bound fetch for the probe fallback. */
+    gatewayFetch: typeof globalThis.fetch;
+    /** Dashboard auth headers, if any (ONECLI_API_KEY). */
+    headers?: Record<string, string>;
+}
+
+/** Introspection-first coverage: /v1/secrets, falling back to empirical probes. */
+export async function resolveCoverage(options: CoverageOptions): Promise<Partial<Record<CloudProvider, boolean>>> {
+    try {
+        const res: any = await options.fetchImpl(`${options.dashboardUrl}/v1/secrets`, {
+            headers: options.headers,
+            signal: AbortSignal.timeout(COVERAGE_PROBE_TIMEOUT_MS),
+        });
+        if (res.status === 200) {
+            const secrets = await res.json();
+            if (Array.isArray(secrets)) {
+                const coverage = coverageFromSecrets(secrets as GatewaySecret[]);
+                console.log(`[OneCLIGateway] coverage via /v1/secrets introspection: ${JSON.stringify(coverage)}`);
+                return coverage;
+            }
+        }
+        console.log(`[OneCLIGateway] /v1/secrets returned HTTP ${res.status} — falling back to empirical probes`);
+    } catch {
+        console.log('[OneCLIGateway] /v1/secrets unreachable — falling back to empirical probes');
+    }
+    return runCoverageProbes(options.gatewayFetch);
+}
+
 export interface CoverageProbeTarget {
     provider: Exclude<CloudProvider, 'gemini'>;
     url: string;
     headers: Record<string, string>;
-    body: unknown;
 }
 
-/** Same request shapes as the ipcHandlers key-test probes, placeholder-keyed. */
+/**
+ * Fallback/validity probes: cheap non-metered GETs of each provider's models
+ * endpoint (all auth-required, so no auth-optional false positives).
+ * The anthropic probe sends BOTH `x-api-key` AND `Authorization` placeholders:
+ * API-key-type anthropic secrets inject via x-api-key (SetHeader + remove
+ * authorization — hardcoded in gateway connect.rs), while OAuth-type secrets
+ * inject via Authorization REPLACEMENT only, so an x-api-key-only probe would
+ * false-negative on OAuth secrets.
+ */
 export function coverageProbeTargets(): CoverageProbeTarget[] {
     return [
         {
             provider: 'openai',
-            url: 'https://api.openai.com/v1/chat/completions',
+            url: 'https://api.openai.com/v1/models',
             headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` },
-            body: {
-                model: 'gpt-5.6-luna',
-                messages: [{ role: 'user', content: 'Hello' }],
-                reasoning_effort: 'none',
-            },
         },
         {
             provider: 'claude',
-            url: 'https://api.anthropic.com/v1/messages',
-            headers: { 'x-api-key': ONECLI_PLACEHOLDER_KEY, 'anthropic-version': '2023-06-01' },
-            body: {
-                model: MODELS.claude.default,
-                max_tokens: 10,
-                messages: [{ role: 'user', content: 'Hello' }],
+            url: 'https://api.anthropic.com/v1/models',
+            headers: {
+                'x-api-key': ONECLI_PLACEHOLDER_KEY,
+                Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}`,
+                'anthropic-version': '2023-06-01',
             },
         },
         {
             provider: 'groq',
-            url: 'https://api.groq.com/openai/v1/chat/completions',
+            url: 'https://api.groq.com/openai/v1/models',
             headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` },
-            body: { model: MODELS.groq.default, messages: [{ role: 'user', content: 'Hello' }] },
         },
         {
             provider: 'deepseek',
-            url: 'https://api.deepseek.com/chat/completions',
+            url: 'https://api.deepseek.com/models',
             headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` },
-            body: {
-                model: MODELS.deepseek.default,
-                max_tokens: 10,
-                messages: [{ role: 'user', content: 'Hello' }],
-            },
         },
     ];
 }
 
+export type ProbeVerdict = 'covered' | 'not_covered' | 'invalid_key' | 'indeterminate';
+
+/** Gateway JSON bodies that deterministically mean "no key will be injected". */
+const GATEWAY_NOT_COVERED_ERRORS = new Set([
+    'credential_not_found',
+    'app_not_connected',
+    'app_not_connected_unknown_provider',
+    'access_restricted',
+]);
+
+/**
+ * Verified gateway taxonomy (2026-07-27): when the gateway had no key to
+ * inject (injection_count == 0) and upstream returned 401/403 (or an
+ * auth-shaped 400), it PRESERVES the upstream status but REWRITES the body to
+ * its own JSON (`error` ∈ credential_not_found / app_not_connected /
+ * access_restricted) and sets `x-should-retry: false`. So classify on the
+ * body's `error` field, never on status alone. A bare provider 401/403
+ * (no gateway JSON marker) means a key IS configured but INVALID.
+ */
+export function classifyProbeResponse(status: number, bodyText: string): ProbeVerdict {
+    if (status === 200 || status === 201) return 'covered';
+    if (status === 400 || status === 401 || status === 403) {
+        try {
+            const body = JSON.parse(bodyText);
+            if (body && typeof body.error === 'string' && GATEWAY_NOT_COVERED_ERRORS.has(body.error)) {
+                return 'not_covered';
+            }
+        } catch { /* not JSON => not a gateway-rewritten body */ }
+        if (status === 401 || status === 403) return 'invalid_key';
+    }
+    // 429 / 5xx / network / anything else: transient — never a permanent verdict.
+    return 'indeterminate';
+}
+
 export async function runCoverageProbes(
     gatewayFetch: typeof globalThis.fetch,
+    opts: { attempts?: number; backoffMs?: number } = {},
 ): Promise<Partial<Record<CloudProvider, boolean>>> {
+    const attempts = opts.attempts ?? 3;
+    const backoffMs = opts.backoffMs ?? 1_000;
     const results: Partial<Record<CloudProvider, boolean>> = {};
     await Promise.all(coverageProbeTargets().map(async (target) => {
-        try {
-            const res: any = await gatewayFetch(target.url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...target.headers },
-                body: JSON.stringify(target.body),
-                signal: AbortSignal.timeout(COVERAGE_PROBE_TIMEOUT_MS),
-            });
-            results[target.provider] = res.status === 200 || res.status === 201;
-            if (!results[target.provider]) {
-                console.log(`[OneCLIGateway] coverage probe: ${target.provider} not injected (HTTP ${res.status}) — stored key stays in use`);
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+            let verdict: ProbeVerdict = 'indeterminate';
+            try {
+                const res: any = await gatewayFetch(target.url, {
+                    method: 'GET',
+                    headers: target.headers,
+                    signal: AbortSignal.timeout(COVERAGE_PROBE_TIMEOUT_MS),
+                });
+                let text = '';
+                try { text = await res.text(); } catch { /* drain best-effort */ }
+                verdict = classifyProbeResponse(res.status, text);
+            } catch { verdict = 'indeterminate'; }
+            if (verdict === 'covered') { results[target.provider] = true; return; }
+            if (verdict === 'not_covered') {
+                results[target.provider] = false;
+                console.log(`[OneCLIGateway] coverage probe: ${target.provider} has no gateway secret — stored key stays in use`);
+                return;
             }
-            try { await res.text(); } catch { /* drain best-effort */ }
-        } catch {
-            results[target.provider] = false;
-            console.log(`[OneCLIGateway] coverage probe: ${target.provider} unreachable via gateway — stored key stays in use`);
+            if (verdict === 'invalid_key') {
+                results[target.provider] = false;
+                console.warn(`[OneCLIGateway] coverage probe: ${target.provider} has a gateway secret but the provider REJECTED it — fix the key in OneCLI; stored key stays in use`);
+                return;
+            }
+            // indeterminate (429/5xx/network): bounded retry, then leave
+            // unrouted for THIS pass only — the service's backoff re-probe
+            // will try again (never a permanent verdict).
+            if (attempt < attempts) await new Promise((r) => setTimeout(r, backoffMs * attempt));
         }
+        results[target.provider] = false;
+        console.log(`[OneCLIGateway] coverage probe: ${target.provider} indeterminate after retries — stored key for now, will re-probe`);
     }));
     return results;
 }
 
 /**
- * Realtime-WS coverage: attempts the OpenAI realtime transcription upgrade
- * through the gateway with the placeholder key. 'open' means the gateway's
- * WebSocket proxy carried the upgrade AND injected the real key (OpenAI would
- * 401 the placeholder otherwise). Anything else = keep stored keys for
- * streaming STT on this machine.
+ * Realtime-WS coverage probe through the gateway with the placeholder key.
+ *
+ * VERIFIED (2026-07-27): a successful `open` is a FALSE POSITIVE — OpenAI
+ * accepts the WS upgrade even with an invalid key and errors only post-open.
+ * The probe therefore gates on the FIRST server event: `session.created`
+ * within the timeout = injected & routable; an `error` event (e.g.
+ * invalid_api_key) = not. Model is `gpt-realtime` (gpt-4o-realtime-preview no
+ * longer exists in /v1/models) and the `OpenAI-Beta: realtime=v1` header must
+ * NOT be sent (the beta API shape now hard-errors `beta_api_shape_disabled`).
+ * This exact probe received `session.created` through the real gateway with
+ * the corrected CA plumbing.
  */
 export function probeRealtimeWsThroughGateway(agent: unknown, caPem: string): Promise<boolean> {
     return new Promise((resolve) => {
@@ -669,23 +883,33 @@ export function probeRealtimeWsThroughGateway(agent: unknown, caPem: string): Pr
         };
         let ws: any;
         try {
-            ws = new WebSocket('wss://api.openai.com/v1/realtime?intent=transcription', {
+            ws = new WebSocket('wss://api.openai.com/v1/realtime?model=gpt-realtime', {
                 agent,
                 ca: caPem,
-                headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` },
+                headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` }, // no OpenAI-Beta header — see above
                 handshakeTimeout: 8_000,
             });
         } catch {
             done(false);
             return;
         }
-        ws.on('open', () => done(true, ws));
+        // `open` is transport-only; wait for the first server event.
+        ws.on('message', (data: unknown) => {
+            let event: any = null;
+            try { event = JSON.parse(String(data)); } catch { /* non-JSON frame — keep waiting */ }
+            if (event?.type === 'session.created') { done(true, ws); return; }
+            if (event?.type === 'error') {
+                console.log(`[OneCLIGateway] realtime WS probe: first event was error (${event?.error?.code || 'unknown'}) — streaming STT keeps stored keys`);
+                done(false, ws);
+            }
+        });
         ws.on('unexpected-response', (_req: unknown, res: any) => {
-            console.log(`[OneCLIGateway] realtime WS probe: not injected (HTTP ${res?.statusCode}) — streaming STT keeps stored keys`);
+            console.log(`[OneCLIGateway] realtime WS probe: upgrade rejected (HTTP ${res?.statusCode}) — streaming STT keeps stored keys`);
             done(false, ws);
         });
         ws.on('error', () => done(false, ws));
-        setTimeout(() => done(false, ws), 10_000).unref();
+        ws.on('close', () => done(false, ws));
+        setTimeout(() => done(false, ws), 12_000).unref();
     });
 }
 ```
@@ -696,13 +920,13 @@ export function probeRealtimeWsThroughGateway(agent: unknown, caPem: string): Pr
 npm run build:electron
 node --test electron/services/__tests__/OneCLICoverage.test.mjs
 ```
-Expected: PASS (3 tests). If `MODELS.claude.default` / `MODELS.groq.default` / `MODELS.deepseek.default` are not the actual accessor shapes, open `electron/llm/modelRegistry.ts:62-99` and use the real ones (they are what `ipcHandlers.ts:3820-3883` already uses for the same probes) — update test + code together.
+Expected: PASS (8 tests). Do not reintroduce a probe-first design or an `open`-gated WS probe — both were falsified against the live gateway (see the task preamble and the WS probe's doc comment).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add electron/services/onecliCoverage.ts electron/services/__tests__/OneCLICoverage.test.mjs
-git commit -m "feat(onecli): per-provider coverage probes + realtime-WS probe (gemini transport-unsupported)"
+git commit -m "feat(onecli): coverage via /v1/secrets introspection + probe fallback, session.created-gated realtime-WS probe"
 ```
 
 ---
@@ -735,7 +959,7 @@ export class OneCLIGatewayService {
     constructor(deps?: {                     // test seams; all optional
         fetchImpl?: typeof globalThis.fetch;
         env?: Record<string, string | undefined>;
-        coverageProbe?: (gatewayFetch: typeof globalThis.fetch) => Promise<Partial<Record<CloudProvider, boolean>>>;
+        coverageResolver?: (options: { dashboardUrl: string; fetchImpl: typeof globalThis.fetch; gatewayFetch: typeof globalThis.fetch; headers?: Record<string, string> }) => Promise<Partial<Record<CloudProvider, boolean>>>;  // default: resolveCoverage (introspection-first)
         wsProbe?: (agent: unknown, caPem: string) => Promise<boolean>;
         scheduleTimers?: boolean;            // default true; false in tests
     });
@@ -783,8 +1007,14 @@ function startMockDashboard({ requireAuth = false, agents = [{ isDefault: true, 
     if (req.url === '/v1/health') { res.end('{"status":"ok"}'); return; }
     if (req.url === '/v1/agents') { res.end(JSON.stringify(agents)); return; }
     if (req.url === '/v1/container-config') {
+      // Real shape (captured 2026-07-27): proxy URLs use the CONTAINER-perspective
+      // host `host.docker.internal`, there is NO ALL_PROXY key, and lowercase
+      // twins mirror the uppercase vars.
       res.end(JSON.stringify({
-        env: { HTTPS_PROXY: 'http://x:aoc_mock_token@127.0.0.1:19999' },
+        env: {
+          HTTPS_PROXY: 'http://x:aoc_mock_token@host.docker.internal:19999',
+          https_proxy: 'http://x:aoc_mock_token@host.docker.internal:19999',
+        },
         caCertificate: FAKE_CA,
       }));
       return;
@@ -799,7 +1029,7 @@ function startMockDashboard({ requireAuth = false, agents = [{ isDefault: true, 
 function makeService({ env = {}, coverage = { openai: true, claude: false, groq: false, deepseek: false }, ws = false } = {}) {
   return new OneCLIGatewayService({
     env,
-    coverageProbe: async () => ({ ...coverage }),
+    coverageResolver: async () => ({ ...coverage }),
     wsProbe: async () => ws,
     scheduleTimers: false,
   });
@@ -825,7 +1055,11 @@ test('auto mode with a healthy local-auth dashboard activates and routes per cov
     const status = svc.getStatus();
     assert.equal(status.detected, true);
     assert.equal(status.active, true);
-    assert.equal(status.proxyUrl, 'http://127.0.0.1:19999'); // derived from container-config env, credential-free
+    // Derived from container-config env, credential-free, AND with the
+    // container-perspective host `host.docker.internal` rewritten to the
+    // dashboard's hostname (here 127.0.0.1) — the Electron app runs on the
+    // HOST, where host.docker.internal does not generally resolve.
+    assert.equal(status.proxyUrl, 'http://127.0.0.1:19999');
     assert.deepEqual(status.routedProviders, ['openai']);
     assert.equal(svc.isProviderRouted('openai'), true);
     assert.equal(svc.isProviderRouted('claude'), false);
@@ -949,8 +1183,9 @@ Create `electron/services/OneCLIGatewayService.ts`:
 // NEVER starts the gateway itself.
 //
 // PRECEDENCE (user decision, deliberately inverting onecli.md): when the
-// gateway is active and a provider's coverage probe passes, that provider is
-// gateway-routed even if a local key is stored. Stored keys remain the
+// gateway is active and a provider is covered (per /v1/secrets introspection,
+// or the probe fallback), that provider is gateway-routed even if a local key
+// is stored. Stored keys remain the
 // fallback and are never overwritten.
 //
 // SECURITY: the agent token lives in memory only. It is never persisted (this
@@ -971,7 +1206,7 @@ import {
     CloudProvider,
     GATEWAY_TRANSPORT_UNSUPPORTED,
     probeRealtimeWsThroughGateway,
-    runCoverageProbes,
+    resolveCoverage,
 } from './onecliCoverage';
 
 export const DEFAULT_ONECLI_DASHBOARD_URL = 'http://127.0.0.1:10254';
@@ -996,16 +1231,19 @@ export interface OneCLIGatewayStatus {
     lastError: string | null;
 }
 
+interface CoverageResolverOptions {
+    dashboardUrl: string;
+    fetchImpl: typeof globalThis.fetch;
+    gatewayFetch: typeof globalThis.fetch;
+    headers?: Record<string, string>;
+}
+
 interface OneCLIGatewayServiceDeps {
     fetchImpl?: typeof globalThis.fetch;
     env?: Record<string, string | undefined>;
-    coverageProbe?: (gatewayFetch: typeof globalThis.fetch) => Promise<Partial<Record<CloudProvider, boolean>>>;
+    coverageResolver?: (options: CoverageResolverOptions) => Promise<Partial<Record<CloudProvider, boolean>>>;
     wsProbe?: (agent: unknown, caPem: string) => Promise<boolean>;
     scheduleTimers?: boolean;
-}
-
-function scrub(text: string): string {
-    return String(text).replace(/aoc_[A-Za-z0-9_\-]+/g, 'aoc_[REDACTED]');
 }
 
 export class OneCLIGatewayService {
@@ -1020,7 +1258,7 @@ export class OneCLIGatewayService {
 
     private readonly fetchImpl: typeof globalThis.fetch;
     private readonly env: Record<string, string | undefined>;
-    private readonly coverageProbe: (gatewayFetch: typeof globalThis.fetch) => Promise<Partial<Record<CloudProvider, boolean>>>;
+    private readonly coverageResolver: (options: CoverageResolverOptions) => Promise<Partial<Record<CloudProvider, boolean>>>;
     private readonly wsProbe: (agent: unknown, caPem: string) => Promise<boolean>;
     private readonly scheduleTimers: boolean;
 
@@ -1048,9 +1286,21 @@ export class OneCLIGatewayService {
     constructor(deps: OneCLIGatewayServiceDeps = {}) {
         this.fetchImpl = deps.fetchImpl || globalThis.fetch.bind(globalThis);
         this.env = deps.env || process.env;
-        this.coverageProbe = deps.coverageProbe || runCoverageProbes;
+        this.coverageResolver = deps.coverageResolver || resolveCoverage;
         this.wsProbe = deps.wsProbe || probeRealtimeWsThroughGateway;
         this.scheduleTimers = deps.scheduleTimers !== false;
+    }
+
+    /**
+     * Token scrubbing, belt-and-braces: the regex covers every token OneCLI's
+     * generator can produce (hardcoded `aoc_` + 64 hex), but the proxy does
+     * NOT enforce the prefix — a manually-inserted DB token could evade the
+     * regex, so the live in-memory token is also exact-match redacted.
+     */
+    private scrub(text: string): string {
+        let out = String(text).replace(/aoc_[A-Za-z0-9_\-]+/g, 'aoc_[REDACTED]');
+        if (this.agentToken) out = out.split(this.agentToken).join('aoc_[REDACTED]');
+        return out;
     }
 
     public configure(config: { mode: OneCLIMode; dashboardUrl?: string | null }): void {
@@ -1124,10 +1374,27 @@ export class OneCLIGatewayService {
         return fromEnv || this.configuredDashboardUrl || DEFAULT_ONECLI_DASHBOARD_URL;
     }
 
+    /**
+     * container-config proxy URLs use the CONTAINER-perspective host
+     * `host.docker.internal` (verified live) — substitute the dashboard's
+     * hostname, i.e. the host we actually reach OneCLI on. Other hosts pass
+     * through untouched (GATEWAY_BASE_URL is env-overridable).
+     */
+    private rewriteContainerProxyHost(proxyUrl: string, dashboardUrl: string): string {
+        try {
+            const url = new URL(proxyUrl);
+            if (url.hostname === 'host.docker.internal') {
+                url.hostname = new URL(dashboardUrl).hostname;
+                return `${url.protocol}//${url.host}`;
+            }
+        } catch { /* keep as-is */ }
+        return proxyUrl;
+    }
+
     private emit(): void {
         for (const callback of this.listeners) {
             try { callback(); } catch (e: any) {
-                console.error('[OneCLIGateway] status listener failed:', scrub(e?.message || String(e)));
+                console.error('[OneCLIGateway] status listener failed:', this.scrub(e?.message || String(e)));
             }
         }
     }
@@ -1139,6 +1406,7 @@ export class OneCLIGatewayService {
 
     private deactivate(warning: string | null, lastError: string | null): void {
         const wasActive = this.active;
+        const scrubbedError = lastError ? this.scrub(lastError) : null; // scrub BEFORE nulling the token
         this.active = false;
         this.agentToken = null;
         this.caCertificate = null;
@@ -1146,8 +1414,15 @@ export class OneCLIGatewayService {
         this.routed = {};
         this.realtimeWsRoutable = null;
         this.warning = warning;
-        this.lastError = lastError ? scrub(lastError) : null;
-        if (this.dispatcher) { try { void this.dispatcher.close(); } catch { /* ignore */ } this.dispatcher = null; }
+        this.lastError = scrubbedError;
+        // TEARDOWN RULE (verified against undici 6.25.0, 2026-07-27): use
+        // destroy() ONLY. Never `await dispatcher.close()` — it never resolves
+        // while a stream is in flight. Never close-then-destroy — Agent[kClose]
+        // clears kClients BEFORE awaiting (undici agent.js:109-117), orphaning
+        // in-flight streams as zombies that keep flowing. destroy() is clean:
+        // ~8ms, consumers' for-await rejects catchably (TypeError: terminated),
+        // zero unhandled rejections.
+        if (this.dispatcher) { try { void this.dispatcher.destroy(); } catch { /* ignore */ } this.dispatcher = null; }
         if (this.httpsAgent) { try { this.httpsAgent.destroy(); } catch { /* ignore */ } this.httpsAgent = null; }
         if (wasActive) this.emit();
     }
@@ -1160,21 +1435,40 @@ export class OneCLIGatewayService {
         this.reprobeDelayMs = Math.min(this.reprobeDelayMs * 2, REPROBE_MAX_MS);
     }
 
+    /**
+     * Proxy liveness (verified 2026-07-27): the PROXY's own `GET /healthz`
+     * returns 200 with an EMPTY body — status-code check only, never parse.
+     * The dashboard's /v1/health is STATIC-OK (returns ok unconditionally and
+     * never reflects proxy death; the gateway process is backgrounded
+     * unsupervised in the same container, so "dashboard up, proxy down" is a
+     * reachable, self-sustaining state). Dashboard endpoints are used only for
+     * token/CA/secrets acquisition.
+     */
+    private async probeProxyHealthz(): Promise<boolean> {
+        if (!this.proxyUrl) return false;
+        try {
+            const res = await this.fetchImpl(`${this.proxyUrl}/healthz`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+            return res.status === 200;
+        } catch {
+            return false;
+        }
+    }
+
     private startHealthLoop(): void {
         if (!this.scheduleTimers) return;
         if (this.healthTimer) clearInterval(this.healthTimer);
         this.healthTimer = setInterval(async () => {
-            const health = await this.fetchJson(`${this.getDashboardUrl()}/v1/health`, HEALTH_TIMEOUT_MS);
-            if (!health || !health.ok) {
+            const alive = await this.probeProxyHealthz();
+            if (!alive) {
                 if (!this.loggedUnavailable) {
-                    console.warn('[OneCLIGateway] gateway became unavailable — reverting to stored keys');
+                    console.warn('[OneCLIGateway] gateway proxy became unavailable — reverting to stored keys');
                     this.loggedUnavailable = true;
                 }
                 this.clearTimers();
                 this.detected = false;
                 this.deactivate(
                     this.mode === 'on' ? 'OneCLI mode is ON but the gateway became unreachable — using stored keys.' : null,
-                    'gateway health check failed',
+                    'gateway proxy /healthz check failed',
                 );
                 this.emit();
                 this.scheduleReprobe();
@@ -1209,6 +1503,10 @@ export class OneCLIGatewayService {
 
         const signals = detectGatewayEnvSignals(this.env);
         const dashboardUrl = this.getDashboardUrl();
+        // NOTE: dashboard /v1/health is a STATIC ok (it never reflects proxy
+        // liveness) — here it only answers "is the dashboard API reachable for
+        // token/CA/secrets acquisition". Ongoing traffic-liveness is the
+        // proxy's own /healthz, probed by the health loop after activation.
         const health = await this.fetchJson(`${dashboardUrl}/v1/health`, HEALTH_TIMEOUT_MS);
         const healthOk = !!health && health.ok;
         this.detected = healthOk || signals.proxyUrl !== null;
@@ -1230,6 +1528,10 @@ export class OneCLIGatewayService {
         let caCertificate: string | null = null;
 
         if (healthOk) {
+            // AUTH_MODE=local (this machine: NEXTAUTH_SECRET unset) serves
+            // these endpoints header-less; if the user ever sets
+            // NEXTAUTH_SECRET they flip to 401 — the graceful 401 handling
+            // below covers that as a distinct, user-explainable state.
             const authHeaders = signals.dashboardApiKey
                 ? { Authorization: `Bearer ${signals.dashboardApiKey}` }
                 : undefined;
@@ -1254,6 +1556,9 @@ export class OneCLIGatewayService {
                 agentToken = (chosen && chosen.accessToken) || null;
             }
 
+            // NOTE: GET /v1/container-config has benign write side effects in
+            // OneCLI (auto-creates a default agent if none exists, marks
+            // onboarding connected) — harmless for us, but not a pure read.
             const config = await this.fetchJson(`${dashboardUrl}/v1/container-config`, CONFIG_TIMEOUT_MS, authHeaders);
             if (config && config.status === 401) {
                 if (!this.loggedAuthFailure) {
@@ -1268,12 +1573,21 @@ export class OneCLIGatewayService {
                 this.scheduleReprobe();
                 return;
             }
+            // caCertificate is a single directly-usable PEM string (verified).
             caCertificate = (config && config.json && config.json.caCertificate) || null;
             if (!proxyUrl && config && config.json && config.json.env) {
+                // Container-config env carries ONLY HTTPS_PROXY/HTTP_PROXY
+                // (+ lowercase twins) — there is NO ALL_PROXY key (verified;
+                // the ALL_PROXY entries in Task 1's PROXY_SIGNAL_VARS serve
+                // user-set process env, not this path). The URLs are written
+                // from a CONTAINER's perspective: host `host.docker.internal`
+                // (GATEWAY_BASE_URL default, env-overridable), which does not
+                // generally resolve from a host process — rewrite it to the
+                // dashboard's hostname before use.
                 const cfgEnv = config.json.env as Record<string, string | undefined>;
-                const parsed = parseGatewayProxyUrl(cfgEnv.HTTPS_PROXY || cfgEnv.HTTP_PROXY || cfgEnv.ALL_PROXY);
+                const parsed = parseGatewayProxyUrl(cfgEnv.HTTPS_PROXY || cfgEnv.https_proxy || cfgEnv.HTTP_PROXY || cfgEnv.http_proxy);
                 if (parsed) {
-                    proxyUrl = parsed.proxyUrl;
+                    proxyUrl = this.rewriteContainerProxyHost(parsed.proxyUrl, dashboardUrl);
                     if (!agentToken) agentToken = parsed.agentToken;
                 }
             }
@@ -1309,12 +1623,18 @@ export class OneCLIGatewayService {
         this.lastError = null;
         this.reprobeDelayMs = REPROBE_BASE_MS;
         this.loggedUnavailable = false;
-        console.log(`[OneCLIGateway] active — proxy ${proxyUrl}, dashboard ${dashboardUrl}; running coverage probes`);
+        console.log(`[OneCLIGateway] active — proxy ${proxyUrl}, dashboard ${dashboardUrl}; resolving coverage`);
         this.emit();
 
-        // Coverage probes (cached until the next reconnect/redetect).
+        // Coverage (cached until the next reconnect/redetect): /v1/secrets
+        // introspection first, empirical probes as fallback (Task 3).
         const gatewayFetch = createGatewayFetch(this.dispatcher);
-        const coverage = await this.coverageProbe(gatewayFetch);
+        const coverage = await this.coverageResolver({
+            dashboardUrl,
+            fetchImpl: this.fetchImpl,
+            gatewayFetch,
+            headers: signals.dashboardApiKey ? { Authorization: `Bearer ${signals.dashboardApiKey}` } : undefined,
+        });
         this.routed = { ...coverage };
         for (const provider of GATEWAY_TRANSPORT_UNSUPPORTED) this.routed[provider] = false;
         this.realtimeWsRoutable = coverage.openai === true
@@ -1336,6 +1656,8 @@ node --test electron/services/__tests__/OneCLIGatewayService.test.mjs
 ```
 Expected: PASS (9 tests).
 
+Verification note (A15a residual from the validation pass): destroy-mid-stream semantics were verified against RAW undici (consumer for-await rejects catchably); the SDK-level surfacing is assumed equivalent but unproven. During implementation add ONE integration test (may live in this task's test file or Task 6's) that starts an SDK-style stream against a local mock server via a dispatcher, calls `dispatcher.destroy()` mid-stream, and asserts the consumer's for-await rejects catchably with no unhandled rejection. Also note: the close-orphan behavior is undici-6.25-specific — the dep stays pinned in the ^6.21 range; re-verify the teardown rule on any undici major upgrade.
+
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -1353,8 +1675,8 @@ This task proves the production transport mechanisms against the REAL gateway on
 - Create: `electron/services/__tests__/OneCLIGatewayLive.manual.mjs` (name deliberately NOT matching `*.test.mjs` — never runs in the default suite)
 
 **Interfaces:**
-- Consumes: `OneCLIGatewayService`, `runCoverageProbes`, `probeRealtimeWsThroughGateway`, transport factories (all from dist-electron builds of Tasks 1–4).
-- Produces: a console report; exit code 0 only if the gateway activates AND the OpenAI HTTP path works via all three transports (undici fetch, axios+HttpsProxyAgent, openai-SDK-style fetch+dispatcher). WS result is reported but non-fatal (verify-or-defer).
+- Consumes: `OneCLIGatewayService`, `probeRealtimeWsThroughGateway`, transport factories (all from dist-electron builds of Tasks 1–4).
+- Produces: a console report; exit code 0 only if the gateway activates AND the OpenAI HTTP path works via all three transport families (undici fetch+dispatcher, axios+HttpsProxyAgent, openai-SDK-style fetch+dispatcher), the missing-CA negative control fails with `SELF_SIGNED_CERT_IN_CHAIN`, and the groq-sdk leg gets an HTTP response through completed MITM TLS (transport PASS — on THIS machine injection is expected SKIPPED: gateway 401 `credential_not_found`, no groq secret configured). WS result (gated on `session.created`) is reported but non-fatal (verify-or-defer).
 
 - [ ] **Step 1: Write the script**
 
@@ -1451,7 +1773,9 @@ try {
   record('openai SDK via gateway', false, e.message);
 }
 
-// Transport 3: axios + HttpsProxyAgent (the groq-sdk / key-probe / REST-STT path)
+// Transport 3: axios + HttpsProxyAgent (the key-probe / REST-STT path). The
+// agent comes from the Task 2 factory, i.e. with the corrected CA plumbing
+// (post-construction agent.options.ca) — the ctor-ca variant fails here.
 try {
   const { default: axios } = await import('axios');
   const res = await axios.post('https://api.openai.com/v1/chat/completions', JSON.parse(chatBody), {
@@ -1465,11 +1789,52 @@ try {
   record('axios + HttpsProxyAgent via gateway', false, e.response ? `HTTP ${e.response.status}` : e.message);
 }
 
-// Transport 4 (verify-or-defer): realtime WS upgrade through the gateway
-const wsOk = await probeRealtimeWsThroughGateway(agent, ca);
-record('realtime WS upgrade via gateway (non-fatal)', wsOk, wsOk ? 'streaming STT can route' : 'streaming STT keeps stored keys on this machine');
+// Negative control: WITHOUT the CA, the gateway's MITM chain must be rejected
+// with code SELF_SIGNED_CERT_IN_CHAIN (the observed error class — NOT
+// UNABLE_TO_VERIFY_LEAF_SIGNATURE). Proves the CA option is load-bearing.
+try {
+  const { HttpsProxyAgent } = await import('https-proxy-agent');
+  const proxyWithCreds = new URL(proxyUrl);
+  proxyWithCreds.username = 'x';
+  proxyWithCreds.password = decodeURIComponent(agent.proxy.password);
+  const bareAgent = new HttpsProxyAgent(proxyWithCreds.toString()); // deliberately no CA
+  const { default: axios } = await import('axios');
+  await axios.get('https://api.openai.com/v1/models', {
+    headers: { Authorization: `Bearer ${ONECLI_PLACEHOLDER_KEY}` },
+    httpsAgent: bareAgent, proxy: false, timeout: 30_000,
+  });
+  record('negative control: missing CA must fail', false, 'request unexpectedly succeeded without the gateway CA');
+} catch (e) {
+  const code = e?.code || e?.cause?.code || '';
+  record('negative control: missing CA must fail', code === 'SELF_SIGNED_CERT_IN_CHAIN', `error code ${code || e.message}`);
+}
 
-await dispatcher.close();
+// Transport 4: groq-sdk (bundled node-fetch@2 + httpAgent). On THIS machine no
+// groq secret is configured, so the expected outcome is gateway 401 with JSON
+// body error=credential_not_found. ANY HTTP response here means CONNECT +
+// proxy auth + MITM TLS all completed — that is the transport PASS. Injection
+// is reported as SKIPPED/not-configured, never as a failure.
+try {
+  const { default: Groq } = await import('groq-sdk');
+  const groqClient = new Groq({ apiKey: ONECLI_PLACEHOLDER_KEY, httpAgent: agent });
+  await groqClient.models.list();
+  record('groq-sdk transport via gateway', true, 'HTTP 200 — groq secret configured AND valid');
+} catch (e) {
+  const status = e?.status;
+  if (typeof status === 'number') {
+    record('groq-sdk transport via gateway', true, `HTTP ${status} through completed MITM TLS — transport OK; injection SKIPPED (no groq secret configured on this machine)`);
+  } else {
+    record('groq-sdk transport via gateway', false, e.message);
+  }
+}
+
+// Transport 5 (verify-or-defer, non-fatal): realtime WS through the gateway.
+// Gate = FIRST server event `session.created` (model gpt-realtime, no
+// OpenAI-Beta header); a bare `open` is a false positive — see Task 3.
+const wsOk = await probeRealtimeWsThroughGateway(agent, ca);
+record('realtime WS session.created via gateway (non-fatal)', wsOk, wsOk ? 'streaming STT can route' : 'streaming STT keeps stored keys on this machine');
+
+await dispatcher.destroy(); // destroy(), never close() — Task 4 teardown rule
 svc.stop();
 const fatal = results.filter((r) => !r.ok && !r.name.includes('non-fatal'));
 console.log(`\n${fatal.length === 0 ? 'ALL REQUIRED TRANSPORTS VERIFIED' : `${fatal.length} REQUIRED FAILURES`}`);
@@ -1482,7 +1847,7 @@ process.exit(fatal.length === 0 ? 0 : 1);
 npm run build:electron
 env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u CLAUDE_API_KEY node electron/services/__tests__/OneCLIGatewayLive.manual.mjs
 ```
-Expected: exit 0; `gateway activation` PASS with `routed=[openai...]`; all three HTTP transports PASS (the stored OpenAI key has quota — live-verified 2026-07-27). Record the WS line's outcome.
+Expected: exit 0; `gateway activation` PASS with `routed=[openai, deepseek]` (per this machine's /v1/secrets: openai + deepseek secrets exist; anthropic/groq absent; gemini has a secret but is transport-excluded); all three OpenAI HTTP transports PASS (the OpenAI secret has quota — live-verified 2026-07-27, incl. a metered completion); negative control PASS with `SELF_SIGNED_CERT_IN_CHAIN`; groq-sdk leg PASS as transport-OK/injection-SKIPPED (gateway 401 `credential_not_found` — designed stored-key fallback until a groq secret is added). Record the WS line's outcome (live-verified: `session.created` received through the gateway with the corrected CA plumbing).
 
 - [ ] **Step 3: Run it under Electron's bundled Node (20.18.3)**
 
@@ -1499,7 +1864,7 @@ If either run fails on a REQUIRED transport: STOP and fix the transport factory 
 git add electron/services/__tests__/OneCLIGatewayLive.manual.mjs
 git commit -m "test(onecli): opt-in live gateway verification script (three transports + WS probe)"
 ```
-In the body, note: which transports passed under node and Electron-node, and whether the realtime WS probe passed (this decides what the QA checklist says about streaming STT).
+In the body, note: which transports passed under node and Electron-node, the groq leg's transport-OK/injection-SKIPPED detail, and whether the realtime WS probe reached `session.created` (this decides what the QA checklist says about streaming STT).
 
 ---
 
@@ -1871,7 +2236,7 @@ Then in the AppState constructor, immediately after the `llmHelper.setCodexCliCo
 ```ts
       // OneCLI credential gateway: restore config, wire routing callback,
       // kick off non-blocking detection. Routing is (re)applied whenever the
-      // gateway activates, completes coverage probes, or dies mid-session.
+      // gateway activates, resolves coverage, or dies mid-session.
       const oneCliGateway = OneCLIGatewayService.getInstance();
       llmHelper.setOneCLIGateway(oneCliGateway);
       oneCliGateway.onStatusChange(() => {
@@ -2499,7 +2864,7 @@ Expected: PASS (3 tests).
 ```bash
 env -u OPENAI_API_KEY node electron/services/__tests__/OneCLIGatewayLive.manual.mjs
 ```
-Expected: exit 0; note the `realtime WS upgrade via gateway` PASS/FAIL line — Task 13 writes the matching QA checklist entry.
+Expected: exit 0; note the `realtime WS session.created via gateway` PASS/FAIL line — Task 13 writes the matching QA checklist entry. (Live-verified 2026-07-27: `session.created` was received through the gateway, so PASS is expected on this machine.)
 
 - [ ] **Step 6: Run the SUITE REGRESSION PROTOCOL.** Expected: no NEW failures (existing OpenAIStreamingSTT tests construct with 1–2 args; the new param is optional).
 
@@ -2744,19 +3109,20 @@ Create `docs/plans/verification/2026-07-27-onecli-gateway-manual-checklist.md` (
 ```markdown
 # OneCLI Credential Gateway — Manual Checklist (Windows build)
 
-Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm run dist` → install). First run `npm run test:fixture-smoke` in the Windows checkout (audio→STT→mode pipeline, ~2-4 min) — the gateway WILL be active in auto mode on this machine; the default deepgram STT path must be unaffected. Windows reaches the WSL-hosted gateway via 127.0.0.1 (WSL2 localhost forwarding).
+Build per AGENTS.md (commit in WSL → fetch/reset `%TEMP%\iago-build` → `npm run dist` → install). PRECONDITION after any Windows reboot: WSL AND docker (the OneCLI gateway container) must be running BEFORE launching the app — start WSL, confirm `curl http://127.0.0.1:10254/v1/health` and `curl -i http://127.0.0.1:10255/healthz` from WSL, then launch. Windows reaches the WSL-hosted gateway via 127.0.0.1 — live-verified on this machine (10254 HTTP 200, 10255 reachable at the HTTP level; WSL2 NAT mode with localhostForwarding=true). First run `npm run test:fixture-smoke` in the Windows checkout (audio→STT→mode pipeline, ~2-4 min) — the gateway WILL be active in auto mode on this machine; the default deepgram STT path must be unaffected.
 
-- [ ] Gateway detected: Settings → AI Providers → OneCLI Credential Gateway shows "Gateway active at http://127.0.0.1:10255 — routed: openai…" within ~15s of app start (mode auto, OneCLI running in WSL).
+- [ ] Gateway detected: Settings → AI Providers → OneCLI Credential Gateway shows "Gateway active at http://127.0.0.1:10255 — routed: openai, deepseek" within ~15s of app start (mode auto, OneCLI running in WSL).
+- [ ] EARLY — packaged-app asar/undici check: the FIRST gateway-routed request from the packaged app (e.g. the first OpenAI chat below) is the decisive proof that npm-undici works from inside the asar on Windows — this is undici's first packaged execution in this app. The risk class was statically retired (llhttp WASM is base64-embedded JS: no fs reads, no Worker; https-proxy-agent already ships in this app's asar today), but confirm the request completes rather than failing with a module-load/WASM error. If it fails here, capture the main-process log before anything else.
 - [ ] Gateway-first chat with NO stored key: remove the OpenAI API key from the app (Settings → OpenAI → Remove), restart, send a chat that uses OpenAI — it must succeed (placeholder key injected by the gateway). The OpenAI ProviderCard shows "Managed by OneCLI gateway".
 - [ ] Key "Test" button with no stored OpenAI key: reports success while the gateway routes openai (it tests the path the app actually uses).
 - [ ] Stored-key fallback with mode=off: set Mode to Off — status line reads "Gateway disabled…", the routed hints disappear, and OpenAI chat works ONLY after re-adding a stored key.
 - [ ] mode=on warning: stop OneCLI in WSL (or set a bogus dashboard URL), set Mode to On — an amber warning appears instead of silent fallback; chat still works via stored keys.
 - [ ] Mid-session gateway death: with gateway routing active, stop OneCLI mid-session — within ~60s the status line degrades, a single "reverting to stored keys" log appears, and subsequent chats succeed via stored keys (restart OneCLI: routing returns automatically).
-- [ ] Non-covered providers untouched: Gemini/Groq/DeepSeek chats work via stored keys and their cards show no gateway hint unless the status line lists them as routed.
+- [ ] Non-covered providers untouched: Gemini/Claude/Groq chats work via stored keys and their cards show no gateway hint (DeepSeek IS routed on this machine and shows the hint); no card is hinted unless the status line lists that provider as routed.
 - [ ] Streaming STT (openai provider selected): start a meeting with STT provider openai — if the status shows realtime WS routable, the log line "[STT] OpenAI streaming STT routed via OneCLI gateway" appears and transcription works with no stored OpenAI key; deepgram default meetings are unaffected either way.
 - [ ] No token leakage: skim the main-process logs for `aoc_` — only `aoc_[REDACTED]` may ever appear; `settings.json` and credentials storage contain no `onecli-managed` and no agent token.
 
-> Known limits / deliberate behavior: gateway routing needs the provider's coverage probe to pass — on this machine only api.openai.com injection is configured, so claude/gemini/groq/deepseek stay on stored keys until OneCLI gains those secrets (re-probed on each gateway reconnect; OneCLI's CONNECT-policy cache means secret changes take up to ~60s). Model-dropdown discovery (modelFetcher) intentionally stays stored-key — with no stored key the dropdown shows curated registry defaults. RAG embeddings with ZERO stored OpenAI key require the gateway to be active at startup (it normally is; per-request routing covers all later traffic). Gemini can never be gateway-routed (its SDK has no transport hook).
+> Known limits / deliberate behavior: gateway coverage comes from `/v1/secrets` introspection (probe fallback) — on this machine openai, deepseek, and gemini secrets exist today, while anthropic and groq are absent, so claude/groq stay on stored keys until those secrets are configured in OneCLI (coverage is re-resolved on each gateway reconnect; OneCLI's CONNECT-policy cache means secret changes take up to ~60s). Model-dropdown discovery (modelFetcher) intentionally stays stored-key — with no stored key the dropdown shows curated registry defaults. RAG embeddings with ZERO stored OpenAI key require the gateway to be active at startup (it normally is; per-request routing covers all later traffic). Gemini can never be gateway-routed regardless of its configured secret (its SDK has no transport hook — the exclusion is transport-side, not coverage-side).
 ```
 
 - [ ] **Step 2: Full final verification**
@@ -2783,12 +3149,12 @@ git commit -m "test(qa): manual Windows checklist for the OneCLI credential gate
 
 ---
 
-## Self-Review (performed 2026-07-27, fixes applied inline)
+## Self-Review (performed 2026-07-27, fixes applied inline; RE-RUN 2026-07-27 after the load-bearing-assumption validation pass — six falsified assumptions [A4 https-proxy-agent ctor-ca, A8 no-introspection-endpoint, A10 container-config shape, A12 dashboard-health-tracks-proxy, A15 close()-teardown, A16 WS-open-gate] incorporated into Tasks 2–5, 11, 13 and the global sections)
 
-**1. Spec coverage** — detection precedence setting→env→probe (Tasks 1/4/7); aoc_ recognition + corporate-proxy rejection (Task 1); token via env or `/v1/agents` with graceful 401 (Task 4); CA via `/v1/container-config`, memory-cached, backoff re-probe (Task 4); never auto-start / never persist token or placeholder (guard tests, Tasks 4/12); per-provider coverage probe with stored-key fallback + per-session cache + reconnect refresh (Tasks 3/4); LLMHelper constructor AND all setter construction sites for openai/claude/groq/deepseek incl. stream/vision/structured/meeting-summary (Task 6 — all those paths call the four rebuilt client fields); embeddings (Task 9); key-test probes (Task 8); REST STT + whisper probe (Task 10); streaming WS verify-or-defer as a runtime probe with live verification (Tasks 3/5/11); UI mode select + status + per-provider hints, keys never hidden/overwritten (Task 12); `on`-mode visible warning (Tasks 4/12); mid-session death → revert with single log (Task 4 health loop + Task 6 applyGatewayRouting); Electron-Node undici/CA proof (Task 5 ELECTRON_RUN_AS_NODE run); 60s CONNECT-cache comment (Task 4); fixture-smoke safety (Task 10/11 scoping + checklist preamble); QA checklist items exactly as specced (Task 13); test protocol + baseline (Task 1 Step 0 + per-task sweeps); commits + trailer (Global Constraints). Out-of-scope items (Codex/custom/LiteLLM/Ollama/gemini-routing/OneCLI-repo) are explicitly excluded with guard assertions where cheap (Task 6).
+**1. Spec coverage (still complete after the redesigns)** — detection precedence setting→env→probe (Tasks 1/4/7); aoc_ recognition + corporate-proxy rejection (Task 1); token via env or `/v1/agents` with graceful 401 (Task 4, incl. the NEXTAUTH_SECRET caveat comment); CA via `/v1/container-config` (single usable PEM — verified), memory-cached, backoff re-probe, container-perspective `host.docker.internal` proxy-host rewrite with a dedicated mock-dashboard test (Task 4); never auto-start / never persist token or placeholder (guard tests, Tasks 4/12); token scrubbing = regex + exact-match redaction of the in-memory token (Task 4); per-provider coverage via `/v1/secrets` introspection with probe fallback + verified gateway-body classifier + per-session cache + reconnect refresh (Tasks 3/4); CA plumbing on the https-proxy-agent family via post-construction `agent.options.ca` with the unit test asserting the socket that origin TLS actually reads (Task 2); destroy()-only teardown with the undici 6.25 rationale encoded in spec text + code comment (Task 4); health loop on the proxy's own `/healthz`, status-code-only (Task 4); LLMHelper constructor AND all setter construction sites for openai/claude/groq/deepseek incl. stream/vision/structured/meeting-summary (Task 6 — all those paths call the four rebuilt client fields); embeddings (Task 9); key-test probes (Task 8); REST STT + whisper probe (Task 10); streaming WS verify-or-defer as a runtime probe gated on `session.created` (model `gpt-realtime`, no beta header) with live verification (Tasks 3/5/11); UI mode select + status + per-provider hints, keys never hidden/overwritten (Task 12); `on`-mode visible warning (Tasks 4/12); mid-session death → revert with single log (Task 4 health loop + Task 6 applyGatewayRouting); Electron-Node undici/CA proof (Task 5 ELECTRON_RUN_AS_NODE run); missing-CA negative control (`SELF_SIGNED_CERT_IN_CHAIN`) + groq transport-vs-injection classification in the live script (Task 5); 60s CONNECT-cache comment (Task 4); fixture-smoke safety (Task 10/11 scoping + checklist preamble); QA checklist incl. the WSL-before-launch precondition and the early packaged-asar/undici item (Task 13); test protocol + baseline (Task 1 Step 0 + per-task sweeps); commits + trailer (Global Constraints). Out-of-scope items (Codex/custom/LiteLLM/Ollama/gemini-routing/OneCLI-repo) are explicitly excluded with guard assertions where cheap (Task 6); gemini's exclusion is documented as transport-side and coverage-independent (Task 3).
 
-**1b. No silent deferrals** — no stubs/mocks stand in for production behavior: mock dashboards and injected probes appear only in unit tests of decision logic, while the REAL gateway path is proven end-to-end by the committed live script (Task 5, re-run in Tasks 11/13) and by the Windows QA checklist. The only conditional behavior (streaming WS) ships full production code whose branch is chosen by a runtime probe against the real gateway — both branches are specced behavior ("verify-or-defer"), and the checklist documents whichever this machine exhibits. Model-discovery staying stored-key and RAG-bootstrap-with-zero-keys needing gateway-at-startup are explicit, documented scope decisions (Task 8 note, Task 13 known-limits), not hidden gaps. **No unresolved coverage gaps.**
+**1b. No silent deferrals** — no stubs/mocks stand in for production behavior: mock dashboards, live-shaped `/v1/secrets` fixtures, and injected coverage resolvers appear only in unit tests of decision logic, while the REAL gateway path is proven end-to-end by the committed live script (Task 5, re-run in Tasks 11/13) and by the Windows QA checklist. Every conditional path is specced with its real-world proof named: introspection-vs-probe-fallback (both branches unit-tested; the introspection branch is what the live script exercises against the real dashboard, and the fallback guards a future authenticated `/v1/secrets`); streaming WS verify-or-defer (runtime probe against the real gateway, both branches specced, checklist documents this machine's `session.created` outcome); groq transport-verified/injection-unconfigured (live-script leg classifies it explicitly; QA known-limits names it); indeterminate probe results are never a permanent verdict (bounded retry + service backoff re-probe, unit-tested). Residuals are NAMED, not hidden: A15a (SDK-level destroy-mid-stream surfacing) has a required implementation-phase integration test (Task 4 verification note); A14 (packaged-asar undici) is the early Windows QA item (Task 13). Model-discovery staying stored-key and RAG-bootstrap-with-zero-keys needing gateway-at-startup remain explicit, documented scope decisions (Task 8 note, Task 13 known-limits). **No unresolved coverage gaps.**
 
-**2. Placeholder scan** — no TBD/TODO/"handle edge cases"/"similar to Task N" items; every code step shows code. Two steps intentionally describe anchored edits into files whose full bodies aren't reproduced here (RestSTT upload configs, whisper probe) — each gives the exact anchor lines, the complete new code being added, and a guard test that fails until the edit is correct.
+**2. Placeholder scan** — re-checked over the edited tasks: no TBD/TODO/"handle edge cases"/"similar to Task N" items; every edited code step still shows concrete code (Task 2 factory + test, Task 3 full module incl. classifier and WS probe, Task 4 service incl. healthz probe/host rewrite/scrub/destroy teardown, Task 5 full script incl. negative control and groq leg). Two steps intentionally describe anchored edits into files whose full bodies aren't reproduced here (RestSTT upload configs, whisper probe) — each gives the exact anchor lines, the complete new code being added, and a guard test that fails until the edit is correct.
 
-**3. Type consistency** — checked: `OneCLIMode`/`CloudProvider` defined once (Tasks 1/3) and imported; service API names used identically in Tasks 4–12 (`isProviderRouted`, `isRealtimeWsRoutable`, `openAiStyleFetchConfig`, `nodeHttpsAgent`, `getCaCertificate`, `getStatus`, `onStatusChange`, `configure`, `start`, `redetect`); `ONECLI_PLACEHOLDER_KEY` single source (Task 2); LLMHelper method names in Task 6 match Task 7's wiring and the guard tests; `gatewayTransport` param shape in Task 11 matches both files; IPC channel names identical across handler/preload/renderer-type/UI (Tasks 7/12); dist-electron import paths follow `rootDir: ".."` → `dist-electron/electron/...` throughout.
+**3. Type consistency** — re-checked after the redesigns: `OneCLIMode`/`CloudProvider` defined once (Tasks 1/3) and imported; service API names used identically in Tasks 4–12 (`isProviderRouted`, `isRealtimeWsRoutable`, `openAiStyleFetchConfig`, `nodeHttpsAgent`, `getCaCertificate`, `getStatus`, `onStatusChange`, `configure`, `start`, `redetect` — exported names deliberately kept stable; only their acquisition/semantics changed); the coverage seam is `coverageResolver` with the `resolveCoverage` options shape, consistent between Task 3's export, Task 4's deps/interface block, and the Task 4 tests; `ONECLI_PLACEHOLDER_KEY` single source (Task 2); LLMHelper method names in Task 6 match Task 7's wiring and the guard tests; `gatewayTransport` param shape in Task 11 matches both files; IPC channel names identical across handler/preload/renderer-type/UI (Tasks 7/12); dist-electron import paths follow `rootDir: ".."` → `dist-electron/electron/...` throughout.
