@@ -993,6 +993,10 @@ export class AppState {
       llmHelper.setOneCLIGateway(oneCliGateway);
       oneCliGateway.onStatusChange(() => {
         llmHelper.applyGatewayRouting();
+        // Gateway-first for STT too: coverage resolves seconds after boot,
+        // AFTER prewarmSttProviders() constructed the OpenAI STT objects --
+        // push the fresh route into live instances (applied on next connect).
+        this.applySttGatewayRouting();
         BrowserWindow.getAllWindows().forEach((win) => {
           win.webContents.send('onecli-gateway-status-changed', oneCliGateway.getStatus());
         });
@@ -2712,6 +2716,8 @@ export class AppState {
       // forces REST-only against that endpoint) — keep that behavior: never
       // engage the gateway when a custom endpoint is configured.
       const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
+      // MIRROR NOTE: applySttGatewayRouting() re-evaluates this same decision
+      // when gateway status changes later (late-bind push) -- keep in sync.
       if (isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
         const agent = oneCliGw.nodeHttpsAgent();
         const ca = oneCliGw.getCaCertificate();
@@ -3702,6 +3708,49 @@ export class AppState {
     } catch (err) {
       console.error('[Main] Failed to setup System Audio Pipeline:', err);
     }
+  }
+
+  /**
+   * GATEWAY-FIRST (standing user decision from the OneCLI feature): when the
+   * gateway is available and covers openai, it wins over stored/env keys -- a
+   * stale stored key must never beat an available gateway.
+   *
+   * createSTTProvider's construction-time gate is evaluated ONCE, but gateway
+   * coverage (including the live realtime-WS probe) resolves seconds after
+   * boot -- AFTER prewarmSttProviders() has already constructed the STT
+   * objects. This recomputes the current best route and pushes it into live
+   * OpenAIStreamingSTT instances; they apply it on their next connect (no
+   * mid-flight socket surgery). Wired to OneCLIGatewayService.onStatusChange,
+   * the same hook that rebuilds the LLM clients.
+   *
+   * MIRROR NOTE: the decision below deliberately mirrors createSTTProvider's
+   * openai branch (same pattern as test-stt-connection in ipcHandlers.ts,
+   * which also mirrors it). Keep the two in sync.
+   */
+  public applySttGatewayRouting(): void {
+    const targets: Array<{ setGatewayTransport: (t: { agent: unknown; ca: string } | null, k: string) => void }> = [];
+    for (const s of [this.googleSTT, this.googleSTT_User]) {
+      if (s && typeof (s as any).setGatewayTransport === 'function') targets.push(s as any);
+    }
+    if (targets.length === 0) return; // no live OpenAI streaming STT instances
+    const { CredentialsManager } = require('./services/CredentialsManager');
+    const apiKey = CredentialsManager.getInstance().getOpenAiSttApiKey();
+    const baseUrl = CredentialsManager.getInstance().getOpenAiSttBaseUrl();
+    const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+    const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+    const oneCliGw = OneCLIGatewayService.getInstance();
+    let transport: { agent: unknown; ca: string } | null = null;
+    // A custom non-default baseUrl is never gateway-routed (same rule as construction).
+    const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
+    if (isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
+      const agent = oneCliGw.nodeHttpsAgent();
+      const ca = oneCliGw.getCaCertificate();
+      if (agent && ca) transport = { agent, ca };
+    }
+    const effectiveKey = transport ? ONECLI_PLACEHOLDER_KEY : apiKey;
+    if (!effectiveKey) return; // no gateway route and no stored key: nothing better to push
+    if (transport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway (late-bound)');
+    for (const stt of targets) stt.setGatewayTransport(transport, effectiveKey);
   }
 
   /**

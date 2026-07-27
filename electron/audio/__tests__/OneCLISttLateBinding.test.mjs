@@ -79,3 +79,40 @@ describe('late-binding gateway transport (gateway-first fix)', () => {
         assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*apiKey/, 'log lines must not interpolate the key');
     });
 });
+
+describe('main.ts pushes gateway routing into live STT instances', () => {
+    test('applySttGatewayRouting exists and mirrors the construction-time gate', () => {
+        const source = read('electron/main.ts');
+        const idx = source.indexOf('public applySttGatewayRouting()');
+        assert.notStrictEqual(idx, -1, 'AppState.applySttGatewayRouting must exist');
+        const body = source.slice(idx, idx + 3500);
+        assert.match(body, /isProviderRouted\('openai'\)/);
+        assert.match(body, /isRealtimeWsRoutable\(\)/);
+        assert.match(body, /isDefaultSttEndpoint/);
+        assert.match(body, /ONECLI_PLACEHOLDER_KEY/);
+        assert.match(body, /setGatewayTransport\(/);
+    });
+
+    test('the gateway status-change subscriber re-applies STT routing (same hook as the LLM rebuild)', () => {
+        const source = read('electron/main.ts');
+        const idx = source.indexOf('onStatusChange(');
+        assert.notStrictEqual(idx, -1);
+        const region = source.slice(idx, idx + 800);
+        assert.match(region, /applyGatewayRouting\(\)/, 'LLM rebuild must remain');
+        assert.match(region, /applySttGatewayRouting\(\)/, 'STT push must ride the same hook');
+    });
+
+    test('the push method must be defined AFTER createSTTProvider (pinned-test anchor safety)', () => {
+        const source = read('electron/main.ts');
+        assert.ok(
+            source.indexOf('public applySttGatewayRouting()') > source.indexOf('private createSTTProvider('),
+            'OneCLISttWs.test.mjs anchors on the FIRST isRealtimeWsRoutable() occurrence, which must stay inside createSTTProvider'
+        );
+    });
+
+    test('deepgram/soniox/elevenlabs streaming STT are untouched (fixture-smoke safety)', () => {
+        for (const file of ['electron/audio/DeepgramStreamingSTT.ts', 'electron/audio/SonioxStreamingSTT.ts', 'electron/audio/ElevenLabsStreamingSTT.ts']) {
+            assert.doesNotMatch(read(file), /setGatewayTransport|applySttGatewayRouting/);
+        }
+    });
+});
