@@ -126,7 +126,7 @@ describe('ladder advance on session-config rejection', () => {
 
     test('rejection on the last rung falls back to REST and surfaces an error', () => {
         const { stt } = makeConnectingSTT();
-        stt.wsModelIndex = 1; // highest valid ladder index — Task 7 grows WS_MODELS to 3 entries and updates this to 2
+        stt.wsModelIndex = 2; // highest valid ladder index — WS_MODELS has 3 entries; index 2 is the last
         let switched = false;
         stt._switchToRest = () => { switched = true; };
         const errors = [];

@@ -58,3 +58,17 @@ describe('per-model session.update payloads', () => {
             stt._buildSessionUpdatePayload(VAD_MODEL).session.audio.input.transcription.language, 'en');
     });
 });
+
+test('ladder order: gpt-realtime-whisper first (no-VAD + delay low), gpt-4o rungs keep server VAD', () => {
+    const source = fs.readFileSync(
+        path.resolve(__dirname, '../../audio/OpenAIStreamingSTT.ts'), 'utf8');
+    const grw = source.indexOf("id: 'gpt-realtime-whisper'");
+    const g4o = source.indexOf("id: 'gpt-4o-transcribe'");
+    const g4om = source.indexOf("id: 'gpt-4o-mini-transcribe'");
+    assert.ok(grw !== -1, 'gpt-realtime-whisper must be in the ladder');
+    assert.ok(g4o !== -1 && g4om !== -1, 'gpt-4o fallback rungs must remain');
+    assert.ok(grw < g4o && g4o < g4om,
+        'BUG: ladder priority must be gpt-realtime-whisper → gpt-4o-transcribe → gpt-4o-mini-transcribe');
+    assert.match(source, /id: 'gpt-realtime-whisper', turnDetection: false, delay: 'low'/);
+    assert.match(source, /id: 'gpt-4o-transcribe', turnDetection: true/);
+});

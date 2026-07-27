@@ -52,6 +52,9 @@ interface WsModelConfig {
 
 /** WebSocket model priority order */
 const WS_MODELS: readonly WsModelConfig[] = [
+    // OpenAI's recommended streaming transcription model (GA). Rejects
+    // turn_detection — the client commit engine drives finalization.
+    { id: 'gpt-realtime-whisper', turnDetection: false, delay: 'low' },
     { id: 'gpt-4o-transcribe', turnDetection: true },
     { id: 'gpt-4o-mini-transcribe', turnDetection: true },
 ];
@@ -225,7 +228,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
             this.isCustomEndpoint = true;
             console.log(`[OpenAIStreaming] Initialized — custom endpoint (REST only): ${this.restEndpoint}`);
         } else {
-            console.log('[OpenAIStreaming] Initialized — WebSocket priority (gpt-4o-transcribe → gpt-4o-mini-transcribe → whisper-1 REST)');
+            console.log('[OpenAIStreaming] Initialized — WebSocket priority (gpt-realtime-whisper → gpt-4o-transcribe → gpt-4o-mini-transcribe → whisper-1 REST)');
         }
     }
 
