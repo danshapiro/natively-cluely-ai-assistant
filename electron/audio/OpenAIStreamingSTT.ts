@@ -69,6 +69,11 @@ const MIN_COMMIT_MS = 100;
  *  latency when local VAD never fires (e.g. music / constant noise). */
 const FORCE_COMMIT_MS = 30_000;
 
+/** Proactive reconnect margin under the 60-minute realtime session cap. The cap is
+ *  documented for conversation sessions and UNCONFIRMED for transcription sessions —
+ *  treated as real; restarting at 50min costs one cheap reconnect per hour. */
+const SESSION_RESTART_MS = 50 * 60_000;
+
 /** Exponential backoff reconnect delays */
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS  = 30_000;
@@ -125,6 +130,11 @@ export class OpenAIStreamingSTT extends EventEmitter {
     private reconnectAttempts = 0;
     private reconnectTimer: NodeJS.Timeout | null = null;
     private keepAliveTimer: NodeJS.Timeout | null = null;
+    private sessionRestartTimer: NodeJS.Timeout | null = null;
+    /** True while a restart's close→reconnect drain is pending — repeated
+     *  triggers (e.g. the server repeating session_expired once a minute)
+     *  must not stack restarts. */
+    private sessionRestartInFlight = false;
     private connectionTimeoutTimer: NodeJS.Timeout | null = null;
     private sessionSetupTimer: NodeJS.Timeout | null = null;
     private isSessionReady = false;     // set on inbound session.created
@@ -549,6 +559,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         // `reconnectTimer` alone here — the close path may want to (re-)arm it
         // a few lines down via _scheduleWsReconnect when shouldReconnect=true.
         this._clearKeepAlive();
+        this._clearSessionRestart();
         this._clearConnectAndSessionTimers();
         console.log(`[OpenAIStreaming] WS closed (code=${code}, reason=${reason.toString() || 'none'})`);
 
@@ -626,6 +637,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 this.wsFailures     = 0; // Reset failures on successful session
                 this._startKeepAlive();
                 this._flushRingBuffer();
+                this._armSessionRestart();
                 break;
 
             case 'conversation.item.input_audio_transcription.delta': {
@@ -824,6 +836,18 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 if (isConfigRejection) {
                     console.warn(`[OpenAIStreaming] Session config rejected — advancing model ladder: ${errMsg}`);
                     this._advanceModelLadder(`config rejected: ${errMsg}`);
+                    break;
+                }
+                // Session expiry may present as repeated in-band errors with the
+                // socket left OPEN (community-observed 2024-10: code:'session_expired'
+                // once a minute, no WS close) — close-only reconnect logic would
+                // silently stall. Restart immediately (idempotent via the in-flight
+                // guard); the proactive ~50min timer stays the primary defense. Not
+                // surfaced as a user-facing error — the restart IS the handling.
+                if (msg.error?.code === 'session_expired') {
+                    console.warn('[OpenAIStreaming] Session expired in-band — restarting session now');
+                    this._clearSessionRestart();
+                    this._performSessionRestart();
                     break;
                 }
                 console.error(`[OpenAIStreaming] Server error: ${errMsg}`);
@@ -1058,6 +1082,44 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
     }
 
+    /** Arm the proactive restart for no-VAD sessions (no-op for server-VAD models). */
+    private _armSessionRestart(): void {
+        this._clearSessionRestart();
+        if (!this._isManualCommitModel()) return;
+        this.sessionRestartTimer = setTimeout(() => {
+            this.sessionRestartTimer = null;
+            this._performSessionRestart();
+        }, SESSION_RESTART_MS);
+    }
+
+    private _clearSessionRestart(): void {
+        if (this.sessionRestartTimer) {
+            clearTimeout(this.sessionRestartTimer);
+            this.sessionRestartTimer = null;
+        }
+    }
+
+    /**
+     * Proactive restart: commit what we have (guarded), give the in-flight
+     * commit a brief drain, then reconnect via the existing paths. write()
+     * ring-buffers audio while isSessionReady=false, so no audio is lost
+     * across the gap.
+     */
+    private _performSessionRestart(): void {
+        if (!this.isActive || this.mode !== 'ws') return;
+        if (this.sessionRestartInFlight) return; // repeated triggers (e.g. session_expired once a minute) must not stack restarts
+        this.sessionRestartInFlight = true;
+        console.log('[OpenAIStreaming] Proactive session restart (~50min) — committing and reconnecting');
+        this._flushPcmAccumulator();
+        this._commitIfEligible('session-restart');
+        setTimeout(() => {
+            this.sessionRestartInFlight = false;
+            if (!this.isActive || this.mode !== 'ws') return;
+            this._closeWs(false);
+            this._connectWs();
+        }, 1000);
+    }
+
     /** Per-connect timers (10s handshake + 5s session-setup). Cleared in three
      *  places (start of `_connectWs`, after a synthetic close in `_handleWsClose`,
      *  and via `_clearTimers`) — factor so adding a new one means editing once. */
@@ -1074,6 +1136,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
     private _clearTimers(): void {
         this._clearKeepAlive();
+        this._clearSessionRestart();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;

@@ -65,6 +65,7 @@ after(() => {
     for (const stt of _liveSttInstances) {
         try { if (stt.keepAliveTimer) { clearInterval(stt.keepAliveTimer); stt.keepAliveTimer = null; } } catch { /* noop */ }
         try { if (stt.reconnectTimer) { clearTimeout(stt.reconnectTimer); stt.reconnectTimer = null; } } catch { /* noop */ }
+        try { if (stt.sessionRestartTimer) { clearTimeout(stt.sessionRestartTimer); stt.sessionRestartTimer = null; } } catch { /* noop */ }
         try { stt.shouldReconnect = false; stt.isActive = false; } catch { /* noop */ }
         try { stt._closeWs?.(false); } catch { /* noop */ }
         try { stt.stop?.(); } catch { /* noop */ }
