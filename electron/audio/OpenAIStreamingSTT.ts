@@ -64,6 +64,11 @@ const MAX_WS_FAILURES_PER_MODEL = 3;
  *  least 100ms of audio"; live-verified 2026-07-24). */
 const MIN_COMMIT_MS = 100;
 
+/** Force a commit once this much uncommitted audio has been appended — bounds the
+ *  per-item size (16k-token context / 2k-token output ceiling) and transcript-row
+ *  latency when local VAD never fires (e.g. music / constant noise). */
+const FORCE_COMMIT_MS = 30_000;
+
 /** Exponential backoff reconnect delays */
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS  = 30_000;
@@ -134,6 +139,24 @@ export class OpenAIStreamingSTT extends EventEmitter {
     // zero-byte frames are deliberately EXCLUDED — they must never trigger or
     // count toward a commit.
     private msAppendedSinceCommit = 0;
+
+    /** Has the coalescer been opened (onSpeechStarted) since the last commit? (no-VAD models) */
+    private speechOpenSinceCommit = false;
+    /** Server-PRE-ASSIGNED item_id observed on deltas for the CURRENT (not yet
+     *  committed) buffer — deltas arrive BEFORE the committed ack that names
+     *  their item (guide-verified 2026-07-27). Bound to the commit at ack time. */
+    private activeDeltaItemId: string | null = null;
+    /** One entry per commit SENT, awaiting its input_audio_buffer.committed ack,
+     *  FIFO (acks arrive in commit order). itemId = the pre-assigned id seen on
+     *  deltas (null when none carried one); text = the final emitted at commit
+     *  time (null = none emitted). A commit the server REJECTS emits an error
+     *  instead of an ack — the error handler NACK-pops the entry (see the
+     *  commit-NACK guard in the 'error' case). */
+    private pendingCommitFinals: Array<{ itemId: string | null; text: string | null }> = [];
+    /** item_id → final text emitted at commit time (null = none emitted).
+     *  `.completed` events may arrive OUT OF ORDER across commits — always keyed
+     *  by item_id, never by arrival order (documented API caveat). */
+    private committedItemFinals = new Map<string, string | null>();
 
     // Mode
     private mode: Mode = 'ws';
@@ -256,6 +279,11 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.restIsUploading  = false;
         this.restFlushPending = false;
         this.turnCoalescer.reset();
+        this.msAppendedSinceCommit = 0;
+        this.speechOpenSinceCommit = false;
+        this.activeDeltaItemId = null;
+        this.pendingCommitFinals = [];
+        this.committedItemFinals.clear();
 
         // Custom endpoints (e.g. Speaches) don't implement OpenAI's Realtime WebSocket
         // protocol. Go straight to REST mode for them.
@@ -332,17 +360,26 @@ export class OpenAIStreamingSTT extends EventEmitter {
     }
 
     /**
-     * Called by Rust native VAD when speech ends.
-     * On WebSocket path: server handles VAD — this is a no-op.
-     * On REST fallback path: triggers immediate flush.
+     * Called by the native Rust SilenceSuppressor on each speech→silence
+     * transition (trailing audio has already been flushed to write() first).
+     * - WS + no-VAD model: PRIMARY commit trigger (guarded, >=100ms).
+     * - WS + server-VAD model: no-op — the server owns turn boundaries.
+     * - REST fallback: triggers immediate flush (unchanged).
      */
     public notifySpeechEnded(): void {
         if (!this.isActive) return;
         if (this.mode === 'rest') {
             console.log('[OpenAIStreaming][REST] Speech ended — flushing buffer');
             this._restFlushAndUpload();
+            return;
         }
-        // WebSocket path: server VAD handles this; nothing to do.
+        if (this._isManualCommitModel()) {
+            // Push any sub-threshold batched samples first so the commit covers
+            // the full utterance tail.
+            this._flushPcmAccumulator();
+            this._commitIfEligible('speech_ended');
+        }
+        // Server-VAD models: nothing to do.
     }
 
     public finalize(): void {
@@ -565,6 +602,20 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 break;
 
             case 'conversation.item.input_audio_transcription.delta': {
+                if (this._isManualCommitModel()) {
+                    const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
+                    // Deltas carry a server-PRE-ASSIGNED item_id and arrive BEFORE the
+                    // committed ack that names it — accept deltas for unknown item_ids
+                    // (the ack binds them later, see the committed handler). A LATE
+                    // delta for an item we already committed must NOT pollute the next
+                    // turn's accumulation: its authoritative .completed reconciles
+                    // that item's text instead.
+                    if (itemId && (this.committedItemFinals.has(itemId) ||
+                        this.pendingCommitFinals.some(p => p.itemId === itemId))) {
+                        break; // late delta for an already-committed item — drop
+                    }
+                    if (itemId) this.activeDeltaItemId = itemId;
+                }
                 const partial = this.turnCoalescer.onDelta(msg.delta ?? '');
                 if (partial) {
                     this._emitTranscript(partial, false);
@@ -573,6 +624,33 @@ export class OpenAIStreamingSTT extends EventEmitter {
             }
 
             case 'conversation.item.input_audio_transcription.completed': {
+                const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
+                if (this._isManualCommitModel() && itemId && this.committedItemFinals.has(itemId)) {
+                    // Authoritative transcript for an item WE committed. Keyed by
+                    // item_id (completed events may arrive out of order).
+                    const emittedAtCommit = this.committedItemFinals.get(itemId);
+                    this.committedItemFinals.delete(itemId);
+                    const transcript = String(msg.transcript ?? '').trim();
+                    // Cheap instrumentation — the direct measurement of delta
+                    // completeness at commit time that nobody has (docs refuse to
+                    // quantify delta lag); the post-merge Windows run collects it.
+                    console.log(`[OpenAIStreaming][WS] completed(${itemId}): commitFinalLen=${emittedAtCommit?.length ?? 0} completedLen=${transcript.length}`);
+                    if (!emittedAtCommit && transcript) {
+                        // Deltas raced the commit — the authoritative transcript IS the final.
+                        this._emitTranscript(transcript, true);
+                    } else if (emittedAtCommit && transcript && transcript !== emittedAtCommit) {
+                        // Docs warn deltas can be truncated/delayed and later text can
+                        // correct earlier text. Emit an item_id-keyed UPGRADE of the
+                        // commit-time final — exactly once (the map entry was deleted
+                        // above), and never through the coalescer (which would bleed
+                        // the text into the NEXT turn). Identical text never reaches
+                        // here (compared above; FINAL_DEDUPE_MS also suppresses
+                        // identical re-emits) — only genuinely differing text upgrades.
+                        console.log(`[OpenAIStreaming][WS] Upgrading commit-time final for ${itemId} (authoritative transcript differs)`);
+                        this._emitTranscript(transcript, true, itemId);
+                    }
+                    break;
+                }
                 const preview = this.turnCoalescer.onCompleted(msg.transcript ?? '');
                 if (preview) {
                     this._emitTranscript(preview, false);
@@ -621,8 +699,12 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 console.log('[OpenAIStreaming] Session config applied by server');
                 break;
 
-            // VAD events emitted by the server (informational — we don't need to act on them)
+            // VAD events emitted by the server. Documented as server_vad-mode-only,
+            // but the guarantee is MODEL-conditional (gpt-realtime-whisper rejects VAD
+            // outright; other models may default VAD on) — gate on the active model
+            // config, not on "we omitted turn_detection".
             case 'input_audio_buffer.speech_started': {
+                if (!this.activeModelCfg.turnDetection) break; // model-conditional gate — see comment above
                 console.log('[OpenAIStreaming] Server VAD: speech started');
                 const orphan = this.turnCoalescer.onSpeechStarted();
                 if (orphan) {
@@ -631,6 +713,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 break;
             }
             case 'input_audio_buffer.speech_stopped': {
+                if (!this.activeModelCfg.turnDetection) break; // model-conditional gate — see comment above
                 console.log('[OpenAIStreaming] Server VAD: speech stopped');
                 const finalText = this.turnCoalescer.onSpeechStopped();
                 if (finalText) {
@@ -639,12 +722,37 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 }
                 break;
             }
-            case 'input_audio_buffer.committed':
-                // Server drained the input buffer (server-VAD auto-commit, or the
-                // ack of our own commit) — reset client accounting so lifecycle
-                // guards don't overcount audio the server already took.
-                this.msAppendedSinceCommit = 0;
+            case 'input_audio_buffer.committed': {
+                if (this._isManualCommitModel()) {
+                    // Ack of one of OUR commits (no server VAD on this model): bind the
+                    // server-named item_id to the final emitted at commit-send time so
+                    // the later .completed reconciles out-of-order-safe. Deltas carry a
+                    // PRE-ASSIGNED item_id before this ack — the commit→item binding is
+                    // established HERE, not assumed at accumulation time. Counter was
+                    // already reset at send time — do NOT reset here (audio appended
+                    // between our send and this ack belongs to the NEXT item).
+                    const itemId = typeof msg.item_id === 'string' ? msg.item_id : '';
+                    const pending = this.pendingCommitFinals.length > 0
+                        ? this.pendingCommitFinals.shift()!
+                        : { itemId: null, text: null };
+                    if (pending.itemId && itemId && pending.itemId !== itemId) {
+                        console.warn(`[OpenAIStreaming][WS] Commit ack item_id mismatch (expected ${pending.itemId}, got ${itemId}) — pairing resynced from the ack`);
+                    }
+                    if (itemId) {
+                        this.committedItemFinals.set(itemId, pending.text);
+                        // Bound the map — .completed normally deletes entries; the cap
+                        // protects against items whose .completed never arrives.
+                        if (this.committedItemFinals.size > 50) {
+                            const oldest = this.committedItemFinals.keys().next().value;
+                            if (oldest !== undefined) this.committedItemFinals.delete(oldest);
+                        }
+                    }
+                } else {
+                    // Server-VAD auto-commit drained the buffer — reset client accounting.
+                    this.msAppendedSinceCommit = 0;
+                }
                 break;
+            }
 
             case 'error': {
                 const rawErrMsg = msg.error?.message ?? JSON.stringify(msg);
@@ -653,6 +761,16 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 // log or propagate the secret. Mirrors the STT key scrubbing posture
                 // from the May 24 telemetry change.
                 const errMsg = OpenAIStreamingSTT._scrubBearerTokens(rawErrMsg);
+                // A commit the server REJECTS (e.g. input_audio_buffer_commit_empty)
+                // emits NO committed ack — treat it as a NACK and pop the pending
+                // FIFO entry, or every later commit→item pairing shifts by one.
+                // Recoverable: log-only, no user-facing error emit (an onError here
+                // would also hard-fail the fixture-smoke verifier).
+                if (this._isManualCommitModel() && msg.error?.code === 'input_audio_buffer_commit_empty') {
+                    console.warn(`[OpenAIStreaming][WS] Commit rejected by server (NACK): ${errMsg}`);
+                    this.pendingCommitFinals.shift();
+                    break;
+                }
                 console.error(`[OpenAIStreaming] Server error: ${errMsg}`);
                 this.emit('error', new Error(errMsg));
                 break;
@@ -665,7 +783,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
     }
 
-    private _emitTranscript(text: string, isFinal: boolean): void {
+    private _emitTranscript(text: string, isFinal: boolean, upgradeOfItemId?: string): void {
         const trimmed = text.trim();
         if (!trimmed) return;
         if (isFinal) {
@@ -683,6 +801,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
             text:       trimmed,
             isFinal,
             confidence: 1.0,
+            ...(upgradeOfItemId ? { upgradeOfItemId } : {}),
         });
     }
 
@@ -722,6 +841,22 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
         // (samples * 1000) / rate keeps integer sample counts exact (no float drift).
         this.msAppendedSinceCommit += (combined.length * 1000) / WS_SAMPLE_RATE;
+        if (this._isManualCommitModel()) {
+            if (!this.speechOpenSinceCommit) {
+                // First real audio after a commit — open a new coalescer turn.
+                this.speechOpenSinceCommit = true;
+                const orphan = this.turnCoalescer.onSpeechStarted();
+                if (orphan) this._emitTranscript(orphan, true);
+            }
+            if (this.msAppendedSinceCommit >= FORCE_COMMIT_MS) {
+                this._commitIfEligible('force-commit-30s');
+            }
+        }
+    }
+
+    /** True when the active WS ladder entry relies on the client commit engine (no server VAD). */
+    private _isManualCommitModel(): boolean {
+        return this.mode === 'ws' && !this.activeModelCfg.turnDetection;
     }
 
     /**
@@ -748,6 +883,19 @@ export class OpenAIStreamingSTT extends EventEmitter {
             return false;
         }
         this.msAppendedSinceCommit = 0;
+        if (this._isManualCommitModel()) {
+            // No server speech_stopped exists on this model — close the turn NOW
+            // (low latency). The authoritative .completed for this item arrives
+            // ~0.4s later and is reconciled via item_id (committed/completed
+            // handlers): dropped when identical to what we emitted here, emitted
+            // as an item_id-keyed UPGRADE when it differs, emitted as THE final
+            // if the coalescer was empty (deltas raced the commit).
+            this.speechOpenSinceCommit = false;
+            const finalText = this.turnCoalescer.onSpeechStopped();
+            this.pendingCommitFinals.push({ itemId: this.activeDeltaItemId, text: finalText });
+            this.activeDeltaItemId = null;
+            if (finalText) this._emitTranscript(finalText, true);
+        }
         return true;
     }
 
@@ -794,6 +942,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.pcmAccumulator = [];
         this.pcmAccumulatorLen = 0;
         this.msAppendedSinceCommit = 0; // server buffer died with the socket
+        this.speechOpenSinceCommit = false;
+        this.activeDeltaItemId = null;
+        this.pendingCommitFinals = [];
+        this.committedItemFinals.clear(); // events for the dead socket can no longer arrive
         // Timers were already cleared at the top of this method via _clearTimers().
     }
 
