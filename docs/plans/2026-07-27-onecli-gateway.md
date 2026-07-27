@@ -1503,13 +1503,25 @@ export class OneCLIGatewayService {
 
         const signals = detectGatewayEnvSignals(this.env);
         const dashboardUrl = this.getDashboardUrl();
+        // AUTH_MODE=local (this machine: NEXTAUTH_SECRET unset) serves the
+        // dashboard API header-less; if the user ever sets NEXTAUTH_SECRET,
+        // ALL dashboard routes (including /v1/health) flip to 401 — the
+        // explicit 401 handling below turns that into a distinct,
+        // user-explainable state instead of a silent "not detected".
+        const authHeaders = signals.dashboardApiKey
+            ? { Authorization: `Bearer ${signals.dashboardApiKey}` }
+            : undefined;
         // NOTE: dashboard /v1/health is a STATIC ok (it never reflects proxy
         // liveness) — here it only answers "is the dashboard API reachable for
         // token/CA/secrets acquisition". Ongoing traffic-liveness is the
         // proxy's own /healthz, probed by the health loop after activation.
-        const health = await this.fetchJson(`${dashboardUrl}/v1/health`, HEALTH_TIMEOUT_MS);
+        const health = await this.fetchJson(`${dashboardUrl}/v1/health`, HEALTH_TIMEOUT_MS, authHeaders);
         const healthOk = !!health && health.ok;
-        this.detected = healthOk || signals.proxyUrl !== null;
+        // A 401 means the dashboard EXISTS but requires auth — that is a
+        // detection (a closed/absent dashboard yields health === null), so it
+        // must NOT fall into the silent not-detected path below.
+        const healthAuthRequired = !!health && health.status === 401;
+        this.detected = healthOk || healthAuthRequired || signals.proxyUrl !== null;
 
         if (!this.detected) {
             this.deactivate(
@@ -1523,19 +1535,31 @@ export class OneCLIGatewayService {
             return;
         }
 
+        if (healthAuthRequired) {
+            // The dashboard 401'd /v1/health itself: every dashboard route is
+            // behind auth and our key (if any) was not accepted — token/CA
+            // acquisition below cannot succeed, so degrade gracefully now.
+            if (!this.loggedAuthFailure) {
+                console.warn('[OneCLIGateway] dashboard requires auth and no accepted ONECLI_API_KEY is set — treating gateway as not available');
+                this.loggedAuthFailure = true;
+            }
+            this.deactivate(
+                this.mode === 'on' ? 'OneCLI mode is ON but the dashboard requires auth (set ONECLI_API_KEY).' : null,
+                'dashboard auth required (401) and no accepted ONECLI_API_KEY',
+            );
+            this.emit();
+            this.scheduleReprobe();
+            return;
+        }
+
         let agentToken = signals.agentToken;
         let proxyUrl = signals.proxyUrl;
         let caCertificate: string | null = null;
 
         if (healthOk) {
-            // AUTH_MODE=local (this machine: NEXTAUTH_SECRET unset) serves
-            // these endpoints header-less; if the user ever sets
-            // NEXTAUTH_SECRET they flip to 401 — the graceful 401 handling
-            // below covers that as a distinct, user-explainable state.
-            const authHeaders = signals.dashboardApiKey
-                ? { Authorization: `Bearer ${signals.dashboardApiKey}` }
-                : undefined;
-
+            // authHeaders was computed above (before the health probe). The
+            // per-route 401 handling below stays as defense in depth in case
+            // a future OneCLI protects data routes while /v1/health stays open.
             if (!agentToken) {
                 const agents = await this.fetchJson(`${dashboardUrl}/v1/agents`, CONFIG_TIMEOUT_MS, authHeaders);
                 if (agents && agents.status === 401) {
@@ -2091,17 +2115,21 @@ import type { OneCLIGatewayService } from "./services/OneCLIGatewayService"
 
 Match the existing field types: if `openaiClient` etc. are declared as `X | null` this drops in directly; if they are optional (`?`), assign `undefined` instead of `null` in the else-branches. Keep (move) the existing `console.log('[LLMHelper] ... client initialized ...')` lines into the stored-key branches if desired — not load-bearing.
 
-3e. Rewire the four setters (`:460-493`) to assign the field then call the rebuild method, preserving existing normalization. Example for `setOpenaiApiKey` (`:468-473`):
+3e. Rewire the four setters (`:460-493`) to assign the field then call the rebuild method, preserving BOTH the existing normalization AND the existing circuit-breaker/health-reset side effects verbatim (they clear the auth cooldown so a freshly entered key is retried immediately — dropping them is a silent, user-visible regression that no test catches). Example for `setOpenaiApiKey` (`:468-473`):
 
 ```ts
   public setOpenaiApiKey(apiKey: string) {
     this.openaiApiKey = apiKey
+    this.visionHealth.delete('openai') // fresh key → retry immediately, skip auth cooldown
     this.rebuildOpenaiClient()
     console.log(`[LLMHelper] OpenAI API key updated`)
   }
 ```
 
-Do the same for `setGroqApiKey`, `setClaudeApiKey`, and `setDeepseekApiKey` (keep its `.trim()` + empty→undefined handling on the FIELD, then call `rebuildDeepseekClient()`).
+Do the same for the others, carrying over each setter's existing resets:
+- `setGroqApiKey` (`:460-466`) keeps `this._groqLocalDisabled = false`, `this.visionHealth.delete('groq')`, and `this.textHealth.delete('groq')` before calling `rebuildGroqClient()`.
+- `setClaudeApiKey` (`:475-480`) keeps `this.visionHealth.delete('claude')` before calling `rebuildClaudeClient()`.
+- `setDeepseekApiKey` (`:482-493`) has no health resets today — keep its `.trim()` + empty→clear handling on the FIELD (both `deepseekApiKey` set/cleared as now), then call `rebuildDeepseekClient()` on ALL paths (the empty→clear path must also rebuild so the client drops to gateway-or-null instead of keeping a stale keyed client).
 
 - [ ] **Step 4: Verify**
 
