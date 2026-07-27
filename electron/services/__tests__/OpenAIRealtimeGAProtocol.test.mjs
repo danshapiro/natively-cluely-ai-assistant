@@ -236,11 +236,11 @@ describe('lifecycle — guarded commit (>=100ms appended since last commit)', ()
 });
 
 // ──────────────────────────────────────────────────────────────────────────
-// Race / late-arrival safety (behavioral — closes test-engineer's HIGH 1
-// and HIGH 3 ordering gaps).
+// Ready-state handler coverage (behavioral – validates both session.created and
+// transcription_session.created trigger readiness reliably).
 // ──────────────────────────────────────────────────────────────────────────
 
-describe('race / late-arrival safety', () => {
+describe('ready-state handlers (session.created & transcription_session.created)', () => {
     test('inbound session.created marks the session ready and flushes the ring buffer (GA)', () => {
         const ws = makeStubWs();
         const stt = trackStt(new OpenAIStreamingSTT('sk-test-key'));
@@ -263,7 +263,7 @@ describe('race / late-arrival safety', () => {
     });
 
     test('inbound transcription_session.created DOES set isSessionReady (positive control)', () => {
-        // Asymmetric pair: this proves the negative test above is meaningful.
+        // Both session.created and transcription_session.created now share one ready-handler.
         const stt = trackStt(new OpenAIStreamingSTT('sk-test-key'));
         stt.isActive = true;
         stt.mode = 'ws';

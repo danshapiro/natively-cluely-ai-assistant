@@ -2,9 +2,10 @@
  * OpenAIStreamingSTT - WebSocket-first, REST-fallback Speech-to-Text for OpenAI
  *
  * Priority chain (automatic, with audio buffering during transitions):
- *   1. WebSocket Realtime API → gpt-4o-transcribe        (server VAD, noise reduction)
- *   2. WebSocket Realtime API → gpt-4o-mini-transcribe   (server VAD, noise reduction)
- *   3. REST API              → whisper-1                 (client VAD flush)
+ *   1. WebSocket Realtime API → gpt-realtime-whisper     (server VAD, noise reduction)
+ *   2. WebSocket Realtime API → gpt-4o-transcribe        (server VAD, noise reduction)
+ *   3. WebSocket Realtime API → gpt-4o-mini-transcribe   (server VAD, noise reduction)
+ *   4. REST API              → whisper-1                 (client VAD flush)
  *
  * Implements the same EventEmitter interface as all other STT providers:
  *   Events:  'transcript' ({ text, isFinal, confidence }), 'error' (Error)
