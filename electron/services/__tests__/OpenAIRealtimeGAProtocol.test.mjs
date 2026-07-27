@@ -99,14 +99,18 @@ describe('wire format', () => {
         assert.doesNotMatch(source, /OpenAI-Beta/);
     });
 
-    test('sends transcription_session.update not session.update', () => {
-        assert.match(source, /type: 'transcription_session\.update'/);
-        assert.doesNotMatch(source, /type: 'session\.update'/);
+    test('sends GA session.update (transcription session type), not beta transcription_session.update', () => {
+        // Live-verified 2026-07-24/27: the GA endpoint accepts session.update with
+        // session.type:'transcription' and nested audio.input.*; the old beta
+        // transcription_session.update shape is history.
+        assert.match(source, /type: 'session\.update'/);
+        assert.doesNotMatch(source, /type: 'transcription_session\.update'/);
     });
 
-    test('uses GA input_audio_format field not beta audio.input.format', () => {
-        assert.match(source, /input_audio_format: 'pcm16'/);
-        assert.doesNotMatch(source, /audio\.input\.format/);
+    test('uses GA nested audio.input.format shape, not beta flat input_audio_format', () => {
+        // GA payload: session.audio.input.format = { type: 'audio/pcm', rate: WS_SAMPLE_RATE }
+        assert.match(source, /format:\s*\{\s*type:\s*'audio\/pcm',\s*rate:\s*WS_SAMPLE_RATE,?\s*\}/);
+        assert.doesNotMatch(source, /input_audio_format/);
     });
 
     test('handles GA transcript delta event name', () => {
@@ -128,18 +132,13 @@ describe('wire format', () => {
         );
     });
 
-    test('does not fall through session.created to transcription_session.created handler', () => {
-        // The fallthrough has been replaced with a logged-and-ignored warning.
-        // Require the case to exist (so a future rename/removal doesn't make
-        // this assertion trivially pass) and require its body to NOT set
-        // isSessionReady. Behavioral coverage of the same invariant lives in
-        // the 'race / late-arrival safety' suite below.
+    test('session.created and transcription_session.created share one ready-handler (GA + legacy alias)', () => {
         const block = source.match(
-            /case 'session\.created':[\s\S]*?break;/
+            /case 'session\.created':\s*\n\s*case 'transcription_session\.created':[\s\S]*?break;/
         );
-        assert.ok(block, "expected case 'session.created': to still exist with a warning body");
-        assert.doesNotMatch(block[0], /this\.isSessionReady\s*=\s*true/);
-        assert.doesNotMatch(block[0], /_startKeepAlive|_flushRingBuffer/);
+        assert.ok(block, "expected session.created to fall through to transcription_session.created in one ready-handler");
+        assert.match(block[0], /this\.isSessionReady\s*=\s*true/);
+        assert.match(block[0], /_startKeepAlive/);
     });
 });
 
@@ -224,29 +223,25 @@ describe('lifecycle — unconditional commit', () => {
 // ──────────────────────────────────────────────────────────────────────────
 
 describe('race / late-arrival safety', () => {
-    test('inbound session.created (general-intent event) is inert on transcription session', () => {
-        // HIGH 1 behavioral coverage: _handleWsMessage({type:'session.created'})
-        // must NOT set isSessionReady, must NOT start a keep-alive, must NOT
-        // flush the ring buffer. The session.created case body should be a
-        // pure warn-and-ignore.
+    test('inbound session.created marks the session ready and flushes the ring buffer (GA)', () => {
+        const ws = makeStubWs();
         const stt = trackStt(new OpenAIStreamingSTT('sk-test-key'));
         stt.isActive = true;
+        stt.shouldReconnect = false;
         stt.mode = 'ws';
         stt.isSessionReady = false;
-        // Seed the ring buffer with a known marker so we can verify no flush.
+        stt.ws = ws;
         const marker = Buffer.alloc(1024);
         stt.ringBuffer = [marker];
         stt.ringBufferBytes = marker.length;
 
         stt._handleWsMessage({ type: 'session.created' });
 
-        assert.strictEqual(stt.isSessionReady, false,
-            'session.created on intent=transcription must not flip isSessionReady');
-        assert.strictEqual(stt.keepAliveTimer, null,
-            'session.created must not start keep-alive');
-        assert.strictEqual(stt.ringBufferBytes, marker.length,
-            'session.created must not flush the ring buffer');
-        assert.strictEqual(stt.ringBuffer.length, 1);
+        assert.strictEqual(stt.isSessionReady, true, 'GA session.created must flip isSessionReady');
+        assert.notStrictEqual(stt.keepAliveTimer, null, 'session.created must start keep-alive');
+        assert.strictEqual(stt.ringBuffer.length, 0, 'session.created must flush the ring buffer');
+        clearInterval(stt.keepAliveTimer);
+        stt.keepAliveTimer = null;
     });
 
     test('inbound transcription_session.created DOES set isSessionReady (positive control)', () => {
