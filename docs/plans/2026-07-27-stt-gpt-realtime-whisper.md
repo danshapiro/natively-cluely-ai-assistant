@@ -528,6 +528,26 @@ describe('lifecycle — guarded commit (>=100ms appended since last commit)', ()
 });
 ```
 
+ALSO in the same file, update the pre-existing test `_closeWs(graceful=true) flushes pcm + commit before closing` (in the separate `describe('lifecycle — close behavior')` block, `:663-672`). It currently seeds `pcmSamples: 800` (~33ms @24kHz) and asserts a commit is sent — under the new guard that commit is correctly suppressed, so the test would fail from Step 3 onward. Change the seed to clear the threshold and make the intent explicit:
+
+```javascript
+    test('_closeWs(graceful=true) flushes pcm + commit before closing', () => {
+        const ws = makeStubWs();
+        // 4800 samples = 200ms @24kHz — clears the >=100ms commit guard, so the
+        // graceful-close commit still fires. Sub-threshold suppression is covered
+        // by the guarded-commit describe block above.
+        const stt = makeReadySTT({ stubWs: ws, pcmSamples: 4800 });
+        stt._closeWs(true);
+        const types = ws.sent.map(m => m.type);
+        assert.ok(types.includes('input_audio_buffer.append'),
+            'graceful close should flush pending pcm');
+        assert.ok(types.includes('input_audio_buffer.commit'),
+            'graceful close should commit before tearing down');
+    });
+```
+
+(This test passes both before the guard exists — the old code commits unconditionally — and after; the failing-first signal for Task 3 comes from the guarded-commit describe block, not this edit.)
+
 - [ ] **Step 2: Run to verify the new tests fail**
 
 ```bash
@@ -1921,6 +1941,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 - Modify: `electron/main.ts:2702` (comment only)
 - Modify: `electron/audio/__tests__/OpenAISessionUpdatePayload.test.mjs` (add ladder-order guard)
 - Modify: `electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs` (last-rung index 1 → 2)
+- Modify: `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs` (three exhaustion-priming tests: last-rung index 1 → 2)
 
 **Interfaces:**
 - Consumes: everything from Tasks 2-6 (the no-VAD machinery must be complete BEFORE this flip — this is the activation task).
@@ -1982,6 +2003,14 @@ const WS_MODELS: readonly WsModelConfig[] = [
 
 (3d) In `electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs`, the last-rung test: `stt.wsModelIndex = 1;` → `stt.wsModelIndex = 2;` (ladder is now 3 entries).
 
+(3e) In `electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`, three existing tests prime exhaustion with `stt.wsModelIndex = 1; stt.wsFailures = 2;` — i.e. "last rung, one failure short" — which is only correct while `WS_MODELS.length === 2`. With the 3-entry ladder, index 1 is no longer the last rung: `_handleWsClose` would take the advance-to-next-model branch, arm a REAL 1s `reconnectTimer` whose callback calls the real `_connectWs()` (live WSS to api.openai.com from a unit test), and the `mode === 'rest'` / ring-buffer-transfer assertions would fail. In ALL THREE tests, change `stt.wsModelIndex = 1;` → `stt.wsModelIndex = 2;` and update the adjacent prose comments ("WS_MODELS has 2 entries; index 1 is the last" → "WS_MODELS has 3 entries; index 2 is the last"):
+
+- `emits error when all WS models exhaust before REST fallback` (`:363-386`, priming at `:375-376`)
+- `stop() clears restSafetyTimer when STT is in REST mode` (`:488-507`, priming at `:495-496`)
+- `WS exhaustion transfers ring-buffer bytes to REST accumulator` (`:617-649`, priming at `:631-632`)
+
+(These are the only `wsModelIndex` assignments in the file — verify with `grep -n 'wsModelIndex' electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs`, expected exactly 3 hits. Note the earlier tasks' edits may have shifted these line numbers; locate by test name.)
+
 - [ ] **Step 4: Typecheck, build, run the full STT-related test set**
 
 ```bash
@@ -2003,7 +2032,7 @@ Expected: `comm` output empty; sweep terminates.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/audio/OpenAIStreamingSTT.ts electron/main.ts electron/audio/__tests__/OpenAISessionUpdatePayload.test.mjs electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs
+git add electron/audio/OpenAIStreamingSTT.ts electron/main.ts electron/audio/__tests__/OpenAISessionUpdatePayload.test.mjs electron/audio/__tests__/OpenAILadderConfigRejection.test.mjs electron/services/__tests__/OpenAIRealtimeGAProtocol.test.mjs
 git commit -m "feat(stt): make gpt-realtime-whisper the primary streaming STT model
 
 Ladder: gpt-realtime-whisper (client commit engine, delay=low) →
@@ -2074,7 +2103,10 @@ Then run the SUITE REGRESSION PROTOCOL one last time. Expected: typecheck clean,
 - [ ] **Step 4: Commit**
 
 ```bash
-git add docs/katas/2026-07-26-stt-gpt-realtime-whisper.md docs/plans/verification/2026-07-27-stt-gpt-realtime-whisper-manual-checklist.md
+# -f is REQUIRED: .gitignore ignores docs/ wholesale (the tracked plan/kata docs
+# were force-added historically). Plain `git add` refuses the new (untracked,
+# ignored) checklist and exits 1, silently dropping it from the commit.
+git add -f docs/katas/2026-07-26-stt-gpt-realtime-whisper.md docs/plans/verification/2026-07-27-stt-gpt-realtime-whisper-manual-checklist.md
 git commit -m "docs(stt): resolve gpt-realtime-whisper kata + Windows manual QA checklist
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
