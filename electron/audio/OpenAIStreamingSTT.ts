@@ -252,6 +252,43 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
     }
 
+    /**
+     * Late-bind (or drop) the OneCLI gateway transport on a live instance.
+     *
+     * WHY: gateway coverage (detect -> introspection/probe -> live realtime-WS
+     * probe) resolves seconds AFTER boot, while prewarmSttProviders()
+     * constructs this object at app launch -- so the construction-time gateway
+     * decision in main.ts createSTTProvider can be permanently stale
+     * (2026-07-27 Windows fixture QA: 23x 'Incorrect API key' sent direct
+     * while the gateway was available). main.ts pushes the fresh decision
+     * here from its OneCLIGatewayService.onStatusChange subscriber
+     * (applySttGatewayRouting -- the same hook that rebuilds the LLM clients).
+     *
+     * Unlike setApiKey, this does NOT close+reopen a live socket: an
+     * established session may finish on its previous route; every fresh
+     * connect (lazy write-connect, backoff reconnect, model advance,
+     * proactive session restart) and every REST upload reads
+     * this.gatewayTransport / this.apiKey at attempt time, so the next
+     * attempt picks up the current best route. No mid-flight socket surgery.
+     *
+     * The key travels with the transport because they are one decision:
+     * gateway => ONECLI_PLACEHOLDER_KEY (the gateway injects the real
+     * credential in transit), direct => stored key.
+     */
+    public setGatewayTransport(transport: { agent: unknown; ca: string } | null, apiKey: string): void {
+        if (this.isCustomEndpoint) {
+            // Custom OpenAI-compatible endpoints are never gateway-routed
+            // (REST-only against that endpoint) -- same rule as construction.
+            return;
+        }
+        const changed = this.gatewayTransport !== transport || this.apiKey !== apiKey;
+        this.gatewayTransport = transport;
+        this.apiKey = apiKey;
+        if (changed) {
+            console.log(`[OpenAIStreaming] Gateway route updated: ${transport ? 'gateway' : 'direct'} (applies on next connect)`);
+        }
+    }
+
     public setSampleRate(rate: number): void {
         if (this.inputSampleRate === rate) return;
         this.inputSampleRate = rate;
