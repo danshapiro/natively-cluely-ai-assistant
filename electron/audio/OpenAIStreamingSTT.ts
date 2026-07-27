@@ -128,6 +128,9 @@ export class OpenAIStreamingSTT extends EventEmitter {
     private connectionTimeoutTimer: NodeJS.Timeout | null = null;
     private sessionSetupTimer: NodeJS.Timeout | null = null;
     private isSessionReady = false;     // set on inbound session.created
+    /** True once the server ACKed our session.update (session.updated). Errors that
+     *  arrive BEFORE this and match config-rejection wording advance the ladder. */
+    private sessionConfigApplied = false;
 
     // Audio batching state
     private pcmAccumulator: Int16Array[] = [];
@@ -406,6 +409,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         if (this.isConnecting || !this.shouldReconnect) return;
         this.isConnecting  = true;
         this.isSessionReady = false;
+        this.sessionConfigApplied = false;
 
         // Defensive: ensure no stale timers from a previous connect attempt
         // remain armed against the next socket. _closeWs() should have cleared
@@ -580,6 +584,29 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
     }
 
+    /**
+     * Skip the remaining retries for the current model and move to the next
+     * ladder rung (or REST when exhausted). Used when the server rejects our
+     * session config — retrying an impossible config wastes ~7s per rung.
+     */
+    private _advanceModelLadder(reason: string): void {
+        // removeAllListeners() inside _closeWs ⇒ no 'close' event ⇒ no
+        // double-count in _handleWsClose.
+        this._closeWs(false);
+        this.wsModelIndex++;
+        this.wsFailures = 0;
+        this.reconnectAttempts = 0;
+        if (this.wsModelIndex >= WS_MODELS.length) {
+            const msg = `All WebSocket transcription models failed — falling back to whisper-1 REST (${reason})`;
+            console.warn(`[OpenAIStreaming] ${msg}`);
+            this.emit('error', new Error(msg));
+            this._switchToRest();
+        } else {
+            console.warn(`[OpenAIStreaming] Advancing to next WebSocket model: ${WS_MODELS[this.wsModelIndex].id} (${reason})`);
+            this._scheduleWsReconnect();
+        }
+    }
+
     private _handleWsMessage(msg: Record<string, any>): void {
         // Late-arrival guard. The ws library can deliver a buffered server frame
         // (e.g. session.created) after we have called stop() but
@@ -692,10 +719,11 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 break;
             }
 
-            // Server's ACK of our session.update. Useful for confirming the server
-            // applied our requested config — log only, no behavior change required.
+            // Server's ACK of our session.update — from here on, errors are
+            // runtime errors, not config rejections.
             case 'session.updated':
             case 'transcription_session.updated':
+                this.sessionConfigApplied = true;
                 console.log('[OpenAIStreaming] Session config applied by server');
                 break;
 
@@ -769,6 +797,33 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 if (this._isManualCommitModel() && msg.error?.code === 'input_audio_buffer_commit_empty') {
                     console.warn(`[OpenAIStreaming][WS] Commit rejected by server (NACK): ${errMsg}`);
                     this.pendingCommitFinals.shift();
+                    break;
+                }
+                // A session.update rejection (config this model will NEVER accept)
+                // must advance the ladder immediately instead of burning
+                // MAX_WS_FAILURES_PER_MODEL generic retries against a config that
+                // can never work. Only classify while our session.update is
+                // unacknowledged; transport closes keep the existing retry/backoff.
+                // Classify on code+param (plus the known-fatal message), NEVER on
+                // error.type alone: session_expired ALSO arrives as
+                // type:'invalid_request_error' (GA repro 2026-07-27: the rejection is
+                // type:'invalid_request_error', code:'invalid_value',
+                // param:'session.audio.input.turn_detection', message "Turn detection
+                // is not supported for this transcription model", and NO
+                // session.updated ack), and transient codes (server_error,
+                // rate_limit_exceeded) must keep the existing retry path.
+                const errObj = (msg.error ?? {}) as { type?: string; code?: string; param?: string };
+                const FATAL_CONFIG_CODES = ['invalid_value', 'unknown_parameter', 'invalid_model', 'missing_required_parameter'];
+                const isConfigRejection = this.mode === 'ws' && !this.sessionConfigApplied &&
+                    errObj.code !== 'session_expired' && errObj.code !== 'rate_limit_exceeded' &&
+                    (
+                        (FATAL_CONFIG_CODES.includes(errObj.code ?? '') &&
+                            typeof errObj.param === 'string' && errObj.param.startsWith('session.')) ||
+                        /not supported for this transcription model/i.test(errMsg)
+                    );
+                if (isConfigRejection) {
+                    console.warn(`[OpenAIStreaming] Session config rejected — advancing model ladder: ${errMsg}`);
+                    this._advanceModelLadder(`config rejected: ${errMsg}`);
                     break;
                 }
                 console.error(`[OpenAIStreaming] Server error: ${errMsg}`);
@@ -938,6 +993,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         this.ws.close();
         this.ws = null;
         this.isSessionReady = false;
+        this.sessionConfigApplied = false;
         this.isConnecting = false; // Allow immediate reconnect (e.g. language change)
         this.pcmAccumulator = [];
         this.pcmAccumulatorLen = 0;
