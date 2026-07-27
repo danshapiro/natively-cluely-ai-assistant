@@ -2704,9 +2704,24 @@ export class AppState {
       // skips the Realtime WS path and uses REST against the custom endpoint.
       const apiKey = CredentialsManager.getInstance().getOpenAiSttApiKey();
       const baseUrl = CredentialsManager.getInstance().getOpenAiSttBaseUrl();
-      if (apiKey) {
+      const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+      const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+      const oneCliGw = OneCLIGatewayService.getInstance();
+      let sttGatewayTransport: { agent: unknown; ca: string } | null = null;
+      // A custom non-default baseUrl bypasses WS entirely today (the class
+      // forces REST-only against that endpoint) — keep that behavior: never
+      // engage the gateway when a custom endpoint is configured.
+      const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
+      if (isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
+        const agent = oneCliGw.nodeHttpsAgent();
+        const ca = oneCliGw.getCaCertificate();
+        if (agent && ca) sttGatewayTransport = { agent, ca };
+      }
+      if (apiKey || sttGatewayTransport) {
+        const effectiveSttKey = sttGatewayTransport ? ONECLI_PLACEHOLDER_KEY : apiKey;
+        if (sttGatewayTransport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
         console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
-        stt = new OpenAIStreamingSTT(apiKey, baseUrl);
+        stt = new OpenAIStreamingSTT(effectiveSttKey, baseUrl, sttGatewayTransport);
       } else {
         console.warn(`[Main] No API key for OpenAI STT, falling back to GoogleSTT`);
         stt = new GoogleSTT(speaker);

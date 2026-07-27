@@ -134,6 +134,9 @@ export class OpenAIStreamingSTT extends EventEmitter {
     private restEndpoint: string = REST_ENDPOINT;
     private isCustomEndpoint = false;
 
+    /** OneCLI gateway WS transport (agent tunnels the upgrade; ca trusts the MITM cert). Null = direct. */
+    private gatewayTransport: { agent: unknown; ca: string } | null = null;
+
     // Coalesce word-level GA completed events into one final turn per utterance.
     private turnCoalescer = new OpenAITranscriptTurnCoalescer();
 
@@ -144,9 +147,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
     // ─── Constructor ──────────────────────────────────────────────────────────
 
-    constructor(apiKey: string, baseUrl?: string) {
+    constructor(apiKey: string, baseUrl?: string, gatewayTransport?: { agent: unknown; ca: string } | null) {
         super();
         this.apiKey = apiKey;
+        this.gatewayTransport = gatewayTransport || null;
         const effectiveBase = (baseUrl || '').trim();
         if (effectiveBase && effectiveBase !== DEFAULT_OPENAI_BASE) {
             this.restEndpoint = deriveRestEndpoint(effectiveBase);
@@ -391,9 +395,8 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
         // streamingStttWsOptions: IPv4-only DNS + 15s handshake cap (dnsHelpers.ts).
         this.ws = new WebSocket(REALTIME_WS_URL, streamingStttWsOptions({
-            headers: {
-                Authorization: `Bearer ${this.apiKey}`,
-            },
+            headers: { Authorization: `Bearer ${this.apiKey}` },
+            ...(this.gatewayTransport ? { agent: this.gatewayTransport.agent, ca: this.gatewayTransport.ca } : {}),
         }) as WebSocket.ClientOptions);
 
         // 10-second connection timeout to prevent hanging on dropped networks
@@ -1013,6 +1016,12 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 ...form.getHeaders(),
             },
             timeout: 30_000,
+            // OneCLI gateway path: tunnel via the gateway agent (it carries the
+            // MITM CA on agent.options.ca — Task 2), so the placeholder key is
+            // valid on the REST fallback too. `proxy: false` stops axios's own
+            // env-proxy handling from fighting the explicit agent (same rule as
+            // Task 10's RestSTT edit). Direct path (no transport): unchanged.
+            ...(this.gatewayTransport ? { httpsAgent: this.gatewayTransport.agent as any, proxy: false as const } : {}),
         });
 
         const data = response.data;
