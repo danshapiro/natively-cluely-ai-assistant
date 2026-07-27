@@ -846,6 +846,14 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 // log or propagate the secret. Mirrors the STT key scrubbing posture
                 // from the May 24 telemetry change.
                 const errMsg = OpenAIStreamingSTT._scrubBearerTokens(rawErrMsg);
+                // Gateway-first breadcrumb (2026-07-27 fixture QA): an
+                // invalid-key error on the DIRECT path is exactly the
+                // stale-stored-key scenario the gateway exists to prevent.
+                // One clear line, no auto-retry -- the onStatusChange push
+                // (applySttGatewayRouting) re-routes on the next connect.
+                if (!this.gatewayTransport && /incorrect api key|invalid.?api.?key|401/i.test(errMsg)) {
+                    console.warn('[OpenAIStreaming][WS] Auth error on the direct path with the configured key -- if the OneCLI gateway is active and covers openai, the next gateway status update re-routes this session (gateway-first).');
+                }
                 // A commit the server REJECTS (e.g. input_audio_buffer_commit_empty)
                 // emits NO committed ack — treat it as a NACK and pop the pending
                 // FIFO entry, or every later commit→item pairing shifts by one.

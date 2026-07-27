@@ -116,3 +116,14 @@ describe('main.ts pushes gateway routing into live STT instances', () => {
         }
     });
 });
+
+describe('direct-path auth-error breadcrumb (gateway-first diagnostic)', () => {
+    test('a 401/invalid-key error on the direct path logs the gateway-first hint', () => {
+        const source = read('electron/audio/OpenAIStreamingSTT.ts');
+        const idx = source.indexOf("case 'error':");
+        assert.notStrictEqual(idx, -1);
+        const region = source.slice(idx, idx + 2500);
+        assert.match(region, /!this\.gatewayTransport && .*(incorrect api key|401)/i, 'hint must be gated on the DIRECT path');
+        assert.match(region, /gateway-first/, 'hint must name the policy');
+    });
+});
