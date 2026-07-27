@@ -3580,10 +3580,11 @@ export function initializeIpcHandlers(appState: AppState): void {
         } else {
           // Groq / OpenAI: multipart FormData
           let openAiEndpoint = 'https://api.openai.com/v1/audio/transcriptions';
+          let customBase = '';
           if (provider === 'openai') {
             // If a custom OpenAI-compatible base URL is configured, test against it.
             const { CredentialsManager } = require('./services/CredentialsManager');
-            const customBase = (
+            customBase = (
               CredentialsManager.getInstance().getOpenAiSttBaseUrl() || ''
             ).trim();
             if (customBase) {
@@ -3605,11 +3606,15 @@ export function initializeIpcHandlers(appState: AppState): void {
           const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
           const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
           const oneCliStt = OneCLIGatewayService.getInstance();
+          // Mirror the runtime path (createSTTProvider): a custom OpenAI-compatible
+          // endpoint is never gateway-routed, so never probe through the gateway
+          // when one is configured.
+          const isDefaultSttEndpoint = !customBase || customBase === 'https://api.openai.com';
           const sttViaGateway =
             !hasExplicitKey &&
             (provider === 'groq'
               ? oneCliStt.isProviderRouted('groq')
-              : oneCliStt.isProviderRouted('openai'));
+              : oneCliStt.isProviderRouted('openai') && isDefaultSttEndpoint);
           const sttGatewayOpts = sttViaGateway
             ? { httpsAgent: oneCliStt.nodeHttpsAgent(), proxy: false as const }
             : {};
