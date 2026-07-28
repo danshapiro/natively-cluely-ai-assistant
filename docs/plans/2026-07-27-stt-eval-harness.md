@@ -2483,10 +2483,13 @@ grep -c 'Caveats' "$RUN_DIR/report.md"   # expect >= 1
 
 Expected: 3 providers, each `OK (transcript or recorded error)`; `report.md` has the Caveats section. If a provider errored, its error must be recorded in results (run is still acceptable per spec) — but investigate obvious harness bugs (auth, session shape) before accepting.
 
-- [ ] **Step 6: Privacy + hygiene acceptance**
+- [ ] **Step 6: Privacy acceptance (secret scan)**
+
+Note: the hygiene check ("all harness work committed") happens in Step 7,
+AFTER the commit — at this point `run-eval.mjs` and `README.md` (created in
+Steps 1 and 3) are intentionally still uncommitted.
 
 ```bash
-git status --porcelain            # expect EMPTY output (all work committed; results/ ignored)
 git check-ignore tools/stt-eval/results && echo RESULTS_IGNORED
 # Secret scan. __tests__/ is excluded by path: it contains ONLY synthetic
 # fixture values invented for the Task 7 tests (aoc_AbC123.xyz, aoc_plain123,
@@ -2498,9 +2501,9 @@ grep -RInE 'aoc_[A-Za-z0-9]|sk-[A-Za-z0-9]{10,}|DEEPGRAM_API_KEY=' tools/stt-eva
 echo "--- matches outside __tests__ ---"; cat /tmp/stt-eval-secret-scan.txt
 ```
 
-Expected: `git status --porcelain` prints nothing; `RESULTS_IGNORED`; the scan output contains, at most, lines where the literal variable name `DEEPGRAM_API_KEY=` appears with NO value after the `=` (README setup text, `Deepgram key file not found ... (expected DEEPGRAM_API_KEY=...)` error string). The pass criterion is the scan-file content, NOT grep's exit code (an empty scan is also a pass). Any other match — any `aoc_`/`sk-` hit outside `__tests__/`, or `DEEPGRAM_API_KEY=` followed by a value — means STOP: remove the secret, then re-run this step. Also eyeball `__tests__/gateway.test.mjs` once to confirm its fixtures are still exactly the synthetic values listed above.
+Expected: `RESULTS_IGNORED`; the scan output contains, at most, lines where the literal variable name `DEEPGRAM_API_KEY=` appears with NO value after the `=` (README setup text, `Deepgram key file not found ... (expected DEEPGRAM_API_KEY=...)` error string). The pass criterion is the scan-file content, NOT grep's exit code (an empty scan is also a pass). Any other match — any `aoc_`/`sk-` hit outside `__tests__/`, or `DEEPGRAM_API_KEY=` followed by a value — means STOP: remove the secret, then re-run this step. Also eyeball `__tests__/gateway.test.mjs` once to confirm its fixtures are still exactly the synthetic values listed above.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 7: Commit, then hygiene acceptance**
 
 ```bash
 git add tools/stt-eval/run-eval.mjs tools/stt-eval/README.md
@@ -2512,7 +2515,13 @@ feat(stt-eval): orchestrator, README, and pilot-verified end-to-end harness
 Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>
 EOF
 )"
+# Hygiene check — runs AFTER the commit above, scoped to the harness dir so
+# it is not polluted by unrelated files (e.g. checkbox edits to this tracked
+# plan file, which are committed separately by the executing workflow).
+git status --porcelain tools/stt-eval
 ```
+
+Expected: the commit succeeds, then `git status --porcelain tools/stt-eval` prints EMPTY output — every harness file is committed and `results/` is ignored (Step 6 verified the ignore rule). Any output here means an uncommitted or stray harness file: STOP, inspect it, and either commit it (if it belongs) or remove it before proceeding.
 
 ---
 
@@ -2520,6 +2529,6 @@ EOF
 
 1. Pilot (`--sessions 1 --clips-per-session 1 --clip-seconds 60`) produces `results.json` + `report.md` with all three providers reporting transcript text + metrics OR a recorded per-provider error (Task 12 Step 5).
 2. Manifest is deterministic across two runs with the same seed (Task 12 Step 2).
-3. No secrets or transcript content in any committed file; `git status` clean of results (Task 12 Step 6).
+3. No secrets or transcript content in any committed file (Task 12 Step 6); after the final commit, `git status --porcelain tools/stt-eval` is empty (Task 12 Step 7).
 4. All unit tests pass via `node --test tools/stt-eval/__tests__/` (Task 12 Step 4).
 5. Full eval matrix is NOT run — that happens after merge, by the operator.
