@@ -24,6 +24,8 @@ export async function extractClipPcm({ mp3Path, offsetS, durationS, rate, cacheP
       '-y', cachePath,
     ]);
   } catch (err) {
+    // Remove partial cache file to prevent poisoning subsequent calls.
+    fs.rmSync(cachePath, { force: true });
     throw new Error(`ffmpeg failed for clip at ${offsetS}s of ${path.basename(mp3Path)}: ${err.stderr || err.message}`);
   }
   return fs.readFileSync(cachePath);
