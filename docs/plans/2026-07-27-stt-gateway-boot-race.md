@@ -7,9 +7,9 @@
 
 **Goal:** Close the residual boot race in Iago's gateway-first OpenAI STT so the first STT connection at meeting start no longer burns auth attempts on a stale stored key while the OneCLI gateway coverage pass (live realtime-WS probe included) is still in flight.
 
-**Architecture:** Three small, composable pieces. (1) `OneCLIGatewayService.awaitCoverage(timeoutMs)` — a promise that settles when the in-flight detection pass (coverage + realtime-WS probe) completes, or after a bounded timeout; it NEVER starts a pass, and resolves immediately when the gateway is off/absent or the answer is already known. (2) `OpenAIStreamingSTT` gains a bounded FIRST-connect deferral: when constructed while coverage was still unresolved, its first connect waits (≤3s) for the coverage answer before opening the socket — the existing ring buffer holds pre-session audio, so no speech is lost, and the existing `applySttGatewayRouting()` push (unchanged — the "belt") lands the gateway route before that first connect fires. (3) `createSTTProvider` becomes async and does the same bounded wait before its construction-time transport choice AND before the keyless `GoogleSTT` fallback, so fresh constructions (prewarm, meeting start, resume, keyless) decide with a settled answer instead of freezing a wrong one.
+**Architecture:** Three small, composable pieces. (1) `OneCLIGatewayService.awaitCoverage(timeoutMs)` — a promise that settles when the in-flight detection pass (coverage + realtime-WS probe) completes, or after a bounded timeout; it NEVER starts a pass, and resolves immediately when the gateway is off/absent or the answer is already known. (2) `OpenAIStreamingSTT` gains a bounded FIRST-connect deferral: when constructed while coverage was still unresolved, its first connect waits (≤3s) for the coverage answer before opening the socket — the existing ring buffer holds pre-session audio, so no speech is lost, and the existing `applySttGatewayRouting()` push (unchanged — the "belt") lands the gateway route before that first connect fires. (3) `createSTTProvider` becomes async but NEVER blocks a keyed construction: it consults `awaitCoverage(0)` (an instant probe — is the answer already known?) to decide whether to arm the deferral hook, and does the full bounded wait ONLY before the keyless `GoogleSTT` fallback — that decision is permanent (`GoogleSTT` has no `setGatewayTransport`), while every keyed decision is healed by the push/deferral. VALIDATION-FALSIFIED and fixed: an earlier draft awaited before every construction, but live captures write to a null STT slot while a construction is pending (`this.googleSTT?.write(chunk)`, `main.ts:3337`/`:3542`) — on the `metadata?.audio` meeting-start path (captures started by `reconfigureAudio` before the pipeline setup runs) and after resume (captures restarted at `:3884`/`:3912` before the STT recreation), up to 3s of speech would be dropped before any ring buffer exists. Keyed instances must therefore exist immediately; their FIRST CONNECT (ring-buffer-covered) is what waits.
 
-**Why both (2) and (3):** the observed fixture failure connects through a *prewarmed* instance — `setupSystemAudioPipeline`'s `if (!this.googleSTT)` guard skips `createSTTProvider` at meeting start, so a construction-time wait alone cannot gate that first connect. Conversely, the in-class deferral cannot fix the keyless case, where the wrong decision (permanent `GoogleSTT`, which has no `setGatewayTransport`) is made in `createSTTProvider` itself. Each fix covers what the other cannot.
+**Why both (2) and (3):** the observed fixture failure connects through a *prewarmed* instance — `setupSystemAudioPipeline`'s `if (!this.googleSTT)` guard skips `createSTTProvider` at meeting start, so a construction-time wait alone cannot gate that first connect. Conversely, the in-class deferral cannot fix the keyless case, where the wrong decision (permanent `GoogleSTT`, which has no `setGatewayTransport`) is made in `createSTTProvider` itself. Each fix covers what the other cannot. Validation added a third reason: for keyed constructions the wait MUST live in the instance (piece 2), never in `createSTTProvider` — a construction-time wait parks while live captures drop audio into a null slot; the construction-time wait survives only where it is genuinely irreplaceable, the keyless fallback decision.
 
 **Tech Stack:** Electron main process (TypeScript, compiled to `dist-electron` via `npm run build:electron`), `node:test` + `node:assert/strict` `.mjs` suites (behavioral tests import compiled JS from `dist-electron`; `main.ts` wiring is tested by source-text regex — house convention).
 
@@ -21,6 +21,8 @@
 - Tests importing `dist-electron` require `npm run build:electron` first (the worktree starts without `dist-electron/`).
 - SUITE REGRESSION PROTOCOL (from `docs/plans/2026-07-24-gpt-5-6-model-config.md`): only NEW failing test names vs the Task 1 Step 0 baseline count as failures — main carries ~120 pre-existing failing top-level tests. Never use `--test-force-exit` on the full sweep (false-green risk); use it ONLY for the single excluded file run alone.
 - The bounded wait is **3000 ms** (spec: ≤3s) — one exported constant, `STT_GATEWAY_COVERAGE_WAIT_MS`.
+- The 3s bound is PER DECISION. VALIDATION-QUANTIFIED worst-case added meeting-start latency: keyed ≈ ≤3s (constructions are instant — `awaitCoverage(0)` probe only; first-connect deferrals run concurrently); keyless cold start ≤6s (two sequential construction waits; the second resolves instantly whenever the pass completed during the first). A pass outliving every wait falls back to today's behavior (decide with what is known).
+- `prewarmSttProviders` must never clobber a slot filled — or keep a build whose provider setting changed — while it was parked on an await: post-await slot + `sttBuildEpoch` guard (VALIDATION-SURFACED: the unguarded overwrite can replace a STARTED meeting instance with a dead, never-started one).
 - The existing push mechanism (`AppState.applySttGatewayRouting()`, `main.ts:3730-3754`, and its `onStatusChange` subscription at `main.ts:994-1003`) must remain **unchanged** — it is the belt; the waits are suspenders.
 - Preserve exactly: custom-baseUrl bypass (`isDefaultSttEndpoint`), gateway off-mode semantics, stored-key fallback, placeholder-key swap (`ONECLI_PLACEHOLDER_KEY = 'onecli-managed'`), token scrubbing. No new log line may interpolate key material (`apiKey`, Bearer tokens).
 - Do NOT touch `electron/audio/DeepgramStreamingSTT.ts` or any `finalizationGuard.*` files — they are unrelated pre-existing uncommitted work in the main checkout; they do not exist in this worktree and must not be created here.
@@ -44,7 +46,7 @@
 | `electron/services/__tests__/OneCLIGatewayService.test.mjs` | Modify (append) | Behavioral tests for `awaitCoverage` using the file's existing fake-dashboard + injected-seam harness. |
 | `electron/audio/OpenAIStreamingSTT.ts` | Modify (~+55 lines) | Export `STT_GATEWAY_COVERAGE_WAIT_MS`; optional 4th constructor arg `gatewayCoverageWait`; `_connectWsGated()` bounded first-connect deferral gating both `start()` and the `write()` lazy connect. |
 | `electron/audio/__tests__/OneCLISttBootDeferral.test.mjs` | Create | Behavioral suite for the first-connect deferral (compiled-JS import, house `_live`/`trackStt`/`after` hygiene). |
-| `electron/main.ts` | Modify | `createSTTProvider` → async with bounded coverage wait before the transport gate and before the keyless `GoogleSTT` fallback; passes the wait hook to `OpenAIStreamingSTT`; three call sites updated (`setupSystemAudioPipeline`, `prewarmSttProviders`, `restartCapturesAfterResume`). |
+| `electron/main.ts` | Modify | `createSTTProvider` → async: instant coverage probe (`awaitCoverage(0)`) before the transport gate, full bounded wait ONLY before the keyless `GoogleSTT` fallback; passes the wait hook to `OpenAIStreamingSTT`; three call sites updated (`setupSystemAudioPipeline`; `prewarmSttProviders` with a post-await stale-build guard backed by a new `sttBuildEpoch` field bumped in `_doReconfigureSttProvider`; `restartCapturesAfterResume`). |
 | `electron/audio/__tests__/OneCLISttLateBinding.test.mjs` | Modify | Update the `'private createSTTProvider('` anchor (now `async`); add structural tests pinning wait-before-gate and wait-before-fallback ordering. |
 | `electron/services/__tests__/AuditFixesSourceGuards.test.mjs` | Modify | Update the two pinned assignment regexes (lines ~60/62) for the new `await` call shape. |
 | `electron/audio/__tests__/OneCLISttWs.test.mjs` | Verify/Modify | Its line-18 anchor pins the FIRST `isRealtimeWsRoutable()` occurrence inside `createSTTProvider`; update the anchor string only if it uses `'private createSTTProvider('`. |
@@ -54,7 +56,7 @@ Interfaces between tasks (exact, because implementers see only their own task):
 
 - Task 1 produces `OneCLIGatewayService.awaitCoverage(timeoutMs: number): Promise<boolean>` — resolves `true` when the coverage answer is settled/known (mode off counts as known), `false` when still unresolved at return (timeout, or nothing ever probed). Resolves in ≤ `timeoutMs`. Never starts a detection pass.
 - Task 2 produces `new OpenAIStreamingSTT(apiKey: string, baseUrl?: string, gatewayTransport?: { agent: unknown; ca: string } | null, gatewayCoverageWait?: ((timeoutMs: number) => Promise<boolean>) | null)` and `export const STT_GATEWAY_COVERAGE_WAIT_MS = 3_000` from `electron/audio/OpenAIStreamingSTT.ts`.
-- Task 3 consumes both: `await oneCliGw.awaitCoverage(STT_GATEWAY_COVERAGE_WAIT_MS)` in the openai branch and passes `(timeoutMs: number) => oneCliGw.awaitCoverage(timeoutMs)` as the 4th constructor arg when the answer was still unresolved at construction.
+- Task 3 consumes both: `await oneCliGw.awaitCoverage(apiKey ? 0 : STT_GATEWAY_COVERAGE_WAIT_MS)` in the openai branch (instant probe when keyed; the full bound only for the keyless decision) and passes `(timeoutMs: number) => oneCliGw.awaitCoverage(timeoutMs)` as the 4th constructor arg when the answer was still unresolved at construction.
 
 ---
 
@@ -580,10 +582,10 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 
 ---
 
-### Task 3: `createSTTProvider` bounded coverage wait (transport gate + keyless fallback) and hook wiring
+### Task 3: `createSTTProvider` coverage probe (keyed) + bounded keyless wait, hook wiring, guarded prewarm
 
 **Files:**
-- Modify: `electron/main.ts` — `createSTTProvider` declaration `:2655`, openai branch `:2705-2734`, call site A `setupSystemAudioPipeline` `:3660`/`:3680`, call site B `prewarmSttProviders` `:3770-3786` (+ its caller `:7842`), call site C `restartCapturesAfterResume` `:3934`/`:3943`
+- Modify: `electron/main.ts` — `createSTTProvider` declaration `:2655`, openai branch `:2705-2734`, call site A `setupSystemAudioPipeline` `:3660`/`:3680`, call site B `prewarmSttProviders` `:3770-3786` (+ its caller `:7842`, + a new `sttBuildEpoch` field and a one-line bump at the top of `_doReconfigureSttProvider` `:4640`), call site C `restartCapturesAfterResume` `:3934`/`:3943`
 - Modify: `electron/audio/__tests__/OneCLISttLateBinding.test.mjs` (anchor + new structural tests)
 - Modify: `electron/services/__tests__/AuditFixesSourceGuards.test.mjs` (pinned regexes at lines ~60/62)
 - Verify/Modify: `electron/audio/__tests__/OneCLISttWs.test.mjs` (line-18 anchor)
@@ -597,7 +599,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 Append inside the existing `describe` block of `electron/audio/__tests__/OneCLISttLateBinding.test.mjs` (it already defines `read`):
 
 ```js
-    test('createSTTProvider waits (bounded) for coverage before the transport gate AND the keyless fallback', () => {
+    test('createSTTProvider probes coverage before the transport gate and waits (bounded) only before the keyless fallback', () => {
         const source = read('electron/main.ts');
         const start = source.indexOf('private async createSTTProvider(');
         assert.notStrictEqual(start, -1, 'createSTTProvider must be async (bounded coverage wait)');
@@ -608,9 +610,19 @@ Append inside the existing `describe` block of `electron/audio/__tests__/OneCLIS
         const gateIdx = branch.indexOf("isProviderRouted('openai')");
         const googleIdx = branch.indexOf('new GoogleSTT(speaker)');
         assert.notStrictEqual(waitIdx, -1, 'openai branch must call awaitCoverage');
-        assert.ok(gateIdx !== -1 && waitIdx < gateIdx, 'bounded wait must precede the transport gate');
+        assert.ok(gateIdx !== -1 && waitIdx < gateIdx, 'coverage probe must precede the transport gate');
         assert.ok(googleIdx !== -1 && waitIdx < googleIdx, 'bounded wait must precede the keyless GoogleSTT fallback');
-        assert.match(branch, /awaitCoverage\(STT_GATEWAY_COVERAGE_WAIT_MS\)/, 'wait must use the shared 3s bound');
+        assert.match(branch, /awaitCoverage\(apiKey \? 0 : STT_GATEWAY_COVERAGE_WAIT_MS\)/, 'keyed constructions must not block (instant probe); only the keyless decision waits the full shared bound');
+    });
+
+    test('prewarmSttProviders discards stale builds (post-await slot/epoch guard)', () => {
+        const source = read('electron/main.ts');
+        const start = source.indexOf('public async prewarmSttProviders(');
+        assert.notStrictEqual(start, -1, 'prewarmSttProviders must be async');
+        const body = source.slice(start, start + 3500);
+        assert.match(body, /const epoch = this\.sttBuildEpoch/, 'must capture the build epoch before awaiting');
+        assert.match(body, /if \(!this\.googleSTT && this\.sttBuildEpoch === epoch\) this\.googleSTT = built;/, 'interviewer slot: assign only when still empty and same epoch');
+        assert.match(body, /if \(!this\.googleSTT_User && this\.sttBuildEpoch === epoch\) this\.googleSTT_User = built;/, 'user slot: assign only when still empty and same epoch');
     });
 
     test('createSTTProvider arms the first-connect deferral hook when coverage was unresolved', () => {
@@ -680,12 +692,20 @@ const { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } = require('./audio/Op
         // resolves seconds after boot; reading isRealtimeWsRoutable() while it
         // is in flight freezes a wrong decision (keyed: direct with a possibly
         // stale key; keyless: permanent GoogleSTT fallback — GoogleSTT has no
-        // setGatewayTransport, so the push can never rescue it). Wait a bounded
-        // time for the pass to settle, then decide with whatever is known.
-        // awaitCoverage never starts a pass: gateway off/absent/already-settled
-        // resolves immediately, so machines without a gateway pay nothing.
-        gatewayCoverageSettled = await oneCliGw.awaitCoverage(STT_GATEWAY_COVERAGE_WAIT_MS);
-        if (!gatewayCoverageSettled) {
+        // setGatewayTransport, so the push can never rescue it).
+        // KEYED constructions must NOT block here (validation-falsified an
+        // await-everywhere draft): while a construction is pending, live
+        // captures write into a null STT slot and that audio is dropped before
+        // any ring buffer exists. awaitCoverage(0) is an instant probe — is
+        // the answer already known? If not, the instance is built immediately
+        // and its FIRST CONNECT (ring-buffer-covered) does the bounded wait
+        // via the 4th-arg hook. Only the KEYLESS decision — permanent,
+        // un-pushable — blocks for the full bound before the GoogleSTT
+        // fallback. awaitCoverage never starts a pass: gateway
+        // off/absent/already-settled resolves immediately, so machines
+        // without a gateway pay nothing.
+        gatewayCoverageSettled = await oneCliGw.awaitCoverage(apiKey ? 0 : STT_GATEWAY_COVERAGE_WAIT_MS);
+        if (!gatewayCoverageSettled && !apiKey) {
           console.log('[STT] OneCLI gateway coverage still pending after bounded wait — deciding with what is known');
         }
       }
@@ -729,6 +749,8 @@ const { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } = require('./audio/Op
           this.googleSTT_User = await this.createSTTProvider('user');
 ```
 
+NOTE (validation): with the keyed openai path instant (`awaitCoverage(0)` is a microtask / one 0 ms-timer tick), these awaits open no material null-slot window. Only the KEYLESS case can park here up to 3s while already-running captures (`metadata?.audio` path) write to a null slot — accepted residual (ledger acceptable decision #2): the edge requires no stored key + gateway-only + meeting within ~3s of boot, and lands on the GoogleSTT fallback anyway.
+
 (e) Call site C — `restartCapturesAfterResume` (`:3934`, `:3943`): add `await` the same way (enclosing function already `async`; the `?.start()` lines after them stay unchanged):
 
 ```ts
@@ -741,29 +763,41 @@ const { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } = require('./audio/Op
         this.googleSTT_User?.start();
 ```
 
+NOTE (validation-surfaced): `restartCapturesAfterResume` starts captures (`:3884`/`:3912`) BEFORE these recreation lines, so a KEYLESS coverage wait here would drop up-to-3s of post-wake audio into a null slot; the keyed path is instant. Same accepted keyless residual as call site A (ledger acceptable decision #2).
+
 (f) Call site B — `prewarmSttProviders` (`:3770-3786`) becomes async. Replace the whole method body (keep the existing doc comment above it, and append one paragraph to it as shown):
 
 ```ts
   /**
    * (…existing PERF doc comment stays…)
    *
-   * ASYNC NOTE (boot-race fix): createSTTProvider now awaits gateway coverage
-   * (bounded <=3s) before deciding the transport, so prewarm is async and
-   * fire-and-forget (void). If a meeting starts inside that window,
-   * setupSystemAudioPipeline may construct its own instance and this
-   * assignment overwrites it with an equivalent, never-started one — the
-   * widened window is accepted: neither instance has opened a socket yet.
+   * ASYNC NOTE (boot-race fix): createSTTProvider now probes gateway coverage
+   * (and, keyless only, awaits it bounded <=3s) before deciding, so prewarm is
+   * async and fire-and-forget (void). GUARD (validation-surfaced): while parked
+   * on an await, a meeting can start (and start() a fresh instance into the
+   * slot) or the STT provider setting can change — the unguarded assignment
+   * would replace a STARTED instance with a dead, never-started one, or install
+   * a stale-provider build. Assign only when the slot is still empty AND the
+   * build epoch is unchanged; otherwise discard our build (never started —
+   * discard is side-effect-free, validation-verified for the OpenAI and Google
+   * constructors).
    */
   public async prewarmSttProviders(): Promise<void> {
     if (this.googleSTT && this.googleSTT_User) return;
     try {
       if (!this.googleSTT) {
         console.log('[Main] Pre-warming interviewer STT provider...');
-        this.googleSTT = await this.createSTTProvider('interviewer');
+        const epoch = this.sttBuildEpoch;
+        const built = await this.createSTTProvider('interviewer');
+        if (!this.googleSTT && this.sttBuildEpoch === epoch) this.googleSTT = built;
+        else console.log('[Main] Pre-warm discarded stale interviewer STT build (slot filled or provider changed during the coverage wait)');
       }
       if (!this.googleSTT_User) {
         console.log('[Main] Pre-warming user STT provider...');
-        this.googleSTT_User = await this.createSTTProvider('user');
+        const epoch = this.sttBuildEpoch;
+        const built = await this.createSTTProvider('user');
+        if (!this.googleSTT_User && this.sttBuildEpoch === epoch) this.googleSTT_User = built;
+        else console.log('[Main] Pre-warm discarded stale user STT build (slot filled or provider changed during the coverage wait)');
       }
     } catch (err) {
       // Pre-warm failure is non-fatal; setupSystemAudioPipeline will retry on
@@ -771,6 +805,17 @@ const { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } = require('./audio/Op
       console.warn('[Main] STT pre-warm failed (will retry on meeting start):', err);
     }
   }
+```
+
+(f2) The epoch guard's two supporting lines: add the field next to the STT slot declarations (near `googleSTT`), and bump it as the FIRST line of `_doReconfigureSttProvider`'s body (`:4640`; nothing else in that method changes):
+
+```ts
+  /** Bumped whenever the STT provider configuration is rebuilt; prewarm discards builds that crossed an epoch (stale-provider guard). */
+  private sttBuildEpoch = 0;
+```
+
+```ts
+    this.sttBuildEpoch++;
 ```
 
 (g) Its caller (`:7842`):
@@ -813,13 +858,15 @@ Expected: typecheck clean (tsc will catch any call site missed in Step 3 — the
 
 ```bash
 git add electron/main.ts electron/audio/__tests__/OneCLISttLateBinding.test.mjs electron/audio/__tests__/OneCLISttWs.test.mjs electron/services/__tests__/AuditFixesSourceGuards.test.mjs
-git commit -m "fix(stt): bounded wait for OneCLI coverage before STT transport choice and keyless fallback
+git commit -m "fix(stt): coverage probe before STT transport choice, bounded wait for keyless fallback, guarded prewarm
 
-createSTTProvider is now async: the openai branch waits <=3s for the
-coverage pass to settle before the gateway gate AND before the keyless
-GoogleSTT fallback (previously a frozen wrong decision), then arms the
-first-connect deferral hook when the answer is still pending. Push
-mechanism (applySttGatewayRouting) unchanged.
+createSTTProvider is now async: the openai branch probes coverage
+instantly (awaitCoverage(0)) to arm the first-connect deferral hook, and
+waits <=3s ONLY before the keyless GoogleSTT fallback (previously a
+frozen wrong decision). Keyed constructions stay instant so live
+captures never write into a null STT slot. prewarmSttProviders discards
+stale builds (slot/epoch guard). Push mechanism (applySttGatewayRouting)
+unchanged.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -842,7 +889,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 Replace the scenario-1 checkbox paragraph (line 5 — it currently carries a RACE NOTE with a re-run-once amnesty) with:
 
 ```markdown
-- [ ] EARLY — `npm run test:fixture-smoke -- -Stt openai` PASSES with the stale stored sk-proj key still present: run JSONL `run_start` shows `resolvedSttProvider: 'openai'` and `keyPresence.openAiSttKey: true`, verify-run.mjs reports zero `stage:'stt'` error lines, RESULT PASS (history: 23x `Incorrect API key` before the push fix, then 4x before this bounded-wait fix). The boot race is now closed by design — belt (coverage push) + suspenders (bounded <=3s coverage wait before construction decisions and before the first connect): expect either the construction-time route (`[STT] OpenAI streaming STT routed via OneCLI gateway` with no prior stt errors) or the deferral pair (`[OpenAIStreaming] Deferring first connect up to 3000ms for OneCLI gateway coverage...` then `[OpenAIStreaming] Gateway coverage settled — connecting (gateway)`). ANY `stage:'stt'` auth error with the stored key is now a regression: FAIL and escalate — do NOT loop re-runs. Exception: if the log shows `[OpenAIStreaming] Gateway coverage still pending after bounded wait — connecting (direct)` AND `[OneCLIGateway] coverage complete` appears more than 3s after the first connect attempt, the coverage pass exceeded the bound on this hardware; re-run ONCE, and if it persists escalate with the timing evidence (options: raise the bound, or harness readiness gating).
+- [ ] EARLY — `npm run test:fixture-smoke -- -Stt openai` PASSES with the stale stored sk-proj key still present: run JSONL `run_start` shows `resolvedSttProvider: 'openai'` and `keyPresence.openAiSttKey: true`, verify-run.mjs reports zero `stage:'stt'` error lines, RESULT PASS (history: 23x `Incorrect API key` before the push fix, then 4x before this bounded-wait fix). The boot race is now closed by design — belt (coverage push) + suspenders (bounded <=3s coverage wait before the keyless fallback decision and before the first connect): expect either the construction-time route (`[STT] OpenAI streaming STT routed via OneCLI gateway` with no prior stt errors) or the deferral pair (`[OpenAIStreaming] Deferring first connect up to 3000ms for OneCLI gateway coverage...` then `[OpenAIStreaming] Gateway coverage settled — connecting (gateway)`). ANY `stage:'stt'` auth error with the stored key is now a regression: FAIL and escalate — do NOT loop re-runs. Exception: if the log shows `[OpenAIStreaming] Gateway coverage still pending after bounded wait — connecting (direct)` AND `[OneCLIGateway] coverage complete` appears more than 3s after the first connect attempt, the coverage pass exceeded the bound on this hardware; re-run ONCE, and if it persists escalate with the timing evidence (options: raise the bound, or harness readiness gating).
 ```
 
 - [ ] **Step 2: Update scenario 2 (Log ordering)**
@@ -906,11 +953,12 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 The end-user story — "meeting started right after app boot transcribes through the gateway with zero auth errors, stale stored key still present" — is proven at three levels:
 
 1. **Behavioral unit level (automated, this plan):** `OneCLISttBootDeferral.test.mjs` proves the first connect waits for the pushed route and never burns an attempt on the stored key while coverage is pending; `OneCLIGatewayService.test.mjs` proves the wait is bounded, early-resolving, pass-preserving, and free on machines without a gateway.
-2. **Wiring level (automated, this plan):** the structural tests pin wait-before-gate, wait-before-keyless-fallback, and the armed deferral hook in `main.ts`; the regression sweep proves the existing gateway-first suites (`OneCLISttLateBinding`, `OneCLISttWs`, `OpenAIRealtimeGAProtocol`, `OpenAISessionRestart`, gateway service suites) still pass.
+2. **Wiring level (automated, this plan):** the structural tests pin probe-before-gate, bounded-wait-before-keyless-fallback, the armed deferral hook, and the guarded prewarm in `main.ts`; the regression sweep proves the existing gateway-first suites (`OneCLISttLateBinding`, `OneCLISttWs`, `OpenAIRealtimeGAProtocol`, `OpenAISessionRestart`, gateway service suites) still pass.
 3. **Production outcome level (manual, Windows checklist — updated by Task 4):** `npm run test:fixture-smoke -- -Stt openai` with the stale stored key must PASS scenario 1 with zero `stage:'stt'` errors. This is a real end-to-end run against the real gateway — no stubs, mocks, or synthetic endpoints stand in for the outcome; the automated tests use injected fakes only for the wait/probe seams the service constructor already exposes, and the fixture run exercises the production path. The checklist run is executed by the user on the Windows build (this repo's WSL side cannot run `npm run dist`/`npm start` by constraint); the plan's automated coverage plus the updated checklist is the complete verification story for this change.
 
 ## Self-review record
 
-- **Spec coverage:** bounded wait in `createSTTProvider` before the transport choice → Task 3; keyless fallback covered by the same wait → Task 3 (structural test pins wait-before-`new GoogleSTT(speaker)`); "no wait when gateway off/absent" → Task 1 (`mode off` / `nothing probed` tests); "resolves early / times out" → Task 1 tests; class-deferral alternative → adopted IN ADDITION because the prewarm-reuse path makes a construction-only wait unable to gate the observed first connect (rationale in Architecture); `awaitCoverage` helper, no other service changes → Task 1 (one private flag + one method); push mechanism unchanged → Global Constraints + no Task touches `applySttGatewayRouting`; custom-baseUrl bypass / off-mode / stored-key fallback / token scrubbing preserved → Task 2 test 'custom endpoint never defers' + GUARD test, Task 3 branch code byte-preserves those lines; unit tests in repo structural style with dist-electron imports → Tasks 1-3; baseline protocol → Task 1 Step 0 + Task 4 Step 4; existing suites keep passing → Task 2 Step 4, Task 3 Step 5, Task 4 Step 4; checklist update → Task 4; out-of-scope items (other providers, coverage internals, RAG follow-up, routing-check consolidation) → untouched by any task.
+- **Spec coverage:** coverage consulted in `createSTTProvider` before the transport choice → Task 3 (instant `awaitCoverage(0)` probe when keyed — a blocking wait there was VALIDATION-FALSIFIED, see below); keyless fallback covered by the full bounded wait → Task 3 (structural test pins wait-before-`new GoogleSTT(speaker)`); "no wait when gateway off/absent" → Task 1 (`mode off` / `nothing probed` tests); "resolves early / times out" → Task 1 tests; class-deferral alternative → adopted IN ADDITION because the prewarm-reuse path makes a construction-only wait unable to gate the observed first connect (rationale in Architecture); `awaitCoverage` helper, no other service changes → Task 1 (one private flag + one method); push mechanism unchanged → Global Constraints + no Task touches `applySttGatewayRouting`; custom-baseUrl bypass / off-mode / stored-key fallback / token scrubbing preserved → Task 2 test 'custom endpoint never defers' + GUARD test, Task 3 branch code byte-preserves those lines; unit tests in repo structural style with dist-electron imports → Tasks 1-3; baseline protocol → Task 1 Step 0 + Task 4 Step 4; existing suites keep passing → Task 2 Step 4, Task 3 Step 5, Task 4 Step 4; checklist update → Task 4; out-of-scope items (other providers, coverage internals, RAG follow-up, routing-check consolidation) → untouched by any task.
 - **No silent deferrals:** the only manual element is the Windows fixture run, which is the spec's own designated verification vehicle (the checklist), not a stub standing in for behavior — every code behavior has an automated test in Tasks 1-3.
-- **Type consistency check:** `awaitCoverage(timeoutMs: number): Promise<boolean>` used identically in Task 1 (definition), Task 2 (hook type `(timeoutMs: number) => Promise<boolean>`), Task 3 (call + hook lambda). Constant name `STT_GATEWAY_COVERAGE_WAIT_MS` identical across Tasks 2 and 3 and the structural tests. Constructor arity/order identical between Task 2 definition and Task 3 call.
+- **Type consistency check:** `awaitCoverage(timeoutMs: number): Promise<boolean>` used identically in Task 1 (definition), Task 2 (hook type `(timeoutMs: number) => Promise<boolean>`), Task 3 (call + hook lambda; `awaitCoverage(0)` is a legal timeout per Task 1's contract — off/settled → immediate `true`, nothing probed → immediate `false`, in-flight → `false` on the 0 ms timer). Call shape `awaitCoverage(apiKey ? 0 : STT_GATEWAY_COVERAGE_WAIT_MS)` identical between Task 3 Step 3(c) and the structural-test regex. Constant name `STT_GATEWAY_COVERAGE_WAIT_MS` identical across Tasks 2 and 3 and the structural tests. Constructor arity/order identical between Task 2 definition and Task 3 call. Prewarm guard strings identical between Task 3 Step 3(f) code and the Step 1 structural test (`const epoch = this.sttBuildEpoch`, `if (!this.googleSTT && this.sttBuildEpoch === epoch) this.googleSTT = built;`, user-slot twin).
+- **Load-bearing validation record (2026-07-27, this revision):** A1/A2/A6 FALSIFIED and fixed — keyed constructions no longer block (instant probe; the in-class deferral carries the wait where the ring buffer genuinely covers audio); prewarm gained the slot/epoch stale-build guard (an unguarded overwrite could replace a STARTED meeting instance with a dead one, or install a stale-provider build); the per-decision 3s bound and worst-case latency budget (keyed ≈3s, keyless ≤6s) are documented in Global Constraints. VERIFIED: A3 (detection pass is structurally kicked off in the AppState constructor before prewarm), A4 (void prewarm breaks no completion-dependency; FixtureRun's ordering contract is call-order only), A5 (pass normally ≤3s; tail bounded ≈62s with enumerated triggers — on-target measurement stays with the Task 4 checklist), A7 (the failing fixture connect IS a prewarmed instance), A10 (the onStatusChange push lands synchronously BEFORE `detectInFlight` waiters run — a deferral wakes to an already-landed route by ordering, not luck), A11 (discarding never-started OpenAI/Google builds is side-effect-free). Degraded-path note N1: a REJECTING detection pass settles waiters without a push; the deferral then connects direct with the stored key — identical to the timeout path, bounded. Accepted residuals (ledger): keyless-only ≤3s null-slot audio window on the pre-attached-audio and resume paths; on-target coverage-timing distribution unmeasured (checklist escape hatch records it). Full ledger: `.worktrees/.the-usual-logs/stt-gateway-boot-race/load-bearing-ledger.md`.
