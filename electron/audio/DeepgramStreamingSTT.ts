@@ -10,11 +10,16 @@
 import { EventEmitter } from 'events';
 import { RECOGNITION_LANGUAGES } from '../config/languages';
 import { UtteranceCoalescer, DEFAULT_UTTERANCE_TIMEOUT_MS } from './utteranceCoalescer.mjs';
+import { FinalizationGuard } from './finalizationGuard.mjs';
 
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const RECONNECT_MAX_ATTEMPTS = 10;
 const KEEPALIVE_INTERVAL_MS = 8000;
+// Host tick cadence for the finalize watchdog (the guard itself decides at
+// DEFAULT_FINALIZE_WATCHDOG_MS; ticking at 2.5s bounds detection latency to
+// ~10-12.5s into a stall). See finalizationGuard.mjs for the full rationale.
+const FINALIZE_WATCHDOG_TICK_MS = 2500;
 
 export class DeepgramStreamingSTT extends EventEmitter {
     private apiKey: string;
@@ -74,6 +79,16 @@ export class DeepgramStreamingSTT extends EventEmitter {
     // full design rationale.
     private coalescer: UtteranceCoalescer = new UtteranceCoalescer();
     private utteranceTimeoutTimer: NodeJS.Timeout | null = null;
+
+    // Finalization guard (2026-07-27 silent-transcript-deletion fix): Deepgram
+    // can stall its is_final stream for 30s+ while interims keep growing, then
+    // re-decode the window and emit a final that silently drops most of it
+    // (~66 words lost in the incident meeting). Layer 1: force finalize() when
+    // finals stall while interims grow. Layer 2: when a final is drastically
+    // shorter than the window's own longest interim, substitute the interim
+    // text. See finalizationGuard.mjs for the full design rationale.
+    private finalizationGuard: FinalizationGuard = new FinalizationGuard();
+    private finalizeWatchdogTimer: NodeJS.Timeout | null = null;
 
     constructor(apiKey: string, channel: string = 'unknown') {
         super();
@@ -160,6 +175,9 @@ export class DeepgramStreamingSTT extends EventEmitter {
         // Fresh coalescer per session -- no residual pending buffer/speaker
         // state should ever leak from a prior session into a new one.
         this.coalescer = new UtteranceCoalescer();
+        // Fresh guard per session for the same reason -- no stale maxInterim/
+        // stall-window state may leak across sessions.
+        this.finalizationGuard = new FinalizationGuard();
         this.clearUtteranceTimeout();
         this.startSummaryTimer();
         this.connect();
@@ -273,6 +291,22 @@ export class DeepgramStreamingSTT extends EventEmitter {
                         } else {
                             this.partialsCount++;
                         }
+
+                        // Finalization guard, layer 2 (final-shrink recovery): if this
+                        // is_final demonstrably dropped content that this window's own
+                        // interims contained (server-side re-decode splice), feed the
+                        // longest interim to the coalescer instead. Lower polish, but
+                        // complete -- silently losing ~66 words is strictly worse.
+                        let effectiveTranscript = transcript;
+                        const guardDecision = this.finalizationGuard.handle({
+                            type: isFinal ? 'final' : 'interim',
+                            text: transcript,
+                            nowMs: Date.now(),
+                        });
+                        if (guardDecision.substituteText !== undefined) {
+                            console.error(`[DeepgramSTT:${this.channel}] FINAL_SHRINK: final=${transcript.trim().length} chars, maxInterim=${guardDecision.substituteText.length} chars — recovering interim text`);
+                            effectiveTranscript = guardDecision.substituteText;
+                        }
                         // Opt-in diarization: derive the dominant speaker index across the words
                         // in this result and surface it as a canonical id (speaker_<n+1>). Only
                         // emitted when diarize is on AND a numeric speaker index is present, so
@@ -285,7 +319,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
 
                         const output = this.coalescer.handle({
                             type: 'result',
-                            text: transcript,
+                            text: effectiveTranscript,
                             isFinal,
                             speechFinal,
                             confidence: alt?.confidence ?? 1.0,
@@ -332,6 +366,22 @@ export class DeepgramStreamingSTT extends EventEmitter {
                         try { this.live?.keepAlive(); } catch { }
                     }
                 }, KEEPALIVE_INTERVAL_MS);
+
+                // Finalization guard, layer 1 (finalize watchdog): tick the pure
+                // guard; if finals have stalled >10s while non-empty interims keep
+                // arriving, force the server to flush/finalize its buffer while its
+                // hypothesis still contains the words. The guard rate-limits to one
+                // forced finalize per stalled window (re-armed by the next is_final),
+                // and idle silence (no pending interims) never triggers it.
+                if (this.finalizeWatchdogTimer) clearInterval(this.finalizeWatchdogTimer);
+                this.finalizeWatchdogTimer = setInterval(() => {
+                    const decision = this.finalizationGuard.handle({ type: 'timeoutTick', nowMs: Date.now() });
+                    if (decision.forceFinalize) {
+                        console.error(`[DeepgramSTT:${this.channel}] FINALIZE_WATCHDOG: no is_final for ${Math.round((decision.stalledForMs ?? 0) / 1000)}s while interims growing — forcing finalize`);
+                        this.finalize();
+                    }
+                }, FINALIZE_WATCHDOG_TICK_MS);
+                this.finalizeWatchdogTimer.unref?.();
 
                 // Reset backoff only after 5s of stable connection.
                 // Tracked on this.stabilityTimer so stop()/clearTimers() can
@@ -419,6 +469,10 @@ export class DeepgramStreamingSTT extends EventEmitter {
         if (this.keepAliveInterval) {
             clearInterval(this.keepAliveInterval);
             this.keepAliveInterval = null;
+        }
+        if (this.finalizeWatchdogTimer) {
+            clearInterval(this.finalizeWatchdogTimer);
+            this.finalizeWatchdogTimer = null;
         }
         this.clearUtteranceTimeout();
     }
