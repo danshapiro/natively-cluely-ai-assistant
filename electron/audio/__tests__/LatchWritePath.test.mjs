@@ -39,7 +39,10 @@ test('discoveryOpenStt dispatches the resolved event with the truth id (never th
   // continuation bridge (setPendingFixtureStartOffsetBytes/
   // setPendingFixtureResolvedDeviceId, doc-commented in place) added more
   // text ahead of dispatchResolved too.
-  const slice = src.slice(i, i + 7500);
+  // Task 6 widened it again (was 7500): the debug meeting-audio recorder's
+  // plan-mandated pre-roll rate stamp (Task 3) added ~450 chars inside
+  // discoveryOpenStt ahead of the dispatchResolved definition.
+  const slice = src.slice(i, i + 9500);
   assert.match(slice, /getResolvedDeviceId/);
   assert.match(slice, /type:\s*'resolved'/);
 });
