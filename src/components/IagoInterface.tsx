@@ -685,6 +685,9 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   const [sttInterviewerStatus, setSttInterviewerStatus] = useState<
     'connected' | 'reconnecting' | 'failed' | 'awaiting-audio'
   >('awaiting-audio');
+  // Debug meeting-audio recording indicator (docs/designs/meeting-audio-recording.md):
+  // driven purely by the main process's recording-status broadcast.
+  const [debugRecording, setDebugRecording] = useState(false);
   const [sttInterviewerError, setSttInterviewerError] = useState<string>('');
   const [sttInterviewerProvider, setSttInterviewerProvider] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -2809,6 +2812,29 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
         if (data.state === 'connected') setSttInterviewerError('');
       }
     });
+  }, []);
+
+  // Debug meeting-audio recording indicator -- standalone effect for the same
+  // reason as the STT status listener above: if registered inside the
+  // [isExpanded] effect, events are dropped during cleanup. Defensive
+  // optional-chaining: degrades gracefully if the preload is older than the
+  // renderer.
+  //
+  // Subscribe FIRST, then pull the authoritative initial state (push+pull,
+  // mirroring the Launcher's getMeetingActive + onMeetingStateChanged
+  // precedent): the pulled snapshot is taken when the main-process handler
+  // runs, so it is never staler than any push sent before it, and any push
+  // sent after it arrives later and wins -- whereas pull-then-subscribe can
+  // permanently miss a push that lands in the gap.
+  useEffect(() => {
+    const unsubscribe = window.electronAPI?.onRecordingStatusChanged?.((data) => {
+      setDebugRecording(data.recording);
+    });
+    window.electronAPI
+      ?.recordingGetStatus?.()
+      .then((status) => setDebugRecording(status.recording))
+      .catch(() => {});
+    return unsubscribe;
   }, []);
 
   // ── PERF: streaming-token rAF coalescing ─────────────────────────────────
@@ -5909,7 +5935,7 @@ Provide only the answer, nothing else.`;
   // Suppressed: mode label pill is not required in the UI.
   // Suppressed: LLM privacy label pill is not required in the UI.
   // Suppressed: vision pill ("Vision: provider") is not required in the UI.
-  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext;
+  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || debugRecording;
   const statusPillBaseClass = 'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl overlay-status-pill-surface';
 
   // Suppress the shell's scale/translate entry animation until it has rendered
@@ -6071,6 +6097,25 @@ Provide only the answer, nothing else.`;
                   >
                     <Mic className="h-3 w-3 opacity-70" />
                     <span>{sttSummary.label}</span>
+                  </div>
+                )}
+                {debugRecording && (
+                  <div
+                    className={`${statusPillBaseClass} text-amber-600 dark:text-amber-300 border-amber-500/20 bg-amber-500/10`}
+                    title="debugRecordMeetings is on (settings.json): this meeting's audio is being written to disk"
+                  >
+                    <span>● DEBUG: recording audio to disk —</span>
+                    <button
+                      type="button"
+                      aria-label="Open the recording folder"
+                      title="Open the recording folder"
+                      className="rounded-full px-0.5 opacity-70 hover:opacity-100 underline underline-offset-2 transition-opacity"
+                      onClick={() => {
+                        void window.electronAPI?.recordingOpenFolder?.();
+                      }}
+                    >
+                      [open]
+                    </button>
                   </div>
                 )}
                 {pageContext && (
