@@ -189,3 +189,10 @@ do) or delete `node_modules` and reinstall clean. Kill any stray
 `Iago.exe`/`electron.exe` processes first so the copy isn't blocked again.
 
 **Dev run** (optional, uses `.env`): `copy .env.example .env`, add API keys, then `npm start`. The packaged/installed app does **not** use `.env`. Never commit `.env` or secrets.
+
+## Eval audio
+
+`D:\Users\Dan\GoogleDrivePersonal\code\summarize-dnd\transcripts` (from WSL:
+`/mnt/d/Users/Dan/GoogleDrivePersonal/code/summarize-dnd/transcripts`) holds many
+real audio files locally that can be used for STT/audio evals. Local-only:
+reference them by absolute path; do not copy them into the repo.
