@@ -86,7 +86,9 @@ Expected: baseline file written; ~120 pre-existing failing names. These are NOT 
 
 - [ ] **Step 1: Write the failing tests**
 
-Append to `electron/services/__tests__/OneCLIGatewayService.test.mjs` (it already imports `OneCLIGatewayService` from `dist-electron`, and defines `startMockDashboard`, `makeService`, `FAKE_CA` — reuse them; place this `describe` before any final cleanup code in the file):
+First, in `electron/services/__tests__/OneCLIGatewayService.test.mjs`, change line 1 from `import { test } from 'node:test';` to `import { test, describe } from 'node:test';` — the block below uses `describe`, which node's test runner does NOT provide as an ESM global; without this import the whole file crashes at module load with `ReferenceError: describe is not defined` and zero tests run.
+
+Then append to the same file (it already imports `OneCLIGatewayService` from `dist-electron`, and defines `startMockDashboard`, `makeService`, `FAKE_CA` — reuse them; place this `describe` before any final cleanup code in the file):
 
 ```js
 describe('awaitCoverage (boot-race bounded wait)', () => {
@@ -637,13 +639,21 @@ Append inside the existing `describe` block of `electron/audio/__tests__/OneCLIS
     });
 ```
 
-Also in the SAME file, update the existing anchor test (report: "the push method must be defined AFTER createSTTProvider (pinned-test anchor safety)", around line 130) — change the anchor string:
+Also in the SAME file, replace the existing anchor test (report: "the push method must be defined AFTER createSTTProvider (pinned-test anchor safety)", lines 105-111) with this version:
 
 ```js
-            source.indexOf('public applySttGatewayRouting()') > source.indexOf('private async createSTTProvider('),
+    test('the push method must be defined AFTER createSTTProvider (pinned-test anchor safety)', () => {
+        const source = read('electron/main.ts');
+        const createIdx = source.indexOf('private async createSTTProvider(');
+        assert.notStrictEqual(createIdx, -1, 'anchor: private async createSTTProvider( must exist in main.ts');
+        assert.ok(
+            source.indexOf('public applySttGatewayRouting()') > createIdx,
+            'OneCLISttWs.test.mjs anchors on the FIRST isRealtimeWsRoutable() occurrence, which must stay inside createSTTProvider'
+        );
+    });
 ```
 
-(was `'private createSTTProvider('` — this edit is what MAKES it a failing test right now, together with the two new tests above; it starts passing after Step 3.)
+(was a single `assert.ok(... > source.indexOf('private createSTTProvider('), ...)`. Just swapping the anchor string is NOT enough: pre-implementation `indexOf` returns `-1`, making the `>` comparison vacuously true — the test would pass both before and after implementation, and would also pass silently if the anchor string ever disappeared. The explicit `notStrictEqual(createIdx, -1, ...)` existence assertion is what makes this a genuinely failing test right now AND a real anchor guard afterward; it starts passing after Step 3.)
 
 - [ ] **Step 2: Run — verify the new/updated tests fail**
 
@@ -651,7 +661,7 @@ Also in the SAME file, update the existing anchor test (report: "the push method
 node --test electron/audio/__tests__/OneCLISttLateBinding.test.mjs
 ```
 
-Expected: FAIL — `'createSTTProvider must be async (bounded coverage wait)'` and the anchor test fails (no `private async createSTTProvider(` in source yet). Pre-existing behavioral tests still pass.
+Expected: FAIL — the two new tests fail with `'createSTTProvider must be async (bounded coverage wait)'`-style assertions, and the replaced anchor test fails on `'anchor: private async createSTTProvider( must exist in main.ts'` (no `private async createSTTProvider(` in source yet). Pre-existing behavioral tests still pass.
 
 - [ ] **Step 3: Implement in `electron/main.ts`**
 
