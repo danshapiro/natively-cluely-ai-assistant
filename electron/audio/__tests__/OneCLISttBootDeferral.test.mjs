@@ -1,0 +1,161 @@
+// Boot-race suspenders: OpenAIStreamingSTT defers its FIRST connect (bounded)
+// while OneCLI gateway coverage is unresolved, so the first meeting connect
+// doesn't burn auth attempts on a stale stored key. The applySttGatewayRouting
+// push (the belt) lands the route during the deferral; the ring buffer holds
+// pre-session audio, so no speech is lost.
+import { test, describe, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const compiledPath = path.resolve(__dirname, '../../../dist-electron/electron/audio/OpenAIStreamingSTT.js');
+if (!fs.existsSync(compiledPath)) {
+    throw new Error(
+        `Compiled file not found: ${compiledPath}\n` +
+        `Run 'npm run build:electron' before this test suite.`
+    );
+}
+const { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } = await import(pathToFileURL(compiledPath).href);
+
+const FAKE_TRANSPORT = { agent: { fake: true }, ca: '-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n' };
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+const _live = [];
+function trackStt(stt) { _live.push(stt); return stt; }
+after(() => {
+    for (const stt of _live) {
+        try { if (stt.keepAliveTimer) clearInterval(stt.keepAliveTimer); stt.keepAliveTimer = null; } catch { /* noop */ }
+        try { if (stt.reconnectTimer) clearTimeout(stt.reconnectTimer); stt.reconnectTimer = null; } catch { /* noop */ }
+        try { if (stt.sessionRestartTimer) clearTimeout(stt.sessionRestartTimer); stt.sessionRestartTimer = null; } catch { /* noop */ }
+        try { stt.shouldReconnect = false; stt.isActive = false; stt._closeWs?.(false); } catch { /* noop */ }
+    }
+});
+
+// Hand-rolled controllable wait function (house style: no mocking library).
+function deferredWait() {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    const calls = [];
+    return { wait: (timeoutMs) => { calls.push(timeoutMs); return promise; }, resolve, calls };
+}
+
+describe('OneCLI STT bounded first-connect deferral', () => {
+    test('exports the 3s bound', () => {
+        assert.strictEqual(STT_GATEWAY_COVERAGE_WAIT_MS, 3_000);
+    });
+
+    test('no coverage hook: start() connects immediately (current behavior preserved)', () => {
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key'));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        assert.strictEqual(connected, 1);
+    });
+
+    test('gateway route already resolved at construction: no deferral', () => {
+        const { wait, calls } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('onecli-managed', undefined, FAKE_TRANSPORT, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        assert.strictEqual(connected, 1, 'transport known — nothing to wait for');
+        assert.strictEqual(calls.length, 0, 'wait function never consulted');
+    });
+
+    test('coverage pending: first connect waits, then uses the route pushed mid-deferral', async () => {
+        const { wait, resolve, calls } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        assert.strictEqual(connected, 0, 'connect deferred while coverage pending');
+        assert.deepStrictEqual(calls, [STT_GATEWAY_COVERAGE_WAIT_MS], 'wait bounded by the exported constant');
+        // The applySttGatewayRouting push lands during the deferral:
+        stt.setGatewayTransport(FAKE_TRANSPORT, 'onecli-managed');
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1, 'exactly one connect after coverage settles');
+        assert.strictEqual(stt.gatewayTransport, FAKE_TRANSPORT, 'connect will ride the pushed gateway route');
+        assert.strictEqual(stt.apiKey, 'onecli-managed');
+    });
+
+    test('coverage wait times out: connects anyway with what is known (stored key, direct)', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        resolve(false); // the service-side timeout fired
+        await tick();
+        assert.strictEqual(connected, 1);
+        assert.strictEqual(stt.gatewayTransport, null, 'no route known — direct');
+        assert.strictEqual(stt.apiKey, 'sk-stored-key');
+    });
+
+    test('write() during the deferral ring-buffers and never opens a second connect path', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        let buffered = 0;
+        stt._connectWs = () => { connected++; };
+        stt._ringBufferPush = () => { buffered++; };
+        stt.start();
+        stt.write(Buffer.alloc(320));
+        stt.write(Buffer.alloc(320));
+        stt.write(Buffer.alloc(320));
+        assert.strictEqual(connected, 0, 'lazy write-connect must respect the deferral');
+        assert.strictEqual(buffered, 3, 'audio is ring-buffered while deferred — no speech lost');
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1, 'still exactly one connect');
+    });
+
+    test('stop() during the deferral cancels the pending connect', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        stt.stop();
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 0, 'no zombie connect after stop()');
+    });
+
+    test('the gate runs at most once per instance (reconnects and later starts go straight through)', async () => {
+        const { wait, resolve, calls } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1);
+        stt.stop();
+        stt.start();
+        assert.strictEqual(connected, 2, 'second start connects synchronously');
+        assert.strictEqual(calls.length, 1, 'wait consulted exactly once per instance');
+    });
+
+    test('custom endpoint never defers (REST-only bypass preserved)', () => {
+        const { wait, calls } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-key', 'https://speaches.local:8000', null, wait));
+        let rest = 0;
+        stt._switchToRest = () => { rest++; };
+        stt.start();
+        assert.strictEqual(rest, 1, 'custom endpoint goes straight to REST');
+        assert.strictEqual(calls.length, 0, 'wait function never consulted');
+    });
+
+    test('GUARD: _connectWsGated never logs key material (source-text)', () => {
+        const source = fs.readFileSync(path.resolve(__dirname, '../../audio/OpenAIStreamingSTT.ts'), 'utf8');
+        const idx = source.indexOf('private _connectWsGated(');
+        assert.notStrictEqual(idx, -1, 'method must exist');
+        const end = source.indexOf('\n    private ', idx + 1);
+        const body = source.slice(idx, end === -1 ? idx + 3000 : end);
+        assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*apiKey/, 'log lines must not interpolate the key');
+        assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*Bearer/i, 'log lines must not interpolate tokens');
+    });
+});
