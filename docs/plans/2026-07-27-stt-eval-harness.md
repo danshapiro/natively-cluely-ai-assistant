@@ -1354,7 +1354,9 @@ Create `tools/stt-eval/providers/openaiRealtime.mjs`:
 //    endpointing emulated via CommitGuard (system-audio path: RMS 30 silence,
 //    600ms hangover, 30s force ceiling, >=100ms guard, final flush).
 //  - gpt-4o-transcribe: server_vad {threshold:0.5, prefix_padding_ms:300,
-//    silence_duration_ms:1000} (iago's pre-flip default).
+//    silence_duration_ms:1000} (iago's pre-flip default), plus 2s of trailing
+//    silence appended at end of clip so server VAD can finalize the last turn
+//    (parity with manual mode's flush-commit and Deepgram's CloseStream).
 
 import WebSocket from 'ws';
 import { streamPcm } from '../lib/pacer.mjs';
@@ -1462,6 +1464,26 @@ export function createOpenAiRealtimeProvider({ model, mode }) {
         if (guard && guard.flush() === 'commit') {
           ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
           pendingCommits.push(now());
+        }
+        if (mode === 'server_vad') {
+          // End-of-clip finalization: server VAD only closes a turn after
+          // silence_duration_ms of APPENDED audio. Without trailing silence the
+          // buffered tail after the last VAD boundary is never transcribed —
+          // a systematic tail-truncation bias against gpt-4o-transcribe vs
+          // manual mode (final guard.flush() commit) and Deepgram (CloseStream).
+          // Pad 2000ms of silence (> silence_duration_ms 1000 + prefix 300),
+          // paced like real audio. Do NOT touch result.audioEndMs or the guard:
+          // the padding is not clip audio.
+          const silenceTail = Buffer.alloc(RATE * 2 * 2); // 2s of PCM16 zeros
+          await streamPcm(silenceTail, {
+            rate: RATE, pace, chunkMs: 100,
+            onChunk: (chunk) => {
+              ws.send(JSON.stringify({
+                type: 'input_audio_buffer.append',
+                audio: chunk.toString('base64'),
+              }));
+            },
+          });
         }
 
         // Drain: manual -> until all commits completed; vad -> until quiet.
@@ -2062,6 +2084,10 @@ export function renderReportMd(results) {
   lines.push('- **Endpointing emulation is approximate:** manual-commit segmentation ' +
     "emulates iago's system-audio path (RMS 30, 600ms hangover) without production's " +
     'adaptive threshold, VAD gate, or silent-frame suppression.');
+  lines.push('- **server_vad end-of-clip:** 2s of trailing silence is appended so ' +
+    'server VAD can finalize its last turn (without it the tail after the last VAD ' +
+    'boundary would be silently dropped); a clip cut mid-word can still lose that ' +
+    'final partial word at the clip boundary for any provider.');
   lines.push('');
   return lines.join('\n');
 }
@@ -2151,7 +2177,10 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { console.log(USAGE); return; }
 
-  const runId = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
+  // Millisecond resolution + random suffix: back-to-back runs (e.g. the Step 2
+  // determinism check) must never collide into the same run dir.
+  const runId = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-') +
+    '-' + Math.random().toString(36).slice(2, 6);
   const toolDir = path.dirname(fileURLToPath(import.meta.url));
   const outRoot = path.isAbsolute(args.outDir) ? args.outDir : path.resolve(toolDir, '../../', args.outDir);
   const runDir = path.join(outRoot, runId);
@@ -2293,14 +2322,15 @@ main().catch((err) => {
 node --check tools/stt-eval/run-eval.mjs
 node tools/stt-eval/run-eval.mjs --manifest-only --sessions 2 --clips-per-session 2 --seed 42
 node tools/stt-eval/run-eval.mjs --manifest-only --sessions 2 --clips-per-session 2 --seed 42
-# Compare the two newest manifests (runId differs; content must not):
-ls -1t tools/stt-eval/results | head -2
+# Compare the two newest manifests (runId has ms resolution + a random suffix,
+# so back-to-back runs land in distinct dirs; runId differs, content must not):
+ls -1t tools/stt-eval/results | head -2   # expect two DIFFERENT dirs just created
 diff <(cat "tools/stt-eval/results/$(ls -1t tools/stt-eval/results | head -1)/manifest.json") \
      <(cat "tools/stt-eval/results/$(ls -1t tools/stt-eval/results | sed -n 2p)/manifest.json") \
   && echo "MANIFEST DETERMINISTIC"
 ```
 
-Expected: `MANIFEST DETERMINISTIC` (manifest.json contains no runId/timestamp — only seed, clipSeconds, corpusDir, sessions).
+Expected: `ls` shows two distinct run dirs (the two invocations just made — the runId's millisecond + random suffix guarantees no collision/overwrite), then `MANIFEST DETERMINISTIC` (manifest.json contains no runId/timestamp — only seed, clipSeconds, corpusDir, sessions).
 
 - [ ] **Step 3: Write the README**
 
@@ -2375,6 +2405,9 @@ meeting recordings. It is NOT a port: production computes RMS on 20ms@16kHz
 frames, adapts the threshold to the noise floor, gates the mic path with a
 WebRTC VAD, and suppresses silent frames toward the 30s force ceiling.
 Segmentation numbers are indicative of production behavior, not identical.
+The server_vad provider (gpt-4o-transcribe) gets 2s of appended trailing
+silence at end of clip so server VAD can finalize its last turn — end-of-clip
+parity with manual mode's flush-commit and Deepgram's CloseStream.
 
 ## Cost caveat
 
@@ -2453,13 +2486,19 @@ Expected: 3 providers, each `OK (transcript or recorded error)`; `report.md` has
 - [ ] **Step 6: Privacy + hygiene acceptance**
 
 ```bash
-git status --porcelain            # expect ONLY the new committed-tracked files; results/ absent
+git status --porcelain            # expect EMPTY output (all work committed; results/ ignored)
 git check-ignore tools/stt-eval/results && echo RESULTS_IGNORED
+# Secret scan. __tests__/ is excluded by path: it contains ONLY synthetic
+# fixture values invented for the Task 7 tests (aoc_AbC123.xyz, aoc_plain123,
+# dg_secret_key_123, DEEPGRAM_API_KEY=abc123) — no real key material may ever
+# be added there. results/ is gitignored and untracked, but exclude it anyway.
 grep -RInE 'aoc_[A-Za-z0-9]|sk-[A-Za-z0-9]{10,}|DEEPGRAM_API_KEY=' tools/stt-eval \
-  --include='*.mjs' --include='*.md' | grep -v 'results/' ; echo "grep exit: $?"
+  --include='*.mjs' --include='*.md' \
+  | grep -v -e '/__tests__/' -e '/results/' > /tmp/stt-eval-secret-scan.txt
+echo "--- matches outside __tests__ ---"; cat /tmp/stt-eval-secret-scan.txt
 ```
 
-Expected: `git status` clean of `results/`; `RESULTS_IGNORED`; the secret grep finds no real key material in committed files (matches only the literal `DEEPGRAM_API_KEY=` doc mention in README/gateway error string is acceptable ONLY as the variable name with no value — if any real value appears, STOP and remove it).
+Expected: `git status --porcelain` prints nothing; `RESULTS_IGNORED`; the scan output contains, at most, lines where the literal variable name `DEEPGRAM_API_KEY=` appears with NO value after the `=` (README setup text, `Deepgram key file not found ... (expected DEEPGRAM_API_KEY=...)` error string). The pass criterion is the scan-file content, NOT grep's exit code (an empty scan is also a pass). Any other match — any `aoc_`/`sk-` hit outside `__tests__/`, or `DEEPGRAM_API_KEY=` followed by a value — means STOP: remove the secret, then re-run this step. Also eyeball `__tests__/gateway.test.mjs` once to confirm its fixtures are still exactly the synthetic values listed above.
 
 - [ ] **Step 7: Commit**
 
