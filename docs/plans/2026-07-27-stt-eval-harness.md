@@ -499,11 +499,11 @@ EOF
 - Consumes: `parseReference` from Task 2 (in the I/O wrapper only).
 - Produces:
   - `mulberry32(seed: number) -> () => number` — deterministic PRNG in `[0,1)`.
-  - `extractDateKey(name: string) -> string|null` — extracts `'2024_11_12 19_51'` via `/(\d{4}_\d{2}_\d{2} \d{2}_\d{2})/` (robust to en-dash/hyphen filename variance).
-  - `pairSessions(fileNames: string[]) -> Array<{dateKey, mp3, transcript}>` — pairs each `.mp3` with a reference by shared date key; transcript preference order: `*_Transcript_Named.txt`, then `*_Transcript_Raw.txt`, then `* - Transcript.txt` (any dash); unpaired mp3s dropped; result sorted by `dateKey` ascending.
+  - `extractDateKey(name: string) -> string|null` — extracts `'2024_11_12 19_51'` via `/(\d{4}[_-]\d{2}[_-]\d{2} \d{2}_\d{2})/`, normalizing `-` to `_` in the returned key (validated against the real corpus: 2 sessions use hyphenated dates `2025-06-10 19_30 GMT-7`; the rest use underscores).
+  - `pairSessions(fileNames: string[]) -> Array<{dateKey, mp3, transcript}>` — pairs each `.mp3` with a reference by shared date key; transcript preference order: `*_Transcript_Named.txt`, then `*_Transcript_Raw.txt`, then `*_Transcript.txt`, then `* - Transcript.txt` (any dash) — all four variants exist in the real corpus; unpaired mp3s dropped; result sorted by `dateKey` ascending.
   - `selectSessions(pairs, n: number) -> pairs` — n sessions evenly spread across the date-sorted list (`idx = Math.round(i * (len - 1) / (n - 1))`, dedup; all if `n >= len`).
   - `selectWindows(segments, {clipSeconds, clipsPerSession, seed, skipFirstS = 600}) -> Array<{offsetS, durationS, wordDensity}>` — candidate window starts are segment `startS` values with `startS >= skipFirstS` and `startS + clipSeconds <=` last segment `endS`; density = reference words starting inside the window / clipSeconds; sort candidates by density desc (tie-break lower `offsetS`), greedily build a MUTUALLY NON-OVERLAPPING pool of up to `3 * clipsPerSession` windows, seeded-shuffle the pool with `mulberry32(seed)`, take the first `clipsPerSession`, sorted by `offsetS`. Same seed → identical output.
-  - `buildManifest({corpusDir, args, readDir, readFile}) -> {seed, clipSeconds, corpusDir, sessions: [{dateKey, mp3, transcript, clips: [{clipId, offsetS, durationS, wordDensity}]}]}` — I/O wrapper (`readDir`/`readFile` injected for testability); `clipId` format `s<NN>c<NN>` (e.g. `s01c02`); skips sessions whose reference fails to parse or yields no eligible window, pulling the next spread session if available.
+  - `buildManifest({corpusDir, args, readDir, readFile}) -> {seed, clipSeconds, corpusDir, unpairedMp3s, sessions: [{dateKey, mp3, transcript, clips: [{clipId, offsetS, durationS, wordDensity}]}]}` — I/O wrapper (`readDir`/`readFile` injected for testability); `clipId` format `s<NN>c<NN>` (e.g. `s01c02`); skips sessions whose reference fails to parse or yields no eligible window, pulling the next spread session if available; `unpairedMp3s` lists mp3 filenames that found no transcript (the real corpus has at least one) so drops are visible, never silent.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -532,23 +532,32 @@ test('extractDateKey handles en-dash and hyphen filenames', () => {
     extractDateKey('D&D Meet \u2013 2025_01_07 19_02 PST \u2013 Recording.mp3'),
     '2025_01_07 19_02'
   );
+  // 2 real sessions use hyphenated dates — key is normalized to underscores
+  assert.equal(
+    extractDateKey('D&D Meet - 2025-06-10 19_30 GMT-7 - Recording.mp3'),
+    '2025_06_10 19_30'
+  );
   assert.equal(extractDateKey('unrelated.txt'), null);
 });
 
-test('pairSessions prefers Named > Raw > legacy Transcript', () => {
+test('pairSessions prefers Named > Raw > _Transcript > legacy Transcript', () => {
   const files = [
     'D&D Meet - 2024_11_12 19_51 PST - Recording.mp3',
     'D&D Meet - 2024_11_12 19_51 PST - Recording_Transcript_Raw.txt',
     'D&D Meet - 2024_11_12 19_51 PST - Recording_Transcript_Named.txt',
     'D&D Meet \u2013 2023_05_02 19_00 PST \u2013 Recording.mp3',
     'D&D Meet \u2013 2023_05_02 19_00 PST \u2013 Transcript.txt',
+    'D&D Meet - 2025-06-10 19_30 GMT-7 - Recording.mp3',      // real corpus: hyphenated date
+    'D&D Meet - 2025-06-10 19_30 GMT-7 - Recording_Transcript.txt', // real corpus: bare _Transcript variant
     'D&D Meet - 2022_01_01 10_00 PST - Recording.mp3', // no transcript -> dropped
   ];
   const pairs = pairSessions(files);
-  assert.equal(pairs.length, 2);
+  assert.equal(pairs.length, 3);
   assert.equal(pairs[0].dateKey, '2023_05_02 19_00'); // sorted ascending
-  assert.match(pairs[0].transcript, /Transcript\.txt$/);
+  assert.match(pairs[0].transcript, /\u2013 Transcript\.txt$/);
   assert.match(pairs[1].transcript, /_Transcript_Named\.txt$/);
+  assert.equal(pairs[2].dateKey, '2025_06_10 19_30'); // normalized key
+  assert.match(pairs[2].transcript, /Recording_Transcript\.txt$/);
 });
 
 test('selectSessions spreads across the date range', () => {
@@ -618,16 +627,21 @@ export function mulberry32(seed) {
   };
 }
 
-const DATE_KEY_RE = /(\d{4}_\d{2}_\d{2} \d{2}_\d{2})/;
+// Real corpus census (2026-07-27): 38 sessions use '2024_11_12 19_51' keys,
+// 2 use hyphenated dates '2025-06-10 19_30' — accept both, normalize to '_'
+// so keys stay uniform and date-sortable.
+const DATE_KEY_RE = /(\d{4}[_-]\d{2}[_-]\d{2} \d{2}_\d{2})/;
 
 export function extractDateKey(name) {
   const m = name.match(DATE_KEY_RE);
-  return m ? m[1] : null;
+  return m ? m[1].replace(/-/g, '_') : null;
 }
 
+// All four variants exist in the real corpus (incl. 2 bare '..._Transcript.txt').
 const TRANSCRIPT_PREFERENCE = [
   /_Transcript_Named\.txt$/,
   /_Transcript_Raw\.txt$/,
+  /_Transcript\.txt$/,
   /[-\u2013\u2014]\s*Transcript\.txt$/,
 ];
 
@@ -698,10 +712,13 @@ export function selectWindows(segments, { clipSeconds, clipsPerSession, seed, sk
 
 // I/O wrapper. readDir(dir) -> string[] names; readFile(path) -> string.
 export function buildManifest({ corpusDir, args, readDir, readFile }) {
-  const pairs = pairSessions(readDir(corpusDir));
+  const names = readDir(corpusDir);
+  const pairs = pairSessions(names);
   if (pairs.length === 0) {
     throw new Error(`No mp3+transcript session pairs found in ${corpusDir}`);
   }
+  const pairedMp3 = new Set(pairs.map((p) => p.mp3));
+  const unpairedMp3s = names.filter((n) => n.endsWith('.mp3') && !pairedMp3.has(n));
   const spread = selectSessions(pairs, args.sessions);
   const remaining = pairs.filter((p) => !spread.includes(p));
   const sessions = [];
@@ -735,6 +752,7 @@ export function buildManifest({ corpusDir, args, readDir, readFile }) {
     seed: args.seed,
     clipSeconds: args.clipSeconds,
     corpusDir,
+    unpairedMp3s, // dropped mp3s stay visible, never silent (real corpus has >=1)
     sessions,
   };
 }
@@ -770,7 +788,7 @@ EOF
 **Interfaces:**
 - Consumes: nothing.
 - Produces: `class CommitGuard` with:
-  - `constructor({silenceRmsThreshold = 100, hangoverMs = 1000, forceCommitMs = 30000, minCommitMs = 100})` — defaults emulate iago's endpointing per the spec: RMS-silence with ~1s hangover, 30s force-commit ceiling, ≥100ms-audio guard. (iago's native module uses RMS threshold 100 for microphone audio; we reuse that value.)
+  - `constructor({silenceRmsThreshold = 30, hangoverMs = 600, forceCommitMs = 30000, minCommitMs = 100})` — defaults emulate iago's SYSTEM-AUDIO endpointing path (native `native-module/src/silence_suppression.rs:77-84`: RMS threshold 30.0, hangover 600ms, no VAD), the right analog for meeting recordings. The mic path (threshold 100 / 500ms hangover + WebRTC-VAD + adaptive noise-floor threshold) is deliberately NOT emulated. Force ceiling 30000ms and ≥100ms guard match production values (`OpenAIStreamingSTT.ts:69,74`). Fidelity caveats (must be stated in README + report): production computes RMS on 20ms@16kHz frames, uses an adaptive threshold, and suppresses silent frames so silence barely counts toward the 30s ceiling; the harness uses fixed-threshold 100ms chunks and counts all audio. Corpus RMS histograms (validated 2026-07-27) show silence mass at RMS 0–25, safely below 30, with 4–6 sub-threshold runs ≥ hangover per minute — commits will fire.
   - `onChunk(chunk: Int16Array, chunkMs: number) -> 'commit' | null` — call after each appended chunk; returns `'commit'` when the harness must send `input_audio_buffer.commit`.
   - `flush() -> 'commit' | null` — final flush at end of audio; commits if ≥ `minCommitMs` of uncommitted audio remains.
   - Commit rules: hangover commit fires when speech has occurred since the last commit AND ≥ `hangoverMs` of consecutive silence has accumulated AND ≥ `minCommitMs` audio is buffered; force commit fires when ≥ `forceCommitMs` audio is buffered regardless of silence. Any commit resets buffered-audio, speech, and silence counters.
@@ -785,8 +803,8 @@ import assert from 'node:assert/strict';
 import { CommitGuard } from '../lib/commitGuard.mjs';
 
 const CHUNK_MS = 100;
-const speech = () => new Int16Array(2400).fill(1000); // RMS 1000 >= 100
-const silence = () => new Int16Array(2400); // RMS 0 < 100
+const speech = () => new Int16Array(2400).fill(1000); // RMS 1000 >= 30
+const silence = () => new Int16Array(2400); // RMS 0 < 30
 
 function feed(guard, chunks) {
   const commits = [];
@@ -798,12 +816,12 @@ function feed(guard, chunks) {
   return commits;
 }
 
-test('speech then 1s silence triggers exactly one commit', () => {
+test('speech then 600ms silence triggers exactly one commit', () => {
   const g = new CommitGuard({});
   const chunks = [...Array(5).fill(0).map(speech), ...Array(15).fill(0).map(silence)];
   const commits = feed(g, chunks);
   assert.equal(commits.length, 1);
-  assert.equal(commits[0], 1500); // 500ms speech + 1000ms silence hangover
+  assert.equal(commits[0], 1100); // 500ms speech + 600ms silence hangover
 });
 
 test('silence-only audio never commits via hangover', () => {
@@ -811,11 +829,11 @@ test('silence-only audio never commits via hangover', () => {
   assert.deepEqual(feed(g, Array(50).fill(0).map(silence)), []);
 });
 
-test('hangover does not fire before 1s of silence', () => {
+test('hangover does not fire before 600ms of silence', () => {
   const g = new CommitGuard({});
-  const commits = feed(g, [...Array(10).fill(0).map(speech), ...Array(9).fill(0).map(silence)]);
+  const commits = feed(g, [...Array(10).fill(0).map(speech), ...Array(5).fill(0).map(silence)]);
   assert.deepEqual(commits, []);
-  assert.equal(g.onChunk(silence(), CHUNK_MS), 'commit'); // 10th silence chunk = 1000ms
+  assert.equal(g.onChunk(silence(), CHUNK_MS), 'commit'); // 6th silence chunk = 600ms
 });
 
 test('continuous speech force-commits at 30s', () => {
@@ -844,16 +862,20 @@ Expected: FAIL — `Cannot find module .../lib/commitGuard.mjs`
 Create `tools/stt-eval/lib/commitGuard.mjs`:
 
 ```js
-// Manual endpointing for gpt-realtime-whisper, emulating iago's behavior:
-// commit on RMS-silence with ~1s hangover, 30s force-commit ceiling,
+// Manual endpointing for gpt-realtime-whisper, emulating iago's SYSTEM-AUDIO
+// path (native silence_suppression.rs: RMS threshold 30, 600ms hangover, no
+// VAD — the right analog for meeting recordings), 30s force-commit ceiling,
 // >=100ms-audio guard before any commit, final flush at end of audio.
+// APPROXIMATION, not a port: production uses 20ms@16kHz frames, an adaptive
+// noise-floor threshold, and suppresses silent frames toward the 30s ceiling
+// (and its mic path adds a WebRTC-VAD gate). Documented in README + report.
 // Pure logic: the caller appends audio and sends input_audio_buffer.commit
 // whenever this returns 'commit'.
 
 export class CommitGuard {
   constructor({
-    silenceRmsThreshold = 100,
-    hangoverMs = 1000,
+    silenceRmsThreshold = 30,
+    hangoverMs = 600,
     forceCommitMs = 30000,
     minCommitMs = 100,
   } = {}) {
@@ -1104,9 +1126,10 @@ EOF
 **Interfaces:**
 - Consumes: nothing.
 - Produces:
-  - `scrubSecrets(s: string) -> string` — replaces `Bearer <token>`, `sk-...`, `aoc_...`, and `Token <key>` values with `[REDACTED]`. Every error message and log line that could contain headers/URLs MUST pass through this.
-  - `getGatewayWsOptions() -> Promise<{agent, ca, headers}>` — fetches `http://127.0.0.1:10254/v1/agents` → `[0].accessToken` (aoc_…) and `http://127.0.0.1:10254/v1/container-config` → `.caCertificate` (PEM); builds `new HttpsProxyAgent('http://x:<token>@127.0.0.1:10255', { ca })` **and additionally sets `proxyAgent.options.ca = ca` post-construction** (the constructor `{ca}` is inert — verified iago pattern); returns `{agent, ca, headers: {Authorization: 'Bearer placeholder-onecli'}}`. If either fetch fails or fields are missing, throws `Error('OneCLI gateway unavailable at 127.0.0.1:10254 — start the gateway; the harness never falls back to env API keys')`. Never includes the token in any thrown message.
-  - `loadDeepgramKey(envPath = '~/.iago-stt-eval-keys.env' expanded) -> string` — parses `KEY=value` lines, returns `DEEPGRAM_API_KEY`; throws a clear message (without printing file contents) if missing.
+  - `scrubSecrets(s: string) -> string` — two layers (pattern-only scrubbing was FALSIFIED by the 2026-07-27 scrub audit — 7/14 synthetic leak cases escaped): (1) exact-value replacement of every REGISTERED secret in raw, base64-`x:<v>` (the `Proxy-Authorization: Basic` form https-proxy-agent adds to every CONNECT), and URL-encoded forms — this is production's own approach (`OneCLIGatewayService.ts:124`); (2) patterns `Bearer <token>`, `sk-...`, `aoc_...`, and `Token <key>` (case-insensitive) → `[REDACTED]`. Every error message and log line that could contain headers/URLs MUST pass through this.
+  - `registerSecret(value: string) -> void` — adds a secret value (and its base64/URL-encoded derivative forms) to the exact-value scrub registry. Called by `getGatewayWsOptions` (agent token — do NOT assume an `aoc_` prefix; only a code comment claims it) and `loadDeepgramKey` (key — real Deepgram keys are often bare hex that no pattern matches).
+  - `getGatewayWsOptions() -> Promise<{agent, ca, headers}>` — fetches `http://127.0.0.1:10254/v1/agents` → picks `find(a => a.isDefault) ?? [0]` `.accessToken` (production pattern; live-verified: agents[0] is the sole default today) and `http://127.0.0.1:10254/v1/container-config` → `.caCertificate` (PEM); calls `registerSecret(token)` immediately; builds `new HttpsProxyAgent('http://x:<token>@127.0.0.1:10255', { ca })` **and additionally sets `proxyAgent.options.ca = ca` post-construction** (the constructor `{ca}` is inert — verified iago pattern); returns `{agent, ca, headers: {Authorization: 'Bearer placeholder-onecli'}}` (placeholder value live-verified: gateway key-injection ignores it). NEVER log or echo the container-config response — its `env.HTTPS_PROXY` embeds the real token in URL userinfo (live-verified). The localhost:10255 proxy is a verified-working local hardcode (production discovers/rewrites the advertised `host.docker.internal:10255`); the failure message covers it. If either fetch fails or fields are missing, throws `Error('OneCLI gateway unavailable at 127.0.0.1:10254 — start the gateway; the harness never falls back to env API keys')`. Never includes the token in any thrown message.
+  - `loadDeepgramKey(envPath = '~/.iago-stt-eval-keys.env' expanded) -> string` — parses `KEY=value` lines, calls `registerSecret(key)`, returns `DEEPGRAM_API_KEY`; throws a clear message (without printing file contents) if missing. (Key file live-verified 2026-07-27: exists, 600 perms, key valid, nova-3 entitled.)
 
 - [ ] **Step 1: Write the failing test (pure parts only — no network)**
 
@@ -1115,7 +1138,7 @@ Create `tools/stt-eval/__tests__/gateway.test.mjs`:
 ```js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scrubSecrets, parseEnvFile } from '../lib/gateway.mjs';
+import { scrubSecrets, parseEnvFile, registerSecret } from '../lib/gateway.mjs';
 
 test('scrubs Bearer, sk-, aoc_, and Token secrets', () => {
   const s = scrubSecrets(
@@ -1130,6 +1153,25 @@ test('scrubs Bearer, sk-, aoc_, and Token secrets', () => {
 
 test('scrub leaves normal text alone', () => {
   assert.equal(scrubSecrets('WER 0.12 on clip s01c01'), 'WER 0.12 on clip s01c01');
+});
+
+test('scrub is case-insensitive for header keywords', () => {
+  // 'token <key>' (lowercase) leaked in the 2026-07-27 scrub audit
+  const s = scrubSecrets('authorization: token dg_lowercase_key_1');
+  assert.ok(!s.includes('dg_lowercase_key_1'), s);
+});
+
+test('registered secrets scrubbed in bare, base64-userinfo, and URL-encoded forms', () => {
+  // Do NOT assume a token prefix (only a code comment claims aoc_) —
+  // exact-value scrubbing is the backstop for prefixless secrets.
+  const tok = 'Zz9.weird-TOKEN_value~123';
+  registerSecret(tok);
+  assert.ok(!scrubSecrets(`connect failed http://x:${tok}@127.0.0.1:10255`).includes(tok));
+  // https-proxy-agent adds Proxy-Authorization: Basic b64('x:'+token) on EVERY CONNECT
+  const b64 = Buffer.from(`x:${tok}`).toString('base64');
+  assert.ok(!scrubSecrets(`Proxy-Authorization: Basic ${b64}`).includes(b64));
+  const enc = encodeURIComponent(tok);
+  assert.ok(!scrubSecrets(`url http://x:${enc}@host failed`).includes(enc));
 });
 
 test('parseEnvFile extracts DEEPGRAM_API_KEY', () => {
@@ -1164,11 +1206,27 @@ const SCRUB_PATTERNS = [
   /Bearer\s+[A-Za-z0-9_\-.]+/gi, // matches iago's scrubbing
   /sk-[A-Za-z0-9_\-]{10,}/gi,    // matches iago's scrubbing
   /aoc_[A-Za-z0-9_\-.]+/g,       // gateway agent tokens
-  /Token\s+[A-Za-z0-9_\-.]+/g,   // Deepgram auth header
+  /Token\s+[A-Za-z0-9_\-.]+/gi,  // Deepgram auth header (/i: 'token' leaked in audit)
 ];
+
+// Exact-value registry. Pattern-only scrubbing was FALSIFIED by audit
+// (2026-07-27): prefixless tokens, Proxy-Authorization: Basic b64('x:'+token)
+// (added by https-proxy-agent on every CONNECT), bare hex Deepgram keys, and
+// %-encoded userinfo all escaped the regexes. Production takes the same
+// belt-and-braces approach (OneCLIGatewayService.ts:124 exact-value replace).
+// Every secret VALUE the harness holds is registered the moment it is read.
+const REGISTERED = new Set();
+
+export function registerSecret(value) {
+  if (typeof value !== 'string' || value.length < 8) return;
+  REGISTERED.add(value);
+  REGISTERED.add(Buffer.from(`x:${value}`).toString('base64')); // proxy Basic form
+  REGISTERED.add(encodeURIComponent(value));                    // URL-userinfo form
+}
 
 export function scrubSecrets(s) {
   let out = String(s);
+  for (const v of REGISTERED) out = out.split(v).join('[REDACTED]');
   for (const re of SCRUB_PATTERNS) out = out.replace(re, '[REDACTED]');
   return out;
 }
@@ -1191,6 +1249,7 @@ export function loadDeepgramKey(envPath = path.join(os.homedir(), '.iago-stt-eva
   }
   const key = parseEnvFile(text).DEEPGRAM_API_KEY;
   if (!key) throw new Error(`DEEPGRAM_API_KEY missing from ${envPath}`);
+  registerSecret(key); // real Deepgram keys are often bare hex — no pattern matches them
   return key;
 }
 
@@ -1204,7 +1263,9 @@ export async function getGatewayWsOptions() {
   let token, ca;
   try {
     const agents = await fetchJson(`${GATEWAY_HTTP}/v1/agents`);
-    token = agents?.[0]?.accessToken;
+    token = (agents?.find?.((a) => a.isDefault) ?? agents?.[0])?.accessToken;
+    // NEVER log/echo the container-config response: its env.HTTPS_PROXY embeds
+    // the real token in URL userinfo (live-verified 2026-07-27).
     const cfg = await fetchJson(`${GATEWAY_HTTP}/v1/container-config`);
     ca = cfg?.caCertificate;
   } catch {
@@ -1216,6 +1277,7 @@ export async function getGatewayWsOptions() {
       'the harness never falls back to env API keys'
     );
   }
+  registerSecret(token); // before the token touches any URL/agent/error path
   const agent = new HttpsProxyAgent(`http://x:${token}@127.0.0.1:10255`, { ca });
   agent.options.ca = ca; // constructor {ca} is inert — must set post-construction (iago pattern)
   return { agent, ca, headers: { Authorization: 'Bearer placeholder-onecli' } };
@@ -1225,7 +1287,7 @@ export async function getGatewayWsOptions() {
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `node --test tools/stt-eval/__tests__/gateway.test.mjs`
-Expected: PASS (3 tests)
+Expected: PASS (5 tests)
 
 - [ ] **Step 5: Live verification — gateway reachable, Deepgram key present**
 
@@ -1289,8 +1351,8 @@ Create `tools/stt-eval/providers/openaiRealtime.mjs`:
 // OpenAI realtime transcription over WS via the OneCLI gateway.
 // Session shape mirrors iago (electron/audio/OpenAIStreamingSTT.ts):
 //  - gpt-realtime-whisper: NO turn_detection, delay:'low', manual commit
-//    endpointing emulated via CommitGuard (RMS silence ~1s hangover, 30s
-//    force ceiling, >=100ms guard, final flush).
+//    endpointing emulated via CommitGuard (system-audio path: RMS 30 silence,
+//    600ms hangover, 30s force ceiling, >=100ms guard, final flush).
 //  - gpt-4o-transcribe: server_vad {threshold:0.5, prefix_padding_ms:300,
 //    silence_duration_ms:1000} (iago's pre-flip default).
 
@@ -1321,6 +1383,11 @@ export function createOpenAiRealtimeProvider({ model, mode }) {
           handshakeTimeout: 15000,
         });
         await once(ws, 'open', 20000, 'WS open');
+        // Persistent handler: a post-open 'error' with no listener becomes an
+        // uncaughtException that bypasses scrubbing (scrub-audit finding).
+        ws.on('error', (e) => {
+          if (!result.error) result.error = scrubSecrets(e?.message ?? String(e));
+        });
 
         const sessionUpdate = {
           type: 'session.update',
@@ -1478,7 +1545,12 @@ Create `tools/stt-eval/providers/deepgram.mjs`:
 
 ```js
 // Deepgram nova-3 streaming via raw ws (no SDK — standalone tooling).
+// Wire contract verified 2026-07-27 against @deepgram/sdk source, production
+// DeepgramStreamingSTT.ts, docs, and a live no-audio handshake.
 // Query params mirror iago's DeepgramStreamingSTT transcription-relevant set.
+// Known provider quirk (repo incident ae7720a): finals can occasionally shrink
+// on finalization — interims are kept in results.json so shrinkage is
+// inspectable after a run.
 
 import WebSocket from 'ws';
 import { streamPcm } from '../lib/pacer.mjs';
@@ -1521,13 +1593,18 @@ export function createDeepgramProvider() {
           ws.once('open', () => { clearTimeout(t); resolve(); });
           ws.once('error', (e) => { clearTimeout(t); reject(e); });
         });
+        // Persistent handler: a post-open 'error' with no listener becomes an
+        // uncaughtException that bypasses scrubbing (scrub-audit finding).
+        ws.on('error', (e) => {
+          if (!result.error) result.error = scrubSecrets(e?.message ?? String(e));
+        });
         keepalive = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'KeepAlive' }));
         }, KEEPALIVE_MS);
 
         const t0 = Date.now();
         const now = () => Date.now() - t0;
-        let sawFinalAfterClose = false;
+        let sawMetadata = false;
 
         ws.on('message', (data) => {
           let msg;
@@ -1537,13 +1614,18 @@ export function createDeepgramProvider() {
             if (text === '') return;
             if (msg.is_final) {
               result.finals.push({ tMs: now(), text });
-              if (msg.from_finalize || msg.speech_final) sawFinalAfterClose = true;
+              // NOTE: speech_final/from_finalize finals fire at every pause
+              // mid-stream (endpointing=300) and MUST NOT end the drain — that
+              // would truncate tail finals. from_finalize is also documented
+              // as not guaranteed; never depend on it.
             } else {
               result.interims.push({ tMs: now(), text });
             }
           } else if (msg.type === 'Metadata') {
             result.usage = { durationS: msg.duration ?? null };
-            sawFinalAfterClose = true; // Metadata arrives after CloseStream drains
+            // Documented contract: CloseStream -> flush remaining Results ->
+            // Metadata -> terminate. Metadata (and ONLY Metadata) = drain done.
+            sawMetadata = true;
           }
         });
 
@@ -1557,7 +1639,7 @@ export function createDeepgramProvider() {
         ws.send(JSON.stringify({ type: 'CloseStream' }));
 
         const drainStart = Date.now();
-        while (Date.now() - drainStart < DRAIN_MAX_MS && !sawFinalAfterClose) {
+        while (Date.now() - drainStart < DRAIN_MAX_MS && !sawMetadata) {
           await sleep(250);
         }
         result.transcript = result.finals.map((f) => f.text).join(' ').trim();
@@ -1708,13 +1790,18 @@ Create `tools/stt-eval/lib/metrics.mjs`:
 ```js
 // Per-clip metrics and aggregation. Cost numbers are labeled estimates unless
 // derived from provider-reported usage (only gpt-realtime-whisper usage.seconds).
+// Prices verified against official vendor pricing pages 2026-07-27:
+//   gpt-realtime-whisper $0.017/min (verbatim); gpt-4o-transcribe $0.006/min
+//   (OpenAI's own estimate over token billing); deepgram nova-3 $0.0077/min
+//   Monolingual streaming LIST price (a live promo was $0.0048/min — list vs
+//   effective pricing is a README/report caveat: promos can flip the ranking).
 
 import { wordErrorRate } from './wer.mjs';
 
 const PRICE_PER_MIN = {
   'gpt-realtime-whisper': 0.017,
   'gpt-4o-transcribe': 0.006,
-  'deepgram-nova-3': 0.0077,
+  'deepgram-nova-3': 0.0077, // nova-3 Monolingual streaming, list
 };
 
 export function estimateCost({ provider, usage, clipSeconds }) {
@@ -1968,6 +2055,13 @@ export function renderReportMd(results) {
     'load vary. Treat results as indicative, not statistically robust.');
   lines.push('- **Costs marked (est.) are estimates** from audio duration and list prices, ' +
     'not provider-reported usage.');
+  lines.push('- **List prices, not effective prices** (verified 2026-07-27; nova-3 = ' +
+    'Monolingual streaming): provider promotions can flip the cost ranking — e.g. a ' +
+    'live nova-3 promo at $0.0048/min undercuts gpt-4o-transcribe despite the ' +
+    '$0.0077 list used here.');
+  lines.push('- **Endpointing emulation is approximate:** manual-commit segmentation ' +
+    "emulates iago's system-audio path (RMS 30, 600ms hangover) without production's " +
+    'adaptive threshold, VAD gate, or silent-frame suppression.');
   lines.push('');
   return lines.join('\n');
 }
@@ -2072,6 +2166,10 @@ async function main() {
   fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
   console.log(`manifest: ${manifest.sessions.length} sessions, ` +
     `${manifest.sessions.reduce((n, s) => n + s.clips.length, 0)} clips, seed ${args.seed}`);
+  if (manifest.unpairedMp3s.length > 0) {
+    console.log(`note: ${manifest.unpairedMp3s.length} mp3(s) had no transcript and were ` +
+      'skipped (listed in manifest.json)');
+  }
   if (args.manifestOnly) { console.log(path.join(runDir, 'manifest.json')); return; }
 
   const providers = [
@@ -2171,6 +2269,18 @@ async function withTimeout(promise, ms, providerName) {
   }
 }
 
+// Escape hatches must still scrub: a post-open ws 'error' or stray rejection
+// otherwise prints a RAW stack that can carry the proxy URL with token userinfo
+// (scrub-audit finding). Production routes these through redaction too.
+process.on('uncaughtException', (err) => {
+  console.error(scrubSecrets(err?.stack ?? String(err)));
+  process.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  console.error(scrubSecrets(err?.stack ?? String(err)));
+  process.exit(1);
+});
+
 main().catch((err) => {
   console.error(scrubSecrets(err?.stack ?? String(err)));
   process.exit(1);
@@ -2208,7 +2318,7 @@ shipped without an accuracy benchmark; reusable for future STT decisions.
 
 | provider | transport | endpointing | auth |
 |---|---|---|---|
-| gpt-realtime-whisper | OpenAI realtime WS, 24kHz PCM | manual commits emulating iago (RMS silence, ~1s hangover, 30s force ceiling, ≥100ms guard) | OneCLI gateway |
+| gpt-realtime-whisper | OpenAI realtime WS, 24kHz PCM | manual commits emulating iago's system-audio path (RMS 30 silence, 600ms hangover, 30s force ceiling, ≥100ms guard) | OneCLI gateway |
 | gpt-4o-transcribe | OpenAI realtime WS, 24kHz PCM | server_vad (threshold 0.5, prefix 300ms, silence 1000ms — iago's pre-flip default) | OneCLI gateway |
 | deepgram-nova-3 | Deepgram WS, 16kHz linear16 | endpointing=300, utterance_end_ms=1000 (mirrors iago) | `DEEPGRAM_API_KEY` |
 
@@ -2256,6 +2366,25 @@ The reference transcripts are Google-Meet-generated machine ASR — a
 COMPARATIVE reference, not absolute ground truth. The bias is the same for
 all candidates, so relative comparison is meaningful; absolute WER is not.
 `report.md` restates this.
+
+## Endpointing-emulation caveat
+
+Manual-commit endpointing approximates iago's SYSTEM-AUDIO path (native
+SilenceSuppressor: RMS threshold 30, 600ms hangover) — the right analog for
+meeting recordings. It is NOT a port: production computes RMS on 20ms@16kHz
+frames, adapts the threshold to the noise floor, gates the mic path with a
+WebRTC VAD, and suppresses silent frames toward the 30s force ceiling.
+Segmentation numbers are indicative of production behavior, not identical.
+
+## Cost caveat
+
+Prices are LIST prices verified 2026-07-27 (nova-3 = Monolingual streaming).
+Promotions can flip rankings — a live nova-3 promo at $0.0048/min beat
+gpt-4o-transcribe's $0.006/min despite the $0.0077 list used here.
+gpt-4o-transcribe's $/min is OpenAI's own estimate over token billing.
+Deepgram finals can occasionally shrink on finalization (repo incident
+2026-07-27, commit ae7720a); interims are kept in results.json so any
+shrinkage is inspectable.
 
 ## WER normalization policy
 
