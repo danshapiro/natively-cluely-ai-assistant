@@ -57,9 +57,9 @@ describe('#5 sleep/wake recreates STT providers, not just captures', () => {
   });
 
   test('recreates + starts fresh STT providers on resume', () => {
-    assert.match(body, /this\.googleSTT\s*=\s*this\.createSTTProvider\('interviewer'\)/,
+    assert.match(body, /this\.googleSTT\s*=\s*await this\.createSTTProvider\('interviewer'\)/,
       'must recreate the interviewer STT');
-    assert.match(body, /this\.googleSTT_User\s*=\s*this\.createSTTProvider\('user'\)/,
+    assert.match(body, /this\.googleSTT_User\s*=\s*await this\.createSTTProvider\('user'\)/,
       'must recreate the user STT');
     assert.match(body, /this\.googleSTT\?\.\s*start\(\)/, 'must start the recreated interviewer STT');
     assert.match(body, /this\.googleSTT_User\?\.\s*start\(\)/, 'must start the recreated user STT');

@@ -104,9 +104,48 @@ describe('main.ts pushes gateway routing into live STT instances', () => {
 
     test('the push method must be defined AFTER createSTTProvider (pinned-test anchor safety)', () => {
         const source = read('electron/main.ts');
+        const createIdx = source.indexOf('private async createSTTProvider(');
+        assert.notStrictEqual(createIdx, -1, 'anchor: private async createSTTProvider( must exist in main.ts');
         assert.ok(
-            source.indexOf('public applySttGatewayRouting()') > source.indexOf('private createSTTProvider('),
+            source.indexOf('public applySttGatewayRouting()') > createIdx,
             'OneCLISttWs.test.mjs anchors on the FIRST isRealtimeWsRoutable() occurrence, which must stay inside createSTTProvider'
+        );
+    });
+
+    test('createSTTProvider probes coverage before the transport gate and waits (bounded) only before the keyless fallback', () => {
+        const source = read('electron/main.ts');
+        const start = source.indexOf('private async createSTTProvider(');
+        assert.notStrictEqual(start, -1, 'createSTTProvider must be async (bounded coverage wait)');
+        const openaiIdx = source.indexOf("sttProvider === 'openai'", start);
+        assert.notStrictEqual(openaiIdx, -1, 'openai branch must exist inside createSTTProvider');
+        const branch = source.slice(openaiIdx, openaiIdx + 6000);
+        const waitIdx = branch.indexOf('awaitCoverage(');
+        const gateIdx = branch.indexOf("isProviderRouted('openai')");
+        const googleIdx = branch.indexOf('new GoogleSTT(speaker)');
+        assert.notStrictEqual(waitIdx, -1, 'openai branch must call awaitCoverage');
+        assert.ok(gateIdx !== -1 && waitIdx < gateIdx, 'coverage probe must precede the transport gate');
+        assert.ok(googleIdx !== -1 && waitIdx < googleIdx, 'bounded wait must precede the keyless GoogleSTT fallback');
+        assert.match(branch, /awaitCoverage\(apiKey \? 0 : STT_GATEWAY_COVERAGE_WAIT_MS\)/, 'keyed constructions must not block (instant probe); only the keyless decision waits the full shared bound');
+    });
+
+    test('prewarmSttProviders discards stale builds (post-await slot/epoch guard)', () => {
+        const source = read('electron/main.ts');
+        const start = source.indexOf('public async prewarmSttProviders(');
+        assert.notStrictEqual(start, -1, 'prewarmSttProviders must be async');
+        const body = source.slice(start, start + 3500);
+        assert.match(body, /const epoch = this\.sttBuildEpoch/, 'must capture the build epoch before awaiting');
+        assert.match(body, /if \(!this\.googleSTT && this\.sttBuildEpoch === epoch\) this\.googleSTT = built;/, 'interviewer slot: assign only when still empty and same epoch');
+        assert.match(body, /if \(!this\.googleSTT_User && this\.sttBuildEpoch === epoch\) this\.googleSTT_User = built;/, 'user slot: assign only when still empty and same epoch');
+    });
+
+    test('createSTTProvider arms the first-connect deferral hook when coverage was unresolved', () => {
+        const source = read('electron/main.ts');
+        const openaiIdx = source.indexOf("sttProvider === 'openai'", source.indexOf('private async createSTTProvider('));
+        const branch = source.slice(openaiIdx, openaiIdx + 6000);
+        assert.match(
+            branch,
+            /gatewayCoverageSettled \? null : \(timeoutMs: number\) => oneCliGw\.awaitCoverage\(timeoutMs\)/,
+            'the 4th OpenAIStreamingSTT arg must be the awaitCoverage hook, armed only while unresolved'
         );
     });
 
