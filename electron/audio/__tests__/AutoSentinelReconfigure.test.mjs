@@ -325,7 +325,11 @@ test('Issue 2 (CRITICAL): meeting-stop teardown closes all discovery probes alon
   // not a random later call site.
   const anchorIdx = src.indexOf('const dyingSystemCapture = this.systemAudioCapture;');
   assert.ok(anchorIdx >= 0, 'sanity: could not locate the meeting-stop capture-teardown block');
-  const nearby = src.slice(anchorIdx, anchorIdx + 1200);
+  // Task 6 widened this window (was 1200): the debug meeting-audio recorder's
+  // plan-mandated stop block (Task 3, A5/C5 adjudication -- recorder.stop()
+  // in the synchronous teardown right after the capture nulling) added ~460
+  // chars between the anchor and the stopAllDiscoveryProbes() call.
+  const nearby = src.slice(anchorIdx, anchorIdx + 2400);
   assert.match(
     nearby,
     /this\.stopAllDiscoveryProbes\(\)/,
