@@ -234,6 +234,13 @@ interface ElectronAPI {
     }) => void,
   ) => () => void;
 
+  // Debug meeting-audio recording indicator (docs/designs/meeting-audio-recording.md)
+  onRecordingStatusChanged: (
+    callback: (data: { recording: boolean; directory?: string }) => void,
+  ) => () => void;
+  recordingOpenFolder: () => Promise<{ success: boolean; error?: string }>;
+  recordingGetStatus: () => Promise<{ recording: boolean; directory?: string }>;
+
   // Intelligence Mode IPC
   generateAssist: () => Promise<{ insight: string | null }>;
   generateWhatToSay: (
@@ -1405,6 +1412,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('stt-status', subscription);
     };
   },
+
+  // Debug meeting-audio recording indicator (docs/designs/meeting-audio-recording.md)
+  onRecordingStatusChanged: (
+    callback: (data: { recording: boolean; directory?: string }) => void,
+  ) => {
+    const subscription = (_: any, data: any) => callback(data);
+    ipcRenderer.on('recording-status', subscription);
+    return () => {
+      ipcRenderer.removeListener('recording-status', subscription);
+    };
+  },
+  recordingOpenFolder: () => ipcRenderer.invoke('recording-open-folder'),
+  recordingGetStatus: () => ipcRenderer.invoke('recording-get-status'),
 
   // Intelligence Mode IPC
   generateAssist: () => ipcRenderer.invoke('generate-assist'),

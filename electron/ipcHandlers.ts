@@ -2490,6 +2490,33 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  // Debug meeting-audio recording (docs/designs/meeting-audio-recording.md):
+  // the overlay's '[open]' link reveals the current meeting's recording dir.
+  safeHandle('recording-open-folder', async () => {
+    try {
+      const dir = appState.getMeetingRecordingDirectory();
+      if (!dir) {
+        return { success: false, error: 'no meeting recording directory this session' };
+      }
+      // shell.openPath resolves an error STRING (empty = success); it does not throw.
+      const openError = await shell.openPath(dir);
+      if (openError) return { success: false, error: openError };
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'failed to open recording folder' };
+    }
+  });
+
+  // Pull-side counterpart of the 'recording-status' push (ledger A10),
+  // mirroring the safeHandle('get-meeting-active') precedent above: a
+  // one-shot webContents.send can fire before the overlay renderer has
+  // loaded/mounted its listener (boot race, calendar auto-start near boot,
+  // window recreation), so the overlay pulls the authoritative
+  // AppState-owned status once on mount.
+  safeHandle('recording-get-status', async () => {
+    return appState.getMeetingRecordingStatus();
+  });
+
   // Fire-and-forget: renderer forwards its console output to the main-process log file.
   // Only written when verbose logging is enabled. Hardened against log injection
   // (CWE-117) and rotation thrash by validating types, capping length, stripping

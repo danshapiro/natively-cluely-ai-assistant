@@ -186,6 +186,11 @@ export interface ElectronAPI {
   // STT Status Events
   onSttStatusChanged: (callback: (data: { state: 'connected' | 'reconnecting' | 'failed' | 'awaiting-audio'; provider: string; error?: string; channel: 'user' | 'interviewer'; reconnectAttempts?: number }) => void) => () => void
 
+  // Debug meeting-audio recording indicator
+  onRecordingStatusChanged: (callback: (data: { recording: boolean; directory?: string }) => void) => () => void
+  recordingOpenFolder: () => Promise<{ success: boolean; error?: string }>
+  recordingGetStatus: () => Promise<{ recording: boolean; directory?: string }>
+
   getNativeAudioStatus: () => Promise<{ connected: boolean }>
 
   // Intelligence Mode IPC
