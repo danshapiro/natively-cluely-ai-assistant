@@ -131,15 +131,25 @@ def judge_call(messages, proxies, ca_path):
         proxies=proxies, verify=ca_path, timeout=300)
     if resp.status_code != 200:
         sys.exit(f"FATAL: judge HTTP {resp.status_code}: {resp.text[:300]}")
-    j = resp.json()
+    # Ledger truthfulness: a 200 means money was spent, so record spend BEFORE
+    # extracting choices/content or writing the cache — either can fail/abort, and
+    # the $5-cap ledger must still reflect the paid call (same rule as run-*.mjs).
+    j = {}
+    try:
+        j = resp.json()
+        u = j["usage"]
+        spend = {"leg": "judge", "tokensIn": int(u["prompt_tokens"]),
+                 "tokensOut": int(u["completion_tokens"])}
+        spend["estUsd"] = round(spend["tokensIn"] / 1e6 * USD_PER_MTOK_IN
+                                + spend["tokensOut"] / 1e6 * USD_PER_MTOK_OUT, 5)
+    except Exception:  # noqa: BLE001 - body/usage malformed: charge the preflight estimate
+        spend = {"leg": "judge", "tokensIn": 0, "tokensOut": 0, "estUsd": est_next, "failed": True}
+    add_spend(spend)
     out = {"text": j["choices"][0]["message"]["content"].strip(),
-           "promptTokens": j.get("usage", {}).get("prompt_tokens", 0),
-           "completionTokens": j.get("usage", {}).get("completion_tokens", 0)}
+           "promptTokens": spend["tokensIn"],
+           "completionTokens": spend["tokensOut"]}
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps(out, indent=2))
-    add_spend({"leg": "judge", "tokensIn": out["promptTokens"], "tokensOut": out["completionTokens"],
-               "estUsd": round(out["promptTokens"] / 1e6 * USD_PER_MTOK_IN
-                               + out["completionTokens"] / 1e6 * USD_PER_MTOK_OUT, 5)})
     return out, False
 
 
