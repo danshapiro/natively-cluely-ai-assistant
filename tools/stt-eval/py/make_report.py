@@ -500,7 +500,7 @@ def main():
           f"judge est ${USD_PER_MTOK_IN}/M in, ${USD_PER_MTOK_OUT}/M out tokens.", "",
           "## Methodology", "",
           "- 3 era-spread sessions, 15-min excerpts (minutes 10-25), extracted with ffmpeg.",
-          "- Accuracy: full excerpts to all 6 provider legs (GRW paced 8x with 9s manual commits, pace-sensitivity A/B-checked; nova-3 batch; locals in 30s chunks; "
+          "- Accuracy: full excerpts to all 7 provider legs (GRW paced 8x with 9s manual commits, pace-sensitivity A/B-checked; nova-3 batch; locals in 30s chunks; "
           "parakeet-stream in 2s cache-aware chunks — a deliberate replication of winpepper's documented-broken streaming algorithm; "
           "nemotron-stream via sherpa-onnx streaming, clip1 real-time paced, clips 2-3 fast-fed after clip1 streamed-vs-batch parity).",
           "- Gold: per 180s window, all provider outputs + the time-matched Google-Meet reference slice were reconciled by gpt-5.6-sol (reasoning_effort=medium, no-invention rule, cached).",
