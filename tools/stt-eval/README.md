@@ -64,8 +64,8 @@ record spend-ledger entries at $0 so the cost table stays complete.
 Commands (from the repo root; sherpa-onnx is Leg B's runtime):
 
     /tmp/stt-eval/venv/bin/pip install sherpa-onnx
-    /tmp/stt-eval/venv/bin/python py/parakeet_stream.py --selftest|--smoke|--mode accuracy|--mode latency --clip clip1
-    /tmp/stt-eval/venv/bin/python py/nemotron_stream.py --selftest|--smoke|--mode accuracy|--mode latency|--mode parity
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest|--smoke|--mode accuracy|--mode latency --clip clip1
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --selftest|--smoke|--mode accuracy|--mode latency|--mode parity
 
 Metrics these legs add to the report:
 
