@@ -25,7 +25,7 @@
 - **Providers under test (exactly these four):** `gpt-realtime-whisper` (gateway WS), Deepgram `nova-3` (batch for accuracy, streaming for latency), `parakeet-tdt-0.6b-v3` (local onnx-asr), `nemotron-speech-streaming-en` (local onnx-asr; documented N/A allowed if onnx-asr can't load it — do not sink hours). EXCLUDED: gpt-4o-transcribe (any variant), whisper-1, local Whisper.
 - **OpenAI auth is via the OneCLI gateway ONLY.** There is deliberately NO `OPENAI_API_KEY` in the env. Dashboard `http://127.0.0.1:10254`: `GET /v1/agents` → default agent's `accessToken` (`aoc_...`); `GET /v1/container-config` → `caCertificate` PEM. Proxy `http://x:<token>@127.0.0.1:10255`. Authorization header value the repo actually uses is **`Bearer onecli-managed`** (repo-verified in `electron/audio/`; the spec's `placeholder-onecli` is a stale name — the gateway proxy injects real auth, the header just must be present). Never print/log `aoc_` tokens — scrub all errors/logs.
 - **Deepgram key:** `DEEPGRAM_API_KEY` inside `~/.iago-stt-eval-keys.env` (0600, exists). Read at runtime; never print or copy it.
-- **BUDGET: hard cap $5.00 total.** Prices: gpt-realtime-whisper $0.017/audio-min; nova-3 $0.0058/audio-min (batch and streaming); locals $0; judge tokens estimated at env-overridable `STT_EVAL_JUDGE_USD_PER_MTOK_IN=2.00` / `..._OUT=8.00`. Every paid script MUST call the spend ledger's `assertBudget()` before spending and `addSpend()` after. Actual spend is printed in the report.
+- **BUDGET: hard cap $5.00 total.** Prices (validated 2026-07-28): gpt-realtime-whisper $0.017/audio-min; nova-3 $0.0077/audio-min (English Monolingual LIST rate, used cap-safe for batch and streaming — a $0.0048/min limited-time promo exists but the ledger must never rely on promos); locals $0; judge (gpt-5.6-sol standard tier: $5/M input, $30/M output, reasoning tokens billed as output and INCLUDED in `usage.completion_tokens`) estimated at env-overridable `STT_EVAL_JUDGE_USD_PER_MTOK_IN=5.00` / `..._OUT=30.00`. Every paid script MUST call the spend ledger's `assertBudget()` before spending and `addSpend()` after. Actual spend is printed in the report.
 - **FORBIDDEN:** `npm run dist`, `npm start`, plain `npm test` (never terminates in WSL), committing anything derived from the private audio, printing key material or `aoc_` tokens.
 - **Tests:** unit-ish sanity ONLY (this is tooling, not product code): `node --test tools/stt-eval/__tests__/` for pure Node helpers, and `--selftest` flags on the two Python scripts (WER normalization + gold-adjudication prompt assembly on tiny synthetic strings). NO repo guard-test ceremony; the exclude-and-baseline npm-test protocol is NOT required. No repo TS files may be touched (then `tsc` is moot; final task verifies none were).
 - **Commits:** conventional commits, each with the Amplifier co-author trailer:
@@ -56,9 +56,16 @@ $OUT/
 ├── gold/<clipId>.gold.txt
 ├── gold/cache/<sha256>.json              # {"text":s,"promptTokens":n,"completionTokens":n}
 ├── smoke/...                             # smoke-run outputs (never read by real stages)
-├── spend.jsonl                           # {"tWall":ms,"leg":s,"estUsd":n,...}
 └── report.md
 ```
+
+**Spend ledger location (durability rule):** the ledger enforcing the hard $5 cap does
+NOT live under /tmp — a /tmp wipe (WSL restart with stock tmpfiles config) must never
+reset the cap or destroy the spend history. Canonical path:
+`~/.local/state/stt-eval/spend.jsonl` (`{"tWall":ms,"leg":s,"estUsd":n,...}` lines).
+When `STT_EVAL_OUT` is set (tests), the ledger moves to `$OUT/spend.jsonl` so tests stay
+sandboxed. Node (`lib/spend.mjs`) and Python (adjudicate.py / make_report.py) implement
+the same rule.
 
 `manifest.json` schema (written by `extract-clips.mjs`, read by everything else):
 
@@ -80,7 +87,7 @@ $OUT/
 }
 ```
 
-Provider directory names (fixed): `grw`, `deepgram`, `parakeet`, `nemotron`. Modes: `accuracy`, `latency` (GRW), `batch`, `stream` (Deepgram). Adjudication window size: **180 s** (5 windows per clip — divides evenly by GRW's 9 s commits, Deepgram's 30 s buckets, and locals' 60 s chunks).
+Provider directory names (fixed): `grw`, `deepgram`, `parakeet`, `nemotron`. Modes: `accuracy`, `latency` (GRW), `batch`, `stream` (Deepgram). Adjudication window size: **180 s** (5 windows per clip — divides evenly by GRW's 9 s commits, Deepgram's 30 s buckets, and locals' 30 s chunks).
 
 ## File Structure
 
@@ -98,7 +105,7 @@ tools/stt-eval/
 │   ├── gateway.mjs           # Task 3: OneCLI gateway token/CA/proxy + scrubbing + --probe
 │   └── spend.mjs             # Task 2: budget ledger
 ├── py/
-│   ├── run_locals.py         # Task 7: parakeet + nemotron via onnx-asr (60s chunking, RTF)
+│   ├── run_locals.py         # Task 7: parakeet + nemotron via onnx-asr (30s chunking, RTF)
 │   ├── adjudicate.py         # Task 8: reference parse, windows, judge calls, cache, --selftest
 │   └── make_report.py        # Task 9: jiwer WER, proper-noun recall, latency, cost, report.md, --selftest
 └── __tests__/
@@ -186,8 +193,8 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
   - `outRoot(): string` — `$STT_EVAL_OUT || '/tmp/stt-eval'`
   - `totalSpendUsd(): number`
   - `assertBudget(nextUsd: number, leg: string): void` — throws `Error("BUDGET STOP: ...")` if total+next > 5.00
-  - `addSpend(entry: object): void` — appends `{tWall, ...entry}` JSON line to `$OUT/spend.jsonl`
-  - constants `BUDGET_USD = 5.0`, `GRW_USD_PER_MIN = 0.017`, `DG_USD_PER_MIN = 0.0058`
+  - `addSpend(entry: object): void` — appends `{tWall, ...entry}` JSON line to the ledger (durable `~/.local/state/stt-eval/spend.jsonl`, or `$OUT/spend.jsonl` when `STT_EVAL_OUT` is set — see the durability rule in Global Constraints)
+  - constants `BUDGET_USD = 5.0`, `GRW_USD_PER_MIN = 0.017`, `DG_USD_PER_MIN = 0.0077`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -224,18 +231,22 @@ Expected: FAIL — `Cannot find module .../lib/spend.mjs`
 // tools/stt-eval/lib/spend.mjs
 // Append-only budget ledger. Every paid leg MUST assertBudget() before and addSpend() after.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const BUDGET_USD = 5.0;
 export const GRW_USD_PER_MIN = 0.017;
-export const DG_USD_PER_MIN = 0.0058;
+export const DG_USD_PER_MIN = 0.0077; // nova-3 English LIST rate (cap-safe; promo rates exist but are limited-time)
 
 export function outRoot() {
   return process.env.STT_EVAL_OUT || '/tmp/stt-eval';
 }
 
+// Durable-ledger rule: the $5-cap ledger lives OFF /tmp (a /tmp wipe must never reset
+// the cap or the spend history); STT_EVAL_OUT (tests) sandboxes it instead.
 function spendPath() {
-  return path.join(outRoot(), 'spend.jsonl');
+  if (process.env.STT_EVAL_OUT) return path.join(process.env.STT_EVAL_OUT, 'spend.jsonl');
+  return path.join(os.homedir(), '.local', 'state', 'stt-eval', 'spend.jsonl');
 }
 
 export function totalSpendUsd() {
@@ -256,7 +267,7 @@ export function assertBudget(nextUsd, leg) {
 }
 
 export function addSpend(entry) {
-  fs.mkdirSync(outRoot(), { recursive: true });
+  fs.mkdirSync(path.dirname(spendPath()), { recursive: true });
   fs.appendFileSync(spendPath(), JSON.stringify({ tWall: Date.now(), ...entry }) + '\n');
 }
 ```
@@ -653,7 +664,7 @@ Standalone minimal WS client with the SAME session shape as `electron/audio/Open
     - `--maxSeconds N` = smoke: slices the PCM and writes under `$OUT/smoke/` instead
     - idempotent: skips if `segments.jsonl` exists unless `--force`
   - Outputs: `$OUT/transcripts/grw/<clipId>.{segments.jsonl,txt,meta.json}` and `$OUT/traces/grw-<mode>-<clipId>.jsonl`
-  - Trace line schema (consumed by Task 9): `{"tWall":ms,"type":"send","audioMs":n}` | `{"tWall","type":"commit","audioMs":n}` | `{"tWall","type":"delta","itemId":s}` | `{"tWall","type":"committed","itemId":s}` | `{"tWall","type":"completed","itemId":s}`
+  - Trace line schema (consumed by Task 9): `{"tWall":ms,"type":"send","audioMs":n}` | `{"tWall","type":"commit","audioMs":n}` | `{"tWall","type":"delta","itemId":s}` | `{"tWall","type":"committed","itemId":s}` | `{"tWall","type":"completed","itemId":s}` | `{"tWall","type":"failed","itemId":s}` | `{"tWall","type":"nack","audioMs":n}` (Task 9's latency stats read only the first five types; `failed`/`nack` are additive diagnostics)
 
 - [ ] **Step 1: Write the failing test**
 
@@ -760,10 +771,19 @@ async function main() {
   const trace = fs.createWriteStream(path.join(traceDir, `grw-${args.mode}-${args.clip}.jsonl`));
   const tr = (o) => trace.write(JSON.stringify({ tWall: Date.now(), ...o }) + '\n');
 
-  const commits = [];          // {audioMs, tWall} in send order
-  const itemForCommit = [];    // itemIds in committed-event order (FIFO matches commits)
-  const textForItem = new Map();
-  let completedCount = 0;
+  // Commit/segment bookkeeping (validated against the realtime spec + a live probe):
+  // - transcription completions arrive OUT of order across items -> key text strictly
+  //   by item_id, NEVER by arrival order (matches production OpenAIStreamingSTT.ts)
+  // - a rejected commit produces an error event echoing our event_id and NO committed
+  //   ack -> reconcile NACKs by event_id; never assume commits and acks pair 1:1
+  // - a segment can terminate as completed | failed | missing-at-drain; anything but
+  //   completed HARD-FAILS the run before any output is written
+  const pendingCommits = [];   // {eventId, audioMs, tWall} awaiting committed ack (FIFO)
+  const ackedCommits = [];     // {audioMs, tWall, itemId} in committed-ack order
+  const nacked = [];           // rejected commits {eventId, audioMs}
+  const textForItem = new Map();   // item_id -> transcript (completed only, never deltas)
+  const failedItems = new Map();   // item_id -> scrubbed error
+  let commitSeq = 0;
   let fatal = null;
 
   ws.on('message', (d) => {
@@ -773,12 +793,29 @@ async function main() {
     } else if (msg.type === 'conversation.item.input_audio_transcription.completed') {
       tr({ type: 'completed', itemId: msg.item_id });
       textForItem.set(msg.item_id, msg.transcript ?? '');
-      completedCount++;
+    } else if (msg.type === 'conversation.item.input_audio_transcription.failed') {
+      tr({ type: 'failed', itemId: msg.item_id });
+      failedItems.set(msg.item_id, scrub(JSON.stringify(msg.error ?? {})));
     } else if (msg.type === 'input_audio_buffer.committed') {
       tr({ type: 'committed', itemId: msg.item_id });
-      itemForCommit.push(msg.item_id);
+      const c = pendingCommits.shift(); // committed acks arrive in commit order
+      if (c) ackedCommits.push({ audioMs: c.audioMs, tWall: c.tWall, itemId: msg.item_id });
+    } else if (msg.type === 'session.updated') {
+      // The API default is server_vad ON; auto-commits would corrupt segment boundaries.
+      const td = msg.session?.audio?.input?.turn_detection;
+      if (td != null) {
+        fatal = new Error(`GRW session came back with turn_detection ENABLED (${scrub(JSON.stringify(td))}) - refusing to run`);
+      }
     } else if (msg.type === 'error') {
-      fatal = new Error(`GRW server error: ${scrub(JSON.stringify(msg.error))}`);
+      // A commit rejection echoes the client event_id: NACK that commit, keep going.
+      const idx = pendingCommits.findIndex((c) => c.eventId === msg.error?.event_id);
+      if (idx !== -1) {
+        const [c] = pendingCommits.splice(idx, 1);
+        nacked.push(c);
+        tr({ type: 'nack', audioMs: c.audioMs });
+      } else {
+        fatal = new Error(`GRW server error: ${scrub(JSON.stringify(msg.error))}`);
+      }
     }
   });
   ws.on('error', (e) => { fatal = new Error(scrub(e.message)); });
@@ -793,10 +830,18 @@ async function main() {
           format: { type: 'audio/pcm', rate: RATE },
           transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
           noise_reduction: { type: 'near_field' },
+          turn_detection: null, // explicit: the server default is server_vad ON (asserted via session.updated above)
         },
       },
     },
   }));
+
+  const sendCommit = (audioMs) => {
+    const eventId = `commit_${++commitSeq}`;
+    ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', event_id: eventId }));
+    pendingCommits.push({ eventId, audioMs, tWall: Date.now() });
+    tr({ type: 'commit', audioMs });
+  };
 
   const committer = makeCommitter();
   const tStart = Date.now();
@@ -806,37 +851,47 @@ async function main() {
       if (fatal) throw fatal;
       ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.toString('base64') }));
       tr({ type: 'send', audioMs });
-      if (committer.onAppend(100) === 'commit') {
-        ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-        commits.push({ audioMs: audioMs + 100, tWall: Date.now() });
-        tr({ type: 'commit', audioMs: audioMs + 100 });
-      }
+      if (committer.onAppend(100) === 'commit') sendCommit(audioMs + 100);
     },
   });
-  if (committer.flush() === 'commit') {
-    ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-    commits.push({ audioMs: (pcm.length / (RATE * 2)) * 1000, tWall: Date.now() });
-    tr({ type: 'commit', audioMs: (pcm.length / (RATE * 2)) * 1000 });
-  }
+  if (committer.flush() === 'commit') sendCommit((pcm.length / (RATE * 2)) * 1000);
 
-  // Wait for every committed segment to finish transcribing.
+  // Drain: wait until every commit is acked/nacked AND every acked item reached a
+  // terminal state (completed or failed).
   const deadline = Date.now() + 90000;
-  while (completedCount < commits.length && Date.now() < deadline) {
+  const unresolved = () =>
+    pendingCommits.length > 0 ||
+    ackedCommits.some((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+  while (unresolved() && Date.now() < deadline) {
     if (fatal) throw fatal;
     await new Promise((r) => setTimeout(r, 250));
   }
+  if (fatal) throw fatal;
   ws.close();
   trace.end();
   const wallSeconds = (Date.now() - tStart) / 1000;
-  if (completedCount < commits.length) {
-    console.warn(`WARNING: ${commits.length - completedCount}/${commits.length} commits never completed`);
+
+  // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
+  // must never lock in silently-corrupt segments) and exit non-zero.
+  const missing = ackedCommits.filter((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+  const problems = [];
+  if (commitSeq !== ackedCommits.length + nacked.length + pendingCommits.length) {
+    problems.push(`commit accounting broken: ${commitSeq} sent != ${ackedCommits.length} acked + ${nacked.length} nacked + ${pendingCommits.length} pending`);
+  }
+  if (pendingCommits.length) problems.push(`${pendingCommits.length} commits never acked`);
+  if (nacked.length) problems.push(`${nacked.length} commits rejected by the server`);
+  if (failedItems.size) problems.push(`${failedItems.size} segments FAILED: ${[...failedItems.values()].slice(0, 2).join('; ')}`);
+  if (missing.length) problems.push(`${missing.length} segments never completed within the 90s drain`);
+  if (problems.length) {
+    throw new Error(`GRW ${args.clip} integrity failure - no output written: ${problems.join(' | ')} ` +
+      `(retry with --force and a lower --pace, e.g. 4)`);
   }
 
-  // Segments: commit k covers (audioMs of commit k-1, audioMs of commit k].
-  const segments = commits.map((c, k) => ({
-    startS: (k === 0 ? 0 : commits[k - 1].audioMs) / 1000,
+  // Segments: acked commit k covers (audioMs of acked commit k-1, audioMs of commit k].
+  const segments = ackedCommits.map((c, k) => ({
+    startS: (k === 0 ? 0 : ackedCommits[k - 1].audioMs) / 1000,
     endS: c.audioMs / 1000,
-    text: textForItem.get(itemForCommit[k]) ?? '',
+    text: textForItem.get(c.itemId),
   }));
   fs.writeFileSync(segPath, segments.map((s) => JSON.stringify(s)).join('\n') + '\n');
   fs.writeFileSync(path.join(outDir, `${args.clip}.txt`), segments.map((s) => s.text).join('\n') + '\n');
@@ -1034,10 +1089,10 @@ const key = readKey();
   .catch((e) => { console.error(String(e.message).replace(/Token \S+/g, 'Token ***')); process.exit(1); });
 ```
 
-- [ ] **Step 2: Live batch smoke — this IS the clip1 accuracy leg (~$0.09, kept via idempotency)**
+- [ ] **Step 2: Live batch smoke — this IS the clip1 accuracy leg (~$0.12, kept via idempotency)**
 
 Run: `node tools/stt-eval/run-deepgram.mjs --mode batch --clip clip1` (timeout ≥300 s)
-Expected: `deepgram batch clip1: <n> words, $0.087` with n in the thousands (15 min of meeting speech ≈ 1500–3000 words). Verify: `wc -l /tmp/stt-eval/transcripts/deepgram/clip1.segments.jsonl` → 30 lines.
+Expected: `deepgram batch clip1: <n> words, $0.116` with n in the thousands (15 min of meeting speech ≈ 1500–3000 words). Verify: `wc -l /tmp/stt-eval/transcripts/deepgram/clip1.segments.jsonl` → 30 lines.
 
 - [ ] **Step 3: Verify key never leaked**
 
@@ -1069,7 +1124,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
   - `setup.sh` — creates `$OUT` dirs + `/tmp/stt-eval/venv`, pip-installs `onnx-asr[cpu,hub] jiwer requests`, checks ffmpeg/keys/node deps; idempotent.
   - CLI: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/run_locals.py --model parakeet|nemotron [--smoke] [--force]`
   - Outputs: `$OUT/transcripts/{parakeet,nemotron}/<clipId>.{segments.jsonl,txt,meta.json}`; on load failure meta = `{"na": "<why>"}` for every clip and exit 0 (documented-N/A path).
-  - Segments are 60 s chunks; `meta.json` includes `"rtf"` = processingSeconds/audioSeconds.
+  - Segments are 30 s chunks; `meta.json` includes `"rtf"` = processingSeconds/audioSeconds.
 
 - [ ] **Step 1: Write `setup.sh`**
 
@@ -1105,8 +1160,8 @@ Expected: `setup OK: venv at /tmp/stt-eval/venv`
 #!/usr/bin/env python3
 """Local ONNX STT models (parakeet, nemotron) over the eval clips.
 
-Free/local — no budget interaction. 60s chunking (CPU-friendly; onnx-asr models
-are not long-form-safe on 15-min inputs). RTF = processing_time / audio_duration.
+Free/local — no budget interaction. 30s chunking (onnx-asr docs cap most models at
+~20-30s per utterance; longer inputs need VAD). RTF = processing_time / audio_duration.
 """
 import argparse
 import json
@@ -1117,7 +1172,7 @@ import wave
 from pathlib import Path
 
 OUT = Path(os.environ.get("STT_EVAL_OUT", "/tmp/stt-eval"))
-CHUNK_S = 60
+CHUNK_S = 30  # onnx-asr models are validated to ~20-30s per utterance; 180s windows divide evenly
 # First loadable candidate wins; all failures are recorded for the N/A report.
 CANDIDATES = {
     "parakeet": ["nemo-parakeet-tdt-0.6b-v3", "istupakov/parakeet-tdt-0.6b-v3-onnx"],
@@ -1162,7 +1217,7 @@ def chunk_wav(wav_path, tmp_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, choices=list(CANDIDATES))
-    ap.add_argument("--smoke", action="store_true", help="first 60s chunk of clip1 only, to $OUT/smoke")
+    ap.add_argument("--smoke", action="store_true", help="first two 30s chunks of clip1 only, to $OUT/smoke")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
 
@@ -1211,10 +1266,10 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 4: Parakeet smoke (60 s, local, free)**
+- [ ] **Step 4: Parakeet smoke (2 × 30 s chunks, local, free)**
 
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/run_locals.py --model parakeet --smoke` (timeout ≥600 s — first run downloads the model from HF)
-Expected: `parakeet clip1: 1 chunks, <n> words, RTF <r>` with n > 50. If BOTH candidate names fail to load, print the error, check the onnx-asr README for the correct registry name (`/tmp/stt-eval/venv/bin/python -c "import onnx_asr, inspect; print(inspect.getdoc(onnx_asr.load_model))"`), fix `CANDIDATES["parakeet"]`, and retry — parakeet MUST work (it is not covered by the N/A allowance; nemotron is).
+Expected: `parakeet clip1: 2 chunks, <n> words, RTF <r>` with n > 50. If BOTH candidate names fail to load, print the error, check the onnx-asr README for the correct registry name (`/tmp/stt-eval/venv/bin/python -c "import onnx_asr, inspect; print(inspect.getdoc(onnx_asr.load_model))"`), fix `CANDIDATES["parakeet"]`, and retry — parakeet MUST work (it is not covered by the N/A allowance; nemotron is).
 
 - [ ] **Step 5: Nemotron probe (N/A allowed)**
 
@@ -1273,8 +1328,10 @@ PROXY_PORT = os.environ.get("STT_EVAL_GATEWAY_PROXY_PORT", "10255")
 JUDGE_MODEL = "gpt-5.6-sol"
 WINDOW_S = 180
 BUDGET_USD = 5.0
-USD_PER_MTOK_IN = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_IN", "2.00"))
-USD_PER_MTOK_OUT = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_OUT", "8.00"))
+# gpt-5.6-sol standard tier (platform.openai.com/docs/pricing, 2026-07-28): $5/M in, $30/M out.
+# Reasoning tokens are billed as OUTPUT tokens and are included in usage.completion_tokens.
+USD_PER_MTOK_IN = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_IN", "5.00"))
+USD_PER_MTOK_OUT = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_OUT", "30.00"))
 PROVIDERS = ["grw", "deepgram", "parakeet", "nemotron"]
 
 HEADER_RE = re.compile(r"^(.+?)\s+\((\d+)s\s*[-\u2013\u2014]\s*(\d+)s\):\s*$")
@@ -1342,8 +1399,16 @@ def gateway_ctx():
     return proxies, str(ca_path)
 
 
+def spend_path():
+    """Durable ledger rule (mirrors lib/spend.mjs): the $5-cap ledger lives OFF /tmp so a
+    /tmp wipe can never reset the cap; STT_EVAL_OUT (tests) sandboxes it."""
+    if os.environ.get("STT_EVAL_OUT"):
+        return Path(os.environ["STT_EVAL_OUT"]) / "spend.jsonl"
+    return Path.home() / ".local" / "state" / "stt-eval" / "spend.jsonl"
+
+
 def spend_total():
-    p = OUT / "spend.jsonl"
+    p = spend_path()
     if not p.exists():
         return 0.0
     return sum(json.loads(l).get("estUsd", 0) for l in p.read_text().splitlines() if l.strip())
@@ -1351,7 +1416,9 @@ def spend_total():
 
 def add_spend(entry):
     import time as _t
-    with (OUT / "spend.jsonl").open("a") as f:
+    p = spend_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a") as f:
         f.write(json.dumps({"tWall": int(_t.time() * 1000), **entry}) + "\n")
 
 
@@ -1637,8 +1704,10 @@ def main():
             lat[label] = latency_stats(p.read_text().splitlines())
 
     # --- spend ---
-    spends = [json.loads(l) for l in (OUT / "spend.jsonl").read_text().splitlines() if l.strip()] \
-        if (OUT / "spend.jsonl").exists() else []
+    # Durable-ledger rule (mirrors lib/spend.mjs): off /tmp unless STT_EVAL_OUT is set.
+    sp = Path(os.environ["STT_EVAL_OUT"]) / "spend.jsonl" if os.environ.get("STT_EVAL_OUT") \
+        else Path.home() / ".local" / "state" / "stt-eval" / "spend.jsonl"
+    spends = [json.loads(l) for l in sp.read_text().splitlines() if l.strip()] if sp.exists() else []
     total_spend = sum(s.get("estUsd", 0) for s in spends)
 
     # --- verdict ---
@@ -1649,13 +1718,13 @@ def main():
     if w_grw is not None and w_dg is not None:
         if abs(w_grw - w_dg) <= 0.005:
             verdict = ("TIE on accuracy (within 0.5 WER points). Decide on latency+cost: "
-                       "nova-3 is ~3x cheaper per minute; compare the latency table.")
+                       "nova-3 is ~2x cheaper per minute; compare the latency table.")
         elif w_grw < w_dg:
             verdict = ("gpt-realtime-whisper EARNS the primary STT slot on accuracy "
-                       f"({w_grw:.3f} vs {w_dg:.3f} WER); weigh its ~3x higher cost and the latency table.")
+                       f"({w_grw:.3f} vs {w_dg:.3f} WER); weigh its ~2x higher cost and the latency table.")
         else:
             verdict = ("Deepgram nova-3 KEEPS the primary STT slot "
-                       f"({w_dg:.3f} vs {w_grw:.3f} WER) and is ~3x cheaper.")
+                       f"({w_dg:.3f} vs {w_grw:.3f} WER) and is ~2x cheaper.")
     else:
         verdict = "INCOMPLETE: missing cloud provider results — do not conclude."
     local_verdicts = []
@@ -1703,11 +1772,11 @@ def main():
     for leg, usd in sorted(by_leg.items()):
         L.append(f"| {leg} | ${usd:.3f} |")
     L += [f"| **TOTAL (cap $5.00)** | **${total_spend:.2f}** |", "",
-          "Unit prices: gpt-realtime-whisper $0.017/min; nova-3 $0.0058/min; locals $0; "
+          "Unit prices: gpt-realtime-whisper $0.017/min; nova-3 $0.0077/min (list); locals $0; "
           f"judge est ${USD_PER_MTOK_IN}/M in, ${USD_PER_MTOK_OUT}/M out tokens.", "",
           "## Methodology", "",
           "- 3 era-spread sessions, 15-min excerpts (minutes 10-25), extracted with ffmpeg.",
-          "- Accuracy: full excerpts to all 4 providers (GRW paced 8x with 9s manual commits; nova-3 batch; locals in 60s chunks).",
+          "- Accuracy: full excerpts to all 4 providers (GRW paced 8x with 9s manual commits, pace-sensitivity A/B-checked; nova-3 batch; locals in 30s chunks).",
           "- Gold: per 180s window, all provider outputs + the time-matched Google-Meet reference slice were reconciled by gpt-5.6-sol (reasoning_effort=medium, no-invention rule, cached).",
           "- WER: jiwer on identically normalized text (lowercase, punctuation stripped, whitespace collapsed, standalone digits spelled out).",
           "- Latency: one excerpt streamed in real time to both cloud providers; lags measured from wall-clock event traces.", "",
@@ -1715,7 +1784,7 @@ def main():
           "- Gold is LLM-adjudicated, not human ground truth - and the judge saw each provider's output, so gold is not independent of the systems under test.",
           "- Single domain: D&D session audio; heavy fantasy proper nouns punish providers without vocab steering (gpt-realtime-whisper has NO prompt steering).",
           "- The Google reference is machine ASR (one adjudication voice, not truth).",
-          "- Local models transcribed in 60s chunks (words at boundaries may split); GRW accuracy leg ran at 8x pace.",
+          "- Local models transcribed in 30s chunks (words at boundaries may split); GRW accuracy leg ran at 8x pace.",
           "- Reference segments straddling 180s window edges are assigned by segment start.", "",
           "## RECOMMENDATION", "", verdict, ""]
     L += [f"- {v}" for v in local_verdicts]
@@ -1833,9 +1902,13 @@ Committed docs may contain counts and methodology only. Never print or copy
 
 ## Budget
 
-Hard cap **$5.00**, enforced before every paid call via `/tmp/stt-eval/spend.jsonl`
-(gpt-realtime-whisper $0.017/min; nova-3 $0.0058/min; locals free; judge tokens
-estimated via `STT_EVAL_JUDGE_USD_PER_MTOK_IN`/`_OUT`). A full run costs ~$3.50.
+Hard cap **$5.00**, enforced before every paid call via the durable ledger
+`~/.local/state/stt-eval/spend.jsonl` (kept OFF /tmp so a wipe can never reset the
+cap; `STT_EVAL_OUT` relocates it for tests). Rates: gpt-realtime-whisper $0.017/min;
+nova-3 $0.0077/min (English list rate — promos exist but the ledger never relies on
+them); locals free; judge tokens estimated via
+`STT_EVAL_JUDGE_USD_PER_MTOK_IN`/`_OUT` (defaults $5/$30 per Mtok, gpt-5.6-sol
+standard tier). A full run costs ~$3.50-4.50.
 
 ## Design notes
 
@@ -1852,7 +1925,7 @@ estimated via `STT_EVAL_JUDGE_USD_PER_MTOK_IN`/`_OUT`). A full run costs ~$3.50.
   whitespace collapsed, standalone digits spelled out). Proper-noun recall is
   reported separately (fantasy vocab is a brutal test; gpt-realtime-whisper has
   no prompt steering).
-- Local models transcribe in 60 s chunks (boundary words may split — caveat in
+- Local models transcribe in 30 s chunks (boundary words may split — caveat in
   the report). nemotron may be reported N/A if onnx-asr cannot load it.
 
 ## Tests
@@ -1887,7 +1960,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 This task produces deliverables 2 and 3: the actual run and the results. It writes NO repo files (nothing to commit). Earlier smokes already populated some outputs; every command below is idempotent, so reuse is free. Run each command from the repo root; give long-running commands generous timeouts (noted). If any leg throws `BUDGET STOP`, obey it: skip that leg, note it, and continue — never raise the cap.
 
 **Files:**
-- Create (all under `/tmp/stt-eval/`, NEVER committed): complete transcripts/traces/gold trees, `spend.jsonl`, `report.md`.
+- Create (all under `/tmp/stt-eval/`, NEVER committed): complete transcripts/traces/gold trees and `report.md`; plus the durable ledger `~/.local/state/stt-eval/spend.jsonl` (also never committed).
 
 **Interfaces:**
 - Consumes: every CLI from Tasks 3–10.
@@ -1912,9 +1985,32 @@ node tools/stt-eval/run-grw.mjs --clip clip1 --mode accuracy
 node tools/stt-eval/run-grw.mjs --clip clip2 --mode accuracy
 node tools/stt-eval/run-grw.mjs --clip clip3 --mode accuracy
 ```
-Expected per clip: `grw accuracy clipN: 100 segments, <n> words, $0.255, ...` with n > 1000. If a clip errors mid-stream at pace 8, retry once with `--pace 4 --force`.
+Expected per clip: `grw accuracy clipN: 100 segments, <n> words, $0.255, ...` with n > 1000. If a clip errors mid-stream at pace 8, retry once with `--pace 4 --force`. The runner hard-fails (writes NO output) on any commit/completion pairing mismatch — obey its retry hint rather than forcing past it.
 
-- [ ] **Step 3: Deepgram batch legs (~$0.26 total; timeout ≥300 s each)**
+- [ ] **Step 2b: Pace-sensitivity A/B guard (~$0.05; validates that 8x-paced accuracy is representative)**
+
+```bash
+node tools/stt-eval/run-grw.mjs --clip clip1 --mode accuracy --pace 1 --maxSeconds 180 --force
+/tmp/stt-eval/venv/bin/python - <<'EOF'
+import json, re, jiwer
+def norm(t):
+    t = re.sub(r"[^\w\s']", " ", t.lower())
+    return re.sub(r"\s+", " ", t).strip()
+def text(p, cap=None):
+    segs = [json.loads(l) for l in open(p) if l.strip()]
+    return " ".join(s["text"] for s in segs if cap is None or s["endS"] <= cap)
+p8 = norm(text("/tmp/stt-eval/transcripts/grw/clip1.segments.jsonl", cap=180.5))
+p1 = norm(text("/tmp/stt-eval/smoke/transcripts/grw/clip1.segments.jsonl"))
+d = jiwer.wer(p1, p8)
+print(f"pace-1 vs pace-8 disagreement WER: {d:.3f}")
+assert d <= 0.20, ("PACE SENSITIVITY DETECTED: 8x-paced output diverges from real-time. "
+                   "Re-run Step 2 with --pace 4 --force (then --pace 1 if it still trips) "
+                   "before trusting the WER tables.")
+EOF
+```
+Expected: disagreement WER well under 0.20 (typically <0.10 — same audio, same model; the residual is ASR nondeterminism). If the assert trips, follow its instruction and re-run this guard.
+
+- [ ] **Step 3: Deepgram batch legs (~$0.35 total; timeout ≥300 s each)**
 
 ```bash
 node tools/stt-eval/run-deepgram.mjs --mode batch --clip clip1
@@ -1929,17 +2025,17 @@ Expected: word counts in the thousands (clip1 may print "output exists, skipping
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/run_locals.py --model parakeet
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/run_locals.py --model nemotron
 ```
-Expected: parakeet: 3 clips × `15 chunks, <n> words, RTF <r<1>`. nemotron: same OR the documented `N/A — could not load` line (both acceptable; N/A reason flows into the report).
+Expected: parakeet: 3 clips × `30 chunks, <n> words, RTF <r<1>`. nemotron: the documented `N/A — could not load` line is the EXPECTED outcome (validation confirmed onnx-asr has no nemotron-speech-streaming-en; a successful load would mean the library added it — also fine).
 
-- [ ] **Step 5: Latency leg — clip1, REAL TIME (each command takes ~15 min wall; timeout ≥1200 s; ~$0.34 total)**
+- [ ] **Step 5: Latency leg — clip1, REAL TIME (each command takes ~15 min wall; timeout ≥1200 s; ~$0.37 total)**
 
 ```bash
 node tools/stt-eval/run-grw.mjs --clip clip1 --mode latency
 node tools/stt-eval/run-deepgram.mjs --mode stream --clip clip1
 ```
-Expected: `grw latency clip1: 100 segments, ... wall ~900s` and `deepgram stream clip1: trace written, $0.087`.
+Expected: `grw latency clip1: 100 segments, ... wall ~900s` and `deepgram stream clip1: trace written, $0.116`.
 
-- [ ] **Step 6: Gold adjudication (15 windows; ~$1–2 expected, cap-guarded; timeout ≥3600 s)**
+- [ ] **Step 6: Gold adjudication (15 windows; ~$1.50–2.50 expected at $5/$30 per Mtok, cap-guarded per call; timeout ≥3600 s)**
 
 ```bash
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py
@@ -1950,7 +2046,7 @@ Expected: 15 `clipN window k: judged|cache, <n> words` lines, then `clipN: gold 
 
 ```bash
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py
-cat /tmp/stt-eval/spend.jsonl | /tmp/stt-eval/venv/bin/python -c "import sys,json;print('TOTAL $%.2f'%sum(json.loads(l).get('estUsd',0) for l in sys.stdin if l.strip()))"
+cat ~/.local/state/stt-eval/spend.jsonl | /tmp/stt-eval/venv/bin/python -c "import sys,json;print('TOTAL $%.2f'%sum(json.loads(l).get('estUsd',0) for l in sys.stdin if l.strip()))"
 ```
 Expected: `report written: /tmp/stt-eval/report.md (total spend $<t>)` with t < 5.00.
 
