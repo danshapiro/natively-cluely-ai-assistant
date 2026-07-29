@@ -13,12 +13,15 @@ from collections import Counter
 from pathlib import Path
 
 OUT = Path(os.environ.get("STT_EVAL_OUT", "/tmp/stt-eval"))
-PROVIDERS = ["grw", "deepgram", "parakeet", "nemotron", "parakeet-stream", "nemotron-stream"]
+PROVIDERS = ["grw", "deepgram", "parakeet", "nemotron", "parakeet-stream", "nemotron-stream",
+             "parakeet-buffered-stream"]
 LABELS = {"grw": "gpt-realtime-whisper", "deepgram": "Deepgram nova-3",
           "parakeet": "parakeet-tdt-0.6b-v3 (local)", "nemotron": "nemotron-speech-streaming-en (local)",
           "parakeet-stream": "parakeet-tdt-0.6b-v3 CHUNKED-STREAM (local)",
-          "nemotron-stream": "nemotron-speech-streaming-en STREAM (local)"}
-STREAM_PAIRS = [("parakeet-stream", "parakeet"), ("nemotron-stream", "nemotron")]
+          "nemotron-stream": "nemotron-speech-streaming-en STREAM (local)",
+          "parakeet-buffered-stream": "parakeet-tdt-0.6b-v3 BUFFERED-STREAM (local)"}
+STREAM_PAIRS = [("parakeet-stream", "parakeet"), ("nemotron-stream", "nemotron"),
+                ("parakeet-buffered-stream", "parakeet")]
 DIGITS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
           "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"}
 COMMON_CAPS = {"i", "im", "ill", "ive", "id", "ok", "okay", "oh", "yeah", "well", "so", "and",
@@ -69,8 +72,21 @@ def degenerate_note(prov, rows):
 
 
 def local_latency_row(label, meta):
-    ttfi = f"{meta['ttfiMs']:.0f}" if meta.get("ttfiMs") is not None else "n/a"
-    return (f"| {label} | {ttfi} | {meta['postStopMs']:.0f} | {meta['feedRtfCpu']:.3f} |")
+    def ms(k):
+        v = meta.get(k)
+        return f"{v:.0f}" if isinstance(v, (int, float)) else "n/a"
+    def sec(k):
+        v = meta.get(k)
+        return f"{v:.1f}" if isinstance(v, (int, float)) else "n/a"
+    flags = []
+    if meta.get("lagAborted"):
+        flags.append("LAG-ABORTED")
+    if meta.get("forcedCommits"):
+        flags.append(f"forced-commits={meta['forcedCommits']}")
+    return (f"| {label} | {ms('ttfiMs')} | {ms('postStopMs')} "
+            f"| {meta.get('feedRtfCpu', 'n/a')} | {ms('commitLagMedianMs')} "
+            f"| {ms('commitLagP90Ms')} | {sec('cadenceMedianS')} "
+            f"| {' '.join(flags) or '-'} |")
 
 
 def latency_stats(trace_lines):
@@ -161,7 +177,11 @@ def main():
             if "na" in meta:
                 na[prov] = meta["na"]
                 break
-            hyp = (OUT / "transcripts" / prov / f"{cid}.txt").read_text()
+            txt_p = OUT / "transcripts" / prov / f"{cid}.txt"
+            if not txt_p.exists():
+                na[prov] = "not run yet"
+                break
+            hyp = txt_p.read_text()
             texts += hyp.lower() + "\n"
             rows.append({"clip": cid, **wer_row(gold_norm[cid], normalize(hyp)), "meta": meta})
         if prov in na:
@@ -254,9 +274,10 @@ def main():
         if p in wer:
             L.append(f"- {LABELS[p]}: RTF {wer[p][0]['meta'].get('rtf')}")
     L += ["", "### Local streaming (single-run, real-time paced clip1)", "",
-          "| Leg | time-to-first-interim (ms) | post-stop latency (ms) | feed RTF (CPU) |", "|---|---|---|---|"]
+          "| leg | TTFI ms | post-stop ms | feed RTF (cpu) | commit lag med ms | commit lag p90 ms | cadence med s | flags |",
+          "|---|---|---|---|---|---|---|---|"]
     stream_lat = {}
-    for p in ("parakeet-stream", "nemotron-stream"):
+    for p in ("parakeet-stream", "nemotron-stream", "parakeet-buffered-stream"):
         mp = OUT / "transcripts" / f"{p}-latency" / "clip1.meta.json"
         if mp.exists():
             stream_lat[p] = json.loads(mp.read_text())
@@ -268,7 +289,8 @@ def main():
     by_leg = Counter()
     for s in spends:
         by_leg[re.sub(r"-clip\d(-smoke)?$", "", s["leg"])] += s.get("estUsd", 0)
-    for leg in ("parakeet-stream", "nemotron-stream", "parakeet-stream-latency", "nemotron-stream-latency"):
+    for leg in ("parakeet-stream", "nemotron-stream", "parakeet-stream-latency", "nemotron-stream-latency",
+                "parakeet-buffered-stream", "parakeet-buffered-stream-latency"):
         by_leg.setdefault(leg, 0.0)  # local legs spend $0 and never hit the ledger
     for leg, usd in sorted(by_leg.items()):
         L.append(f"| {leg} | ${usd:.3f} |")
@@ -424,11 +446,30 @@ def selftest():
         {"clip": "clip2", "meta": {"degenerate": False}}])
     assert "clip1" in note and "440/446" in note and "clip2" not in note
     assert degenerate_note("parakeet-stream", [{"clip": "clip1", "meta": {"degenerate": False}}]) == ""
-    # local streaming latency row from meta
+    # local streaming latency row from meta (8-column shape)
     row = local_latency_row("X", {"ttfiMs": 500.0, "postStopMs": 166.0, "feedRtfCpu": 0.112})
     assert "500" in row and "166" in row and "0.112" in row
+    assert row.count("|") == 9  # 8 columns
     row2 = local_latency_row("X", {"ttfiMs": None, "postStopMs": 20.0, "feedRtfCpu": 1.0})
-    assert "n/a" in row2
+    assert row2.startswith("| X | n/a | 20 ")
+    # new leg is wired everywhere it must be
+    assert "parakeet-buffered-stream" in PROVIDERS
+    assert "parakeet-buffered-stream" in LABELS
+    assert ("parakeet-buffered-stream", "parakeet") in STREAM_PAIRS
+    # extended local-latency row renders new columns and tolerates absences
+    row = local_latency_row("x", {"ttfiMs": 4200.0, "postStopMs": 900.0,
+                                  "feedRtfCpu": 0.31,
+                                  "commitLagMedianMs": 8100.0,
+                                  "commitLagP90Ms": 12000.0,
+                                  "cadenceMedianS": 4.6,
+                                  "lagAborted": False, "forcedCommits": 0})
+    assert "8100" in row and "4.6" in row and "aborted" not in row
+    row2 = local_latency_row("y", {"ttfiMs": None, "postStopMs": 178.0,
+                                   "feedRtfCpu": 0.9})
+    assert "n/a" in row2  # legacy legs lack commit-lag keys
+    row3 = local_latency_row("z", {"ttfiMs": 1.0, "postStopMs": 1.0,
+                                   "feedRtfCpu": 0.1, "lagAborted": True})
+    assert "LAG-ABORTED" in row3
     print("make_report selftest OK")
 
 
