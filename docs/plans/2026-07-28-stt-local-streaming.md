@@ -9,7 +9,7 @@
 
 **Architecture:** The harness has NO leg interface — legs are standalone scripts communicating through a file contract under `$OUT` (`/tmp/stt-eval`): read `audio/manifest.json`, write `transcripts/<provider>/<clipId>.{txt,meta.json,segments.jsonl}` (+ optional `traces/*.jsonl`). We add two standalone Python scripts (`py/parakeet_stream.py`, `py/nemotron_stream.py`) and extend `py/make_report.py` (provider lists, a new streamed-vs-batch parity table, a local-streaming latency table, rewritten Recommendation). Do NOT resurrect any `providers/` factory pattern (v2 deliberately deleted it). Do NOT touch `py/adjudicate.py`'s `PROVIDERS` list — that invalidates the 15 cached gold prompts and re-spends judge money.
 
-**Tech Stack:** Python 3 in `/tmp/stt-eval/venv` (numpy 2.5.1, onnxruntime 1.28.0, onnx-asr 0.12.0, jiwer 4.0.0 already installed; sherpa-onnx to be installed). ONNX models: HF-cached `istupakov/parakeet-tdt-0.6b-v3-onnx` (already downloaded by the batch leg) and sherpa-onnx nemotron 160ms int8 export (to download, ~630 MB).
+**Tech Stack:** Python 3 in `/tmp/stt-eval/venv` (numpy 2.5.1, onnxruntime 1.28.0, onnx-asr 0.12.0, jiwer 4.0.0 already installed; sherpa-onnx to be installed). ONNX models: HF-cached `istupakov/parakeet-tdt-0.6b-v3-onnx` (already downloaded by the batch leg) and sherpa-onnx nemotron 1120ms int8 export (to download, ~465 MB; 560ms/160ms variants exist as fallbacks). sherpa-onnx 1.13.4 wheel verified installable/importable alongside numpy 2.5.1 (it bundles its own ONNX runtime — the venv's onnxruntime pin does not govern Leg B).
 
 ## Global Constraints
 
@@ -19,6 +19,7 @@
 - **PRIVACY:** All audio-derived output (transcripts, gold, report.md, traces, meta) stays under `/tmp/stt-eval`. NOTHING derived from the private audio is committed. No transcript text, no speaker names, no D&D campaign proper nouns in committed files OR commit messages. `report.md` is NEVER committed.
 - **Budget:** expected spend this run = **$0** (both new legs are local). Local legs record `usd: 0` ledger entries (spend-ledger discipline). Only contingency: gold regeneration via the OneCLI gateway judge, capped at **$2** (overall ledger cap stays $5). Do NOT call the gateway otherwise.
 - **FORBIDDEN:** `npm run dist` / `npm run start`; committing anything derived from the private audio; touching product code (`electron/`, `src/`); editing `py/adjudicate.py`'s `PROVIDERS` list.
+- **Adjudication interaction (verified in code):** NEVER write `segments.jsonl` under `transcripts/nemotron*/`, and the new REAL nemotron meta files must NOT contain an `na` key (`make_report.py` renders a provider fully N/A if any clip's meta merely CONTAINS that key; `adjudicate.py` skips a provider on the same key-membership test). Once `transcripts/nemotron/` holds real meta, any future `adjudicate.py` run exits FATAL on the missing `segments.jsonl` BEFORE any judge call — safe (no spend, gold cache intact). If gold must ever be regenerated after Task 5, temporarily swap nemotron's meta files for `{"na": "..."}` markers, run adjudicate, then restore.
 - No repo TypeScript is touched → npm-test baseline protocol NOT required; `tsc` only needed IF any repo TS is touched (it must not be).
 - Model downloads go to `/tmp/stt-eval/models/` (check `df -h /tmp` first; prune `/tmp/stt-eval/tmp/` if free space < 5 GB).
 - Commits: conventional commits with trailer `Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>`.
@@ -33,7 +34,7 @@ From `/tmp/stt-eval/report.md`: Deepgram nova-3 WER 0.179 mean / 94% proper-noun
 | Path | Status | Responsibility |
 |---|---|---|
 | `tools/stt-eval/py/parakeet_stream.py` | Create | Leg A: mel front-end port, RMS gate, running normalizer, windowed re-encode + TDT greedy decoder with cross-chunk state, degenerate/fell-back flags, accuracy + latency modes, `--selftest` |
-| `tools/stt-eval/py/nemotron_stream.py` | Create | Leg B: sherpa-onnx model bring-up (160ms int8 export), fast-fed accuracy decode (= nemotron batch analogue), real-time-paced latency run, pacing-independence parity check, `--selftest` |
+| `tools/stt-eval/py/nemotron_stream.py` | Create | Leg B: sherpa-onnx model bring-up (1120ms int8 export), fast-fed accuracy decode (= nemotron batch analogue), real-time-paced latency run, pacing-independence parity check, `--selftest` |
 | `tools/stt-eval/py/make_report.py` | Modify | `PROVIDERS`/`LABELS` additions, streamed-vs-own-batch parity table, local-streaming latency table, degenerate notes, rewritten Recommendation, `selftest()` additions |
 | `tools/stt-eval/README.md` | Modify | Document the two new legs, commands, models, metrics |
 
@@ -75,7 +76,7 @@ Latency-mode meta adds: `"ttfiMs"`, `"postStopMs"`, `"feedRtfCpu"` (process-CPU-
 
 ### Task 1: Preflight verification + Leg B model bring-up (`nemotron_stream.py` scaffold)
 
-The sherpa-onnx↔nemotron correspondence is LOAD-BEARING for Leg B, so it is verified FIRST, before any Leg A work. Web research (2026-07-28) found the exact export: `sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2` on the sherpa-onnx GitHub releases `asr-models` tag — 160ms chunk matches winpepper's 160ms feed cadence.
+The sherpa-onnx↔nemotron correspondence is LOAD-BEARING for Leg B and was VERIFIED end-to-end in a disposable sandbox (2026-07-29 load-bearing validation; evidence in the workflow logs' `reports/V1.md`, `V2.md`, `V5.md`): the pip wheel (sherpa-onnx 1.13.4) installs and imports cleanly; the exports download, load via the exact `from_transducer` call below, and decode full 900 s clips through ONE stream with no endpoint resets or truncation. IMPORTANT variant correction: the export names encode the MODEL CHUNK — name = (att_context_right+1)×80 ms, so 160ms↔R=1, 560ms↔R=6, 1120ms↔R=13. winpepper's "160 ms" was its FEED/staging size (a different knob, which we also keep — see `CHUNK_SAMPLES`); its production model ran att_context_right=13 (~1040 ms right lookahead) = the **1120ms** export. Sandbox clip1 measurements (WER vs gold / fast-fed wall RTF): 1120ms 0.1991 / 0.149; 560ms 0.2134 / 0.396; 160ms 0.2630 / 0.922 — 1120ms is best on every axis, both winpepper-faithful AND the model's best case, so it is the primary export: `sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25.tar.bz2` on the sherpa-onnx GitHub releases `asr-models` tag.
 
 **Files:**
 - Create: `tools/stt-eval/py/nemotron_stream.py`
@@ -107,7 +108,7 @@ Run:
 /tmp/stt-eval/venv/bin/pip install sherpa-onnx
 /tmp/stt-eval/venv/bin/python -c "import sherpa_onnx; print(sherpa_onnx.__version__)"
 ```
-Expected: a version ≥ 1.10 prints. (pip install is allowed in `/tmp/stt-eval/venv` per constraints.)
+Expected: a version ≥ 1.10 prints (1.13.4 verified working in the sandbox validation). (pip install is allowed in `/tmp/stt-eval/venv` per constraints.)
 
 - [ ] **Step 3: Write the failing selftest**
 
@@ -118,7 +119,8 @@ Create `tools/stt-eval/py/nemotron_stream.py` with ONLY the selftest and a main 
 """Leg B: nemotron-speech-streaming-en-0.6b TRUE streaming via sherpa-onnx.
 
 winpepper's production streaming path (cache-aware FastConformer-RNNT), replicated
-with the sherpa-onnx pre-exported 160ms-chunk int8 ONNX graphs.
+with the sherpa-onnx pre-exported 1120ms-chunk int8 ONNX graphs (att_context_right=13
+= winpepper's production lookahead; winpepper's "160 ms" was FEED size, kept below).
 Free/local -- records $0 ledger entries only.
 Artifacts: transcripts/nemotron/ (fast-fed = its own batch/offline analogue),
 transcripts/nemotron-stream/ (streaming), transcripts/nemotron-stream-latency/ + trace.
@@ -129,13 +131,13 @@ from pathlib import Path
 import numpy as np
 
 OUT = Path(os.environ.get("STT_EVAL_OUT", "/tmp/stt-eval"))
-MODEL_NAME = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25"
+MODEL_NAME = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25"
 MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
              + MODEL_NAME + ".tar.bz2")
 MODELS_DIR = OUT / "models"
 SR = 16000
 FRAME_SAMPLES = 800          # 50 ms feed frames (winpepper bench methodology)
-CHUNK_SAMPLES = 2560         # 160 ms model chunk (winpepper's Feed size)
+CHUNK_SAMPLES = 2560         # 160 ms FEED size (winpepper's engine feed cadence; the MODEL chunk, 1120 ms, is baked into the export)
 TAIL_PAD_S = 0.8             # trailing silence to flush the final chunk
 
 
@@ -207,7 +209,7 @@ Add to `nemotron_stream.py` (above `selftest()`):
 
 ```python
 def ensure_model():
-    """Download + extract the sherpa-onnx nemotron 160ms export; return file paths."""
+    """Download + extract the sherpa-onnx nemotron 1120ms export; return file paths."""
     d = MODELS_DIR / MODEL_NAME
     if not d.is_dir():
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -265,10 +267,11 @@ def decode_fast(rec, samples, on_partial=None):
     return rec.get_result(stream).strip()
 ```
 
-Notes for the implementer (verify during this step, adjust in place):
-- `feature_dim`: try 80 first; if recognizer construction or the smoke decode fails/garbles, read the `README.md` inside the extracted model dir and any `*.py` test script the archive ships, and set the documented value (nemotron uses 128-dim mels in NeMo; sherpa exports sometimes bake this in). The smoke gate in Step 6 is the arbiter.
+Notes for the implementer (sandbox-validated 2026-07-29 on sherpa-onnx 1.13.4 with the 1120ms/560ms/160ms exports — the exact call above worked first try; the fallbacks below are only for version drift):
+- `feature_dim=80` (the wheel default) works with these exports (validated). If construction or the smoke decode fails/garbles on a future version, read the `README.md` inside the extracted model dir and any `*.py` test script the archive ships, and set the documented value. The smoke gate in Step 6 is the arbiter.
 - If `from_transducer` lacks a parameter in the installed version, fall back to the `OnlineRecognizerConfig`/`OnlineModelConfig` construction style; keep the same file paths.
-- `rec.get_result(stream)` returns a string in current sherpa-onnx; if it returns an object, use `.text`.
+- `rec.get_result(stream)` returns a string (validated on 1.13.4); if a future version returns an object, use `.text`.
+- Do NOT enable endpoint detection (`enable_endpoint_detection` stays at its default False): the verified full-clip single-stream behavior (no resets/truncation across 900 s) is conditional on endpointing being off.
 
 Wire `--smoke` into `main()` (replace the `raise SystemExit`):
 
@@ -295,13 +298,13 @@ def main():
     raise SystemExit("--mode not implemented yet (Task 5)")
 ```
 
-- [ ] **Step 6: Run the smoke gate (downloads ~630 MB on first run)**
+- [ ] **Step 6: Run the smoke gate (downloads ~465 MB on first run)**
 
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --smoke` (allow ~5 min for download; use a 600 s command timeout)
 Expected: `SMOKE rtf=0.xxx words=NN` with NN ≥ 20 and the printed prefix being plausible English speech (do NOT paste more than needed to eyeball it; it is private content — never commit it).
 
 **Fallback ladder (only if this fails after honest debugging of feature_dim/API):**
-1. Try the 560ms variant: same URL with `160ms` → `560ms` (deviation from winpepper's 160ms cadence — record in meta `notes`).
+1. Try the 560ms variant (R=6, ~480 ms lookahead; sandbox clip1 WER 0.2134, RTF 0.396), then the 160ms variant (R=1): same URL with `1120ms` → `560ms`/`160ms`. All three variants were sandbox-validated to download/load/decode on 2026-07-29, so reaching this rung implies environment drift — record the deviation (export used + lookahead) in meta `notes`.
 2. If sherpa-onnx genuinely cannot load any nemotron export: build transcribe.cpp — `git clone https://github.com/handy-computer/transcribe.cpp /tmp/stt-eval/build/transcribe.cpp && cd /tmp/stt-eval/build/transcribe.cpp && git checkout v0.1.3 && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j` with GGUF from HF `handy-computer/nemotron-speech-streaming-en-0.6b-gguf` (Q8_0, ~730 MB; NOT `istupakov/` — that was the prior run's 401). Wrap its CLI from `nemotron_stream.py` keeping the same artifact contract. (Web research rated this path doubtful — sherpa-onnx is strongly preferred.)
 3. If BOTH fail after honest effort: write `transcripts/nemotron-stream/clip{1,2,3}.meta.json` with `{"na": "sherpa-onnx and transcribe.cpp both failed: <specific reasons>"}`, leave `transcripts/nemotron/` as-is, and proceed with Leg A only. Do not sink unbounded hours — this is the spec's explicit bound.
 
@@ -316,7 +319,8 @@ git add tools/stt-eval/py/nemotron_stream.py
 git commit -m "feat(stt-eval): nemotron sherpa-onnx streaming leg scaffold with model bring-up
 
 Verified the load-bearing sherpa-onnx <-> nemotron-speech-streaming-en-0.6b
-correspondence (160ms int8 export) with a 30s smoke decode.
+correspondence (1120ms int8 export = winpepper's att_context_right=13
+production config) with a 30s smoke decode.
 
 Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.com>"
 ```
@@ -331,7 +335,7 @@ Pure-numpy DSP for the parakeet chunked leg. The mel front-end must match the ba
 - Create: `tools/stt-eval/py/parakeet_stream.py`
 
 **Interfaces:**
-- Produces (consumed by Tasks 3–4, same file): `log_mel(samples: np.ndarray) -> np.ndarray [T,128] float32` (raw, UN-normalized); `class RunningNorm` with `.add(frames [T,128])` and `.normalize(frames) -> [T,128] float32`; `class RmsGate(threshold=0.002)` with `.push(buf) -> buf|None`.
+- Produces (consumed by Tasks 3–4, same file): `log_mel(samples: np.ndarray) -> np.ndarray [T,128] float32` (raw, UN-normalized); `incremental_mel(kept: np.ndarray, mel_done: int, n_complete: int) -> [n_complete-mel_done,128] float32` (windowed trailing recompute, equal to `log_mel(kept)[mel_done:n_complete]` — exists because full-buffer recompute was benchmarked at ~5.2 s/call at a 900 s buffer, which breaks Task 4's 50 ms pacing); `class RunningNorm` with `.add(frames [T,128])` and `.normalize(frames) -> [T,128] float32`; `class RmsGate(threshold=0.002)` with `.push(buf) -> buf|None`.
 
 - [ ] **Step 1: Write the failing selftest**
 
@@ -371,7 +375,7 @@ def selftest():
     for n in (16000, 16001, 15999, 800):
         assert log_mel(np.zeros(n, np.float32)).shape == (n // HOP + 1, N_MELS), n
     # --- mel parity vs onnx-asr reference (per-feature CMVN applied to our raw mels)
-    from onnx_asr.preprocessors import NemoPreprocessorNumpy   # verified live: (1,16000)->(1,128,101)
+    from onnx_asr.preprocessors.numpy_preprocessor import NemoPreprocessorNumpy   # validated on onnx-asr 0.12.0: (1,16000)->(1,128,101); NOT re-exported from onnx_asr.preprocessors
     ref_pre = NemoPreprocessorNumpy("nemo128")
     rng = np.random.default_rng(0)
     sig = (0.1 * np.sin(2 * np.pi * 440 * np.arange(16000) / SR)
@@ -385,6 +389,13 @@ def selftest():
     assert ref.shape == ours_cmvn.shape, (ref.shape, ours_cmvn.shape)
     diff = float(np.abs(ref[0, :, : int(ref_len[0])] - ours_cmvn[0, :, : int(ref_len[0])]).max())
     assert diff < 0.02, f"mel parity vs onnx-asr failed: max|diff|={diff}"
+    # --- incremental mel (Task 4 latency mode): windowed trailing recompute == full recompute
+    sig2 = (0.05 * rng.standard_normal(SR * 4)).astype(np.float32)
+    full = log_mel(sig2)
+    for done, upto in ((0, 3), (3, 50), (50, 201), (201, full.shape[0])):
+        inc = incremental_mel(sig2, done, upto)
+        assert inc.shape == (upto - done, N_MELS), (done, upto, inc.shape)
+        assert float(np.abs(inc - full[done:upto]).max()) < 1e-5, (done, upto)
     # --- running normalizer: after seeing ALL data, matches whole-utterance stats (ddof=1)
     data = rng.standard_normal((300, N_MELS)).astype(np.float32) * 3 + 5
     rn = RunningNorm()
@@ -422,7 +433,7 @@ if __name__ == "__main__":
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest`
 Expected: FAIL with `NameError: name 'log_mel' is not defined`.
 
-- [ ] **Step 3: Implement `log_mel`, `RunningNorm`, `RmsGate`**
+- [ ] **Step 3: Implement `log_mel`, `incremental_mel`, `RunningNorm`, `RmsGate`**
 
 Insert above `selftest()`. Winpepper mel spec (bit-equal batch/streaming there): preemphasis 0.97 applied BEFORE center padding, 256-sample zero pad each side, 400-tap symmetric Hann placed at offset 56 in the 512-sample FFT buffer, power spectrum, Slaney mel bank with Slaney normalization, `ln(mel + 2^-24)` clipped at 1e-30, frames = `len // 160 + 1`:
 
@@ -472,6 +483,27 @@ def log_mel(samples):
     spec = np.abs(np.fft.rfft(frames, n=N_FFT, axis=1)).astype(np.float32) ** 2
     mel = spec @ _MEL_BANK.T
     return np.log(np.maximum(mel + 2.0 ** -24, 1e-30)).astype(np.float32)
+
+
+MEL_MARGIN_FRAMES = 4         # left margin so windowed recompute matches full recompute
+
+
+def incremental_mel(kept, mel_done, n_complete):
+    """Frames [mel_done, n_complete) of log_mel(kept), from a trailing window only.
+
+    Replaces O(n^2) full-buffer recompute in the paced loop (benchmarked ~5.2 s/call
+    at a 900 s buffer -- blows the 50 ms deadline; this stays ~10-15 ms flat).
+    Matches log_mel(kept)[mel_done:n_complete]: the first MEL_MARGIN_FRAMES slice
+    frames absorb the preemphasis/zero-pad boundary (window reaches back 256 samples
+    = <2 hops; margin 4 is safely past it) and are dropped.
+    """
+    if n_complete <= mel_done:
+        return np.zeros((0, N_MELS), np.float32)
+    if mel_done < MEL_MARGIN_FRAMES:
+        return log_mel(kept)[mel_done:n_complete]
+    start_frame = mel_done - MEL_MARGIN_FRAMES
+    lm = log_mel(kept[start_frame * HOP:])
+    return lm[MEL_MARGIN_FRAMES:MEL_MARGIN_FRAMES + (n_complete - mel_done)]
 
 
 class RunningNorm:
@@ -931,8 +963,8 @@ def run_latency(clip_id="clip1"):
         # complete frames: right context of 256 padded samples must have arrived
         n_complete = max(0, (len(kept) - N_FFT // 2) // HOP + 1)
         if n_complete - mel_done >= CHUNK_MEL_FRAMES:
-            mel = log_mel(kept)[mel_done:n_complete]
-            mel_done = n_complete
+            mel = incremental_mel(kept, mel_done, n_complete)   # windowed: full-buffer log_mel
+            mel_done = n_complete                               # measured ~5.2 s/call at 900 s -> would blow 50 ms deadlines
             had = len(ct.tokens)
             ct.process_mel(mel)
             if len(ct.tokens) > had and first_interim_t is None:
@@ -941,7 +973,7 @@ def run_latency(clip_id="clip1"):
     t_last = time.monotonic()
     tr(ev="last_sample", audioMs=int(audio_s * 1000))
     if len(kept):
-        mel = log_mel(kept)[mel_done:]
+        mel = incremental_mel(kept, mel_done, len(kept) // HOP + 1)
         ct.process_mel(mel)
     ct.finish()
     t_final = time.monotonic()
@@ -1001,7 +1033,7 @@ Verify artifacts: `ls /tmp/stt-eval/transcripts/parakeet-stream/` → 9 files; `
 - [ ] **Step 4: Run latency on clip1 (real-time — takes ~15 min wall time)**
 
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --mode latency --clip clip1` (timeout 1200 s)
-Expected: a final JSON line with `ttfiMs` (may be null if degenerate), `postStopMs`, `feedRtfCpu`, `rtf ≈ 1.0`. Verify `traces/parakeet-stream-latency-clip1.jsonl` exists (no `.partial` left behind).
+Expected: a final JSON line with `ttfiMs` (may be null if degenerate), `postStopMs`, `feedRtfCpu`, `rtf ≈ 1.0`. The paced loop must not fall behind — `rtf` staying ≈1.0 is itself a gate (the windowed `incremental_mel` exists precisely because full-buffer recompute measured ~5.2 s/call at a 900 s buffer, ~1.3× real time aggregate). Verify `traces/parakeet-stream-latency-clip1.jsonl` exists (no `.partial` left behind).
 
 - [ ] **Step 5: Commit (code only — never the /tmp outputs)**
 
@@ -1194,12 +1226,12 @@ Expected: `nemotron_stream selftest OK`
 - [ ] **Step 3: Run fast-fed accuracy (3 clips; expect a few minutes/clip)**
 
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --mode accuracy` (timeout 3600 s)
-Expected: three lines `clipN: rtf=0.xxx words=NNNN` with word counts in the low thousands (15-min speech). Verify: `ls /tmp/stt-eval/transcripts/nemotron/` shows 6 files and the meta no longer has `"na"`.
+Expected: three lines `clipN: rtf=0.xxx words=NNNN` with word counts in the low thousands (15-min speech; sandbox reference at the 1120ms export: clip1 ≈ 2,800 words, fast-fed wall RTF ≈ 0.15 — expect ~6–12% fewer words than gold via distributed deletions, a model property shared by fast-fed and paced runs, so the parity check is unaffected). Verify: `ls /tmp/stt-eval/transcripts/nemotron/` shows 6 files and the meta no longer has `"na"`.
 
 - [ ] **Step 4: Run real-time latency on clip1 (~15.5 min wall)**
 
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --mode latency --clip clip1` (timeout 1200 s)
-Expected: final JSON with `ttfiMs` (expect low hundreds of ms), `postStopMs` (winpepper measured 166 ms on a 5950X — expect same order of magnitude), `feedRtfCpu` (winpepper: 0.112).
+Expected: final JSON with `ttfiMs` (expect ~1.2–2 s: the 1120ms export decodes ~once per 1.12 s of audio, so the first partial cannot precede the first model chunk; sandbox worst-case single decode call was ~445 ms, p99 ~280 ms — the 50 ms feed loop won't stall pathologically), `postStopMs` (winpepper measured 166 ms on a 5950X with this same R=13 lookahead — expect same order of magnitude), `feedRtfCpu` (winpepper: 0.112, also R=13 — directly comparable).
 
 - [ ] **Step 5: Run the parity check + publish nemotron-stream artifacts**
 
@@ -1309,7 +1341,7 @@ def local_latency_row(label, meta):
 - After the existing WER table lines: for each provider in `STREAM_PAIRS`' first elements, call `degenerate_note(prov, wer[prov])` (where `wer[prov]` is the existing per-clip row list that already carries `meta`) and append non-empty notes.
 - New section **"Streamed vs own-batch parity (same model, lower is better)"** after the WER section: for each `(stream_p, batch_p)` in `STREAM_PAIRS`, per clip read `transcripts/<p>/<cid>.txt` for both (skip clips where either is missing or the stream meta has `"na"`), compute `parity_wer`, and emit a table `| pair | clip1 | clip2 | clip3 | mean |`.
 - New subsection under Latency, **"Local streaming (single-run, real-time paced clip1)"**, header `| Leg | time-to-first-interim (ms) | post-stop latency (ms) | feed RTF (CPU) |`, one `local_latency_row` per existing `transcripts/<prov>-latency/clip1.meta.json` for `prov` in (`parakeet-stream`, `nemotron-stream`); note n=1 and that post-stop latency is winpepper's primary dictation metric.
-- Check the local-viability `rtf < 1` gate line and the hardcoded Methodology/Caveats prose: extend to mention the two new legs (parakeet-stream is a deliberate replication of a documented-broken algorithm; nemotron rows come from the sherpa-onnx 160ms int8 export).
+- Check the local-viability `rtf < 1` gate line and the hardcoded Methodology/Caveats prose: extend to mention the two new legs (parakeet-stream is a deliberate replication of a documented-broken algorithm; nemotron rows come from the sherpa-onnx 1120ms int8 export — att_context_right=13, ~1.04 s lookahead, winpepper's production config).
 - The cost table reads the ledger and will show the new $0 legs automatically; verify it does (if it filters to known legs, add the new leg keys).
 
 - [ ] **Step 4: Run selftest, then regenerate the report**
@@ -1349,7 +1381,7 @@ Read `/tmp/stt-eval/report.md` (private — quote numbers, not transcript text).
 
 1. **Primary-slot verdict:** does any local streaming option contend vs Deepgram nova-3 (WER 0.179 / 94% PN / TTFI −39 ms / final 605 ms med)? Compare nemotron-stream's measured WER, proper-noun recall, TTFI, post-stop latency, and feed RTF head-to-head; state a clear pick with reasons.
 2. **Leg A verdict re winpepper:** state explicitly whether the blank-collapse finding is CONFIRMED or NOT on our fp32 run (winpepper's evidence was int8), citing the degenerate counts (e.g. "N/446 post-first chunks emitted zero tokens across all 3 clips") and the parity row.
-3. **Caveats that must be weighed in the verdict:** (a) RTF-on-CPU — winpepper field evidence: low-end laptops run this engine at only 1–2x realtime, so measured RTF on this dev box is optimistic for weaker hardware; (b) diarization — locals have none, nova-3 has it; (c) cost — locals are $0 vs nova-3's metered pricing; (d) local streaming pacing-independence result (parity WER).
+3. **Caveats that must be weighed in the verdict:** (a) RTF-on-CPU — winpepper field evidence: low-end laptops run this engine at only 1–2x realtime, so measured RTF on this dev box is optimistic for weaker hardware; (b) diarization — locals have none; nova-3 supports it (production currently defaults diarize OFF, so it is an option, not a live dependency); (c) cost — locals are $0 vs nova-3's metered pricing; (d) local streaming pacing-independence result (parity WER); (e) gold-anchoring asymmetry — the gold judge reconciled grw/deepgram/parakeet outputs and never saw the new legs' outputs; measured gold-proximity spread between deepgram and parakeet is ≤0.011 WER with per-clip sign flips, so treat any nemotron-stream-vs-deepgram WER gap ≲0.01–0.02 as a tie and say so explicitly; (f) scope — the harness feed matches production's canonical STT format (16 kHz mono PCM16, verified in `native-module/src/audio_config.rs` and `electron/audio/DeepgramStreamingSTT.ts`) but not its shape: production is VAD/utterance-segmented with 20–60 ms framing and dual concurrent channels under Electron load, vs our continuous single-stream 900 s file decode — scope the verdict to the eval corpus and note that productionizing Leg B would follow the segmented `LocalWhisperSTT` shape; (g) lookahead — the 1120ms export implies ~1.04 s algorithmic right-lookahead and ~1.12 s partial cadence (winpepper accepted the same in production); if sub-second partials ever become a requirement, the 560ms export (clip1 WER 0.2134 in the sandbox) is the latency-appropriate alternative.
 4. Keep the existing caveats that still apply (gold quality, single-domain corpus, etc.).
 
 - [ ] **Step 2: Regenerate and verify the final report**
@@ -1359,7 +1391,7 @@ Then read `/tmp/stt-eval/report.md` fully and verify: WER table rows for `parake
 
 - [ ] **Step 3: Update the README**
 
-Add to `tools/stt-eval/README.md` (follow its existing structure/tone): a "Local streaming legs" section documenting: what each leg is (Leg A = deliberate replication of winpepper's documented-broken chunked-TDT attempt with the degenerate honesty flag; Leg B = nemotron true cache-aware streaming via sherpa-onnx 160ms int8 export, downloaded to `/tmp/stt-eval/models/`), the commands:
+Add to `tools/stt-eval/README.md` (follow its existing structure/tone): a "Local streaming legs" section documenting: what each leg is (Leg A = deliberate replication of winpepper's documented-broken chunked-TDT attempt with the degenerate honesty flag; Leg B = nemotron true cache-aware streaming via sherpa-onnx 1120ms int8 export (att_context_right=13, winpepper's production lookahead), downloaded to `/tmp/stt-eval/models/`), the commands:
 
 ```bash
 /tmp/stt-eval/venv/bin/pip install sherpa-onnx
@@ -1403,8 +1435,12 @@ The final recap to the user must convey the redone verdict with the key numbers:
 
 ## Self-Review (performed at plan time)
 
-**Spec coverage:** Leg A exact parameters (200/100 frames, floor((T-1)/F)+1 with empirical F, running mean/var, LSTM [2,1,640] + CarryAdvance, RMS gate 0.002, mel matching batch front-end with onnx-asr as reference, fell_back/degenerate flag, no silent batch substitution) → Tasks 2–4. Leg B (sherpa-onnx 160ms export verified early via web research + Task 1 smoke gate; transcribe.cpp fallback ladder; N/A-with-reasons bound) → Tasks 1, 5. Eval protocol (existing clips/gold verified with contingencies + $2 gold cap; WER/parity/proper-noun/latency metrics; real-time 50 ms pacing; one-clip latency; pacing-independence verification before fast-fed accuracy reuse) → Tasks 1, 4, 5, 6. Report update + full RECOMMENDATION redo incl. RTF-on-CPU caveat, diarization, $0 cost, Leg A winpepper verdict → Tasks 6–7. Harness extension not rewrite, $0 spend-ledger entries, --selftest for windowing math/fell-back flag/parity, README, privacy, conventional commits with trailer → throughout. The eval RUN itself is embedded in Tasks 4–5 with expected outputs. No known gaps; no requirements deferred.
+**Spec coverage:** Leg A exact parameters (200/100 frames, floor((T-1)/F)+1 with empirical F, running mean/var, LSTM [2,1,640] + CarryAdvance, RMS gate 0.002, mel matching batch front-end with onnx-asr as reference, fell_back/degenerate flag, no silent batch substitution) → Tasks 2–4. Leg B (sherpa-onnx 1120ms export verified via sandbox load-bearing validation + Task 1 smoke gate; transcribe.cpp fallback ladder; N/A-with-reasons bound) → Tasks 1, 5. Eval protocol (existing clips/gold verified with contingencies + $2 gold cap; WER/parity/proper-noun/latency metrics; real-time 50 ms pacing; one-clip latency; pacing-independence verification before fast-fed accuracy reuse) → Tasks 1, 4, 5, 6. Report update + full RECOMMENDATION redo incl. RTF-on-CPU caveat, diarization, $0 cost, Leg A winpepper verdict → Tasks 6–7. Harness extension not rewrite, $0 spend-ledger entries, --selftest for windowing math/fell-back flag/parity, README, privacy, conventional commits with trailer → throughout. The eval RUN itself is embedded in Tasks 4–5 with expected outputs. No known gaps; no requirements deferred.
 
 **Type consistency notes for reviewers:** `read_wav16k` is deliberately defined in BOTH standalone scripts (harness convention: no shared leg library). `ChunkedTranscriber.vocab` is set in `__init__` and consumed by `write_artifacts`/`detok`. Meta field names (`ttfiMs`, `postStopMs`, `feedRtfCpu`, `degenerate`, `zeroTokenChunksPostFirst`, `chunks`, `parityWerClip1`) are shared verbatim between Tasks 4/5 (producers) and Task 6 (consumer).
 
-**Known plan-time uncertainties (handled in-task, not deferred):** sherpa-onnx `feature_dim` (Task 1 Step 5 verification note + smoke gate); onnx-asr `Preprocessor` import path (Task 2 Step 4 fix protocol); `make_report.py` line anchors may drift (Task 6 instructs matching by name); vocab.txt format (defensive parse + logits-length assert in Task 4).
+**Known plan-time uncertainties (handled in-task, not deferred):** sherpa-onnx `feature_dim` (Task 1 Step 5 verification note + smoke gate — since validated working at 80); onnx-asr `Preprocessor` import path (pre-corrected to `onnx_asr.preprocessors.numpy_preprocessor`; Task 2 Step 4 fix protocol retained); `make_report.py` line anchors may drift (Task 6 instructs matching by name); vocab.txt format (defensive parse + logits-length assert in Task 4).
+
+## Load-bearing validation (2026-07-29, post-plan)
+
+Eleven load-bearing assumptions were surfaced and adjudicated before execution (ledger + evidence: workflow logs `load-bearing-ledger.md`, `reports/V1–V5.md`). **Verified:** sherpa-onnx pip wheel works on this box (1.13.4); the nemotron int8 exports download/load/decode via the exact `from_transducer` call in Task 1; ONE stream handles a full 900 s clip with no endpoint resets or truncation (conditional on endpointing staying disabled — now pinned); production audio-path facts for honest scoping (16 kHz mono PCM16 canonical — matches the harness format); fp32 parakeet emits tokens on short start/mid-utterance windows via onnx-asr (Leg A's first-chunk arbiter is valid); the 1120ms export beats 560ms/160ms on WER, RTF, and word yield on clip1. **Falsified and fixed in this plan:** (1) "160ms export = winpepper's cadence" conflated FEED size with MODEL chunk — winpepper's production ran att_context_right=13 = the 1120ms export; primary export switched, ladder now 1120→560→160, prose/constants corrected; (2) full-buffer mel recompute in Leg A latency mode measured ~5.2 s/call at a 900 s buffer (aggregate ~1.3× real time) — replaced with `incremental_mel` windowed recompute, equality-gated in Task 2's selftest; (3) "populating `transcripts/nemotron/` can't affect adjudication" — adjudicate skips only on an `na` meta KEY and otherwise FATALs on missing `segments.jsonl` (safely, $0, cache intact); new Global Constraints rule pins the contract. **Accepted residual risk:** gold-anchoring asymmetry (judge never saw the new legs' outputs) — proxy-bounded at ≤0.011 WER inter-provider spread; Task 7 caveat (e) now mandates stating it and treating ≲0.01–0.02 WER gaps as ties. **Deferred to in-task gates:** the mel-parity tolerance itself (Task 2 selftest is the arbiter). Edited tasks were re-reviewed for cross-task consistency: `incremental_mel` is produced in Task 2 and consumed in Task 4; meta field names unchanged; all embedded expectations now reference the 1120ms export.
