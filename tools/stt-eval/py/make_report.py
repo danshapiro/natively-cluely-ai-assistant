@@ -19,7 +19,7 @@ LABELS = {"grw": "gpt-realtime-whisper", "deepgram": "Deepgram nova-3",
           "parakeet": "parakeet-tdt-0.6b-v3 (local)", "nemotron": "nemotron-speech-streaming-en (local)",
           "parakeet-stream": "parakeet-tdt-0.6b-v3 CHUNKED-STREAM (local)",
           "nemotron-stream": "nemotron-speech-streaming-en STREAM (local)",
-          "parakeet-buffered-stream": "parakeet-tdt-0.6b-v3 BUFFERED-STREAM (local)"}
+          "parakeet-buffered-stream": "parakeet buffered-stream (local)"}
 STREAM_PAIRS = [("parakeet-stream", "parakeet"), ("nemotron-stream", "nemotron"),
                 ("parakeet-buffered-stream", "parakeet")]
 DIGITS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
