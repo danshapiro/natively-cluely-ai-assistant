@@ -374,7 +374,11 @@ def selftest():
     # --- mel frame count math: frames = len // 160 + 1
     for n in (16000, 16001, 15999, 800):
         assert log_mel(np.zeros(n, np.float32)).shape == (n // HOP + 1, N_MELS), n
-    # --- mel parity vs onnx-asr reference (per-feature CMVN applied to our raw mels)
+    # --- mel parity vs onnx-asr reference. The reference applies masked CMVN: stats over
+    #     only the first features_lens = len//160 valid frames (one FEWER than our
+    #     T = len//160 + 1), with ddof=1 (see installed numpy_preprocessor.py). The harness
+    #     below mirrors that exactly on our raw mels; a full-T/ddof=0 harness produces
+    #     max|diff| ~ 2.9 on this signal even when log_mel itself is correct.
     from onnx_asr.preprocessors.numpy_preprocessor import NemoPreprocessorNumpy   # validated on onnx-asr 0.12.0: (1,16000)->(1,128,101); NOT re-exported from onnx_asr.preprocessors
     ref_pre = NemoPreprocessorNumpy("nemo128")
     rng = np.random.default_rng(0)
@@ -384,10 +388,12 @@ def selftest():
     ref = res[0] if isinstance(res, tuple) else res
     ref_len = res[1] if isinstance(res, tuple) else np.array([ref.shape[2]])
     ours = log_mel(sig)                                   # [T,128] raw
-    mean, std = ours.mean(axis=0), ours.std(axis=0, ddof=0)
+    valid = int(ref_len[0])                               # reference masks CMVN to len//160 frames
+    mean = ours[:valid].mean(axis=0)
+    std = ours[:valid].std(axis=0, ddof=1)
     ours_cmvn = ((ours - mean) / (std + 1e-5)).T[None]    # [1,128,T]
     assert ref.shape == ours_cmvn.shape, (ref.shape, ours_cmvn.shape)
-    diff = float(np.abs(ref[0, :, : int(ref_len[0])] - ours_cmvn[0, :, : int(ref_len[0])]).max())
+    diff = float(np.abs(ref[0, :, :valid] - ours_cmvn[0, :, :valid]).max())
     assert diff < 0.02, f"mel parity vs onnx-asr failed: max|diff|={diff}"
     # --- incremental mel (Task 4 latency mode): windowed trailing recompute == full recompute
     sig2 = (0.05 * rng.standard_normal(SR * 4)).astype(np.float32)
@@ -549,7 +555,7 @@ class RmsGate:
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest`
 Expected: `parakeet_stream selftest OK (dsp)`
 
-**If ONLY the mel-parity assert fails** (diff ≥ 0.02): our port deviates from the reference. onnx-asr is the reference — read the installed source at `/tmp/stt-eval/venv/lib/python*/site-packages/onnx_asr/preprocessors/` (bounded read of the nemo preprocessing implementation only), align `log_mel` (likely suspects: window placement offset, symmetric-vs-periodic Hann, padding mode, log epsilon, CMVN std ddof — if ddof is the issue, adjust the selftest's reference CMVN, not `log_mel`), and re-run until it passes. If the `Preprocessor` import path itself differs in onnx-asr 0.12.0, find the correct import (`grep -r "nemo128" .../site-packages/onnx_asr/ -l`) and fix the selftest import line — the comparison itself is non-negotiable.
+**If ONLY the mel-parity assert fails** (diff ≥ 0.02): suspect the selftest's reference-CMVN harness FIRST, then the `log_mel` port. onnx-asr is the reference — read the installed source at `/tmp/stt-eval/venv/lib/python*/site-packages/onnx_asr/preprocessors/` (bounded read of the nemo preprocessing implementation only). Check in order: (1) the harness must mirror onnx-asr's masked normalization exactly — CMVN stats over only the first `ref_len` valid frames (`features_lens = len // 160`, one fewer than our `T = len // 160 + 1`) with `ddof=1`, as written in Step 1's selftest; a full-`T`/`ddof=0` harness yields max|diff| ≈ 2.9 on this signal even when `log_mel` is bit-correct, so do NOT "fix" `log_mel` in that state; (2) only if the harness matches the installed reference and the assert still fails, align `log_mel` itself (likely suspects: window placement offset, symmetric-vs-periodic Hann, padding mode, log epsilon) and re-run until it passes. If the `Preprocessor` import path itself differs in onnx-asr 0.12.0, find the correct import (`grep -r "nemo128" .../site-packages/onnx_asr/ -l`) and fix the selftest import line — the comparison itself is non-negotiable.
 
 - [ ] **Step 5: Commit**
 
