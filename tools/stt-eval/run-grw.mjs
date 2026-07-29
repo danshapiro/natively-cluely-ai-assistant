@@ -160,63 +160,86 @@ async function main() {
 
   const committer = makeCommitter();
   const tStart = Date.now();
-  await streamPcm(pcm, {
-    rate: RATE, pace: args.pace, chunkMs: 100,
-    onChunk: (chunk, audioMs) => {
+  // The ledger must reflect money ACTUALLY spent: once any audio has streamed to the
+  // WS, real OpenAI cost was incurred whether or not the run later fails (integrity
+  // gate, late fatal). Record spend exactly once on EVERY exit path for the audio
+  // actually sent; failed runs are marked "failed": true so --force retries stay
+  // visible against the hard $5 cap. Nothing streamed (early failure / skip) = no entry.
+  let audioMsStreamed = 0;
+  let spendRecorded = false;
+  const recordSpend = (failed) => {
+    if (spendRecorded || audioMsStreamed <= 0) return;
+    spendRecorded = true;
+    const streamedMin = audioMsStreamed / 60000;
+    addSpend({
+      leg,
+      audioMin: Number(streamedMin.toFixed(2)),
+      estUsd: Number((streamedMin * GRW_USD_PER_MIN).toFixed(4)),
+      ...(failed ? { failed: true } : {}),
+    });
+  };
+  try {
+    await streamPcm(pcm, {
+      rate: RATE, pace: args.pace, chunkMs: 100,
+      onChunk: (chunk, audioMs) => {
+        if (fatal) throw fatal;
+        ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.toString('base64') }));
+        audioMsStreamed += (chunk.length / (RATE * 2)) * 1000;
+        tr({ type: 'send', audioMs });
+        if (committer.onAppend(100) === 'commit') sendCommit(audioMs + 100);
+      },
+    });
+    if (committer.flush() === 'commit') sendCommit((pcm.length / (RATE * 2)) * 1000);
+
+    // Drain: wait until every commit is acked/nacked AND every acked item reached a
+    // terminal state (completed or failed).
+    const deadline = Date.now() + 90000;
+    const unresolved = () =>
+      pendingCommits.length > 0 ||
+      ackedCommits.some((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+    while (unresolved() && Date.now() < deadline) {
       if (fatal) throw fatal;
-      ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.toString('base64') }));
-      tr({ type: 'send', audioMs });
-      if (committer.onAppend(100) === 'commit') sendCommit(audioMs + 100);
-    },
-  });
-  if (committer.flush() === 'commit') sendCommit((pcm.length / (RATE * 2)) * 1000);
-
-  // Drain: wait until every commit is acked/nacked AND every acked item reached a
-  // terminal state (completed or failed).
-  const deadline = Date.now() + 90000;
-  const unresolved = () =>
-    pendingCommits.length > 0 ||
-    ackedCommits.some((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
-  while (unresolved() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
     if (fatal) throw fatal;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  if (fatal) throw fatal;
-  ws.close();
-  trace.end();
-  const wallSeconds = (Date.now() - tStart) / 1000;
+    ws.close();
+    trace.end();
+    const wallSeconds = (Date.now() - tStart) / 1000;
 
-  // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
-  // must never lock in silently-corrupt segments) and exit non-zero.
-  const missing = ackedCommits.filter((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
-  const problems = [];
-  if (commitSeq !== ackedCommits.length + nacked.length + pendingCommits.length) {
-    problems.push(`commit accounting broken: ${commitSeq} sent != ${ackedCommits.length} acked + ${nacked.length} nacked + ${pendingCommits.length} pending`);
-  }
-  if (pendingCommits.length) problems.push(`${pendingCommits.length} commits never acked`);
-  if (nacked.length) problems.push(`${nacked.length} commits rejected by the server`);
-  if (failedItems.size) problems.push(`${failedItems.size} segments FAILED: ${[...failedItems.values()].slice(0, 2).join('; ')}`);
-  if (missing.length) problems.push(`${missing.length} segments never completed within the 90s drain`);
-  if (problems.length) {
-    throw new Error(`GRW ${args.clip} integrity failure - no output written: ${problems.join(' | ')} ` +
-      `(retry with --force and a lower --pace, e.g. 4)`);
-  }
+    // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
+    // must never lock in silently-corrupt segments) and exit non-zero.
+    const missing = ackedCommits.filter((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+    const problems = [];
+    if (commitSeq !== ackedCommits.length + nacked.length + pendingCommits.length) {
+      problems.push(`commit accounting broken: ${commitSeq} sent != ${ackedCommits.length} acked + ${nacked.length} nacked + ${pendingCommits.length} pending`);
+    }
+    if (pendingCommits.length) problems.push(`${pendingCommits.length} commits never acked`);
+    if (nacked.length) problems.push(`${nacked.length} commits rejected by the server`);
+    if (failedItems.size) problems.push(`${failedItems.size} segments FAILED: ${[...failedItems.values()].slice(0, 2).join('; ')}`);
+    if (missing.length) problems.push(`${missing.length} segments never completed within the 90s drain`);
+    if (problems.length) {
+      throw new Error(`GRW ${args.clip} integrity failure - no output written: ${problems.join(' | ')} ` +
+        `(retry with --force and a lower --pace, e.g. 4)`);
+    }
 
-  // Segments: acked commit k covers (audioMs of acked commit k-1, audioMs of commit k].
-  const segments = ackedCommits.map((c, k) => ({
-    startS: (k === 0 ? 0 : ackedCommits[k - 1].audioMs) / 1000,
-    endS: c.audioMs / 1000,
-    text: textForItem.get(c.itemId),
-  }));
-  fs.writeFileSync(segPath, segments.map((s) => JSON.stringify(s)).join('\n') + '\n');
-  fs.writeFileSync(path.join(outDir, `${args.clip}.txt`), segments.map((s) => s.text).join('\n') + '\n');
-  fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
-    audioSeconds: pcm.length / (RATE * 2), wallSeconds, pace: args.pace, mode: args.mode,
-  }, null, 2));
-  addSpend({ leg, audioMin: Number(audioMin.toFixed(2)), estUsd: Number(estUsd.toFixed(4)) });
-  console.log(`grw ${args.mode} ${args.clip}: ${segments.length} segments, ` +
-    `${segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0)} words, ` +
-    `$${estUsd.toFixed(3)}, wall ${wallSeconds.toFixed(0)}s`);
+    // Segments: acked commit k covers (audioMs of acked commit k-1, audioMs of commit k].
+    const segments = ackedCommits.map((c, k) => ({
+      startS: (k === 0 ? 0 : ackedCommits[k - 1].audioMs) / 1000,
+      endS: c.audioMs / 1000,
+      text: textForItem.get(c.itemId),
+    }));
+    fs.writeFileSync(segPath, segments.map((s) => JSON.stringify(s)).join('\n') + '\n');
+    fs.writeFileSync(path.join(outDir, `${args.clip}.txt`), segments.map((s) => s.text).join('\n') + '\n');
+    fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
+      audioSeconds: pcm.length / (RATE * 2), wallSeconds, pace: args.pace, mode: args.mode,
+    }, null, 2));
+    recordSpend(false);
+    console.log(`grw ${args.mode} ${args.clip}: ${segments.length} segments, ` +
+      `${segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0)} words, ` +
+      `$${estUsd.toFixed(3)}, wall ${wallSeconds.toFixed(0)}s`);
+  } finally {
+    recordSpend(true); // no-op on success (already recorded) or if nothing streamed
+  }
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
