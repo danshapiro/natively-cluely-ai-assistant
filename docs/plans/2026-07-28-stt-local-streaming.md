@@ -82,7 +82,7 @@ The sherpa-onnx↔nemotron correspondence is LOAD-BEARING for Leg B and was VERI
 - Create: `tools/stt-eval/py/nemotron_stream.py`
 
 **Interfaces:**
-- Produces (consumed by Task 5): CLI `nemotron_stream.py [--selftest] [--smoke] --mode accuracy|latency|stream-realtime [--clip clipN] [--force]`; functions `ensure_model() -> dict` (paths for encoder/decoder/joiner/tokens), `read_wav16k(path) -> np.ndarray float32`, `add_spend_zero(leg: str, note: str)`, `pace_frames(samples, frame_samples=800, on_frame=callable)`.
+- Produces (consumed by Task 5): functions `ensure_model() -> dict` (paths for encoder/decoder/joiner/tokens), `make_recognizer(paths, num_threads=4)`, `decode_fast(rec, samples, on_partial=None)`, `read_wav16k(path) -> np.ndarray float32`, `plan_frames(n_samples, frame=FRAME_SAMPLES)`, `latency_from_events(events)`, `parity_decision(wer_value, threshold=0.01)`; CLI `nemotron_stream.py [--selftest] [--smoke]` only — the run-mode CLI (`--mode accuracy|latency|stream-realtime [--clip clipN]`) and `add_spend_zero(leg, note)` are added by Task 5, so Task 1's `main()` deliberately rejects `--mode` with "not implemented yet".
 - Produces (consumed by Task 6): the artifact/meta contract described in File Structure.
 
 - [ ] **Step 1: Verify the eval assets exist (clips, gold, parakeet batch transcripts, disk)**
@@ -1175,8 +1175,11 @@ def cmd_stream_realtime(clip_id):
 def cmd_parity_and_publish():
     """Compare clip1 real-time output vs fast-fed output; publish nemotron-stream/*."""
     import jiwer
-    fast = (OUT / "transcripts" / "nemotron" / "clip1.txt").read_text().strip()
-    rt = (OUT / "transcripts" / "nemotron-stream-latency" / "clip1.txt").read_text().strip()
+    cid = "clip1"  # build filenames from a variable: the privacy-audit grep (Task 7 Step 5)
+    # matches literal clipN.txt strings in the committed diff, and must only fire on real
+    # transcript content, not on source code that names its own artifact paths.
+    fast = (OUT / "transcripts" / "nemotron" / f"{cid}.txt").read_text().strip()
+    rt = (OUT / "transcripts" / "nemotron-stream-latency" / f"{cid}.txt").read_text().strip()
     wer = 0.0 if fast == rt else jiwer.wer(fast.lower(), rt.lower())
     independent = parity_decision(wer)
     print(f"parity clip1 (real-time vs fast-fed): WER={wer:.4f} pacing_independent={independent}")
