@@ -175,6 +175,37 @@ class CommitState:
         return " ".join(w for w, _, _ in self.committed)
 
 
+def window_bounds(fed_s, committed_upto_s):
+    """Decode window [start, end] over fed audio. The start slides forward
+    ONLY across already-committed audio, keeping TAIL_KEEP_S of committed
+    tail in-window for context. Uncommitted audio is never dropped."""
+    start = max(0.0, fed_s - WINDOW_S)
+    start = min(start, max(0.0, committed_upto_s - TAIL_KEEP_S))
+    return round(start, 4), fed_s
+
+
+def needs_force_commit(fed_s, committed_upto_s):
+    start, end = window_bounds(fed_s, committed_upto_s)
+    return (end - start) > WINDOW_MAX_S
+
+
+def force_commit_cutoff(fed_s):
+    return fed_s - WINDOW_MAX_S + TAIL_KEEP_S
+
+
+def lag_abort(lags, limit_s=LAG_ABORT_S, window=LAG_ABORT_WINDOW):
+    """True when decode lag stayed over limit_s for the last `window`
+    consecutive decodes (fallen behind real time, unrecoverably).
+
+    Deliberately NOT requiring monotone growth: under CPU overload the
+    WINDOW_MAX_S cap makes decode time - and hence lag - PLATEAU above
+    the limit rather than keep growing (validated by simulation against
+    measured decode times), so a monotonicity requirement never fires."""
+    if len(lags) < window:
+        return False
+    return all(x > limit_s for x in lags[-window:])
+
+
 def selftest():
     # --- window_normalize ---
     rng = np.random.default_rng(0)
@@ -265,6 +296,26 @@ def selftest():
     assert [x[0] for x in got] == ["o", "p"]
     assert cs3.text() == "m n o p"
     assert cs3.interim == []
+
+    # --- window bounds: slides only over committed audio ---
+    assert window_bounds(10.0, 0.0) == (0.0, 10.0)          # shorter than window
+    assert window_bounds(40.0, 30.0) == (22.0, 40.0)        # normal slide
+    # commit point limits the slide (never drop uncommitted audio):
+    assert window_bounds(40.0, 5.0) == (3.5, 40.0)          # 5.0 - TAIL_KEEP_S
+    assert window_bounds(40.0, 0.0) == (0.0, 40.0)          # nothing committed
+    # --- force-commit trigger + cutoff ---
+    assert not needs_force_commit(40.0, 30.0)               # 18 s window
+    assert needs_force_commit(40.0, 5.0)                    # 36.5 s > 30 s cap
+    assert force_commit_cutoff(40.0) == 40.0 - WINDOW_MAX_S + TAIL_KEEP_S
+    # after force-committing to the cutoff, the window fits the cap again:
+    s, e = window_bounds(40.0, force_commit_cutoff(40.0))
+    assert e - s <= WINDOW_MAX_S
+    # --- lag abort guard ---
+    assert not lag_abort([25.0, 26.0, 27.0])                # too few samples
+    assert not lag_abort([1.0, 2.0, 3.0, 4.0])              # under the limit
+    assert not lag_abort([25.0, 25.0, 19.0, 25.0])          # dip under limit resets the streak
+    assert lag_abort([25.0, 24.0, 25.0, 24.5])              # sustained plateau over limit aborts
+    assert lag_abort([19.0, 21.0, 23.0, 25.0, 26.0])        # monotone growth over limit aborts
 
     print("parakeet_buffered selftest OK")
 
