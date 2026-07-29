@@ -1629,15 +1629,23 @@ def wer_row(gold, hyp):
 
 
 def latency_stats(trace_lines):
-    """GRW traces: per-commit finalization lag (completed.tWall - commit.tWall, FIFO
-    pairing) + time-to-first-delta after each commit. DG traces: per-final lag
-    (result.tWall - send.tWall of the audio the final covers)."""
+    """GRW traces: per-commit finalization lag (completed.tWall - commit.tWall, paired
+    strictly by itemId) + time-to-first-delta after each commit. DG traces: per-final
+    lag (result.tWall - send.tWall of the audio the final covers)."""
     events = [json.loads(l) for l in trace_lines if l.strip()]
     sends = [e for e in events if e["type"] == "send"]
     commits = [e for e in events if e["type"] == "commit"]
     if commits:  # GRW trace
-        completed = [e for e in events if e["type"] == "completed"]
-        lags = [c2["tWall"] - c1["tWall"] for c1, c2 in zip(commits, completed)]
+        # `committed` acks arrive in commit order (FIFO) -> zipping non-nacked commits
+        # with `committed` yields each commit's itemId; `completed` events arrive OUT
+        # of order across items, so match them strictly by itemId, NEVER by arrival
+        # order. Commits whose item never completed are skipped, not mis-paired.
+        nack_ms = {e["audioMs"] for e in events if e["type"] == "nack"}
+        acked = [c for c in commits if c["audioMs"] not in nack_ms]
+        committed = [e for e in events if e["type"] == "committed"]
+        completed_at = {e["itemId"]: e["tWall"] for e in events if e["type"] == "completed"}
+        lags = [completed_at[ack["itemId"]] - c["tWall"]
+                for c, ack in zip(acked, committed) if ack["itemId"] in completed_at]
         deltas = [e for e in events if e["type"] == "delta"]
         ttfi = []
         prev_commit_t = 0

@@ -44,15 +44,25 @@ def wer_row(gold, hyp):
 
 
 def latency_stats(trace_lines):
-    """GRW traces: per-commit finalization lag (completed.tWall - commit.tWall, FIFO
-    pairing) + time-to-first-delta after each commit. DG traces: per-final lag
-    (result.tWall - send.tWall of the audio the final covers)."""
+    """GRW traces: per-commit finalization lag (completed.tWall - commit.tWall, paired
+    strictly by itemId) + time-to-first-delta after each commit. DG traces: per-final
+    lag (result.tWall - send.tWall of the audio the final covers)."""
     events = [json.loads(l) for l in trace_lines if l.strip()]
     sends = [e for e in events if e["type"] == "send"]
     commits = [e for e in events if e["type"] == "commit"]
     if commits:  # GRW trace
-        completed = [e for e in events if e["type"] == "completed"]
-        lags = [c2["tWall"] - c1["tWall"] for c1, c2 in zip(commits, completed)]
+        # `committed` acks arrive in commit order (run-grw.mjs pendingCommits FIFO), so
+        # zipping acked commits with `committed` events yields each commit's itemId.
+        # `completed` events arrive OUT of order across items (live-verified, see
+        # run-grw.mjs) -> match them strictly by itemId, NEVER by arrival order.
+        # Commits rejected by the server (`nack`, keyed by audioMs) get no ack; commits
+        # whose item never completed are skipped, not mis-paired.
+        nack_ms = {e["audioMs"] for e in events if e["type"] == "nack"}
+        acked = [c for c in commits if c["audioMs"] not in nack_ms]
+        committed = [e for e in events if e["type"] == "committed"]
+        completed_at = {e["itemId"]: e["tWall"] for e in events if e["type"] == "completed"}
+        lags = [completed_at[ack["itemId"]] - c["tWall"]
+                for c, ack in zip(acked, committed) if ack["itemId"] in completed_at]
         deltas = [e for e in events if e["type"] == "delta"]
         ttfi = []
         prev_commit_t = 0
@@ -246,6 +256,23 @@ def selftest():
     s = latency_stats(trace)
     assert s["n"] == 1 and s["finalLagMedianMs"] == 800, s
     assert s["ttfiMedianMs"] == 150, s
+    # Out-of-order completions MUST pair by itemId, never arrival order: true lags are
+    # {a: 12000, b: 800} (arrival-order zip would mis-report {9800, 3000}); commit "c"
+    # has no completion and is skipped, not mis-paired.
+    ooo = [json.dumps(x) for x in [
+        {"tWall": 1000, "type": "send", "audioMs": 0},
+        {"tWall": 10000, "type": "commit", "audioMs": 9000},
+        {"tWall": 10050, "type": "committed", "itemId": "a"},
+        {"tWall": 19000, "type": "commit", "audioMs": 18000},
+        {"tWall": 19050, "type": "committed", "itemId": "b"},
+        {"tWall": 19800, "type": "completed", "itemId": "b"},  # b completes FIRST
+        {"tWall": 22000, "type": "completed", "itemId": "a"},  # a's long tail lands LAST
+        {"tWall": 28000, "type": "commit", "audioMs": 27000},
+        {"tWall": 28050, "type": "committed", "itemId": "c"},  # never completes
+    ]]
+    s3 = latency_stats(ooo)
+    assert s3["n"] == 2 and s3["finalLagMedianMs"] == 6400, s3  # median of {12000, 800}
+    assert s3["finalLagP90Ms"] == 800, s3  # _p90 of 2 samples picks index 0 of sorted
     dg = [json.dumps(x) for x in [
         {"tWall": 1000, "type": "send", "audioMs": 0},
         {"tWall": 2000, "type": "send", "audioMs": 1000},
