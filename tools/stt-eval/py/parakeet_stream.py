@@ -253,6 +253,179 @@ def detok(ids, vocab):
     return "".join(vocab[i] for i in ids).replace("\u2581", " ").strip()
 
 
+def load_sessions():
+    """ONNX sessions from the HF cache the batch leg already populated (fp32 files)."""
+    import onnxruntime as ort
+    from huggingface_hub import snapshot_download
+    repo = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+    pats = ["encoder-model.onnx", "encoder-model.onnx.data",
+            "decoder_joint-model.onnx", "vocab.txt", "config.json"]
+    try:
+        d = snapshot_download(repo, allow_patterns=pats, local_files_only=True)
+    except Exception:
+        d = snapshot_download(repo, allow_patterns=pats)   # cache miss -> download
+    opts = ort.SessionOptions()
+    enc_sess = ort.InferenceSession(os.path.join(d, "encoder-model.onnx"),
+                                    opts, providers=["CPUExecutionProvider"])
+    dj_sess = ort.InferenceSession(os.path.join(d, "decoder_joint-model.onnx"),
+                                   opts, providers=["CPUExecutionProvider"])
+    vocab = [ln.rstrip("\n") for ln in open(os.path.join(d, "vocab.txt"), encoding="utf-8")]
+    # defensive: "token id" pair format -> strip trailing index column if present
+    if all(" " in ln and ln.rsplit(" ", 1)[1].isdigit() for ln in vocab[:5]):
+        vocab = [ln.rsplit(" ", 1)[0] for ln in vocab]
+    blank_id = len(vocab) - 1                               # blank = last vocab line
+    enc_out_names = [o.name for o in enc_sess.get_outputs()]
+    dj_out_names = [o.name for o in dj_sess.get_outputs()]
+
+    def encode(feats):                                       # [T,128] -> ([1,1024,T'], valid)
+        res = dict(zip(enc_out_names, enc_sess.run(None, {
+            "audio_signal": feats.T[None].astype(np.float32),   # feature-major [1,128,T]
+            "length": np.array([feats.shape[0]], np.int64)})))
+        return res["outputs"], int(res["encoded_lengths"][0])
+
+    def joint(enc_frame, token, h, c):
+        res = dict(zip(dj_out_names, dj_sess.run(None, {
+            "encoder_outputs": enc_frame.astype(np.float32),
+            "targets": np.array([[token]], np.int32),
+            "target_length": np.array([1], np.int32),
+            "input_states_1": h, "input_states_2": c})))
+        return res["outputs"].reshape(-1), res["output_states_1"], res["output_states_2"]
+
+    return encode, joint, vocab, blank_id
+
+
+def read_wav16k(path):
+    with wave.open(str(path), "rb") as w:
+        assert w.getframerate() == SR and w.getnchannels() == 1 and w.getsampwidth() == 2
+        data = w.readframes(w.getnframes())
+    return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def add_spend_zero(leg, note):
+    """$0 ledger entry -- spend-ledger discipline for local legs (schema mirrors adjudicate.py)."""
+    p = Path(os.environ.get("STT_EVAL_OUT", "")) / "spend.jsonl" if os.environ.get("STT_EVAL_OUT") \
+        else Path.home() / ".local/state/stt-eval/spend.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "leg": leg, "usd": 0.0, "note": note}) + "\n")
+
+
+def gated_samples(samples):
+    """Apply the 50ms-buffer RMS gate to the whole clip (leading-silence drop, then latch)."""
+    gate = RmsGate()
+    kept = [buf for off in range(0, len(samples), FRAME_SAMPLES)
+            if (buf := gate.push(samples[off:off + FRAME_SAMPLES])) is not None]
+    return np.concatenate(kept) if kept else np.zeros(0, np.float32)
+
+
+def write_artifacts(prov, clip_id, ct, meta, out_root=None):
+    root = (out_root or OUT) / "transcripts" / prov
+    root.mkdir(parents=True, exist_ok=True)
+    text = detok(ct.tokens, ct.vocab)
+    (root / f"{clip_id}.txt").write_text(text + "\n", encoding="utf-8")
+    with open(root / f"{clip_id}.segments.jsonl", "w", encoding="utf-8") as f:
+        for seg in ct.segments:
+            f.write(json.dumps(seg) + "\n")
+    meta = dict(meta, degenerate=ct.degenerate, chunks=len(ct.chunk_token_counts),
+                zeroTokenChunksPostFirst=sum(1 for c in ct.chunk_token_counts[1:] if c == 0),
+                streamedTokenCount=len(ct.tokens), subsamplingF=ct.F)
+    (root / f"{clip_id}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return text
+
+
+def run_accuracy(clip_ids, smoke=False):
+    encode, joint, vocab, blank_id = load_sessions()
+    manifest = json.loads((OUT / "audio" / "manifest.json").read_text())
+    clips = {c["clipId"]: c for c in manifest["clips"]}
+    for cid in clip_ids:
+        samples = read_wav16k(clips[cid]["wav16k"])
+        if smoke:
+            samples = samples[: SR * 30]
+        audio_s = len(samples) / SR
+        t0 = time.monotonic()
+        ct = ChunkedTranscriber(encode, joint, vocab, blank_id)
+        mel = log_mel(gated_samples(samples))               # pace-independent: full mel upfront
+        ct.process_mel(mel)
+        ct.finish()
+        wall = time.monotonic() - t0
+        prov = "parakeet-stream"
+        out_root = OUT / "smoke" if smoke else OUT
+        text = write_artifacts(prov, cid, ct,
+                               {"provider": prov, "clip": cid, "mode": "accuracy",
+                                "model": "istupakov/parakeet-tdt-0.6b-v3-onnx (fp32)",
+                                "audioSeconds": audio_s, "wallSeconds": round(wall, 2),
+                                "rtf": round(wall / audio_s, 4),
+                                "notes": "fp32 ONNX (winpepper's collapse finding was on int8)"},
+                               out_root=out_root)
+        print(f"{cid}: chunks={len(ct.chunk_token_counts)} tokens={len(ct.tokens)} "
+              f"degenerate={ct.degenerate} rtf={wall/audio_s:.3f} words={len(text.split())}")
+    if not smoke:
+        add_spend_zero("parakeet-stream", "local accuracy run, 3 clips")
+
+
+def run_latency(clip_id="clip1"):
+    """Real-time paced run: 50ms frames on an absolute-deadline schedule; incremental mel."""
+    encode, joint, vocab, blank_id = load_sessions()
+    manifest = json.loads((OUT / "audio" / "manifest.json").read_text())
+    clips = {c["clipId"]: c for c in manifest["clips"]}
+    samples = read_wav16k(clips[clip_id]["wav16k"])
+    audio_s = len(samples) / SR
+    ct = ChunkedTranscriber(encode, joint, vocab, blank_id)
+    gate = RmsGate()
+    trace_path = OUT / "traces" / f"parakeet-stream-latency-{clip_id}.jsonl"
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    trace = open(str(trace_path) + ".partial", "w", encoding="utf-8")
+    tr = lambda **o: trace.write(json.dumps({"tWall": time.time(), **o}) + "\n")
+    kept = np.zeros(0, np.float32)
+    mel_done = 0                       # complete mel frames already processed
+    first_interim_t = None
+    cpu0, t_start = time.process_time(), time.monotonic()
+    tr(ev="feed_start")
+    for i, (off, n) in enumerate([(o, min(FRAME_SAMPLES, len(samples) - o))
+                                  for o in range(0, len(samples), FRAME_SAMPLES)]):
+        deadline = t_start + off / SR
+        now = time.monotonic()
+        if now < deadline:
+            time.sleep(deadline - now)
+        buf = gate.push(samples[off:off + n])
+        if buf is not None:
+            kept = np.concatenate([kept, buf])
+        # complete frames: right context of 256 padded samples must have arrived
+        n_complete = max(0, (len(kept) - N_FFT // 2) // HOP + 1)
+        if n_complete - mel_done >= CHUNK_MEL_FRAMES:
+            mel = incremental_mel(kept, mel_done, n_complete)   # windowed: full-buffer log_mel
+            mel_done = n_complete                               # measured ~5.2 s/call at 900 s -> would blow 50 ms deadlines
+            had = len(ct.tokens)
+            ct.process_mel(mel)
+            if len(ct.tokens) > had and first_interim_t is None:
+                first_interim_t = time.monotonic()
+                tr(ev="first_interim", audioMs=int(off / SR * 1000))
+    t_last = time.monotonic()
+    tr(ev="last_sample", audioMs=int(audio_s * 1000))
+    if len(kept):
+        mel = incremental_mel(kept, mel_done, len(kept) // HOP + 1)
+        ct.process_mel(mel)
+    ct.finish()
+    t_final = time.monotonic()
+    cpu = time.process_time() - cpu0
+    tr(ev="final")
+    trace.close()
+    os.replace(str(trace_path) + ".partial", trace_path)    # commit-on-success
+    meta = {"provider": "parakeet-stream-latency", "clip": clip_id, "mode": "latency",
+            "model": "istupakov/parakeet-tdt-0.6b-v3-onnx (fp32)",
+            "audioSeconds": audio_s, "wallSeconds": round(t_final - t_start, 2),
+            "rtf": round((t_final - t_start) / audio_s, 4),
+            "ttfiMs": round((first_interim_t - t_start) * 1000, 1) if first_interim_t else None,
+            "postStopMs": round((t_final - t_last) * 1000, 1),
+            "feedRtfCpu": round(cpu / audio_s, 4),
+            "feedRtfWall": round((t_final - t_start) / audio_s, 4),
+            "notes": "real-time 50ms-frame pacing; mel computed incrementally on complete frames"}
+    write_artifacts("parakeet-stream-latency", clip_id, ct, meta)
+    add_spend_zero("parakeet-stream-latency", "local latency run, clip1 real-time")
+    print(json.dumps({k: meta[k] for k in ("ttfiMs", "postStopMs", "feedRtfCpu", "rtf")}))
+
+
 def selftest():
     # --- mel frame count math: frames = len // 160 + 1
     for n in (16000, 16001, 15999, 800):
@@ -380,9 +553,18 @@ def selftest():
 
 
 def main():
-    if "--selftest" in sys.argv:
+    argv = sys.argv[1:]
+    if "--selftest" in argv:
         return selftest()
-    raise SystemExit("not implemented yet")
+    if "--smoke" in argv:
+        return run_accuracy(["clip1"], smoke=True)
+    mode = argv[argv.index("--mode") + 1] if "--mode" in argv else "accuracy"
+    clip = argv[argv.index("--clip") + 1] if "--clip" in argv else None
+    if mode == "accuracy":
+        return run_accuracy([clip] if clip else ["clip1", "clip2", "clip3"])
+    if mode == "latency":
+        return run_latency(clip or "clip1")
+    raise SystemExit(f"unknown --mode {mode}")
 
 
 if __name__ == "__main__":
