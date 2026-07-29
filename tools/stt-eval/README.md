@@ -67,6 +67,27 @@ Commands (from the repo root; sherpa-onnx is Leg B's runtime):
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest|--smoke|--mode accuracy|--mode latency --clip clip1
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --selftest|--smoke|--mode accuracy|--mode latency|--mode parity
 
+### Leg C — parakeet-buffered-stream (buffered sliding-window re-decode)
+
+parakeet-tdt-0.6b-v3 used only in its proven regime: an 18 s rolling window is
+batch re-decoded as audio arrives (adaptive cadence, >= 2 s new audio per
+decode) and text commits via LocalAgreement-2 stable-prefix agreement between
+consecutive decodes (1.5 s holdback; window start slides only over committed
+audio; hard lag-abort guard). This replaces the DEGENERATE cache-carry Leg A
+approach, which is kept in the report as the negative baseline. Trades commit
+latency for batch-grade accuracy by construction.
+
+    # accuracy (all 3 clips, REAL-TIME PACED — ~47 min unattended)
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py --mode accuracy
+    # latency (clip1, ~15.5 min)
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py --mode latency
+    # smoke (first 60 s of clip1, fast-fed)
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py --smoke
+
+Adds to the report: WER/parity/proper-noun rows plus commit-lag (median/p90 ms
+from a word's audio position to committed text — approximated via window
+bookkeeping, not forced alignment) and achieved decode cadence.
+
 Metrics these legs add to the report:
 
 - **Streamed vs own-batch parity**: WER of each leg's streamed output against
@@ -117,5 +138,6 @@ standard tier). A full run costs ~$3.50-4.50.
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --selftest
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py --selftest
 
 No network, no corpus access in tests. This is tooling — unit-ish sanity only.
