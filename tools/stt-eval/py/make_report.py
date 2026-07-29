@@ -30,6 +30,9 @@ COMMON_CAPS = {"i", "im", "ill", "ive", "id", "ok", "okay", "oh", "yeah", "well"
 # env overrides, same defaults: gpt-5.6-sol standard tier, $5/M in, $30/M out).
 USD_PER_MTOK_IN = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_IN", "5.00"))
 USD_PER_MTOK_OUT = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_OUT", "30.00"))
+# Buffered-stream leg's decode-lag abort limit, quoted in the recommendation prose.
+# MUST mirror parakeet_buffered.LAG_ABORT_S.
+LAG_ABORT_S = 20.0
 
 
 def normalize(s):
@@ -265,10 +268,10 @@ def recommendation_block(wer, parity_mean, pn, lat, stream_lat):
          + ("It FELL BEHIND real time (lagAborted) — see the parameter sweep below."
             if aborted else
             f"It kept up with real time on this box (feed RTF wall {bws_lat.get('feedRtfWall', 'n/a')}, max "
-            f"commit backlog {max_lag_s} s under the 30 s abort threshold, lagAborted false on every run"
+            f"commit backlog {max_lag_s} s under the {LAG_ABORT_S:g} s abort threshold, lagAborted false on every run"
             + (", no blank-collapse — degenerate false on every clip" if bws_metas and not degen else "")
             + ").")]
-    if cw:
+    if fc:
         B += ["",
               f"Quality caveat — forced commits: {fc}/{cw} committed words "
               f"({100 * fc / cw:.0f}%; per clip {fc_clips}) were force-committed at the window-max boundary, "
@@ -601,6 +604,17 @@ def selftest():
     # recommendation block must not blow up when a provider has no rows
     txt = recommendation_block({}, {}, {}, {}, {})
     assert "RECOMMENDATION" in txt
+    # abort-threshold prose quotes LAG_ABORT_S (20 s), not WINDOW_MAX_S's 30 s
+    assert f"{LAG_ABORT_S:g} s abort threshold" in txt, txt
+    assert "30 s abort threshold" not in txt, txt
+    # forced-commit caveat gates on forced commits, not committed words
+    rows = [{"clip": "clip1", "wer": 0.1,
+             "meta": {"forcedCommits": 0, "committedWords": 100}}]
+    txt2 = recommendation_block({"parakeet-buffered-stream": rows}, {}, {}, {}, {})
+    assert "force-committed" not in txt2, txt2
+    rows[0]["meta"]["forcedCommits"] = 5
+    txt3 = recommendation_block({"parakeet-buffered-stream": rows}, {}, {}, {}, {})
+    assert "5/100" in txt3 and "force-committed" in txt3, txt3
     print("make_report selftest OK")
 
 

@@ -384,6 +384,7 @@ def run_paced_clip(clip_id, provider, write_trace):
     events = []
     ev = lambda name: events.append({"ev": name, "t": time.monotonic()})
     trace_path = OUT / "traces" / f"{provider}-{clip_id}.jsonl"
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
     trace = open(f"{trace_path}.partial", "w") if write_trace else None
     tr = (lambda **o: (trace.write(json.dumps({"tWall": time.time(), **o}) + "\n"),
                        trace.flush())) if trace else (lambda **o: None)
