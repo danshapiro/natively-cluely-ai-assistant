@@ -27,7 +27,7 @@
 - **Deepgram key:** `DEEPGRAM_API_KEY` inside `~/.iago-stt-eval-keys.env` (0600, exists). Read at runtime; never print or copy it.
 - **BUDGET: hard cap $5.00 total.** Prices (validated 2026-07-28): gpt-realtime-whisper $0.017/audio-min; nova-3 $0.0077/audio-min (English Monolingual LIST rate, used cap-safe for batch and streaming — a $0.0048/min limited-time promo exists but the ledger must never rely on promos); locals $0; judge (gpt-5.6-sol standard tier: $5/M input, $30/M output, reasoning tokens billed as output and INCLUDED in `usage.completion_tokens`) estimated at env-overridable `STT_EVAL_JUDGE_USD_PER_MTOK_IN=5.00` / `..._OUT=30.00`. Every paid script MUST call the spend ledger's `assertBudget()` before spending and `addSpend()` after. Actual spend is printed in the report.
 - **FORBIDDEN:** `npm run dist`, `npm start`, plain `npm test` (never terminates in WSL), committing anything derived from the private audio, printing key material or `aoc_` tokens.
-- **Tests:** unit-ish sanity ONLY (this is tooling, not product code): `node --test tools/stt-eval/__tests__/` for pure Node helpers, and `--selftest` flags on the two Python scripts (WER normalization + gold-adjudication prompt assembly on tiny synthetic strings). NO repo guard-test ceremony; the exclude-and-baseline npm-test protocol is NOT required. No repo TS files may be touched (then `tsc` is moot; final task verifies none were).
+- **Tests:** unit-ish sanity ONLY (this is tooling, not product code): `node --test "tools/stt-eval/__tests__/*.test.mjs"` for pure Node helpers, and `--selftest` flags on the two Python scripts (WER normalization + gold-adjudication prompt assembly on tiny synthetic strings). NO repo guard-test ceremony; the exclude-and-baseline npm-test protocol is NOT required. No repo TS files may be touched (then `tsc` is moot; final task verifies none were).
 - **Commits:** conventional commits, each with the Amplifier co-author trailer:
 
   ```
@@ -157,7 +157,7 @@ git rm tools/stt-eval/lib/args.mjs tools/stt-eval/lib/corpus.mjs \
 
 - [ ] **Step 2: Verify the kept tests still pass**
 
-Run: `node --test tools/stt-eval/__tests__/`
+Run: `node --test "tools/stt-eval/__tests__/*.test.mjs"`
 Expected: PASS — 2 tests (pacer), 0 failures. (One pacer test is wall-clock-based; if it flakes, rerun once before investigating.)
 
 - [ ] **Step 3: Verify `ws` and `https-proxy-agent` resolve from the worktree**
@@ -1537,15 +1537,25 @@ def judge_call(messages, proxies, ca_path):
         proxies=proxies, verify=ca_path, timeout=300)
     if resp.status_code != 200:
         sys.exit(f"FATAL: judge HTTP {resp.status_code}: {resp.text[:300]}")
-    j = resp.json()
+    # Ledger truthfulness: a 200 means money was spent, so record spend BEFORE
+    # extracting choices/content or writing the cache — either can fail/abort, and
+    # the $5-cap ledger must still reflect the paid call (same rule as run-*.mjs).
+    j = {}
+    try:
+        j = resp.json()
+        u = j["usage"]
+        spend = {"leg": "judge", "tokensIn": int(u["prompt_tokens"]),
+                 "tokensOut": int(u["completion_tokens"])}
+        spend["estUsd"] = round(spend["tokensIn"] / 1e6 * USD_PER_MTOK_IN
+                                + spend["tokensOut"] / 1e6 * USD_PER_MTOK_OUT, 5)
+    except Exception:  # noqa: BLE001 - body/usage malformed: charge the preflight estimate
+        spend = {"leg": "judge", "tokensIn": 0, "tokensOut": 0, "estUsd": est_next, "failed": True}
+    add_spend(spend)
     out = {"text": j["choices"][0]["message"]["content"].strip(),
-           "promptTokens": j.get("usage", {}).get("prompt_tokens", 0),
-           "completionTokens": j.get("usage", {}).get("completion_tokens", 0)}
+           "promptTokens": spend["tokensIn"],
+           "completionTokens": spend["tokensOut"]}
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps(out, indent=2))
-    add_spend({"leg": "judge", "tokensIn": out["promptTokens"], "tokensOut": out["completionTokens"],
-               "estUsd": round(out["promptTokens"] / 1e6 * USD_PER_MTOK_IN
-                               + out["completionTokens"] / 1e6 * USD_PER_MTOK_OUT, 5)})
     return out, False
 
 
@@ -2040,7 +2050,7 @@ standard tier). A full run costs ~$3.50-4.50.
 
 ## Tests
 
-    node --test tools/stt-eval/__tests__/
+    node --test "tools/stt-eval/__tests__/*.test.mjs"
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py --selftest
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
 
@@ -2081,7 +2091,7 @@ This task produces deliverables 2 and 3: the actual run and the results. It writ
 ```bash
 bash tools/stt-eval/setup.sh
 node tools/stt-eval/lib/gateway.mjs --probe
-node --test tools/stt-eval/__tests__/
+node --test "tools/stt-eval/__tests__/*.test.mjs"
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py --selftest
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
 node tools/stt-eval/extract-clips.mjs
@@ -2194,7 +2204,7 @@ Run: `git status --porcelain` — expected: empty (this task writes only under /
 - [ ] **Step 1: Full test sweep**
 
 ```bash
-node --test tools/stt-eval/__tests__/
+node --test "tools/stt-eval/__tests__/*.test.mjs"
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py --selftest
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
 ```
