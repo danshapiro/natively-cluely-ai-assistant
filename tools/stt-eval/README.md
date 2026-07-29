@@ -45,7 +45,7 @@ Committed docs may contain counts and methodology only. Never print or copy
 
 ## Local streaming legs
 
-Two additional $0 legs evaluate LOCAL STREAMING (not just local batch); both
+Three additional $0 legs evaluate LOCAL STREAMING (not just local batch); all
 record spend-ledger entries at $0 so the cost table stays complete.
 
 - **Leg A — `parakeet-stream`** (parakeet-tdt-0.6b-v3 CHUNKED-STREAM): a
