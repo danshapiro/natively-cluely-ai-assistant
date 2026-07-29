@@ -772,7 +772,13 @@ async function main() {
 
   const ctx = await getGatewayContext();
   const ws = new WebSocket('wss://api.openai.com/v1/realtime?intent=transcription', buildWsOptions(ctx));
-  const trace = fs.createWriteStream(path.join(traceDir, `grw-${args.mode}-${args.clip}.jsonl`));
+  const tracePath = path.join(traceDir, `grw-${args.mode}-${args.clip}.jsonl`);
+  // Trace goes to a .partial temp path and is renamed to the final path only on full
+  // success (same pattern as run-deepgram.mjs): idempotency is keyed on segments.jsonl,
+  // not the trace, so a failed run must never leave a truncated trace at the final path
+  // for make_report.py's latency_stats() to consume as real data.
+  const partialPath = `${tracePath}.partial`;
+  const trace = fs.createWriteStream(partialPath);
   const tr = (o) => trace.write(JSON.stringify({ tWall: Date.now(), ...o }) + '\n');
 
   // Commit/segment bookkeeping (validated against the realtime spec + a live probe):
@@ -827,28 +833,6 @@ async function main() {
   });
   ws.on('error', (e) => { fatal = new Error(scrub(e.message)); });
 
-  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
-  ws.send(JSON.stringify({
-    type: 'session.update',
-    session: {
-      type: 'transcription',
-      audio: {
-        input: {
-          format: { type: 'audio/pcm', rate: RATE },
-          transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
-          noise_reduction: { type: 'near_field' },
-          // turn_detection is deliberately ABSENT - NOT null. LIVE-VERIFIED ground truth
-          // (docs/plans/2026-07-27-stt-gpt-realtime-whisper.md:29,258-264): sending the
-          // key in ANY form (even null) is rejected with code:'invalid_value' on
-          // 'session.audio.input.turn_detection' and NO session.updated ack; the key
-          // must be OMITTED. Production OpenAIStreamingSTT.ts omits it too. With it
-          // omitted there is no server VAD for this model; manual commit is the only
-          // finalization path (which is exactly what this harness emulates).
-        },
-      },
-    },
-  }));
-
   const sendCommit = (audioMs) => {
     const eventId = `commit_${++commitSeq}`;
     ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', event_id: eventId }));
@@ -857,64 +841,114 @@ async function main() {
   };
 
   const committer = makeCommitter();
-  const tStart = Date.now();
-  await streamPcm(pcm, {
-    rate: RATE, pace: args.pace, chunkMs: 100,
-    onChunk: (chunk, audioMs) => {
+  // The ledger must reflect money ACTUALLY spent: once any audio has streamed to the
+  // WS, real OpenAI cost was incurred whether or not the run later fails (integrity
+  // gate, late fatal). Record spend exactly once on EVERY exit path for the audio
+  // actually sent; failed runs are marked "failed": true so --force retries stay
+  // visible against the hard $5 cap. Nothing streamed (early failure / skip) = no entry.
+  let audioMsStreamed = 0;
+  let spendRecorded = false;
+  const recordSpend = (failed) => {
+    if (spendRecorded || audioMsStreamed <= 0) return;
+    spendRecorded = true;
+    const streamedMin = audioMsStreamed / 60000;
+    addSpend({
+      leg,
+      audioMin: Number(streamedMin.toFixed(2)),
+      estUsd: Number((streamedMin * GRW_USD_PER_MIN).toFixed(4)),
+      ...(failed ? { failed: true } : {}),
+    });
+  };
+  try {
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+    ws.send(JSON.stringify({
+      type: 'session.update',
+      session: {
+        type: 'transcription',
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: RATE },
+            transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
+            noise_reduction: { type: 'near_field' },
+            // turn_detection is deliberately ABSENT - NOT null. LIVE-VERIFIED ground truth
+            // (docs/plans/2026-07-27-stt-gpt-realtime-whisper.md:29,258-264): sending the
+            // key in ANY form (even null) is rejected with code:'invalid_value' on
+            // 'session.audio.input.turn_detection' and NO session.updated ack; the key
+            // must be OMITTED. Production OpenAIStreamingSTT.ts omits it too. With it
+            // omitted there is no server VAD for this model; manual commit is the only
+            // finalization path (which is exactly what this harness emulates).
+          },
+        },
+      },
+    }));
+
+    const tStart = Date.now();
+    await streamPcm(pcm, {
+      rate: RATE, pace: args.pace, chunkMs: 100,
+      onChunk: (chunk, audioMs) => {
+        if (fatal) throw fatal;
+        ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.toString('base64') }));
+        audioMsStreamed += (chunk.length / (RATE * 2)) * 1000;
+        tr({ type: 'send', audioMs });
+        if (committer.onAppend(100) === 'commit') sendCommit(audioMs + 100);
+      },
+    });
+    if (committer.flush() === 'commit') sendCommit((pcm.length / (RATE * 2)) * 1000);
+
+    // Drain: wait until every commit is acked/nacked AND every acked item reached a
+    // terminal state (completed or failed).
+    const deadline = Date.now() + 90000;
+    const unresolved = () =>
+      pendingCommits.length > 0 ||
+      ackedCommits.some((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+    while (unresolved() && Date.now() < deadline) {
       if (fatal) throw fatal;
-      ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.toString('base64') }));
-      tr({ type: 'send', audioMs });
-      if (committer.onAppend(100) === 'commit') sendCommit(audioMs + 100);
-    },
-  });
-  if (committer.flush() === 'commit') sendCommit((pcm.length / (RATE * 2)) * 1000);
-
-  // Drain: wait until every commit is acked/nacked AND every acked item reached a
-  // terminal state (completed or failed).
-  const deadline = Date.now() + 90000;
-  const unresolved = () =>
-    pendingCommits.length > 0 ||
-    ackedCommits.some((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
-  while (unresolved() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
     if (fatal) throw fatal;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  if (fatal) throw fatal;
-  ws.close();
-  trace.end();
-  const wallSeconds = (Date.now() - tStart) / 1000;
+    ws.close();
+    await new Promise((res, rej) => { trace.on('finish', res); trace.on('error', rej); trace.end(); });
+    const wallSeconds = (Date.now() - tStart) / 1000;
 
-  // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
-  // must never lock in silently-corrupt segments) and exit non-zero.
-  const missing = ackedCommits.filter((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
-  const problems = [];
-  if (commitSeq !== ackedCommits.length + nacked.length + pendingCommits.length) {
-    problems.push(`commit accounting broken: ${commitSeq} sent != ${ackedCommits.length} acked + ${nacked.length} nacked + ${pendingCommits.length} pending`);
-  }
-  if (pendingCommits.length) problems.push(`${pendingCommits.length} commits never acked`);
-  if (nacked.length) problems.push(`${nacked.length} commits rejected by the server`);
-  if (failedItems.size) problems.push(`${failedItems.size} segments FAILED: ${[...failedItems.values()].slice(0, 2).join('; ')}`);
-  if (missing.length) problems.push(`${missing.length} segments never completed within the 90s drain`);
-  if (problems.length) {
-    throw new Error(`GRW ${args.clip} integrity failure - no output written: ${problems.join(' | ')} ` +
-      `(retry with --force and a lower --pace, e.g. 4)`);
-  }
+    // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
+    // must never lock in silently-corrupt segments) and exit non-zero.
+    const missing = ackedCommits.filter((c) => !textForItem.has(c.itemId) && !failedItems.has(c.itemId));
+    const problems = [];
+    if (commitSeq !== ackedCommits.length + nacked.length + pendingCommits.length) {
+      problems.push(`commit accounting broken: ${commitSeq} sent != ${ackedCommits.length} acked + ${nacked.length} nacked + ${pendingCommits.length} pending`);
+    }
+    if (pendingCommits.length) problems.push(`${pendingCommits.length} commits never acked`);
+    if (nacked.length) problems.push(`${nacked.length} commits rejected by the server`);
+    if (failedItems.size) problems.push(`${failedItems.size} segments FAILED: ${[...failedItems.values()].slice(0, 2).join('; ')}`);
+    if (missing.length) problems.push(`${missing.length} segments never completed within the 90s drain`);
+    if (problems.length) {
+      throw new Error(`GRW ${args.clip} integrity failure - no output written: ${problems.join(' | ')} ` +
+        `(retry with --force and a lower --pace, e.g. 4)`);
+    }
 
-  // Segments: acked commit k covers (audioMs of acked commit k-1, audioMs of commit k].
-  const segments = ackedCommits.map((c, k) => ({
-    startS: (k === 0 ? 0 : ackedCommits[k - 1].audioMs) / 1000,
-    endS: c.audioMs / 1000,
-    text: textForItem.get(c.itemId),
-  }));
-  fs.writeFileSync(segPath, segments.map((s) => JSON.stringify(s)).join('\n') + '\n');
-  fs.writeFileSync(path.join(outDir, `${args.clip}.txt`), segments.map((s) => s.text).join('\n') + '\n');
-  fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
-    audioSeconds: pcm.length / (RATE * 2), wallSeconds, pace: args.pace, mode: args.mode,
-  }, null, 2));
-  addSpend({ leg, audioMin: Number(audioMin.toFixed(2)), estUsd: Number(estUsd.toFixed(4)) });
-  console.log(`grw ${args.mode} ${args.clip}: ${segments.length} segments, ` +
-    `${segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0)} words, ` +
-    `$${estUsd.toFixed(3)}, wall ${wallSeconds.toFixed(0)}s`);
+    // Segments: acked commit k covers (audioMs of acked commit k-1, audioMs of commit k].
+    const segments = ackedCommits.map((c, k) => ({
+      startS: (k === 0 ? 0 : ackedCommits[k - 1].audioMs) / 1000,
+      endS: c.audioMs / 1000,
+      text: textForItem.get(c.itemId),
+    }));
+    fs.writeFileSync(segPath, segments.map((s) => JSON.stringify(s)).join('\n') + '\n');
+    fs.writeFileSync(path.join(outDir, `${args.clip}.txt`), segments.map((s) => s.text).join('\n') + '\n');
+    fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
+      audioSeconds: pcm.length / (RATE * 2), wallSeconds, pace: args.pace, mode: args.mode,
+    }, null, 2));
+    fs.renameSync(partialPath, tracePath);
+    recordSpend(false);
+    console.log(`grw ${args.mode} ${args.clip}: ${segments.length} segments, ` +
+      `${segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0)} words, ` +
+      `$${estUsd.toFixed(3)}, wall ${wallSeconds.toFixed(0)}s`);
+  } catch (e) {
+    trace.destroy();
+    try { fs.rmSync(partialPath, { force: true }); } catch {} // best-effort cleanup
+    throw e;
+  } finally {
+    recordSpend(true); // no-op on success (already recorded) or if nothing streamed
+  }
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
@@ -1026,6 +1060,10 @@ async function runBatch(args, key) {
     body,
   });
   if (!res.ok) throw new Error(`Deepgram batch HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  // Ledger must reflect money ACTUALLY spent (same principle as run-grw.mjs): once the
+  // POST succeeded the audio is billed, so record spend BEFORE response parsing/writes -
+  // a failure past this point must not lose the ledger entry.
+  addSpend({ leg: `deepgram-batch-${args.clip}`, audioMin, estUsd: Number(estUsd.toFixed(4)) });
   const json = await res.json();
   const alt = json.results.channels[0].alternatives[0];
   const words = alt.words ?? [];
@@ -1045,7 +1083,6 @@ async function runBatch(args, key) {
   fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
     audioSeconds: clip.durationS, wallSeconds: (Date.now() - t0) / 1000,
   }, null, 2));
-  addSpend({ leg: `deepgram-batch-${args.clip}`, audioMin, estUsd: Number(estUsd.toFixed(4)) });
   console.log(`deepgram batch ${args.clip}: ${words.length} words, $${estUsd.toFixed(3)}`);
 }
 
@@ -1067,7 +1104,11 @@ async function runStream(args, key) {
     + `&sample_rate=${RATE}&channels=1&smart_format=true&interim_results=true`
     + '&endpointing=300&utterance_end_ms=1000&vad_events=true';
   const ws = new WebSocket(url, { headers: { Authorization: `Token ${key}` } });
-  const trace = fs.createWriteStream(path.join(traceDir, `deepgram-stream-${args.clip}.jsonl`));
+  // Trace goes to a .partial temp path and is renamed to the final path only on full
+  // success: a failed run must never leave a file that the existsSync idempotency
+  // guard above would treat as a completed leg.
+  const partialPath = `${tracePath}.partial`;
+  const trace = fs.createWriteStream(partialPath);
   const tr = (o) => trace.write(JSON.stringify({ tWall: Date.now(), ...o }) + '\n');
   let fatal = null;
   let closed = false;
@@ -1082,23 +1123,62 @@ async function runStream(args, key) {
   });
   ws.on('error', (e) => { fatal = new Error(e.message.replace(/Token \S+/g, 'Token ***')); });
   ws.on('close', () => { closed = true; });
-  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
 
-  await streamPcm(pcm, {
-    rate: RATE, pace: 1, chunkMs: 100,
-    onChunk: (chunk, audioMs) => {
+  // The ledger must reflect money ACTUALLY spent (same principle as run-grw.mjs):
+  // Deepgram bills streamed audio as it is sent, so on ANY exit after streaming began,
+  // record spend exactly once for the audio actually streamed; failed runs are marked
+  // "failed": true. Nothing streamed (pre-connect failure / skip) = no entry.
+  let audioMsStreamed = 0;
+  let spendRecorded = false;
+  const recordSpend = (failed) => {
+    if (spendRecorded || audioMsStreamed <= 0) return;
+    spendRecorded = true;
+    const streamedMin = audioMsStreamed / 60000;
+    addSpend({
+      leg: `deepgram-stream-${args.clip}`,
+      audioMin: Number(streamedMin.toFixed(2)),
+      estUsd: Number((streamedMin * DG_USD_PER_MIN).toFixed(4)),
+      ...(failed ? { failed: true } : {}),
+    });
+  };
+  try {
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+
+    await streamPcm(pcm, {
+      rate: RATE, pace: 1, chunkMs: 100,
+      onChunk: (chunk, audioMs) => {
+        if (fatal) throw fatal;
+        ws.send(chunk);
+        audioMsStreamed += (chunk.length / (RATE * 2)) * 1000;
+        tr({ type: 'send', audioMs });
+      },
+    });
+    ws.send(JSON.stringify({ type: 'CloseStream' }));
+    const deadline = Date.now() + 15000;
+    while (!closed && Date.now() < deadline) {
       if (fatal) throw fatal;
-      ws.send(chunk);
-      tr({ type: 'send', audioMs });
-    },
-  });
-  ws.send(JSON.stringify({ type: 'CloseStream' }));
-  const deadline = Date.now() + 15000;
-  while (!closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-  trace.end();
-  addSpend({ leg: `deepgram-stream-${args.clip}`, audioMin: Number(audioMin.toFixed(2)),
-             estUsd: Number(estUsd.toFixed(4)) });
-  console.log(`deepgram stream ${args.clip}: trace written, $${estUsd.toFixed(3)}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // HARD integrity gate (same pattern as run-grw.mjs): a late WS error or a drain
+    // timeout means the trace is (or may be) truncated - throw so the .partial is
+    // removed, never renamed to the final path the idempotency guard above would
+    // treat as a completed leg and make_report.py would consume as real latency data.
+    if (fatal) throw fatal;
+    if (!closed) {
+      throw new Error(`deepgram stream ${args.clip}: 15s drain deadline expired before server close - ` +
+        'trace may be truncated, no output written (retry with --force)');
+    }
+    await new Promise((res, rej) => { trace.on('finish', res); trace.on('error', rej); trace.end(); });
+    fs.renameSync(partialPath, tracePath);
+    recordSpend(false);
+    console.log(`deepgram stream ${args.clip}: trace written, $${estUsd.toFixed(3)}`);
+  } catch (e) {
+    trace.destroy();
+    try { fs.rmSync(partialPath, { force: true }); } catch {} // best-effort cleanup
+    throw e;
+  } finally {
+    recordSpend(true); // no-op on success (already recorded) or if nothing streamed
+  }
 }
 
 const args = parseArgs(process.argv);
