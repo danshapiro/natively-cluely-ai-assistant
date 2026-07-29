@@ -662,8 +662,8 @@ Standalone minimal WS client with the SAME session shape as `electron/audio/Open
   - CLI: `node tools/stt-eval/run-grw.mjs --clip clip1 --mode accuracy [--pace 8] [--maxSeconds 60] [--force]`
     - mode `accuracy`: default pace 8; mode `latency`: forces pace 1
     - `--maxSeconds N` = smoke: slices the PCM and writes under `$OUT/smoke/` instead
-    - idempotent: skips if `segments.jsonl` exists unless `--force`
-  - Outputs: `$OUT/transcripts/grw/<clipId>.{segments.jsonl,txt,meta.json}` and `$OUT/traces/grw-<mode>-<clipId>.jsonl`
+    - idempotent (BOTH modes): skips if that mode's `segments.jsonl` exists unless `--force`
+  - Outputs: accuracy -> `$OUT/transcripts/grw/<clipId>.{segments.jsonl,txt,meta.json}`; latency -> `$OUT/transcripts/grw-latency/<clipId>.{...}` (mode-scoped so the pace-1 latency leg never overwrites the pace-8 accuracy artifacts consumed by Task 8 and the pace guard); traces -> `$OUT/traces/grw-<mode>-<clipId>.jsonl`
   - Trace line schema (consumed by Task 9): `{"tWall":ms,"type":"send","audioMs":n}` | `{"tWall","type":"commit","audioMs":n}` | `{"tWall","type":"delta","itemId":s}` | `{"tWall","type":"committed","itemId":s}` | `{"tWall","type":"completed","itemId":s}` | `{"tWall","type":"failed","itemId":s}` | `{"tWall","type":"nack","audioMs":n}` (Task 9's latency stats read only the first five types; `failed`/`nack` are additive diagnostics)
 
 - [ ] **Step 1: Write the failing test**
@@ -746,12 +746,16 @@ async function main() {
   const args = parseArgs(process.argv);
   const OUT = outRoot();
   const smoke = args.maxSeconds !== null;
-  const outDir = path.join(smoke ? path.join(OUT, 'smoke') : OUT, 'transcripts', 'grw');
+  // Mode-scoped output dirs: the latency leg must NEVER overwrite the accuracy
+  // artifacts (Task 8 adjudication and the Step 2b pace guard read transcripts/grw/,
+  // which stays pace-8 accuracy output only).
+  const grwDir = args.mode === 'latency' ? 'grw-latency' : 'grw';
+  const outDir = path.join(smoke ? path.join(OUT, 'smoke') : OUT, 'transcripts', grwDir);
   const traceDir = path.join(smoke ? path.join(OUT, 'smoke') : OUT, 'traces');
   fs.mkdirSync(outDir, { recursive: true });
   fs.mkdirSync(traceDir, { recursive: true });
   const segPath = path.join(outDir, `${args.clip}.segments.jsonl`);
-  if (fs.existsSync(segPath) && !args.force && args.mode === 'accuracy') {
+  if (fs.existsSync(segPath) && !args.force) {
     console.log(`grw ${args.clip}: output exists, skipping (use --force to redo)`);
     return;
   }
@@ -801,7 +805,10 @@ async function main() {
       const c = pendingCommits.shift(); // committed acks arrive in commit order
       if (c) ackedCommits.push({ audioMs: c.audioMs, tWall: c.tWall, itemId: msg.item_id });
     } else if (msg.type === 'session.updated') {
-      // The API default is server_vad ON; auto-commits would corrupt segment boundaries.
+      // Defensive assertion only: we OMIT turn_detection in session.update (see below),
+      // and repo ground truth says manual commit is the ONLY finalization path for this
+      // model. If the server ever echoes turn_detection enabled anyway, auto-commits
+      // would corrupt segment boundaries - refuse to run.
       const td = msg.session?.audio?.input?.turn_detection;
       if (td != null) {
         fatal = new Error(`GRW session came back with turn_detection ENABLED (${scrub(JSON.stringify(td))}) - refusing to run`);
@@ -830,7 +837,13 @@ async function main() {
           format: { type: 'audio/pcm', rate: RATE },
           transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
           noise_reduction: { type: 'near_field' },
-          turn_detection: null, // explicit: the server default is server_vad ON (asserted via session.updated above)
+          // turn_detection is deliberately ABSENT - NOT null. LIVE-VERIFIED ground truth
+          // (docs/plans/2026-07-27-stt-gpt-realtime-whisper.md:29,258-264): sending the
+          // key in ANY form (even null) is rejected with code:'invalid_value' on
+          // 'session.audio.input.turn_detection' and NO session.updated ack; the key
+          // must be OMITTED. Production OpenAIStreamingSTT.ts omits it too. With it
+          // omitted there is no server VAD for this model; manual commit is the only
+          // finalization path (which is exactly what this harness emulates).
         },
       },
     },
@@ -1040,6 +1053,11 @@ async function runStream(args, key) {
   const { OUT, clip } = loadClip(args);
   const traceDir = path.join(OUT, 'traces');
   fs.mkdirSync(traceDir, { recursive: true });
+  const tracePath = path.join(traceDir, `deepgram-stream-${args.clip}.jsonl`);
+  if (fs.existsSync(tracePath) && !args.force) {
+    console.log(`deepgram stream ${args.clip}: trace exists, skipping (use --force to redo)`);
+    return;
+  }
   const pcm = fs.readFileSync(clip.pcm24k);
   const audioMin = pcm.length / (RATE * 2) / 60;
   const estUsd = audioMin * DG_USD_PER_MIN;
@@ -1249,8 +1267,8 @@ def main():
             text = r if isinstance(r, str) else getattr(r, "text", str(r))
             segments.append({"startS": start_s, "endS": end_s, "text": text.strip()})
             audio_s = end_s
-            if args.smoke:
-                break
+            if args.smoke and len(segments) >= 2:
+                break  # smoke = first TWO 30s chunks (matches --smoke help + smoke Expected)
         proc_s = time.monotonic() - t0
         seg_path.write_text("".join(json.dumps(s) + "\n" for s in segments))
         (out_dir / f"{clip['clipId']}.txt").write_text("\n".join(s["text"] for s in segments) + "\n")
@@ -1957,7 +1975,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 
 ### Task 11: THE EVAL RUN (execute everything, verify sanity, budget, report)
 
-This task produces deliverables 2 and 3: the actual run and the results. It writes NO repo files (nothing to commit). Earlier smokes already populated some outputs; every command below is idempotent, so reuse is free. Run each command from the repo root; give long-running commands generous timeouts (noted). If any leg throws `BUDGET STOP`, obey it: skip that leg, note it, and continue — never raise the cap.
+This task produces deliverables 2 and 3: the actual run and the results. It writes NO repo files (nothing to commit). Earlier smokes already populated some outputs; every command below is idempotent (each provider leg skips when its own mode-scoped output already exists) EXCEPT Step 2b, which deliberately passes `--force` and re-spends ~$0.05 each time it is run. The GRW latency leg writes to `transcripts/grw-latency/` and never touches the pace-8 accuracy artifacts in `transcripts/grw/`. Run each command from the repo root; give long-running commands generous timeouts (noted). If any leg throws `BUDGET STOP`, obey it: skip that leg, note it, and continue — never raise the cap.
 
 **Files:**
 - Create (all under `/tmp/stt-eval/`, NEVER committed): complete transcripts/traces/gold trees and `report.md`; plus the durable ledger `~/.local/state/stt-eval/spend.jsonl` (also never committed).
