@@ -182,10 +182,16 @@ def recommendation_block(wer, parity_mean, pn, lat, stream_lat):
         return f"{v / 1000:.1f}" if isinstance(v, (int, float)) else "n/a"
 
     def _verdict3(bws_wer, dg_wer, aborted):
-        if aborted or bws_wer is None:
+        if aborted:
             return ("parakeet-buffered-stream is NOT viable on this CPU: it fell "
                     "behind real time at every parameter setting tried. Parakeet "
                     "streaming needs hardware headroom Iago cannot assume.")
+        if bws_wer is None:
+            # No WER rows and no lagAborted meta = the leg was never run (or its
+            # /tmp artifacts are gone). Aborted runs still write artifacts, so
+            # this state must not be conflated with a measured NOT-viable verdict.
+            return ("INCOMPLETE: parakeet-buffered-stream has no measured results "
+                    "(leg not run or artifacts missing) \u2014 do not conclude.")
         if bws_wer <= dg_wer + 0.02:
             return ("parakeet-buffered-stream is accuracy-competitive with "
                     "Deepgram nova-3; the decision now rests on commit lag vs "
@@ -601,9 +607,18 @@ def selftest():
     row3 = local_latency_row("z", {"ttfiMs": 1.0, "postStopMs": 1.0,
                                    "feedRtfCpu": 0.1, "lagAborted": True})
     assert "LAG-ABORTED" in row3
-    # recommendation block must not blow up when a provider has no rows
+    # recommendation block must not blow up when a provider has no rows,
+    # and a never-run buffered leg must render INCOMPLETE, not a fabricated
+    # "NOT viable" verdict (no artifacts = not run; aborted runs write artifacts)
     txt = recommendation_block({}, {}, {}, {}, {})
     assert "RECOMMENDATION" in txt
+    assert "NOT viable" not in txt, txt
+    assert "INCOMPLETE: parakeet-buffered-stream has no measured results" in txt, txt
+    # a lag-aborted run (artifacts present, lagAborted set) still gets the
+    # measured NOT-viable verdict
+    ab_rows = [{"clip": "clip1", "wer": 0.2, "meta": {"lagAborted": True}}]
+    txt_ab = recommendation_block({"parakeet-buffered-stream": ab_rows}, {}, {}, {}, {})
+    assert "NOT viable" in txt_ab, txt_ab
     # abort-threshold prose quotes LAG_ABORT_S (20 s), not WINDOW_MAX_S's 30 s
     assert f"{LAG_ABORT_S:g} s abort threshold" in txt, txt
     assert "30 s abort threshold" not in txt, txt
