@@ -333,6 +333,161 @@ def cmd_smoke():
                         "degenerate": len(ct.cs.committed) == 0}))
 
 
+def latency_from_events(events):
+    by = {}
+    for e in events:
+        by.setdefault(e["ev"], e["t"])
+    ttfi = ((by["first_interim"] - by["feed_start"]) * 1000
+            if "first_interim" in by else None)
+    return {"ttfiMs": ttfi,
+            "postStopMs": (by["final"] - by["last_sample"]) * 1000}
+
+
+def commit_lag_stats(commit_events, feed_start_t):
+    """Commit lag per word: commit wall time minus the wall time the word's
+    audio END position was fed. APPROXIMATION: word end time comes from the
+    TDT token frame index (0.08 s frames, tokens may trail their acoustics),
+    and wall(t_audio) = feed_start_t + t_audio, exact under absolute-deadline
+    pacing. No per-word forced alignment."""
+    lags = []
+    for wall_t, words in commit_events:
+        for _, _, end_s in words:
+            lags.append((wall_t - (feed_start_t + end_s)) * 1000.0)
+    if not lags:
+        return {"commitLagMedianMs": None, "commitLagP90Ms": None,
+                "nCommitLagWords": 0}
+    return {"commitLagMedianMs": round(_med(lags), 1),
+            "commitLagP90Ms": round(_p90(lags), 1),
+            "nCommitLagWords": len(lags)}
+
+
+def _p90(xs):
+    ys = sorted(xs)
+    return ys[max(0, int(round(0.9 * len(ys))) - 1)] if ys else 0.0
+
+
+def run_paced_clip(clip_id, provider, write_trace):
+    """Real-time paced run of one clip. Feeder thread paces 50 ms buffers on
+    an absolute-deadline schedule; the main thread decodes adaptively
+    (whenever >= EMIT_S new audio exists and the previous decode finished)."""
+    # Thread safety: feed() writes into a preallocated array then bumps
+    # self.n; the decoder reads self.n once per use. CPython's GIL makes the
+    # int publish atomic; the decoder may see slightly stale n, which only
+    # delays a decode by one poll.
+    encode, joint, vocab, blank_id = load_sessions()
+    clip = clips_by_id()[clip_id]
+    samples = read_wav16k(clip["wav16k"])
+    audio_s = len(samples) / SR
+    ct = BufferedTranscriber(encode, joint, vocab, blank_id,
+                             capacity_samples=len(samples))
+
+    events = []
+    ev = lambda name: events.append({"ev": name, "t": time.monotonic()})
+    trace_path = OUT / "traces" / f"{provider}-{clip_id}.jsonl"
+    trace = open(f"{trace_path}.partial", "w") if write_trace else None
+    tr = (lambda **o: (trace.write(json.dumps({"tWall": time.time(), **o}) + "\n"),
+                       trace.flush())) if trace else (lambda **o: None)
+
+    done = threading.Event()
+
+    def feeder():
+        t_start = time.monotonic()
+        for off in range(0, len(samples), FEED_CHUNK):
+            deadline = t_start + off / SR
+            now = time.monotonic()
+            if now < deadline:
+                time.sleep(deadline - now)
+            ct.feed(samples[off:off + FEED_CHUNK])
+        ev("last_sample"); tr(ev="last_sample")
+        done.set()
+
+    cpu0, wall0 = time.process_time(), time.monotonic()
+    ev("feed_start"); tr(ev="feed_start")
+    feed_start_t = events[0]["t"]
+    th = threading.Thread(target=feeder, daemon=True)
+    th.start()
+
+    lags, decode_ends, commit_events = [], [], []
+    saw_interim = False
+    aborted = False
+    while True:
+        if done.is_set() and ct.fed_s - ct.last_window_end_s < 0.05:
+            break
+        if not ct.decode_due() and not done.is_set():
+            time.sleep(0.05)
+            continue
+        rec, newly = ct.decode_once()
+        now = time.monotonic()
+        rec["lagS"] = round(ct.fed_s - rec["windowEndS"], 2)
+        lags.append(rec["lagS"])
+        decode_ends.append(now)
+        if not saw_interim and (newly or ct.cs.interim):
+            saw_interim = True
+            ev("first_interim"); tr(ev="first_interim")
+        if newly:
+            commit_events.append((now, newly))
+            tr(ev="commit", nWords=len(newly),
+               uptoS=round(ct.cs.committed_upto_s, 2))
+        if lag_abort(lags):
+            aborted = True
+            tr(ev="lag_abort", lags=lags[-LAG_ABORT_WINDOW:])
+            break
+    if not aborted:
+        th.join()
+        rec, newly = ct.decode_final()
+        now = time.monotonic()
+        if newly:
+            commit_events.append((now, newly))
+            tr(ev="commit", nWords=len(newly),
+               uptoS=round(ct.cs.committed_upto_s, 2))
+        if not saw_interim and ct.cs.committed:
+            ev("first_interim"); tr(ev="first_interim")
+    ev("final"); tr(ev="final")
+
+    wall = time.monotonic() - wall0
+    cadences = [b - a for a, b in zip(decode_ends, decode_ends[1:])]
+    lat = latency_from_events(events) if done.is_set() else \
+        {"ttfiMs": None, "postStopMs": None}
+    meta = {"provider": provider, "clip": clip_id,
+            "mode": "latency" if write_trace else "accuracy",
+            "model": MODEL, "pacing": "real-time (absolute-deadline, 50 ms)",
+            "audioSeconds": audio_s, "wallSeconds": round(wall, 2),
+            "rtf": round(wall / audio_s, 3),
+            "feedRtfCpu": round((time.process_time() - cpu0) / audio_s, 3),
+            "feedRtfWall": round(wall / audio_s, 3),
+            **lat,
+            **commit_lag_stats(commit_events, feed_start_t),
+            "cadenceMedianS": round(_med(cadences), 2) if cadences else None,
+            "cadenceP90S": round(_p90(cadences), 2) if cadences else None,
+            "maxLagS": max(lags) if lags else None,
+            "lagAborted": aborted,
+            "commitLagApprox": "word end = TDT token frame index (0.08 s); "
+                               "wall(t_audio) = feed_start + t_audio under pacing",
+            "notes": "buffered sliding-window re-decode, LocalAgreement-2"}
+    if trace:
+        trace.close()
+        os.replace(f"{trace_path}.partial", trace_path)
+    write_artifacts(provider, clip_id, ct, meta)
+    print(json.dumps({k: meta[k] for k in
+                      ("clip", "rtf", "ttfiMs", "postStopMs",
+                       "commitLagMedianMs", "cadenceMedianS", "maxLagS",
+                       "lagAborted")}))
+    return meta
+
+
+def cmd_accuracy(clip_ids):
+    for cid in clip_ids:
+        run_paced_clip(cid, "parakeet-buffered-stream", write_trace=False)
+    add_spend_zero("parakeet-buffered-stream",
+                   f"local accuracy run, {len(clip_ids)} clips, real-time paced")
+
+
+def cmd_latency(clip_id="clip1"):
+    run_paced_clip(clip_id, "parakeet-buffered-stream-latency", write_trace=True)
+    add_spend_zero("parakeet-buffered-stream-latency",
+                   "local latency run, clip1 real-time")
+
+
 def selftest():
     # --- window_normalize ---
     rng = np.random.default_rng(0)
@@ -482,6 +637,31 @@ def selftest():
     assert len(ct.decodes) == 3
     assert ct.cs.text()                            # non-empty transcript
 
+    # --- latency_from_events (nemotron-compatible semantics) ---
+    evs = [{"ev": "feed_start", "t": 10.0}, {"ev": "first_interim", "t": 14.2},
+           {"ev": "first_interim", "t": 15.0},  # first occurrence wins
+           {"ev": "last_sample", "t": 20.0}, {"ev": "final", "t": 21.5}]
+    lat = latency_from_events(evs)
+    # float tolerance, not equality: (14.2 - 10.0) * 1000 == 4199.999999999999
+    # in IEEE doubles (same reason nemotron_stream.py:121 uses abs(...) < 1e-6)
+    assert abs(lat["ttfiMs"] - 4200.0) < 1e-6
+    assert abs(lat["postStopMs"] - 1500.0) < 1e-6
+    assert latency_from_events(
+        [{"ev": "feed_start", "t": 0.0}, {"ev": "last_sample", "t": 9.0},
+         {"ev": "final", "t": 9.5}])["ttfiMs"] is None
+
+    # --- commit lag: wall(word audio pos) = feed_start + end_s under pacing ---
+    commits = [(105.0, [("a", 0.0, 1.0), ("b", 1.0, 2.0)]),
+               (109.0, [("c", 2.0, 3.0)])]
+    st = commit_lag_stats(commits, feed_start_t=100.0)
+    # lags: a: 105-(100+1)=4s, b: 105-102=3s, c: 109-103=6s
+    assert st["nCommitLagWords"] == 3
+    assert st["commitLagMedianMs"] == 4000.0
+    assert st["commitLagP90Ms"] == 6000.0
+
+    # --- _p90 ---
+    assert _p90([float(i) for i in range(1, 11)]) == 9.0
+
     print("parakeet_buffered selftest OK")
 
 
@@ -515,7 +695,19 @@ def main(argv):
     if "--smoke" in argv:
         cmd_smoke()
         return
-    raise SystemExit("usage: parakeet_buffered.py --selftest | --smoke")
+    mode = "accuracy"
+    clip = None
+    for i, a in enumerate(argv):
+        if a == "--mode":
+            mode = argv[i + 1]
+        if a == "--clip":
+            clip = argv[i + 1]
+    if mode == "accuracy":
+        cmd_accuracy([clip] if clip else ["clip1", "clip2", "clip3"])
+    elif mode == "latency":
+        cmd_latency(clip or "clip1")
+    else:
+        raise SystemExit(f"unknown --mode {mode}")
 
 
 if __name__ == "__main__":
