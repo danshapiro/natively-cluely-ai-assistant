@@ -80,6 +80,101 @@ def decode_window(encode, joint, feats, vocab_size, blank_id):
     return pairs
 
 
+def words_with_times(pairs, vocab, window_start_s):
+    """Merge SentencePiece pieces into words with absolute clip times.
+    A piece starting with '\u2581' begins a new word; others append to the
+    previous word. Word start = first token's frame time, end = last's.
+    Times are approximate: TDT frame indices, 0.08 s granularity, and the
+    model may emit a token 1-2 frames after its acoustics."""
+    words = []
+    for tok, fr in pairs:
+        piece = vocab[tok]
+        t = round(window_start_s + fr * FRAME_S, 4)
+        if piece.startswith("\u2581") or not words:
+            words.append([piece.lstrip("\u2581"), t, t])
+        else:
+            words[-1][0] += piece
+            words[-1][2] = t
+    return [(wd, s, e) for wd, s, e in words if wd]
+
+
+def agree_prefix(prev, cur):
+    """Length of the common word-text prefix of two word lists."""
+    n = 0
+    for a, b in zip(prev, cur):
+        if a[0] != b[0]:
+            break
+        n += 1
+    return n
+
+
+class CommitState:
+    """LocalAgreement-2 stable-prefix commitment over consecutive decodes.
+
+    Committed text is immutable. A word commits once two successive window
+    decodes agree on the word-text prefix up to and including it, unless it
+    ends within HOLDBACK_S of the current window end (unstable tail)."""
+
+    def __init__(self):
+        self.committed = []        # [(word, start_s, end_s)] append-only
+        self.committed_upto_s = 0.0
+        self.prev_tail = None      # previous decode's uncommitted words
+        self.interim = []          # current uncommitted tail
+
+    def _fresh(self, words):
+        """Drop words already covered by committed audio (with tolerance)."""
+        return [w for w in words
+                if w[2] > self.committed_upto_s + SKIP_TOL_S]
+
+    def update(self, words, window_end_s):
+        """words: full decode of the current window (absolute times).
+        Returns the newly committed words."""
+        fresh = self._fresh(words)
+        newly = []
+        if self.prev_tail is not None:
+            n = agree_prefix(self.prev_tail, fresh)
+            for w in fresh[:n]:
+                if w[2] > window_end_s - HOLDBACK_S:
+                    break
+                newly.append(w)
+        self.committed.extend(newly)
+        if newly:
+            self.committed_upto_s = newly[-1][2]
+        self.interim = fresh[len(newly):]
+        # prev_tail must be the remaining UNCOMMITTED words: the next decode's
+        # _fresh() drops committed audio, so keeping committed words here would
+        # break prefix agreement forever after the first commit.
+        self.prev_tail = list(self.interim)
+        return newly
+
+    def force_commit_until(self, cutoff_s):
+        """Window-cap safety valve: single-decode commit of interim words
+        ending at or before cutoff_s. Counted by the caller as forcedCommits.
+        These words bypass LocalAgreement-2, so they carry single-decode
+        quality (~8-10% word flicker measured in plan validation):
+        forcedCommits is a QUALITY signal, not just a stall signal."""
+        take = [w for w in self.interim if w[2] <= cutoff_s]
+        self.committed.extend(take)
+        if take:
+            self.committed_upto_s = take[-1][2]
+            self.interim = self.interim[len(take):]
+        self.prev_tail = list(self.interim)
+        return take
+
+    def finalize(self, words):
+        """End-of-clip flush: the final decode wins for the whole tail."""
+        take = self._fresh(words)
+        self.committed.extend(take)
+        if take:
+            self.committed_upto_s = take[-1][2]
+        self.interim = []
+        self.prev_tail = None
+        return take
+
+    def text(self):
+        return " ".join(w for w, _, _ in self.committed)
+
+
 def selftest():
     # --- window_normalize ---
     rng = np.random.default_rng(0)
@@ -108,6 +203,68 @@ def selftest():
     j_d = _scripted_joint({0: [(1, 0)] * 15}, VS, BLK)
     got = decode_window(_fake_encode(2), j_d, None, VS, BLK)
     assert len([p for p in got if p[1] == 0]) == MAX_TOKENS_PER_STEP
+
+    # --- words_with_times: SentencePiece piece merging + frame->time ---
+    vocab = ["\u2581hi", "\u2581there", ",", "\u2581friend"]
+    pairs = [(0, 0), (1, 5), (2, 6), (3, 10)]
+    ws = words_with_times(pairs, vocab, window_start_s=10.0)
+    assert ws == [("hi", 10.0, 10.0), ("there,", 10.4, 10.48),
+                  ("friend", 10.8, 10.8)]
+
+    # --- agree_prefix ---
+    a = [("x", 0, 1), ("y", 1, 2), ("z", 2, 3)]
+    b = [("x", 0, 1), ("y", 1, 2), ("w", 2, 3)]
+    assert agree_prefix(a, b) == 2
+    assert agree_prefix([], b) == 0
+
+    def w(*names, t0=0.0, dt=1.0):
+        return [(n, t0 + i * dt, t0 + i * dt + 0.5) for i, n in enumerate(names)]
+
+    # --- CommitState: LocalAgreement-2 ---
+    cs = CommitState()
+    # first decode: nothing can commit (no previous decode to agree with)
+    assert cs.update(w("a", "b", "c"), window_end_s=10.0) == []
+    assert cs.interim == w("a", "b", "c")
+    # second decode agrees on a,b but corrects c->d in the tail
+    got = cs.update(w("a", "b", "d"), window_end_s=10.0)
+    assert [x[0] for x in got] == ["a", "b"]
+    assert [x[0] for x in cs.committed] == ["a", "b"]
+    assert cs.committed_upto_s == 1.5
+    assert [x[0] for x in cs.interim] == ["d"]
+    # third decode agrees on d -> corrected word commits; "c" never committed
+    got = cs.update(w("a", "b", "d"), window_end_s=10.0)
+    assert [x[0] for x in got] == ["d"]
+    assert [x[0] for x in cs.committed] == ["a", "b", "d"]
+
+    # --- holdback: agreed words ending within HOLDBACK_S of window end wait ---
+    cs2 = CommitState()
+    cs2.update(w("p", "q"), window_end_s=2.0)
+    got = cs2.update(w("p", "q"), window_end_s=2.0)  # q ends at 1.5 > 2.0-1.5
+    assert [x[0] for x in got] == ["p"]
+    assert [x[0] for x in cs2.interim] == ["q"]
+
+    # --- skip filter: already-committed audio region is dropped on re-decode ---
+    fresh = cs2._fresh(w("P", "q"))  # "P" ends 0.5 <= committed_upto+tol
+    assert [x[0] for x in fresh] == ["q"]
+
+    # --- immutability: committed is append-only across updates ---
+    snap = list(cs.committed)
+    cs.update(w("a", "b", "d", "e"), window_end_s=10.0)
+    assert cs.committed[: len(snap)] == snap
+
+    # --- force_commit_until: single-decode commit up to cutoff only ---
+    cs3 = CommitState()
+    cs3.update(w("m", "n", "o"), window_end_s=30.0)
+    took = cs3.force_commit_until(1.6)  # m ends .5, n ends 1.5, o ends 2.5
+    assert [x[0] for x in took] == ["m", "n"]
+    assert [x[0] for x in cs3.interim] == ["o"]
+    assert cs3.committed_upto_s == 1.5
+
+    # --- finalize: end-of-clip flush commits the whole remaining tail ---
+    got = cs3.finalize(w("m", "n", "o", "p"))
+    assert [x[0] for x in got] == ["o", "p"]
+    assert cs3.text() == "m n o p"
+    assert cs3.interim == []
 
     print("parakeet_buffered selftest OK")
 
