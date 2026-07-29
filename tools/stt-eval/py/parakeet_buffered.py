@@ -206,6 +206,133 @@ def lag_abort(lags, limit_s=LAG_ABORT_S, window=LAG_ABORT_WINDOW):
     return all(x > limit_s for x in lags[-window:])
 
 
+class BufferedTranscriber:
+    """Rolling-buffer orchestrator: feed audio, re-decode a sliding window,
+    commit by stable-prefix agreement. Preallocated buffer (O(1) feed)."""
+
+    def __init__(self, encode, joint, vocab, blank_id, capacity_samples):
+        self.encode, self.joint = encode, joint
+        self.vocab, self.blank_id = vocab, blank_id
+        self.vocab_size = len(vocab)
+        self.cs = CommitState()
+        self.samples = np.zeros(capacity_samples, np.float32)
+        self.n = 0
+        self.decodes = []
+        self.forced_commits = 0
+        self.last_window_end_s = 0.0
+
+    def feed(self, buf):
+        self.samples[self.n:self.n + len(buf)] = buf
+        self.n += len(buf)
+
+    @property
+    def fed_s(self):
+        return self.n / SR
+
+    def decode_due(self):
+        return self.fed_s - self.last_window_end_s >= EMIT_S
+
+    def _decode(self, final):
+        fed_s = self.fed_s
+        if needs_force_commit(fed_s, self.cs.committed_upto_s):
+            took = self.cs.force_commit_until(force_commit_cutoff(fed_s))
+            self.forced_commits += len(took)
+        start_s, end_s = window_bounds(fed_s, self.cs.committed_upto_s)
+        wav = self.samples[int(start_s * SR):int(end_s * SR)]
+        feats = log_mel(wav)
+        n_valid = len(wav) // 160
+        feats = window_normalize(feats[:n_valid])
+        t0 = time.monotonic()
+        pairs = decode_window(self.encode, self.joint, feats,
+                              self.vocab_size, self.blank_id)
+        decode_wall = time.monotonic() - t0
+        words = words_with_times(pairs, self.vocab, start_s)
+        if final:
+            newly = self.cs.finalize(words)
+        else:
+            newly = self.cs.update(words, end_s)
+        rec = {"windowStartS": round(start_s, 2), "windowEndS": round(end_s, 2),
+               "decodeWallS": round(decode_wall, 3), "nTokens": len(pairs),
+               "nCommitted": len(newly), "lagS": None}
+        self.decodes.append(rec)
+        self.last_window_end_s = end_s
+        return rec, newly
+
+    def decode_once(self):
+        return self._decode(final=False)
+
+    def decode_final(self):
+        """End-of-clip flush: decode the remaining uncommitted tail once more
+        and commit all of it (final decode wins)."""
+        return self._decode(final=True)
+
+
+def run_fast(ct, samples):
+    """Fast-fed drive loop (no pacing). Debug/smoke only - published accuracy
+    runs are real-time paced (pacing affects what gets committed)."""
+    step = int(EMIT_S * SR)
+    for off in range(0, len(samples), step):
+        ct.feed(samples[off:off + step])
+        ct.decode_once()
+    ct.decode_final()
+
+
+def write_artifacts(prov, clip_id, ct, meta, out_root=None):
+    d = (out_root or OUT) / "transcripts" / prov
+    d.mkdir(parents=True, exist_ok=True)
+    text = ct.cs.text()
+    (d / f"{clip_id}.txt").write_text(text + "\n")
+    with open(d / f"{clip_id}.segments.jsonl", "w") as f:
+        for rec in ct.decodes:
+            f.write(json.dumps(rec) + "\n")
+    full = dict(meta)
+    decode_walls = [r["decodeWallS"] for r in ct.decodes]
+    full.update({
+        "degenerate": len(ct.cs.committed) == 0,
+        "decodes": len(ct.decodes),
+        "committedWords": len(ct.cs.committed),
+        "forcedCommits": ct.forced_commits,
+        "decodeWallMedianS": round(_med(decode_walls), 3) if decode_walls else None,
+        "windowS": WINDOW_S, "emitS": EMIT_S, "holdbackS": HOLDBACK_S,
+        "windowMaxS": WINDOW_MAX_S, "tailKeepS": TAIL_KEEP_S,
+    })
+    (d / f"{clip_id}.meta.json").write_text(json.dumps(full, indent=2) + "\n")
+    return text
+
+
+def _med(xs):
+    ys = sorted(xs)
+    return ys[len(ys) // 2] if ys else 0.0
+
+
+def clips_by_id():
+    manifest = json.loads((OUT / "audio" / "manifest.json").read_text())
+    return {c["clipId"]: c for c in manifest["clips"]}
+
+
+def cmd_smoke():
+    encode, joint, vocab, blank_id = load_sessions()
+    clip = clips_by_id()["clip1"]
+    samples = read_wav16k(clip["wav16k"])[: SR * 60]
+    ct = BufferedTranscriber(encode, joint, vocab, blank_id,
+                             capacity_samples=len(samples))
+    t0 = time.monotonic()
+    run_fast(ct, samples)
+    wall = time.monotonic() - t0
+    meta = {"provider": "parakeet-buffered-stream", "clip": "clip1",
+            "mode": "smoke", "model": MODEL, "pacing": "fast-fed (smoke)",
+            "audioSeconds": len(samples) / SR, "wallSeconds": round(wall, 2),
+            "rtf": round(wall / (len(samples) / SR), 3), "lagAborted": False,
+            "notes": "first 60 s of clip1, fast-fed"}
+    write_artifacts("parakeet-buffered-stream", "clip1", ct, meta,
+                    out_root=OUT / "smoke")
+    add_spend_zero("parakeet-buffered-stream-clip1-smoke", "local smoke run")
+    print(json.dumps({k: meta[k] for k in ("rtf", "wallSeconds")}
+                     | {"decodes": len(ct.decodes),
+                        "committedWords": len(ct.cs.committed),
+                        "degenerate": len(ct.cs.committed) == 0}))
+
+
 def selftest():
     # --- window_normalize ---
     rng = np.random.default_rng(0)
@@ -317,6 +444,44 @@ def selftest():
     assert lag_abort([25.0, 24.0, 25.0, 24.5])              # sustained plateau over limit aborts
     assert lag_abort([19.0, 21.0, 23.0, 25.0, 26.0])        # monotone growth over limit aborts
 
+    # --- BufferedTranscriber with stubbed encode/joint (no ONNX) ---
+    VS2, BLK2 = 4, 3
+    vocab2 = ["\u2581aa", "\u2581bb", "\u2581cc", "<blk>"]
+
+    def stub_encode(feats):
+        # ~12.5 frames/s like the real encoder: T' = T//8 for [T,128] input
+        n = max(1, feats.shape[0] // 8)
+        enc = np.zeros((1, 4, n), np.float32)
+        enc[0, 0, :] = np.arange(n)
+        return enc, n
+
+    def stub_joint(enc_frame, token, h, c):
+        fr = int(enc_frame[0, 0, 0])
+        tok = fr % VS2 if fr % 2 == 0 and fr % VS2 != BLK2 else BLK2
+        logits = np.full(VS2 + 5, -10.0, np.float32)
+        logits[tok] = 10.0
+        logits[VS2 + 1] = 10.0  # always dur 1
+        return logits, h, c
+
+    ct = BufferedTranscriber(stub_encode, stub_joint, vocab2, BLK2,
+                             capacity_samples=SR * 10)
+    ct.feed(np.zeros(SR * 2, np.float32))
+    assert abs(ct.fed_s - 2.0) < 1e-9
+    assert ct.decode_due()
+    rec, newly = ct.decode_once()
+    assert rec["windowStartS"] == 0.0 and rec["windowEndS"] == 2.0
+    assert rec["nTokens"] > 0 and newly == []      # first decode: no agreement yet
+    assert not ct.decode_due()                     # no new audio since decode
+    ct.feed(np.zeros(SR * 2, np.float32))
+    rec2, newly2 = ct.decode_once()
+    assert len(newly2) > 0                         # deterministic stub agrees
+    assert ct.cs.committed_upto_s <= rec2["windowEndS"] - HOLDBACK_S
+    ct.feed(np.zeros(SR * 1, np.float32))
+    rec3, final_words = ct.decode_final()
+    assert ct.cs.interim == []                     # flush committed everything
+    assert len(ct.decodes) == 3
+    assert ct.cs.text()                            # non-empty transcript
+
     print("parakeet_buffered selftest OK")
 
 
@@ -347,7 +512,10 @@ def main(argv):
     if "--selftest" in argv:
         selftest()
         return
-    raise SystemExit("usage: parakeet_buffered.py --selftest")
+    if "--smoke" in argv:
+        cmd_smoke()
+        return
+    raise SystemExit("usage: parakeet_buffered.py --selftest | --smoke")
 
 
 if __name__ == "__main__":
