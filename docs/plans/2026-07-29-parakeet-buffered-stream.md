@@ -848,7 +848,10 @@ Append inside `selftest()`:
            {"ev": "first_interim", "t": 15.0},  # first occurrence wins
            {"ev": "last_sample", "t": 20.0}, {"ev": "final", "t": 21.5}]
     lat = latency_from_events(evs)
-    assert lat == {"ttfiMs": 4200.0, "postStopMs": 1500.0}
+    # float tolerance, not equality: (14.2 - 10.0) * 1000 == 4199.999999999999
+    # in IEEE doubles (same reason nemotron_stream.py:121 uses abs(...) < 1e-6)
+    assert abs(lat["ttfiMs"] - 4200.0) < 1e-6
+    assert abs(lat["postStopMs"] - 1500.0) < 1e-6
     assert latency_from_events(
         [{"ev": "feed_start", "t": 0.0}, {"ev": "last_sample", "t": 9.0},
          {"ev": "final", "t": 9.5}])["ttfiMs"] is None
@@ -1147,6 +1150,17 @@ def local_latency_row(label, meta):
    (plus its `|---|` separator row, 8 columns).
 7. Cost seed tuple (`:271`): add `"parakeet-buffered-stream"` and `"parakeet-buffered-stream-latency"` to the force-seeded `$0.000` legs.
 8. Existing `local_latency_row` selftest cases in `selftest()` that assert the OLD 4-column shape: update them to the new 8-column shape (keep their intent; adjust expected strings).
+9. Missing-artifacts guard in the per-provider loading loop (`:156-169`): the new provider is in `PROVIDERS` before Task 7 produces its artifacts, and the loop unconditionally `read_text()`s each clip's transcript (`:164`), so regeneration would crash with `FileNotFoundError`. Route missing artifacts through the existing `na` mechanism: inside the inner clip loop, immediately before the transcript `read_text()`, add
+
+```python
+            txt_p = OUT / "transcripts" / prov / f"{cid}.txt"
+            if not txt_p.exists():
+                na[prov] = "not run yet"
+                break
+            hyp = txt_p.read_text()
+```
+
+   (replacing the inline path in the existing `read_text()` call). This reuses the exact route the loop already takes for metas carrying an `"na"` key (`:161-163`): the provider lands in `na`, the render loop's `if prov in na:` branch (`:214-216`) emits N/A cells, and `avg_wer` is never called for it. Do NOT instead skip the provider entirely (leaves it out of both `wer` and `na` → `KeyError` at `rows = wer[prov]`, `:217`) and do NOT skip only the missing clip (leaves `wer[prov]` empty → `avg_wer` divides by zero, `:192`). Providers whose transcripts exist are unaffected.
 
 Do NOT touch the RECOMMENDATION block yet (Task 8 — it needs the measured numbers).
 
@@ -1157,7 +1171,7 @@ Expected: `make_report selftest OK` (that file's existing OK line).
 
 Also regenerate the report once now to prove the wiring is non-fatal while the new leg's artifacts don't exist yet:
 Run: `/tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py`
-Expected: `report written: /tmp/stt-eval/report.md ...` with the new leg shown as `n/a` rows (no crash, no `KeyError`). If it crashes on a missing meta file, guard that read the same way the loop already guards `"na"` metas (`meta_path.exists()` check → skip).
+Expected: `report written: /tmp/stt-eval/report.md ...` with the new leg shown as N/A rows (no crash). This works ONLY because of Step 3 item 9's missing-artifacts guard — without it the loop `FileNotFoundError`s on the missing transcript. If this step crashes, the guard from item 9 is missing or wrong; do not invent a different guard (see item 9 for why skip-the-provider and skip-the-clip both crash later).
 
 - [ ] **Step 5: Commit**
 
@@ -1216,9 +1230,9 @@ Expected: one JSON line with numeric `ttfiMs` (~2500–8000 expected: first deco
 
 ```bash
 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py
-grep -c "parakeet-buffered-stream" /tmp/stt-eval/report.md
+grep -c "buffered-stream" /tmp/stt-eval/report.md
 ```
-Expected: `report written: /tmp/stt-eval/report.md`; grep count ≥ 4 (WER row, parity row, proper-noun row, latency row). Read `/tmp/stt-eval/report.md` locally and record (for Task 8 and the recap): per-clip + mean WER, parity vs `parakeet` batch, proper-noun recall %, TTFI, post-stop, commit lag med/p90, cadence, feed RTF cpu.
+Expected: `report written: /tmp/stt-eval/report.md`; grep count ≥ 6 (WER row, parity row, proper-noun row, latency row, two cost rows). Note the grep string is the substring `buffered-stream`, NOT the full leg id: the WER/proper-noun/latency rows render the Task 6 label `parakeet buffered-stream (local)` (space, not hyphen, between "parakeet" and "buffered"), while the parity and cost rows carry the raw leg id `parakeet-buffered-stream` — the substring matches both. Read `/tmp/stt-eval/report.md` locally and record (for Task 8 and the recap): per-clip + mean WER, parity vs `parakeet` batch, proper-noun recall %, TTFI, post-stop, commit lag med/p90, cadence, feed RTF cpu.
 
 - [ ] **Step 5: Sanity gates on the results**
 
@@ -1257,11 +1271,11 @@ In `make_report.py` `selftest()`, add:
 
 ```python
     # recommendation block must not blow up when a provider has no rows
-    txt = recommendation_block({}, {}, {}, {})
+    txt = recommendation_block({}, {}, {}, {}, {})
     assert "RECOMMENDATION" in txt
 ```
 
-This forces the currently-inline prose (with its unguarded `wer['parakeet'][0]`) to be extracted into a pure function `recommendation_block(wer, parity_mean, pn, stream_lat) -> str` that guards every lookup.
+This forces the currently-inline prose to be extracted into a pure function `recommendation_block(wer, parity_mean, pn, lat, stream_lat) -> str` that guards every lookup. The `lat` parameter is the Deepgram measured-latency dict the existing block already interpolates (nova-3 `ttfiMedianMs`/`finalLagMedianMs` at `:307,320,326,328`) — it must be a parameter, not hand-typed numbers, for the block to satisfy the "numbers interpolated, never hand-typed" requirement below.
 
 - [ ] **Step 2: Run selftest to verify it fails**
 
@@ -1270,7 +1284,7 @@ Expected: FAIL with `NameError: name 'recommendation_block' is not defined`.
 
 - [ ] **Step 3: Implement the third-revision block**
 
-Extract lines `:298-369` into `recommendation_block(wer, parity_mean, pn, stream_lat)` returning a string appended to `L` in `main()` (pass the exact structures `main()` already holds; adjust argument names to what exists — read `main()` first). Requirements for the new prose (data-driven, numbers interpolated, never hand-typed):
+Extract lines `:298-369` into `recommendation_block(wer, parity_mean, pn, lat, stream_lat)` returning a string appended to `L` in `main()` (pass the exact structures `main()` already holds, including the Deepgram measured-latency dict `lat` the block interpolates at `:307,320,326,328`; adjust argument names to what exists — read `main()` first). Requirements for the new prose (data-driven, numbers interpolated, never hand-typed):
 
 - Guard every lookup: `wer.get(p)` / `stream_lat.get(leg, {})`; render `n/a` when absent (fixes the unguarded `wer['parakeet'][0]`).
 - Keep the history: Leg A `parakeet-stream` stays documented as the DEGENERATE negative baseline (chunked cache-carry blank-collapse, streamed 0.902 vs own batch 0.185); do not delete that narrative.
