@@ -74,7 +74,13 @@ async function main() {
 
   const ctx = await getGatewayContext();
   const ws = new WebSocket('wss://api.openai.com/v1/realtime?intent=transcription', buildWsOptions(ctx));
-  const trace = fs.createWriteStream(path.join(traceDir, `grw-${args.mode}-${args.clip}.jsonl`));
+  const tracePath = path.join(traceDir, `grw-${args.mode}-${args.clip}.jsonl`);
+  // Trace goes to a .partial temp path and is renamed to the final path only on full
+  // success (same pattern as run-deepgram.mjs): idempotency is keyed on segments.jsonl,
+  // not the trace, so a failed run must never leave a truncated trace at the final path
+  // for make_report.py's latency_stats() to consume as real data.
+  const partialPath = `${tracePath}.partial`;
+  const trace = fs.createWriteStream(partialPath);
   const tr = (o) => trace.write(JSON.stringify({ tWall: Date.now(), ...o }) + '\n');
 
   // Commit/segment bookkeeping (validated against the realtime spec + a live probe):
@@ -129,28 +135,6 @@ async function main() {
   });
   ws.on('error', (e) => { fatal = new Error(scrub(e.message)); });
 
-  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
-  ws.send(JSON.stringify({
-    type: 'session.update',
-    session: {
-      type: 'transcription',
-      audio: {
-        input: {
-          format: { type: 'audio/pcm', rate: RATE },
-          transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
-          noise_reduction: { type: 'near_field' },
-          // turn_detection is deliberately ABSENT - NOT null. LIVE-VERIFIED ground truth
-          // (docs/plans/2026-07-27-stt-gpt-realtime-whisper.md:29,258-264): sending the
-          // key in ANY form (even null) is rejected with code:'invalid_value' on
-          // 'session.audio.input.turn_detection' and NO session.updated ack; the key
-          // must be OMITTED. Production OpenAIStreamingSTT.ts omits it too. With it
-          // omitted there is no server VAD for this model; manual commit is the only
-          // finalization path (which is exactly what this harness emulates).
-        },
-      },
-    },
-  }));
-
   const sendCommit = (audioMs) => {
     const eventId = `commit_${++commitSeq}`;
     ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', event_id: eventId }));
@@ -159,7 +143,6 @@ async function main() {
   };
 
   const committer = makeCommitter();
-  const tStart = Date.now();
   // The ledger must reflect money ACTUALLY spent: once any audio has streamed to the
   // WS, real OpenAI cost was incurred whether or not the run later fails (integrity
   // gate, late fatal). Record spend exactly once on EVERY exit path for the audio
@@ -179,6 +162,29 @@ async function main() {
     });
   };
   try {
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+    ws.send(JSON.stringify({
+      type: 'session.update',
+      session: {
+        type: 'transcription',
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: RATE },
+            transcription: { model: 'gpt-realtime-whisper', language: 'en', delay: 'low' },
+            noise_reduction: { type: 'near_field' },
+            // turn_detection is deliberately ABSENT - NOT null. LIVE-VERIFIED ground truth
+            // (docs/plans/2026-07-27-stt-gpt-realtime-whisper.md:29,258-264): sending the
+            // key in ANY form (even null) is rejected with code:'invalid_value' on
+            // 'session.audio.input.turn_detection' and NO session.updated ack; the key
+            // must be OMITTED. Production OpenAIStreamingSTT.ts omits it too. With it
+            // omitted there is no server VAD for this model; manual commit is the only
+            // finalization path (which is exactly what this harness emulates).
+          },
+        },
+      },
+    }));
+
+    const tStart = Date.now();
     await streamPcm(pcm, {
       rate: RATE, pace: args.pace, chunkMs: 100,
       onChunk: (chunk, audioMs) => {
@@ -203,7 +209,7 @@ async function main() {
     }
     if (fatal) throw fatal;
     ws.close();
-    trace.end();
+    await new Promise((res, rej) => { trace.on('finish', res); trace.on('error', rej); trace.end(); });
     const wallSeconds = (Date.now() - tStart) / 1000;
 
     // HARD integrity gate: on ANY mismatch write NO transcript output (idempotent reruns
@@ -233,10 +239,15 @@ async function main() {
     fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
       audioSeconds: pcm.length / (RATE * 2), wallSeconds, pace: args.pace, mode: args.mode,
     }, null, 2));
+    fs.renameSync(partialPath, tracePath);
     recordSpend(false);
     console.log(`grw ${args.mode} ${args.clip}: ${segments.length} segments, ` +
       `${segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0)} words, ` +
       `$${estUsd.toFixed(3)}, wall ${wallSeconds.toFixed(0)}s`);
+  } catch (e) {
+    trace.destroy();
+    try { fs.rmSync(partialPath, { force: true }); } catch {} // best-effort cleanup
+    throw e;
   } finally {
     recordSpend(true); // no-op on success (already recorded) or if nothing streamed
   }
