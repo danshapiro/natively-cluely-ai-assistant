@@ -1,9 +1,23 @@
 # STT Evaluation Harness Implementation Plan (v2 — final user-approved scope)
 
-> **For agentic workers:** This plan is executed task-by-task by the
+> **STATUS: EXECUTED — HISTORICAL RECORD. DO NOT RESUME AS A RUNBOOK.**
+> All 12 tasks below were implemented, reviewed, and shipped on this branch.
+> The authoritative implementation is the code under `tools/stt-eval/` at
+> HEAD; the embedded code blocks below are kept byte-identical to the shipped
+> files as a spec record. The step checkboxes were not maintained during
+> execution and deliberately remain unchecked — treat every step below as a
+> record of work already done, NOT as pending work. Executing this plan from
+> the top WILL fail and would damage the shipped work: Task 1 Step 1 `git rm`s
+> files that were already deleted (the command errors with `pathspec did not
+> match`), Task 1 Step 2's "2 tests" gate now runs 8 tests, and every TDD
+> "Expected: FAIL — Cannot find module" gate now PASSES because the modules
+> exist. Any future change starts from the shipped code, not from this plan.
+
+> **For agentic workers:** This plan WAS executed task-by-task by the
 > workflow's execute stage: a fresh implementer per task, with a spec +
 > quality review after each task. Steps use checkbox (`- [ ]`) syntax
-> for tracking.
+> for tracking; per the STATUS note above, the boxes were not ticked
+> during execution and this document is now read-only history.
 
 > **Supersedes** `docs/plans/2026-07-27-stt-eval-harness.md` (old scope: 3 cloud
 > providers incl. gpt-4o-transcribe, no local models, no LLM-adjudicated gold, no
