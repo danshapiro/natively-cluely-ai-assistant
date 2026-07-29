@@ -13,9 +13,12 @@ from collections import Counter
 from pathlib import Path
 
 OUT = Path(os.environ.get("STT_EVAL_OUT", "/tmp/stt-eval"))
-PROVIDERS = ["grw", "deepgram", "parakeet", "nemotron"]
+PROVIDERS = ["grw", "deepgram", "parakeet", "nemotron", "parakeet-stream", "nemotron-stream"]
 LABELS = {"grw": "gpt-realtime-whisper", "deepgram": "Deepgram nova-3",
-          "parakeet": "parakeet-tdt-0.6b-v3 (local)", "nemotron": "nemotron-speech-streaming-en (local)"}
+          "parakeet": "parakeet-tdt-0.6b-v3 (local)", "nemotron": "nemotron-speech-streaming-en (local)",
+          "parakeet-stream": "parakeet-tdt-0.6b-v3 CHUNKED-STREAM (local)",
+          "nemotron-stream": "nemotron-speech-streaming-en STREAM (local)"}
+STREAM_PAIRS = [("parakeet-stream", "parakeet"), ("nemotron-stream", "nemotron")]
 DIGITS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
           "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"}
 COMMON_CAPS = {"i", "im", "ill", "ive", "id", "ok", "okay", "oh", "yeah", "well", "so", "and",
@@ -41,6 +44,33 @@ def wer_row(gold, hyp):
     m = jiwer.process_words(gold, hyp)
     return {"wer": m.wer, "sub": m.substitutions, "del": m.deletions,
             "ins": m.insertions, "refWords": m.substitutions + m.deletions + m.hits}
+
+
+def parity_wer(batch_text, stream_text):
+    """WER of streaming output against the SAME model's batch output (normalized)."""
+    import jiwer
+    return jiwer.process_words(normalize(batch_text), normalize(stream_text)).wer
+
+
+def degenerate_note(prov, rows):
+    """One-line honesty note listing clips whose meta flags blank-collapse."""
+    bad = [r for r in rows if r.get("meta", {}).get("degenerate")]
+    if not bad:
+        return ""
+    parts = []
+    for r in bad:
+        m = r["meta"]
+        if "zeroTokenChunksPostFirst" in m and "chunks" in m:
+            parts.append(f"{r['clip']} ({m['zeroTokenChunksPostFirst']}/{m['chunks'] - 1} post-first chunks emitted zero tokens)")
+        else:
+            parts.append(r["clip"])
+    return (f"- **{prov} DEGENERATE (blank-collapse)** on: " + "; ".join(parts)
+            + " — streamed output reported as-is, never substituted with batch.")
+
+
+def local_latency_row(label, meta):
+    ttfi = f"{meta['ttfiMs']:.0f}" if meta.get("ttfiMs") is not None else "n/a"
+    return (f"| {label} | {ttfi} | {meta['postStopMs']:.0f} | {meta['feedRtfCpu']:.3f} |")
 
 
 def latency_stats(trace_lines):
@@ -185,6 +215,22 @@ def main():
             ok = w is not None and best_cloud is not None and (w - best_cloud) <= 0.05 and (rtf or 9) < 1
             local_verdicts.append(f"{LABELS[p]}: {'VIABLE' if ok else 'NOT viable'} as free fallback "
                                   f"(WER {w:.3f} vs best cloud {best_cloud:.3f}, RTF {rtf})")
+    for p in ("parakeet-stream", "nemotron-stream"):
+        if p in na:
+            local_verdicts.append(f"{LABELS[p]}: N/A ({na[p][:200]})")
+        elif p in wer:
+            w = avg_wer(p)
+            m0 = wer[p][0]["meta"]
+            # Real-time-paced streaming legs: the viability gate is keeping up with the
+            # wall clock (feed RTF wall ~= 1), not batch rtf < 1; degenerate output disqualifies.
+            wall = m0.get("feedRtfWall", m0.get("rtf"))
+            degen = any(r["meta"].get("degenerate") for r in wer[p])
+            best_cloud = min(x for x in (w_grw, w_dg) if x is not None)
+            ok = (not degen and w is not None and best_cloud is not None
+                  and (w - best_cloud) <= 0.05 and (wall or 9) <= 1.05)
+            local_verdicts.append(f"{LABELS[p]}: {'VIABLE' if ok else 'NOT viable'} as free streaming fallback "
+                                  f"(WER {w:.3f} vs best cloud {best_cloud:.3f}, feed RTF wall {wall}"
+                                  + (", DEGENERATE blank-collapse" if degen else "") + ")")
 
     # --- render ---
     L = ["# STT Provider Evaluation Report", "",
@@ -199,6 +245,27 @@ def main():
         cells = " | ".join(f"{r['wer']:.3f}" for r in rows)
         tot = (sum(r['sub'] for r in rows), sum(r['del'] for r in rows), sum(r['ins'] for r in rows))
         L.append(f"| {LABELS[prov]} | {cells} | {avg_wer(prov):.3f} | {tot[0]}/{tot[1]}/{tot[2]} |")
+    for stream_p, _ in STREAM_PAIRS:
+        note = degenerate_note(stream_p, wer.get(stream_p, []))
+        if note:
+            L += ["", note]
+    L += ["", "## Streamed vs own-batch parity (same model, lower is better)", "",
+          "| Pair | " + " | ".join(clip_ids) + " | mean |", "|---|" + "---|" * (len(clip_ids) + 1)]
+    for stream_p, batch_p in STREAM_PAIRS:
+        cells, vals = [], []
+        for cid in clip_ids:
+            s_txt = OUT / "transcripts" / stream_p / f"{cid}.txt"
+            b_txt = OUT / "transcripts" / batch_p / f"{cid}.txt"
+            s_meta_p = OUT / "transcripts" / stream_p / f"{cid}.meta.json"
+            s_meta = json.loads(s_meta_p.read_text()) if s_meta_p.exists() else {}
+            if not s_txt.exists() or not b_txt.exists() or "na" in s_meta:
+                cells.append("n/a")
+                continue
+            v = parity_wer(b_txt.read_text(), s_txt.read_text())
+            vals.append(v)
+            cells.append(f"{v:.3f}")
+        mean = f"{sum(vals) / len(vals):.3f}" if vals else "n/a"
+        L.append(f"| {stream_p} vs {batch_p} | " + " | ".join(cells) + f" | {mean} |")
     L += ["", "## Proper-noun (fantasy vocab) recall vs gold", ""]
     for prov, (hit, total) in name_recall.items():
         pct = 100 * hit / total if total else 0
@@ -211,11 +278,21 @@ def main():
     for p in ("parakeet", "nemotron"):
         if p in wer:
             L.append(f"- {LABELS[p]}: RTF {wer[p][0]['meta'].get('rtf')}")
+    L += ["", "### Local streaming (single-run, real-time paced clip1)", "",
+          "| Leg | time-to-first-interim (ms) | post-stop latency (ms) | feed RTF (CPU) |", "|---|---|---|---|"]
+    for p in ("parakeet-stream", "nemotron-stream"):
+        mp = OUT / "transcripts" / f"{p}-latency" / "clip1.meta.json"
+        if mp.exists():
+            L.append(local_latency_row(LABELS[p], json.loads(mp.read_text())))
+    L += ["", "n=1 (single run per leg). Post-stop latency (stop speaking -> final text) is winpepper's "
+          "primary dictation metric. feed RTF (CPU) = process-CPU-seconds/audio-seconds; see Caveats."]
     L += ["", "## Cost", "",
           "| Leg | est USD |", "|---|---|"]
     by_leg = Counter()
     for s in spends:
         by_leg[re.sub(r"-clip\d(-smoke)?$", "", s["leg"])] += s.get("estUsd", 0)
+    for leg in ("parakeet-stream", "nemotron-stream", "parakeet-stream-latency", "nemotron-stream-latency"):
+        by_leg.setdefault(leg, 0.0)  # local legs spend $0 and never hit the ledger
     for leg, usd in sorted(by_leg.items()):
         L.append(f"| {leg} | ${usd:.3f} |")
     L += [f"| **TOTAL (cap $5.00)** | **${total_spend:.2f}** |", "",
@@ -223,16 +300,22 @@ def main():
           f"judge est ${USD_PER_MTOK_IN}/M in, ${USD_PER_MTOK_OUT}/M out tokens.", "",
           "## Methodology", "",
           "- 3 era-spread sessions, 15-min excerpts (minutes 10-25), extracted with ffmpeg.",
-          "- Accuracy: full excerpts to all 4 providers (GRW paced 8x with 9s manual commits, pace-sensitivity A/B-checked; nova-3 batch; locals in 30s chunks).",
+          "- Accuracy: full excerpts to all 6 provider legs (GRW paced 8x with 9s manual commits, pace-sensitivity A/B-checked; nova-3 batch; locals in 30s chunks; "
+          "parakeet-stream in 2s cache-aware chunks — a deliberate replication of winpepper's documented-broken streaming algorithm; "
+          "nemotron-stream via sherpa-onnx streaming, clip1 real-time paced, clips 2-3 fast-fed after clip1 streamed-vs-batch parity).",
           "- Gold: per 180s window, all provider outputs + the time-matched Google-Meet reference slice were reconciled by gpt-5.6-sol (reasoning_effort=medium, no-invention rule, cached).",
           "- WER: jiwer on identically normalized text (lowercase, punctuation stripped, whitespace collapsed, standalone digits spelled out).",
-          "- Latency: one excerpt streamed in real time to both cloud providers; lags measured from wall-clock event traces.", "",
+          "- Latency: one excerpt streamed in real time to both cloud providers; lags measured from wall-clock event traces. "
+          "Local streaming legs measured on clip1 with real-time 50ms-frame paced feeds (n=1).", "",
           "## Caveats", "",
           "- Gold is LLM-adjudicated, not human ground truth - and the judge saw each provider's output, so gold is not independent of the systems under test.",
           "- Single domain: D&D session audio; heavy fantasy proper nouns punish providers without vocab steering (gpt-realtime-whisper has NO prompt steering).",
           "- The Google reference is machine ASR (one adjudication voice, not truth).",
           "- Local models transcribed in 30s chunks (words at boundaries may split); GRW accuracy leg ran at 8x pace.",
-          "- Reference segments straddling 180s window edges are assigned by segment start.", "",
+          "- Reference segments straddling 180s window edges are assigned by segment start.",
+          "- parakeet-stream deliberately replicates a documented-broken streaming algorithm (fp32 here; winpepper's collapse finding was on int8); its blank-collapsed output is reported as-is, never substituted with batch.",
+          "- nemotron and nemotron-stream rows use the sherpa-onnx 1120ms int8 export (att_context_right=13, ~1.04 s lookahead) — winpepper's production config.",
+          "- feed RTF (CPU) = process-CPU-seconds/audio-seconds and AGGREGATES ~4 intra-op threads on this box: it is thread-aggregated compute cost, not real-time viability (that is feed RTF wall ~= 1.0), and is not directly comparable to winpepper's single-threaded reference 0.112.", "",
           "## RECOMMENDATION", "", verdict, ""]
     L += [f"- {v}" for v in local_verdicts]
     (OUT / "report.md").write_text("\n".join(L) + "\n")
@@ -282,6 +365,21 @@ def selftest():
     assert s2["n"] == 1 and s2["finalLagMedianMs"] == 500, s2
     import jiwer  # venv sanity
     assert abs(jiwer.wer("a b c", "a x c") - 1 / 3) < 1e-9
+    # streamed-vs-own-batch parity (Task 6)
+    r = parity_wer("hello world foo", "hello word foo")
+    assert abs(r - 1.0 / 3.0) < 1e-9, r
+    assert parity_wer("same text", "same text") == 0.0
+    # degenerate note rendering
+    note = degenerate_note("parakeet-stream", [
+        {"clip": "clip1", "meta": {"degenerate": True, "zeroTokenChunksPostFirst": 440, "chunks": 447}},
+        {"clip": "clip2", "meta": {"degenerate": False}}])
+    assert "clip1" in note and "440/446" in note and "clip2" not in note
+    assert degenerate_note("parakeet-stream", [{"clip": "clip1", "meta": {"degenerate": False}}]) == ""
+    # local streaming latency row from meta
+    row = local_latency_row("X", {"ttfiMs": 500.0, "postStopMs": 166.0, "feedRtfCpu": 0.112})
+    assert "500" in row and "166" in row and "0.112" in row
+    row2 = local_latency_row("X", {"ttfiMs": None, "postStopMs": 20.0, "feedRtfCpu": 1.0})
+    assert "n/a" in row2
     print("make_report selftest OK")
 
 
