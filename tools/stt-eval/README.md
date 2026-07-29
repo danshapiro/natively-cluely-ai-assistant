@@ -73,7 +73,7 @@ standard tier). A full run costs ~$3.50-4.50.
 
 ## Tests
 
-    node --test tools/stt-eval/__tests__/
+    node --test "tools/stt-eval/__tests__/*.test.mjs"
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py --selftest
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
 
