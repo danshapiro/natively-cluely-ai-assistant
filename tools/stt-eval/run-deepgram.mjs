@@ -61,6 +61,10 @@ async function runBatch(args, key) {
     body,
   });
   if (!res.ok) throw new Error(`Deepgram batch HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  // Ledger must reflect money ACTUALLY spent (same principle as run-grw.mjs): once the
+  // POST succeeded the audio is billed, so record spend BEFORE response parsing/writes -
+  // a failure past this point must not lose the ledger entry.
+  addSpend({ leg: `deepgram-batch-${args.clip}`, audioMin, estUsd: Number(estUsd.toFixed(4)) });
   const json = await res.json();
   const alt = json.results.channels[0].alternatives[0];
   const words = alt.words ?? [];
@@ -80,7 +84,6 @@ async function runBatch(args, key) {
   fs.writeFileSync(path.join(outDir, `${args.clip}.meta.json`), JSON.stringify({
     audioSeconds: clip.durationS, wallSeconds: (Date.now() - t0) / 1000,
   }, null, 2));
-  addSpend({ leg: `deepgram-batch-${args.clip}`, audioMin, estUsd: Number(estUsd.toFixed(4)) });
   console.log(`deepgram batch ${args.clip}: ${words.length} words, $${estUsd.toFixed(3)}`);
 }
 
@@ -102,7 +105,11 @@ async function runStream(args, key) {
     + `&sample_rate=${RATE}&channels=1&smart_format=true&interim_results=true`
     + '&endpointing=300&utterance_end_ms=1000&vad_events=true';
   const ws = new WebSocket(url, { headers: { Authorization: `Token ${key}` } });
-  const trace = fs.createWriteStream(path.join(traceDir, `deepgram-stream-${args.clip}.jsonl`));
+  // Trace goes to a .partial temp path and is renamed to the final path only on full
+  // success: a failed run must never leave a file that the existsSync idempotency
+  // guard above would treat as a completed leg.
+  const partialPath = `${tracePath}.partial`;
+  const trace = fs.createWriteStream(partialPath);
   const tr = (o) => trace.write(JSON.stringify({ tWall: Date.now(), ...o }) + '\n');
   let fatal = null;
   let closed = false;
@@ -117,23 +124,50 @@ async function runStream(args, key) {
   });
   ws.on('error', (e) => { fatal = new Error(e.message.replace(/Token \S+/g, 'Token ***')); });
   ws.on('close', () => { closed = true; });
-  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
 
-  await streamPcm(pcm, {
-    rate: RATE, pace: 1, chunkMs: 100,
-    onChunk: (chunk, audioMs) => {
-      if (fatal) throw fatal;
-      ws.send(chunk);
-      tr({ type: 'send', audioMs });
-    },
-  });
-  ws.send(JSON.stringify({ type: 'CloseStream' }));
-  const deadline = Date.now() + 15000;
-  while (!closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-  trace.end();
-  addSpend({ leg: `deepgram-stream-${args.clip}`, audioMin: Number(audioMin.toFixed(2)),
-             estUsd: Number(estUsd.toFixed(4)) });
-  console.log(`deepgram stream ${args.clip}: trace written, $${estUsd.toFixed(3)}`);
+  // The ledger must reflect money ACTUALLY spent (same principle as run-grw.mjs):
+  // Deepgram bills streamed audio as it is sent, so on ANY exit after streaming began,
+  // record spend exactly once for the audio actually streamed; failed runs are marked
+  // "failed": true. Nothing streamed (pre-connect failure / skip) = no entry.
+  let audioMsStreamed = 0;
+  let spendRecorded = false;
+  const recordSpend = (failed) => {
+    if (spendRecorded || audioMsStreamed <= 0) return;
+    spendRecorded = true;
+    const streamedMin = audioMsStreamed / 60000;
+    addSpend({
+      leg: `deepgram-stream-${args.clip}`,
+      audioMin: Number(streamedMin.toFixed(2)),
+      estUsd: Number((streamedMin * DG_USD_PER_MIN).toFixed(4)),
+      ...(failed ? { failed: true } : {}),
+    });
+  };
+  try {
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+
+    await streamPcm(pcm, {
+      rate: RATE, pace: 1, chunkMs: 100,
+      onChunk: (chunk, audioMs) => {
+        if (fatal) throw fatal;
+        ws.send(chunk);
+        audioMsStreamed += (chunk.length / (RATE * 2)) * 1000;
+        tr({ type: 'send', audioMs });
+      },
+    });
+    ws.send(JSON.stringify({ type: 'CloseStream' }));
+    const deadline = Date.now() + 15000;
+    while (!closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((res, rej) => { trace.on('finish', res); trace.on('error', rej); trace.end(); });
+    fs.renameSync(partialPath, tracePath);
+    recordSpend(false);
+    console.log(`deepgram stream ${args.clip}: trace written, $${estUsd.toFixed(3)}`);
+  } catch (e) {
+    trace.destroy();
+    try { fs.rmSync(partialPath, { force: true }); } catch {} // best-effort cleanup
+    throw e;
+  } finally {
+    recordSpend(true); // no-op on success (already recorded) or if nothing streamed
+  }
 }
 
 const args = parseArgs(process.argv);
