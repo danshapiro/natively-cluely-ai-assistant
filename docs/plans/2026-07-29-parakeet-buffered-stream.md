@@ -31,8 +31,22 @@
 - Batch behavior to replicate per-window: 16 kHz mono float32 (`int16/32768`), no gain normalization, per-utterance masked CMVN with `ddof=1` and `+1e-5` on std over `len//160` frames.
 - `make_report.py` integration points: `PROVIDERS` (`:16`), `LABELS` (`:17-20`), `STREAM_PAIRS` (`:21`), local-streaming latency loop (`:259`, hardcoded leg tuple, reads `$OUT/transcripts/<leg>-latency/clip1.meta.json`), cost seed tuple (`:271`), RECOMMENDATION prose block (`:298-369`, includes an unguarded `wer['parakeet'][0]` at `:342`). Line numbers are pre-edit anchors; re-locate by content.
 - Existing measured baselines (already in `/tmp/stt-eval/report.md`): deepgram nova-3 WER 0.179 / 94% proper nouns / 605 ms post-stop; parakeet batch 0.185 / 96%, RTF 0.244; nemotron-stream 0.233 / 85% / TTFI 1405 ms / post-stop 178 ms; parakeet-stream 0.902, parity 0.892, DEGENERATE (1157/1349 zero-token post-first chunks).
-- CPU feasibility math: RTF 0.244 → an 18 s window decodes in ~4.4 s, a 30 s window in ~7.3 s. A fixed 2 s cadence cannot keep up; adaptive cadence keeps lag bounded because each decode's window end jumps to the current fed position, so steady-state lag ≈ one window's decode time (~4–8 s). Expected achieved cadence ~4–6 s; expected commit lag ≈ cadence + holdback + decode time (~8–14 s). These are predictions to MEASURE, not assume.
+- CPU feasibility (MEASURED during plan validation, real sessions on clip1, under adverse concurrent load): 8/12/18/30 s windows decode in median 1.13/1.68/2.21/4.80 s (RTF 0.12–0.16; an independent probe saw 3.6–3.7 s at 18 s — the batch figure 0.244 was conservative). Adaptive cadence keeps lag bounded because each decode's window end jumps to the current fed position, so steady-state lag ≈ one window's decode time (~2–5 s), far under `LAG_ABORT_S=20`. Expected achieved cadence ~2–5 s; expected commit lag ≈ agreement wait (one more cadence) + decode + holdback (~5–14 s). The benchmark run still MEASURES all of these; feeder-thread pacing was validated too (50 ms tick deadline slip max 13.6 ms during real decodes — GIL is released by ORT).
 - Corpus verified present: 3 clips × 900 s (`/tmp/stt-eval/audio/clipN.16k.wav` + `manifest.json`), gold (`/tmp/stt-eval/gold/clipN.gold.txt`), parakeet batch transcripts (`/tmp/stt-eval/transcripts/parakeet/`), venv working (Python 3.12.3).
+
+### Load-bearing validation record (2026-07-29, Stage 2)
+
+Eleven load-bearing assumptions were independently validated before execution (9 verified, 2 falsified and fixed in this plan). Full ledger with evidence: `/home/dan/code/iago/.worktrees/.the-usual-logs/parakeet-buffered-stream/load-bearing-ledger.md`. Facts an implementer should trust without re-deriving:
+
+- **Decode loop semantics (verified)**: the pinned `decode_window` in Task 1 was differentially tested against both `parakeet_stream.decode_frames` and the onnx-asr 0.12.0 reference (5000 random scripted trials + edge cases, 0 mismatches). Logits split [8193|5], blank 8192, h/c `(2,1,640)` zero-init, non-blank-only state update, cap-then-advance duration semantics all confirmed against the real ONNX model. `MAX_TOKENS_PER_STEP=10` is valid because this snapshot's config.json lacks `max_tokens_per_step`.
+- **Timing (measured)**: see the CPU-feasibility bullet above; feeder-thread 50 ms pacing holds during real decodes (max slip 13.6 ms).
+- **Token time stability (measured)**: matched-word |Δend| across overlapping re-decodes: p50 0.00 s, p99 0.24 s, max 0.34 s — `SKIP_TOL_S=0.25` holds with a thin margin (0.72% of words exceed it; 0 duplicate-leak events in 42 decodes). Keep 0.25; rare single-word dup/drop near the boundary is possible and `segments.jsonl` is the debug surface.
+- **LocalAgreement-2 convergence (measured)**: commitment progressed in all probed regions (no stall > 4 decodes, 0 forced commits in ~14-step sequences), but one window grew to 28.5 s of the 30 s cap — the force valve WILL matter over 45 min.
+- **Holdback (falsified as originally framed)**: holdback contains window-edge *excess* instability (33% disagreement inside the last 1.5 s vs ~10% outside), but words are NOT "essentially stable" outside it — ~8–10% single-decode flicker persists everywhere. Commit safety therefore rests on LA-2 double-agreement, and force-committed words (which bypass it) inherit that flicker.
+- **Lag-abort predicate (falsified, fixed)**: under overload, the `WINDOW_MAX_S` cap makes lag PLATEAU above the limit instead of growing monotonically; the original "monotonically-growing" predicate never fires (simulation over measured decode times: one seed missed an entire 900 s overloaded run). The predicate in Task 3 is now "`LAG_ABORT_WINDOW` consecutive over-limit lags", which fires promptly with zero false fires up to 4× overload. Note the residual grey zone: a run can plateau just below 20 s lag and count as "viable" — the reported `commitLagMedianMs/P90/maxLagS` numbers carry that truth into the recommendation.
+- **Vocab convention (verified)**: 8193 entries, `<blk>`=8192 last, 4172 `▁`-pieces / 4021 continuations, 15 standalone punctuation pieces that append per the Task 2 merging rules; 0 byte-fallback pieces.
+- **Environment (verified)**: HF cache (2.4 GB), venv imports, corpus/gold/batch transcripts, and both sibling selftests (sherpa_onnx 1.13.4 present) all confirmed; Task 7 Step 1 re-checks at run time because `/tmp` is volatile.
+- **Window-size transfer (measured)**: 30 s-vs-N tiling divergence: 18 s 0.025, 12 s 0.037, 8 s 0.067 — WINDOW_S=18 is sound; the 8 s sweep rung costs real accuracy.
 
 ## Parameters (single source of truth: constants in `parakeet_buffered.py`)
 
@@ -45,11 +59,11 @@
 | `HOLDBACK_S` | 1.5 | never commit words ending within this of the window end |
 | `SKIP_TOL_S` | 0.25 | tolerance when skipping already-committed words in a re-decode |
 | `LAG_ABORT_S` | 20.0 | decode-lag hard limit |
-| `LAG_ABORT_WINDOW` | 4 | consecutive monotonically-growing over-limit lags → abort |
+| `LAG_ABORT_WINDOW` | 4 | consecutive over-limit lags → abort (no monotonicity requirement — see validation note) |
 | `FEED_CHUNK` | 800 | 50 ms feed granularity at 16 kHz (matches other legs) |
 | `FRAME_S` | 0.08 | seconds per encoder output frame |
 
-Fallback sweep if the leg lag-aborts (Task 7 Step 6): `(WINDOW_S=12.0, EMIT_S=3.0)`, then `(WINDOW_S=8.0, EMIT_S=4.0)`. If all three settings abort, the leg is non-viable on this CPU — that IS a valid result; report it (Task 8 handles that branch).
+Fallback sweep if the leg lag-aborts (Task 7 Step 6): `(WINDOW_S=12.0, EMIT_S=3.0)`, then `(WINDOW_S=8.0, EMIT_S=4.0)`. If all three settings abort, the leg is non-viable on this CPU — that IS a valid result; report it (Task 8 handles that branch). Validation note: tiling-parity probes showed divergence from the proven 30 s regime grows as windows shrink (word-level divergence vs 30 s tiling: 18 s ≈ 0.025, 12 s ≈ 0.037, 8 s ≈ 0.067), so the 8 s rung trades real accuracy for feasibility — expect visibly worse WER there and say so in the report if it is used.
 
 ## File Structure
 
@@ -119,7 +133,7 @@ TAIL_KEEP_S = 1.5       # committed audio kept in-window for context
 HOLDBACK_S = 1.5        # never commit words ending within this of window end
 SKIP_TOL_S = 0.25       # tolerance skipping already-committed words on re-decode
 LAG_ABORT_S = 20.0      # decode-lag hard limit
-LAG_ABORT_WINDOW = 4    # consecutive monotone over-limit lags -> abort
+LAG_ABORT_WINDOW = 4    # consecutive over-limit lags -> abort
 FEED_CHUNK = 800        # 50 ms at 16 kHz
 
 
@@ -433,7 +447,10 @@ class CommitState:
 
     def force_commit_until(self, cutoff_s):
         """Window-cap safety valve: single-decode commit of interim words
-        ending at or before cutoff_s. Counted by the caller as forcedCommits."""
+        ending at or before cutoff_s. Counted by the caller as forcedCommits.
+        These words bypass LocalAgreement-2, so they carry single-decode
+        quality (~8-10% word flicker measured in plan validation):
+        forcedCommits is a QUALITY signal, not just a stall signal."""
         take = [w for w in self.interim if w[2] <= cutoff_s]
         self.committed.extend(take)
         if take:
@@ -507,8 +524,9 @@ Append inside `selftest()`:
     # --- lag abort guard ---
     assert not lag_abort([25.0, 26.0, 27.0])                # too few samples
     assert not lag_abort([1.0, 2.0, 3.0, 4.0])              # under the limit
-    assert not lag_abort([25.0, 24.0, 25.0, 24.5])          # plateau, not monotone
-    assert lag_abort([19.0, 21.0, 23.0, 25.0])              # monotone + over limit
+    assert not lag_abort([25.0, 25.0, 19.0, 25.0])          # dip under limit resets the streak
+    assert lag_abort([25.0, 24.0, 25.0, 24.5])              # sustained plateau over limit aborts
+    assert lag_abort([19.0, 21.0, 23.0, 25.0, 26.0])        # monotone growth over limit aborts
 ```
 
 - [ ] **Step 2: Run selftest to verify it fails**
@@ -540,13 +558,16 @@ def force_commit_cutoff(fed_s):
 
 
 def lag_abort(lags, limit_s=LAG_ABORT_S, window=LAG_ABORT_WINDOW):
-    """True when decode lag exceeded limit_s and grew strictly monotonically
-    over the last `window` decodes (falling behind real time, unrecoverably)."""
+    """True when decode lag stayed over limit_s for the last `window`
+    consecutive decodes (fallen behind real time, unrecoverably).
+
+    Deliberately NOT requiring monotone growth: under CPU overload the
+    WINDOW_MAX_S cap makes decode time - and hence lag - PLATEAU above
+    the limit rather than keep growing (validated by simulation against
+    measured decode times), so a monotonicity requirement never fires."""
     if len(lags) < window:
         return False
-    recent = lags[-window:]
-    return recent[-1] > limit_s and all(
-        b > a for a, b in zip(recent, recent[1:]))
+    return all(x > limit_s for x in lags[-window:])
 ```
 
 - [ ] **Step 4: Run selftest to verify it passes**
@@ -1180,7 +1201,7 @@ nohup /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py \
   --mode accuracy > /tmp/stt-eval/buffered-accuracy.log 2>&1 &
 ```
 Poll `tail /tmp/stt-eval/buffered-accuracy.log` every few minutes (total wall ≈ 3 × 900 s + decode tails ≈ 47 min; give up at 75 min).
-Expected: three JSON summary lines, one per clip, each with `"lagAborted": false` and plausible `cadenceMedianS` (~4–6) and `commitLagMedianMs` (~7000–15000).
+Expected: three JSON summary lines, one per clip, each with `"lagAborted": false` and plausible `cadenceMedianS` (~2–5, per the measured 18 s decode time of ~2.2–3.7 s) and `commitLagMedianMs` (~5000–14000).
 
 - [ ] **Step 3: Run the latency leg on clip1 (~15.5 min)**
 
@@ -1189,7 +1210,7 @@ cd /home/dan/code/iago/.worktrees/parakeet-buffered-stream
 timeout 1800 /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_buffered.py \
   --mode latency
 ```
-Expected: one JSON line with numeric `ttfiMs` (~4000–8000 expected for this architecture), numeric `postStopMs` (one final window decode: ~4000–8000), `lagAborted: false`; trace file exists at `/tmp/stt-eval/traces/parakeet-buffered-stream-latency-clip1.jsonl` with `feed_start`/`first_interim`/`commit.../last_sample`/`final` lines.
+Expected: one JSON line with numeric `ttfiMs` (~2500–8000 expected: first decode launches at EMIT_S=2 s of audio and short windows decode fast), numeric `postStopMs` (one final window decode: ~2000–8000 per the measured 18 s decode time), `lagAborted: false`; trace file exists at `/tmp/stt-eval/traces/parakeet-buffered-stream-latency-clip1.jsonl` with `feed_start`/`first_interim`/`commit.../last_sample`/`final` lines.
 
 - [ ] **Step 4: Regenerate and verify the report**
 
@@ -1203,8 +1224,8 @@ Expected: `report written: /tmp/stt-eval/report.md`; grep count ≥ 4 (WER row, 
 
 All informational, judged honestly — do not massage:
 - `degenerate: false` and `lagAborted: false` in all four meta files (`jq . /tmp/stt-eval/transcripts/parakeet-buffered-stream/clip1.meta.json` etc.).
-- Mean WER meaningfully better than the dead leg's 0.902 and in the neighborhood of parakeet batch 0.185 (parity vs own batch expected < ~0.15). If WER > 0.5: treat as an implementation bug (most likely in `_fresh` skip logic or window normalization), debug via `segments.jsonl` (`nCommitted` distribution, `forcedCommits`) before accepting.
-- `forcedCommits` low (≪ committedWords); high values mean commitment stalls.
+- Mean WER meaningfully better than the dead leg's 0.902 and in the neighborhood of parakeet batch 0.185 (parity vs own batch expected < ~0.15; validation measured 18 s-vs-30 s tiling divergence ≈ 0.025, so most of the parity budget is stitching/commitment, not the window size). If WER > 0.5: treat as an implementation bug (most likely in `_fresh` skip logic or window normalization), debug via `segments.jsonl` (`nCommitted` distribution, `forcedCommits`) before accepting. Debug levers from validation: punctuation flicker (a trailing `,`/`.` present in one decode, absent in the next) was the main observed stall driver for `agree_prefix` (max stall streak 4 decodes) — punctuation-normalized agreement is a legitimate fix if commitment stalls; also note ~20 special-token vocab pieces would silently merge into the previous word if ever emitted (greedy decode of real audio effectively never emits them — check `segments.jsonl` before suspecting this).
+- `forcedCommits` low (≪ committedWords). Validation saw a window peak at 28.5 s of the 30 s cap under an idealized 2 s cadence, so occasional forced commits over a 45-min clip are plausible; each force-committed word bypasses LA-2 and carries single-decode quality (~8–10% word flicker measured), so treat nonzero `forcedCommits` as a quality caveat to surface in the report, not only a stall symptom. High values still mean commitment stalls.
 
 - [ ] **Step 6: Parameter fallback (ONLY if a clip lag-aborted)**
 
@@ -1391,5 +1412,7 @@ The recap must carry the redone verdict with key numbers: parakeet-buffered-stre
 **1b. No silent deferrals:** all stubs (`_fake_encode`, `_scripted_joint`, `stub_encode/stub_joint`) exist only inside `selftest()`; production behavior is proven by the real-model smoke (Task 4 Step 4 gate: non-degenerate, >50 words) and the full paced benchmark run (Task 7) whose observable outcome is the populated report tables. No requirement was moved to known-limitations/future-work. No UNRESOLVED COVERAGE GAPs.
 
 **2. Placeholder scan:** no TBD/TODO/"similar to Task N"/"add error handling" steps; every code step shows the code; commands carry expected output. Two intentional read-first instructions remain (LABELS dict style in Task 6, `main()` argument names in Task 8) — those direct the implementer to match existing code verbatim, not to invent content.
+
+**2b. Load-bearing validation (Stage 2, 2026-07-29):** 11 assumptions validated (ledger: `/home/dan/code/iago/.worktrees/.the-usual-logs/parakeet-buffered-stream/load-bearing-ledger.md`); 2 falsified findings folded back in: `lag_abort` predicate rewritten (consecutive over-limit, monotonicity dropped — selftest cases updated in Task 3 to match, incl. plateau-aborts and dip-resets), and force-commit/holdback framing corrected (forcedCommits is a quality signal; docstring + Task 7 Step 5 gates updated). Background feasibility numbers replaced with measurements; Task 7 expected ranges re-centered. Edited steps re-checked: all code shown in full, no new stubs or deferrals, expected outputs still stated per command.
 
 **3. Type consistency:** `decode_window` returns `list[(int token, int frame)]` consumed by `words_with_times(pairs, vocab, window_start_s)`; word tuples are `(str, float, float)` throughout `CommitState`, `commit_lag_stats`, `write_artifacts`; `window_bounds` returns `(float, float)` used by `_decode`; `latency_from_events` matches the nemotron event dicts `{"ev", "t"}`; `local_latency_row(label, meta)` keeps its name/signature from `make_report.py` with extended rendering; `run_paced_clip(clip_id, provider, write_trace)` is invoked with exactly those arguments by `cmd_accuracy`/`cmd_latency`; `_med`/`_p90` defined once in `parakeet_buffered.py` (Task 4/5) and used by both `write_artifacts` and the stats. Verified consistent.
