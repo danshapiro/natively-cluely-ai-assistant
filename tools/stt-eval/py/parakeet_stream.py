@@ -132,6 +132,127 @@ class RmsGate:
         return buf
 
 
+def derive_F(t_in, t_out):
+    """Empirical subsampling factor from the FIRST encode (winpepper :198-204)."""
+    return (t_in - 1) // (t_out - 1) if t_out > 1 else 8
+
+
+def expected_enc_frames(t_in, F):
+    return (t_in - 1) // F + 1
+
+
+def discard_frames(ctx_len, F):
+    """Encoder frames to discard for a re-encoded left context (exact, not proportional)."""
+    return 0 if ctx_len == 0 else (ctx_len - 1) // F + 1
+
+
+class TdtState:
+    def __init__(self, blank_id):
+        self.h = np.zeros((2, 1, 640), np.float32)
+        self.c = np.zeros((2, 1, 640), np.float32)
+        self.last_token = blank_id
+        self.carry_advance = 0
+
+
+def decode_frames(joint, enc, valid_start, valid_len, state, vocab_size, blank_id):
+    """TDT greedy decode over enc[:, :, valid_start : valid_start+valid_len).
+
+    Carries LSTM state / last token across calls; duration-head overshoot past the
+    valid region is stored in state.carry_advance (winpepper TdtGreedyDecoder).
+    """
+    tokens = []
+    limit = valid_len
+    t = state.carry_advance
+    state.carry_advance = 0
+    emitted = 0
+    while t < limit:
+        frame = enc[:, :, valid_start + t: valid_start + t + 1]
+        logits, h2, c2 = joint(frame, state.last_token, state.h, state.c)
+        tok = int(np.argmax(logits[:vocab_size]))
+        dur = int(np.argmax(logits[vocab_size:]))
+        if tok != blank_id:
+            tokens.append(tok)
+            state.h, state.c, state.last_token = h2, c2, tok
+            emitted += 1
+        if dur > 0:
+            t += dur
+            emitted = 0
+        elif tok == blank_id or emitted >= MAX_TOKENS_PER_STEP:
+            t += 1
+            emitted = 0
+        # else: non-blank with dur==0 and emitted < max -> re-query same frame
+    state.carry_advance = max(0, t - limit)
+    return tokens
+
+
+class ChunkedTranscriber:
+    """winpepper ParakeetStreamingSession: windowed re-encode + carried TDT decode.
+
+    encode: callable([T,128] normalized float32) -> (enc [1,1024,T'], valid_len int)
+    joint:  callable(enc_frame [1,1024,1], token, h, c) -> (logits_1d, h2, c2)
+    """
+
+    def __init__(self, encode, joint, vocab, blank_id):
+        self.encode = encode
+        self.joint = joint
+        self.vocab = vocab
+        self.blank_id = blank_id
+        self.norm = RunningNorm()
+        self.state = TdtState(blank_id)
+        self.pending = np.zeros((0, N_MELS), np.float32)
+        self.context = np.zeros((0, N_MELS), np.float32)
+        self.tokens = []
+        self.chunk_token_counts = []
+        self.segments = []           # per-chunk {chunkIdx, nTokens, text}
+        self.F = None
+        self.finished = False
+
+    def _encode_and_decode(self, chunk):
+        self.norm.add(chunk)                                   # running stats see ONLY the new chunk
+        with_ctx = np.concatenate([self.context, chunk], axis=0)
+        feats = self.norm.normalize(with_ctx)
+        enc, valid = self.encode(feats)
+        t_in, t_out = with_ctx.shape[0], enc.shape[2]
+        if self.F is None:
+            self.F = derive_F(t_in, t_out)
+        assert expected_enc_frames(t_in, self.F) == t_out, \
+            f"subsampling assert failed: T={t_in} F={self.F} enc={t_out}"
+        discard = discard_frames(self.context.shape[0], self.F)
+        valid_len = min(t_out, valid) - discard
+        toks = decode_frames(self.joint, enc, discard, max(valid_len, 0),
+                             self.state, len(self.vocab), self.blank_id) if valid_len > 0 else []
+        self.tokens.extend(toks)
+        self.chunk_token_counts.append(len(toks))
+        self.segments.append({"chunkIdx": len(self.chunk_token_counts) - 1,
+                              "melFrames": int(chunk.shape[0]), "nTokens": len(toks),
+                              "text": detok(toks, self.vocab)})
+        # context roll: last 100 mel frames of already-encoded audio
+        self.context = np.concatenate([self.context, chunk], axis=0)[-LEFT_CTX_MEL_FRAMES:]
+
+    def process_mel(self, frames):
+        self.pending = np.concatenate([self.pending, frames], axis=0)
+        while self.pending.shape[0] >= CHUNK_MEL_FRAMES:
+            chunk, self.pending = self.pending[:CHUNK_MEL_FRAMES], self.pending[CHUNK_MEL_FRAMES:]
+            self._encode_and_decode(chunk)
+
+    def finish(self):
+        if self.pending.shape[0] > 0:                          # tail: no minimum size
+            self._encode_and_decode(self.pending)
+            self.pending = np.zeros((0, N_MELS), np.float32)
+        self.finished = True
+
+    @property
+    def degenerate(self):
+        """winpepper _blankCollapse rule: any POST-FIRST encode emitting zero tokens,
+        or a totally empty streamed transcript."""
+        post_first = self.chunk_token_counts[1:]
+        return (any(c == 0 for c in post_first) or sum(self.chunk_token_counts) == 0)
+
+
+def detok(ids, vocab):
+    return "".join(vocab[i] for i in ids).replace("\u2581", " ").strip()
+
+
 def selftest():
     # --- mel frame count math: frames = len // 160 + 1
     for n in (16000, 16001, 15999, 800):
@@ -183,7 +304,79 @@ def selftest():
     assert g.push(quiet) is None
     assert g.push(loud) is loud
     assert g.push(quiet) is quiet        # latched: quiet buffers pass afterwards
-    print("parakeet_stream selftest OK (dsp)")
+    # --- subsampling math (winpepper EncodeAndDecode)
+    assert derive_F(300, 38) == 8            # (300-1)//(38-1) = 8
+    assert derive_F(200, 1) == 8             # documented fallback when encFrames <= 1
+    assert expected_enc_frames(300, 8) == 38  # floor((T-1)/F)+1
+    assert expected_enc_frames(200, 8) == 25
+    assert discard_frames(0, 8) == 0
+    assert discard_frames(100, 8) == 13      # (100-1)//8 + 1 -- NOT round(100/8)=12
+    assert discard_frames(4, 8) == 1
+    # --- TDT greedy decode with a scripted stub joint
+    V, D = 5, 5                              # 5 tokens (blank=4), durations 0..4
+    blank = 4
+
+    def script_joint(script):
+        """script: list of (token, duration) returned in order per joint call."""
+        calls = {"i": 0}
+        def joint(enc_frame, token, h, c):
+            tok, dur = script[min(calls["i"], len(script) - 1)]
+            calls["i"] += 1
+            logits = np.full(V + D, -10.0, np.float32)
+            logits[tok] = 10.0
+            logits[V + dur] = 10.0
+            return logits, h + 1, c + 1
+        return joint
+
+    enc = np.zeros((1, 1024, 10), np.float32)
+    # a) plain advance: non-blank dur=2, then blanks dur=1 to the end
+    st = TdtState(blank)
+    toks = decode_frames(script_joint([(1, 2)] + [(blank, 1)] * 20), enc, 0, 10, st, V, blank)
+    assert toks == [1] and st.last_token == 1 and st.carry_advance == 0
+    assert float(st.h.max()) == 1.0          # state advanced exactly once (on the non-blank)
+    # b) blank with dur=0 advances by 1 (blank-or-maxed rule)
+    st = TdtState(blank)
+    toks = decode_frames(script_joint([(blank, 0)] * 20), enc, 0, 10, st, V, blank)
+    assert toks == [] and st.last_token == blank
+    # c) non-blank dur=0 re-queries same frame; MAX_TOKENS_PER_STEP forces advance
+    st = TdtState(blank)
+    toks = decode_frames(script_joint([(2, 0)] * 200), enc, 0, 2, st, V, blank)
+    assert len(toks) == 2 * MAX_TOKENS_PER_STEP   # 10 emissions per frame, 2 frames
+    # d) duration overshoot -> CarryAdvance into next chunk
+    st = TdtState(blank)
+    toks = decode_frames(script_joint([(1, 4)] * 20), enc, 0, 2, st, V, blank)
+    # t: 0 -> 4 (emit) -> exit; carry = 4 - 2 = 2
+    assert toks == [1] and st.carry_advance == 2
+    toks2 = decode_frames(script_joint([(blank, 1)] * 20), enc, 0, 10, st, V, blank)
+    assert st.carry_advance == 0 and toks2 == []
+    # e) ChunkedTranscriber: degenerate flag = any POST-FIRST encode with zero tokens
+    def fake_encode(feats):   # [T,128] -> ([1,1024,T'], T') with F=8
+        t_out = (feats.shape[0] - 1) // 8 + 1
+        return np.zeros((1, 1024, t_out), np.float32), t_out
+    # first chunk emits, second chunk all-blank -> degenerate
+    emitting = [(1, 1)] * 3 + [(blank, 1)] * 100          # 3 tokens then blanks
+    silent = [(blank, 1)] * 200
+    ct = ChunkedTranscriber(fake_encode, script_joint(emitting + silent), ["a", "b", "c", "d", "<blk>"], blank)
+    ct.process_mel(np.zeros((CHUNK_MEL_FRAMES, N_MELS), np.float32))   # chunk 1
+    ct.process_mel(np.zeros((CHUNK_MEL_FRAMES, N_MELS), np.float32))   # chunk 2 (all blank)
+    ct.finish()
+    assert ct.chunk_token_counts[0] > 0 and ct.chunk_token_counts[1] == 0
+    assert ct.degenerate is True and ct.F == 8
+    # f) all chunks emitting -> NOT degenerate
+    ct2 = ChunkedTranscriber(fake_encode, script_joint([(1, 1)] * 10000), ["a", "b", "c", "d", "<blk>"], blank)
+    ct2.process_mel(np.zeros((CHUNK_MEL_FRAMES, N_MELS), np.float32))
+    ct2.process_mel(np.zeros((CHUNK_MEL_FRAMES, N_MELS), np.float32))
+    ct2.finish()
+    assert ct2.degenerate is False
+    # g) pending buffering: partial chunks held until 200 frames accumulate; tail any size
+    ct3 = ChunkedTranscriber(fake_encode, script_joint([(blank, 1)] * 10000), ["a", "b", "c", "d", "<blk>"], blank)
+    ct3.process_mel(np.zeros((150, N_MELS), np.float32))
+    assert ct3.chunk_token_counts == []       # not enough frames yet
+    ct3.process_mel(np.zeros((60, N_MELS), np.float32))
+    assert len(ct3.chunk_token_counts) == 1   # 210 >= 200 -> one chunk decoded, 10 pending
+    ct3.finish()                              # 10-frame tail encoded (no minimum size)
+    assert len(ct3.chunk_token_counts) == 2
+    print("parakeet_stream selftest OK")
 
 
 def main():
