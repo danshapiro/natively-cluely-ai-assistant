@@ -156,7 +156,19 @@ async function runStream(args, key) {
     });
     ws.send(JSON.stringify({ type: 'CloseStream' }));
     const deadline = Date.now() + 15000;
-    while (!closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    while (!closed && Date.now() < deadline) {
+      if (fatal) throw fatal;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // HARD integrity gate (same pattern as run-grw.mjs): a late WS error or a drain
+    // timeout means the trace is (or may be) truncated - throw so the .partial is
+    // removed, never renamed to the final path the idempotency guard above would
+    // treat as a completed leg and make_report.py would consume as real latency data.
+    if (fatal) throw fatal;
+    if (!closed) {
+      throw new Error(`deepgram stream ${args.clip}: 15s drain deadline expired before server close - ` +
+        'trace may be truncated, no output written (retry with --force)');
+    }
     await new Promise((res, rej) => { trace.on('finish', res); trace.on('error', rej); trace.end(); });
     fs.renameSync(partialPath, tracePath);
     recordSpend(false);
