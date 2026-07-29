@@ -1605,6 +1605,10 @@ DIGITS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
           "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"}
 COMMON_CAPS = {"i", "im", "ill", "ive", "id", "ok", "okay", "oh", "yeah", "well", "so", "and",
                "but", "the", "no", "yes", "all", "right", "like", "just", "what", "that"}
+# Judge unit prices for the report's cost footnote. MUST mirror adjudicate.py (same
+# env overrides, same defaults: gpt-5.6-sol standard tier, $5/M in, $30/M out).
+USD_PER_MTOK_IN = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_IN", "5.00"))
+USD_PER_MTOK_OUT = float(os.environ.get("STT_EVAL_JUDGE_USD_PER_MTOK_OUT", "30.00"))
 
 
 def normalize(s):
