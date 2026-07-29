@@ -43,6 +43,45 @@ Committed docs may contain counts and methodology only. Never print or copy
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py
     # -> /tmp/stt-eval/report.md
 
+## Local streaming legs
+
+Two additional $0 legs evaluate LOCAL STREAMING (not just local batch); both
+record spend-ledger entries at $0 so the cost table stays complete.
+
+- **Leg A — `parakeet-stream`** (parakeet-tdt-0.6b-v3 CHUNKED-STREAM): a
+  deliberate replication of winpepper's documented-broken chunked-TDT streaming
+  attempt (2 s windows, cross-chunk encoder/decoder state carry, running mel
+  normalization, RMS silence gate), run to test whether the blank-collapse
+  failure reproduces here. Output is scored as-is — a `degenerate` honesty flag
+  in the meta marks clips where post-first chunks collapse to zero tokens, and
+  the report prints the counts; streamed output is never silently substituted
+  with batch.
+- **Leg B — `nemotron-stream`** (nemotron-speech-streaming-en STREAM): true
+  cache-aware streaming via sherpa-onnx using the 1120ms int8 export
+  (`att_context_right=13`, winpepper's production lookahead: ~1.04 s
+  algorithmic right-context), downloaded to `/tmp/stt-eval/models/`.
+
+Commands (from the repo root; sherpa-onnx is Leg B's runtime):
+
+    /tmp/stt-eval/venv/bin/pip install sherpa-onnx
+    /tmp/stt-eval/venv/bin/python py/parakeet_stream.py --selftest|--smoke|--mode accuracy|--mode latency --clip clip1
+    /tmp/stt-eval/venv/bin/python py/nemotron_stream.py --selftest|--smoke|--mode accuracy|--mode latency|--mode parity
+
+Metrics these legs add to the report:
+
+- **Streamed vs own-batch parity**: WER of each leg's streamed output against
+  the SAME model's batch output — separates "streaming implementation broke the
+  model" from "the model is just weaker".
+- **Local streaming latency** (clip1, real-time 50 ms-frame paced feed, n=1):
+  time-to-first-interim, post-stop latency (stop speaking -> final text,
+  winpepper's primary dictation metric), and feed RTF. feed RTF (CPU) is
+  process-CPU-seconds/audio-seconds (thread-aggregated); feed RTF (wall) ~= 1
+  is the real-time-viability signal.
+- **Pacing-independence protocol**: clip1 is streamed real-time paced and
+  compared to the same model's batch output (`--mode parity`); only if parity
+  WER is ~0 are clips 2-3 fed faster than real time for accuracy, so the
+  accuracy rows remain valid streaming numbers.
+
 ## Budget
 
 Hard cap **$5.00**, enforced before every paid call via the durable ledger
@@ -76,5 +115,7 @@ standard tier). A full run costs ~$3.50-4.50.
     node --test "tools/stt-eval/__tests__/*.test.mjs"
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/adjudicate.py --selftest
     /tmp/stt-eval/venv/bin/python tools/stt-eval/py/make_report.py --selftest
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/parakeet_stream.py --selftest
+    /tmp/stt-eval/venv/bin/python tools/stt-eval/py/nemotron_stream.py --selftest
 
 No network, no corpus access in tests. This is tooling — unit-ish sanity only.

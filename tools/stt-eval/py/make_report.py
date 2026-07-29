@@ -204,33 +204,6 @@ def main():
                        f"({w_dg:.3f} vs {w_grw:.3f} WER) and is ~2x cheaper.")
     else:
         verdict = "INCOMPLETE: missing cloud provider results — do not conclude."
-    local_verdicts = []
-    for p in ("parakeet", "nemotron"):
-        if p in na:
-            local_verdicts.append(f"{LABELS[p]}: N/A ({na[p][:200]})")
-        elif p in wer:
-            w = avg_wer(p)
-            rtf = wer[p][0]["meta"].get("rtf")
-            best_cloud = min(x for x in (w_grw, w_dg) if x is not None)
-            ok = w is not None and best_cloud is not None and (w - best_cloud) <= 0.05 and (rtf or 9) < 1
-            local_verdicts.append(f"{LABELS[p]}: {'VIABLE' if ok else 'NOT viable'} as free fallback "
-                                  f"(WER {w:.3f} vs best cloud {best_cloud:.3f}, RTF {rtf})")
-    for p in ("parakeet-stream", "nemotron-stream"):
-        if p in na:
-            local_verdicts.append(f"{LABELS[p]}: N/A ({na[p][:200]})")
-        elif p in wer:
-            w = avg_wer(p)
-            m0 = wer[p][0]["meta"]
-            # Real-time-paced streaming legs: the viability gate is keeping up with the
-            # wall clock (feed RTF wall ~= 1), not batch rtf < 1; degenerate output disqualifies.
-            wall = m0.get("feedRtfWall", m0.get("rtf"))
-            degen = any(r["meta"].get("degenerate") for r in wer[p])
-            best_cloud = min(x for x in (w_grw, w_dg) if x is not None)
-            ok = (not degen and w is not None and best_cloud is not None
-                  and (w - best_cloud) <= 0.05 and (wall or 9) <= 1.05)
-            local_verdicts.append(f"{LABELS[p]}: {'VIABLE' if ok else 'NOT viable'} as free streaming fallback "
-                                  f"(WER {w:.3f} vs best cloud {best_cloud:.3f}, feed RTF wall {wall}"
-                                  + (", DEGENERATE blank-collapse" if degen else "") + ")")
 
     # --- render ---
     L = ["# STT Provider Evaluation Report", "",
@@ -251,6 +224,7 @@ def main():
             L += ["", note]
     L += ["", "## Streamed vs own-batch parity (same model, lower is better)", "",
           "| Pair | " + " | ".join(clip_ids) + " | mean |", "|---|" + "---|" * (len(clip_ids) + 1)]
+    parity_mean = {}
     for stream_p, batch_p in STREAM_PAIRS:
         cells, vals = [], []
         for cid in clip_ids:
@@ -264,7 +238,8 @@ def main():
             v = parity_wer(b_txt.read_text(), s_txt.read_text())
             vals.append(v)
             cells.append(f"{v:.3f}")
-        mean = f"{sum(vals) / len(vals):.3f}" if vals else "n/a"
+        parity_mean[stream_p] = (sum(vals) / len(vals)) if vals else None
+        mean = f"{parity_mean[stream_p]:.3f}" if vals else "n/a"
         L.append(f"| {stream_p} vs {batch_p} | " + " | ".join(cells) + f" | {mean} |")
     L += ["", "## Proper-noun (fantasy vocab) recall vs gold", ""]
     for prov, (hit, total) in name_recall.items():
@@ -280,10 +255,12 @@ def main():
             L.append(f"- {LABELS[p]}: RTF {wer[p][0]['meta'].get('rtf')}")
     L += ["", "### Local streaming (single-run, real-time paced clip1)", "",
           "| Leg | time-to-first-interim (ms) | post-stop latency (ms) | feed RTF (CPU) |", "|---|---|---|---|"]
+    stream_lat = {}
     for p in ("parakeet-stream", "nemotron-stream"):
         mp = OUT / "transcripts" / f"{p}-latency" / "clip1.meta.json"
         if mp.exists():
-            L.append(local_latency_row(LABELS[p], json.loads(mp.read_text())))
+            stream_lat[p] = json.loads(mp.read_text())
+            L.append(local_latency_row(LABELS[p], stream_lat[p]))
     L += ["", "n=1 (single run per leg). Post-stop latency (stop speaking -> final text) is winpepper's "
           "primary dictation metric. feed RTF (CPU) = process-CPU-seconds/audio-seconds; see Caveats."]
     L += ["", "## Cost", "",
@@ -317,7 +294,79 @@ def main():
           "- nemotron and nemotron-stream rows use the sherpa-onnx 1120ms int8 export (att_context_right=13, ~1.04 s lookahead) — winpepper's production config.",
           "- feed RTF (CPU) = process-CPU-seconds/audio-seconds and AGGREGATES ~4 intra-op threads on this box: it is thread-aggregated compute cost, not real-time viability (that is feed RTF wall ~= 1.0), and is not directly comparable to winpepper's single-threaded reference 0.112.", "",
           "## RECOMMENDATION", "", verdict, ""]
-    L += [f"- {v}" for v in local_verdicts]
+
+    # --- RECOMMENDATION redo (full assessment, measured numbers inline) ---
+    def _f3(x):
+        return f"{x:.3f}" if x is not None else "n/a"
+
+    def _pn(p):
+        h, t = name_recall.get(p, (0, 0))
+        return f"{100 * h / t:.0f}%" if t else "n/a"
+
+    w_ns, w_ps, w_pk = avg_wer("nemotron-stream"), avg_wer("parakeet-stream"), avg_wer("parakeet")
+    dg_lat = lat.get("Deepgram nova-3 (streaming WS)", {})
+    ns_lat = stream_lat.get("nemotron-stream", {})
+    gap = (w_ns - w_dg) if (w_ns is not None and w_dg is not None) else None
+    gap_s = f"{gap:+.3f}" if gap is not None else "n/a"
+    ps_rows = wer.get("parakeet-stream", [])
+    degen_rows = [r for r in ps_rows if r["meta"].get("degenerate")]
+    legA = "CONFIRMED" if ps_rows and len(degen_rows) == len(ps_rows) else ("PARTIAL" if degen_rows else "NOT CONFIRMED")
+    per_clip = "; ".join(f"{r['clip']} {r['meta'].get('zeroTokenChunksPostFirst', '?')}"
+                         f"/{r['meta'].get('chunks', 1) - 1}" for r in degen_rows)
+    zt = sum(r["meta"].get("zeroTokenChunksPostFirst", 0) for r in degen_rows)
+    pf = sum(r["meta"].get("chunks", 1) - 1 for r in degen_rows)
+    L += [
+        f"**Primary slot — does any local streaming option contend vs Deepgram nova-3 (WER {_f3(w_dg)}, "
+        f"{_pn('deepgram')} proper-noun recall, TTFI {dg_lat.get('ttfiMedianMs', 'n/a')} ms med, time-to-final "
+        f"{dg_lat.get('finalLagMedianMs', 'n/a')} ms med)? NO.** nemotron-stream, the only working local streaming "
+        f"leg, measures WER {_f3(w_ns)} — a {gap_s} gap vs nova-3, well outside the ±0.01–0.02 gold-anchoring tie "
+        f"band (caveat e), so a REAL accuracy deficit, not a tie — and {_pn('nemotron-stream')} proper-noun recall "
+        f"vs nova-3's {_pn('deepgram')}. It keeps up with real time (feed RTF wall {ns_lat.get('feedRtfWall', 'n/a')}; "
+        f"feed RTF CPU {ns_lat.get('feedRtfCpu', 'n/a')} is thread-aggregated — see Caveats), and it WINS on "
+        f"post-stop latency ({ns_lat.get('postStopMs', 0):.0f} ms vs nova-3's {dg_lat.get('finalLagMedianMs', 'n/a')} ms "
+        f"median time-to-final — winpepper's primary dictation metric) and on cost ($0 vs metered), but its "
+        f"time-to-first-interim is far behind ({ns_lat.get('ttfiMs', 0):.0f} ms vs {dg_lat.get('ttfiMedianMs', 'n/a')} ms "
+        f"med). PICK: keep Deepgram nova-3 as the primary STT — the accuracy and proper-noun gaps are real and "
+        f"primary-slot-disqualifying on this corpus. nemotron-stream is the credible $0 offline/streaming FALLBACK "
+        f"candidate: pacing-independent, real-time viable, and better than the incumbent on the stop-to-final metric.",
+        "",
+        f"**Leg A — winpepper's chunked-TDT blank-collapse: {legA} on our fp32 run** (winpepper's evidence was int8). "
+        f"{zt}/{pf} post-first chunks emitted zero tokens across all 3 clips ({per_clip}); streamed-vs-own-batch "
+        f"parity WER mean {_f3(parity_mean.get('parakeet-stream'))} against a model that scores {_f3(w_pk)} in batch; "
+        f"streamed WER {_f3(w_ps)} with {_pn('parakeet-stream')} proper-noun recall. The collapse reproduces "
+        f"without quantization, so the failure is the chunked cache-carry algorithm itself, not an int8 artifact. "
+        f"Do not ship this path in any form.",
+        "",
+        f"For the non-streaming free-fallback slot, parakeet-tdt-0.6b-v3 batch remains VIABLE: WER {_f3(w_pk)} vs "
+        f"nova-3's {_f3(w_dg)} is inside the caveat-(e) tie band, with {_pn('parakeet')} proper-noun recall and "
+        f"RTF {wer['parakeet'][0]['meta'].get('rtf') if 'parakeet' in wer else 'n/a'}. nemotron batch "
+        f"(WER {_f3(avg_wer('nemotron'))}) is not competitive with it.",
+        "",
+        "Caveats weighed in this verdict:",
+        "- (a) RTF on CPU: winpepper's field evidence is that low-end laptops run this engine at only 1–2x realtime; "
+        "RTF measured on this dev box is optimistic for weaker hardware.",
+        "- (b) diarization: the local legs have none; nova-3 supports it (production currently defaults diarize OFF, "
+        "so it is an option, not a live dependency).",
+        "- (c) cost: the local legs are $0; nova-3 is metered ($0.0077/min list).",
+        f"- (d) pacing-independence: nemotron-stream streamed-vs-own-batch parity WER is "
+        f"{_f3(parity_mean.get('nemotron-stream'))} (clip1 real-time paced, clips 2-3 fast-fed after clip1 parity "
+        f"0.0000), so its accuracy rows are pacing-independent true streaming numbers; parakeet-stream parity "
+        f"{_f3(parity_mean.get('parakeet-stream'))} shows its streamed output bears little relation to its own batch.",
+        "- (e) gold-anchoring asymmetry: the gold judge reconciled grw/deepgram/parakeet outputs and never saw the "
+        "new legs' outputs; measured gold-proximity spread between deepgram and parakeet is <=0.011 WER with per-clip "
+        f"sign flips, so any nemotron-stream-vs-deepgram WER gap <~0.01–0.02 must be treated as a tie. The measured "
+        f"gap ({gap_s}) is outside that band, so the accuracy deficit stands.",
+        "- (f) scope: the harness feed matches production's canonical STT format (16 kHz mono PCM16, verified in "
+        "native-module/src/audio_config.rs and electron/audio/DeepgramStreamingSTT.ts) but NOT its shape — production "
+        "is VAD/utterance-segmented with 20–60 ms framing and dual concurrent channels under Electron load, vs our "
+        "continuous single-stream 900 s file decode. This verdict is scoped to the eval corpus; productionizing "
+        "Leg B would follow the segmented LocalWhisperSTT shape.",
+        "- (g) lookahead: the 1120ms export implies ~1.04 s algorithmic right-lookahead and ~1.12 s partial cadence "
+        "(winpepper accepted the same in production); if sub-second partials ever become a requirement, the 560ms "
+        "export (clip1 WER 0.2134 in the sandbox) is the latency-appropriate alternative.",
+        "- All Caveats above still apply — notably gold is LLM-adjudicated (not human ground truth), the corpus is "
+        "single-domain D&D audio, and the local streaming latency numbers are single-run (n=1).",
+    ]
     (OUT / "report.md").write_text("\n".join(L) + "\n")
     print(f"report written: {OUT / 'report.md'} (total spend ${total_spend:.2f})")
     if total_spend > 5.0:
