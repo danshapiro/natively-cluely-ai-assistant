@@ -1,5 +1,11 @@
 # STT Gateway Boot-Race Bounded Wait Implementation Plan
 
+> **Status (2026-08-09):** landed in repaired form. The construction-time coverage
+> probe / async `createSTTProvider` half was amputated (unguarded await windows could
+> clobber a started provider); the `awaitCoverage` bridge and the gated first-connect
+> deferral were kept and re-armed synchronously. See
+> `docs/plans/2026-08-09-stt-boot-race-repair.md` for the repair.
+
 > **For agentic workers:** This plan is executed task-by-task by the
 > workflow's execute stage: a fresh implementer per task, with a spec +
 > quality review after each task. Steps use checkbox (`- [ ]`) syntax
