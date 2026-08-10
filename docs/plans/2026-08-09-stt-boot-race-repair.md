@@ -18,7 +18,7 @@
 - **FORBIDDEN in WSL: `npm run dist`, `npm start`.** The app builds/runs on Windows only (`AGENTS.md`).
 - Never pass `--test-force-exit` to a multi-file sweep (false-green risk). It is allowed only for the single-file run of `electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs` alone.
 - Behavioral tests import **compiled** JS: run `npm run build:electron` after every `electron/**/*.ts` change and before any `node --test` run.
-- SUITE REGRESSION PROTOCOL: only **NEW** failing top-level test names count (compare against the baselines captured in Task 1; `main` carries pre-existing failures, including 9 in `electron/audio/__tests__`).
+- SUITE REGRESSION PROTOCOL: only **NEW** failing top-level test names count (compare against the baselines captured in Task 1; `main` carries pre-existing failures, including 9 in `electron/audio/__tests__`). Baselines live in the durable dir `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines/` — never `/tmp` (tasks run in separate sessions; ledger A10).
 - The deferral bound stays **3000 ms** via the single exported constant `STT_GATEWAY_COVERAGE_WAIT_MS` (`electron/audio/OpenAIStreamingSTT.ts`). `ONECLI_PLACEHOLDER_KEY` stays `'onecli-managed'`.
 - **No log line may interpolate key material** (`apiKey`, `Bearer` tokens) — enforced by the behavioral guard in Task 5.
 - Do NOT touch `electron/audio/DeepgramStreamingSTT.ts` or `finalizationGuard.*`.
@@ -41,7 +41,7 @@
 - **The bug (real, still on `main`):** at boot `prewarmSttProviders()` (main.ts:3862) constructs the STT providers before the OneCLI gateway's coverage pass resolves. `createSTTProvider` (main.ts:2718, synchronous) therefore decides the transport with a stale answer: with a stored (possibly stale) key it connects direct and burns auth attempts (`4x Incorrect API key` in fixture QA); with no key it permanently installs a keyless `GoogleSTT` fallback that `applySttGatewayRouting()` (main.ts:3822) can never rescue (GoogleSTT has no `setGatewayTransport`; the push filters it out).
 - **The branch under repair** (`stt-gateway-boot-race`, HEAD `7d97c31`, 7 commits over merge-base `f7dd929`) adds: `awaitCoverage(timeoutMs)` to `OneCLIGatewayService` (commit `1125579` — keep), a gated bounded first-connect deferral + ring buffer in `OpenAIStreamingSTT` (commit `d8df88a` — keep), and an async `createSTTProvider` with a construction-time coverage probe (commit `7d7222f` — **revert**, Task 2).
 - **Council findings driving this repair:** (1) `setRecognitionLanguage` (IPC-reachable) and `setApiKey` bypass `_connectWsGated` and can open an ungated stale-key socket mid-deferral, after which the deferral's `proceed()` opens a **second** live socket (`_connectWs` never closes a predecessor — its own comment says so); (2) the async half's epoch/slot guard covers only the 2 prewarm call sites out of 6, so a reconfigure during the wait can silently kill a whole meeting's transcripts; (3) the keyless no-coverage corner needs a user-visible error instead of a silent dead fallback.
-- The rebase onto `main` has exactly **one** trivial conflict (adjacent private-field inserts in `electron/main.ts` after `googleSTT_User`), empirically confirmed with `git merge-tree`.
+- The rebase onto `main` has exactly **one** trivial conflict (adjacent private-field inserts in `electron/main.ts` after `googleSTT_User`), empirically confirmed with `git merge-tree` — and re-confirmed 2026-08-09 by a full sandbox replay (ledger A1/A2: rebase 14e2b94→d8db3e5 stops exactly once, the scripted resolution continues clean, and Task 2's revert leaves `electron/main.ts` and both test files blob-identical to main). If either ref has moved since, re-validate before relying on the scripted resolution.
 
 ---
 
@@ -52,7 +52,7 @@
 | `electron/main.ts` | Task 2 (revert to main's sync construction), Task 3 (arm deferral hook synchronously), Task 6 (banner state + evaluator + one-shot arming) | STT orchestration: construction, prewarm, gateway push, banner decision |
 | `electron/services/OneCLIGatewayService.ts` | Task 3 | `isCoverageSettled()` — synchronous companion to the kept `awaitCoverage()` |
 | `electron/audio/OpenAIStreamingSTT.ts` | Task 4 | Route setter-triggered reconnects through `_connectWsGated` |
-| `electron/ipcHandlers.ts` | Task 6 | Re-evaluate banner on key save; `get-stt-openai-key-missing` pull handler |
+| `electron/ipcHandlers.ts` | Task 6 | Apply key (serialized reconfigure) + re-evaluate banner on key save; `get-stt-openai-key-missing` pull handler |
 | `electron/preload.ts` | Task 6 | `onSttOpenAiKeyMissing` / `getSttOpenAiKeyMissing` bridge |
 | `src/types/electron.d.ts` | Task 7 | Renderer-side API declarations |
 | `src/components/IagoInterface.tsx` | Task 7 | The banner UI (pull-on-mount + push subscription, dismissable) |
@@ -75,7 +75,7 @@ Files reverted back to main's version by Task 2 (no further edits): `electron/au
 
 **Interfaces:**
 - Consumes: branch `stt-boot-race-repair` (this plan's commit on top of `7d97c31`), local branch `main` (`d8db3e5`).
-- Produces: the branch rebased onto `main`; baseline failure lists at `/tmp/audio-baseline-failures.txt` and `/tmp/services-baseline-failures.txt` that Tasks 8 uses for the NEW-failures-only comparison.
+- Produces: the branch rebased onto `main`; durable baseline failure lists at `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines/audio-baseline-failures.txt` and `.../services-baseline-failures.txt` (ledger A10: never `/tmp` — it does not survive across per-task sessions) that Task 8 uses for the NEW-failures-only comparison.
 
 - [ ] **Step 1: Confirm starting state**
 
@@ -130,13 +130,17 @@ node --test electron/services/__tests__/OneCLIGatewayService.test.mjs
 - [ ] **Step 5: Capture regression baselines (used by Task 8)**
 
 ```bash
-node --test 'electron/audio/__tests__/**/*.test.mjs' > /tmp/audio-baseline.tap 2>&1 || true
-grep '^not ok' /tmp/audio-baseline.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/audio-baseline-failures.txt
-wc -l /tmp/audio-baseline-failures.txt    # expect: 9 (the 9 pre-existing audio failures; none in OpenAI-STT suites)
+# Durable baseline location (ledger A10): /tmp does NOT survive across sessions and
+# each task runs with a fresh implementer. Never write baselines to /tmp.
+BASE=/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines
+mkdir -p "$BASE"
+node --test 'electron/audio/__tests__/**/*.test.mjs' > "$BASE/audio-baseline.tap" 2>&1 || true
+grep '^not ok' "$BASE/audio-baseline.tap" | sed 's/^not ok [0-9]* - //' | sort > "$BASE/audio-baseline-failures.txt"
+wc -l "$BASE/audio-baseline-failures.txt"    # expect: 9 (the 9 pre-existing audio failures; none in OpenAI-STT suites)
 
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
-node --test $files > /tmp/services-baseline.tap 2>&1 || true
-grep '^not ok' /tmp/services-baseline.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/services-baseline-failures.txt
+node --test $files > "$BASE/services-baseline.tap" 2>&1 || true
+grep '^not ok' "$BASE/services-baseline.tap" | sed 's/^not ok [0-9]* - //' | sort > "$BASE/services-baseline-failures.txt"
 ```
 
 No commit in this task (the rebase rewrote history; there is nothing new to commit).
@@ -753,7 +757,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 
 ### Task 6: Keyless no-coverage banner — main process, IPC, preload
 
-The corner the amputation gives up: booting with **openai selected + no stored key + no gateway coverage** installs a silently-dead keyless `GoogleSTT` fallback. Decision table (per the repair spec, evaluated only once the coverage answer is due): covered → nothing (the existing push fix owns routing); not-covered + key present → nothing; **not-covered + no key → user-facing error**. Requirements implemented here: fire only after the answer resolves or its bounded wait expires (never synchronously at boot — a gateway-covered keyless user must not be false-alarmed while the answer is in flight); never double-fire (idempotent transition-only emits, evaluated *after* `applySttGatewayRouting()` in the same callback); clear once a key is saved/applied (key-save handler + reconfigure tail + any later status change that falsifies the condition).
+The corner the amputation gives up: booting with **openai selected + no stored key + no gateway coverage** installs a silently-dead keyless `GoogleSTT` fallback. Decision table (per the repair spec, evaluated only once the coverage answer is due): covered → nothing (the existing push fix owns routing); not-covered + key present → nothing; **not-covered + no key → user-facing error**. Requirements implemented here: fire only after the answer resolves or its bounded wait expires (never synchronously at boot — a gateway-covered keyless user must not be false-alarmed while the answer is in flight); never double-fire (idempotent transition-only emits, evaluated *after* `applySttGatewayRouting()` in the same callback); clear once a key is saved AND applied — validated (load-bearing ledger A7, FALSIFIED): persist-only key save never restores transcription (the handler never reconfigured; meeting teardown never nulls STT instances; the next meeting reuses the dead keyless GoogleSTT), so the key-save handler performs the serialized main-side `reconfigureSttProvider()` (the deepgram/base-URL handlers' existing pattern) before re-evaluating; the reconfigure tail and any later status change that falsifies the condition also clear it.
 
 **Files:**
 - Modify: `electron/main.ts` (import ~line 436; fields after `_lastRecordingDirectory` ~line 1768; constructor block ~lines 1004-1021; helper block after `sendSystemAudioPermissionDenied` ~line 1199; `_doReconfigureSttProvider` tail ~line 4760)
@@ -762,7 +766,7 @@ The corner the amputation gives up: booting with **openai selected + no stored k
 - Test: `electron/services/__tests__/SttOpenAiKeyMissingBanner.test.mjs` (create)
 
 **Interfaces:**
-- Consumes: `sendToMeetingSurfaces(channel, payload)` (main.ts:1064 region — private, used from inside `AppState`); `oneCliGateway.awaitCoverage` / `isProviderRouted('openai')` / `isRealtimeWsRoutable()`; `CredentialsManager.getSttProvider()/getOpenAiSttApiKey()/getOpenAiSttBaseUrl()`; `STT_GATEWAY_COVERAGE_WAIT_MS` export; `safeHandle` + `appState` (parameter of `initializeIpcHandlers`, ipcHandlers.ts:38).
+- Consumes: `sendToMeetingSurfaces(channel, payload)` (main.ts:1064 region — private, used from inside `AppState`); `oneCliGateway.awaitCoverage` / `isProviderRouted('openai')` / `isRealtimeWsRoutable()`; `CredentialsManager.getSttProvider()/getOpenAiSttApiKey()/getOpenAiSttBaseUrl()`; `STT_GATEWAY_COVERAGE_WAIT_MS` export; `safeHandle` + `appState` (parameter of `initializeIpcHandlers`, ipcHandlers.ts:38); `appState.reconfigureSttProvider()` (existing public serialized reconfigure — the same call the deepgram/base-URL key handlers already make).
 - Produces (Task 7 consumes these exact names):
   - IPC push channel `'stt-openai-key-missing'` with payload `{ active: boolean }` (meeting surfaces only)
   - IPC invoke channel `'get-stt-openai-key-missing'` → `boolean`
@@ -831,8 +835,14 @@ describe('stt-openai-key-missing banner wiring (main process)', () => {
             'reconfigure tail must re-evaluate (provider/key/base-url changes funnel here)');
         const saveIdx = ipcSrc.indexOf("safeHandle('set-openai-stt-api-key'");
         assert.notStrictEqual(saveIdx, -1);
-        assert.match(ipcSrc.slice(saveIdx, saveIdx + 900), /appState\.evaluateSttOpenAiKeyMissing\(\);/,
+        const saveBody = ipcSrc.slice(saveIdx, saveIdx + 1400);
+        assert.match(saveBody, /await appState\.reconfigureSttProvider\(\);/,
+            'key save must APPLY the key via the serialized main-side reconfigure (ledger A7: persist-only never restores transcription)');
+        assert.match(saveBody, /appState\.evaluateSttOpenAiKeyMissing\(\);/,
             'key save must clear the banner without a renderer-side second reconfigure');
+        assert.ok(saveBody.indexOf('await appState.reconfigureSttProvider();')
+                < saveBody.indexOf('appState.evaluateSttOpenAiKeyMissing();'),
+            'banner re-evaluation must run AFTER the key is applied');
     });
 
     test('pull-on-mount IPC + preload bridge exist', () => {
@@ -956,11 +966,18 @@ import { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } from "./audio/OpenAI
       BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) win.webContents.send('credentials-changed');
       });
-      // Clear (or raise) the keyless boot-race banner without a renderer-side
-      // second reconfigure (SttReconfigureSerialization forbids that pattern).
+      // APPLY the key, then clear (or raise) the banner. Persisting alone never
+      // restores transcription (ledger A7: teardown never nulls STT instances;
+      // the next meeting reuses the dead keyless GoogleSTT), so mirror the
+      // deepgram/base-URL handlers' serialized MAIN-side reconfigure. The
+      // renderer stays reconfigure-free (SttReconfigureSerialization pins only
+      // renderer-side flows — verified against its regexes).
+      await appState.reconfigureSttProvider();
       appState.evaluateSttOpenAiKeyMissing();
       return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
 ```
+
+(If the handler is not already `async`, make it so — `safeHandle` wraps async handlers throughout the file. The `_doReconfigureSttProvider` tail added in Step 3f also calls the evaluator, so the explicit call here is belt-and-suspenders that additionally covers any early-return path.)
 
 4b. Immediately after the `safeHandle('get-stt-provider', ...)` handler, add:
 
@@ -1026,8 +1043,11 @@ Amputation compensation: a keyless boot while gateway coverage is unresolved
 installs a silently-dead GoogleSTT fallback that the routing push can never
 rescue. Once the boot coverage answer resolves (or its 3s bound expires):
 covered -> nothing; not-covered+key -> nothing; not-covered+no-key -> emit
-stt-openai-key-missing to meeting surfaces. Idempotent transition-only emits;
-cleared on key save / reconfigure / later coverage. Pull-on-mount handler
+stt-openai-key-missing to meeting surfaces. Idempotent transition-only emits.
+Key save now APPLIES the key via the serialized main-side reconfigure
+(ledger A7: persist-only never restored transcription — the dead keyless
+GoogleSTT survived meeting teardown) and then clears the banner; the
+reconfigure tail / later coverage also clear. Pull-on-mount handler
 mirrors the recording-status pairing.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
@@ -1048,12 +1068,15 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 - Consumes (from Task 6): `window.electronAPI.onSttOpenAiKeyMissing(cb: (data: { active: boolean }) => void): () => void` and `window.electronAPI.getSttOpenAiKeyMissing(): Promise<boolean>`; existing `warning-banner-surface` / `warning-banner-button` CSS classes; `X` icon (already imported in `IagoInterface.tsx`); `toggleSettingsWindow()` preload API (used by the neighboring banner).
 - Produces: the visible, dismissable banner (production outcome of spec item 3).
 
+**Visibility (validated — ledger A8):** the banner lives in the overlay window's `{isExpanded && ...}` subtree; the overlay is created hidden at boot (pull-on-mount still works in the hidden window), every `switchToOverlay()` (meeting start) sends `ensure-expanded`, and no visible-but-collapsed overlay state exists — so the banner is guaranteed visible at meeting start, exactly when transcription matters. Keep the subscription effect's `[]` deps exactly as written below (mount-persistent listener — do NOT move it into any `isExpanded`-dependent effect, which drops events while collapsed).
+
 - [ ] **Step 1: Capture the renderer typecheck baseline**
 
 ```bash
 cd /home/dan/code/iago/.worktrees/stt-boot-race-repair
-npx tsc --noEmit -p tsconfig.json > /tmp/renderer-tsc-baseline.txt 2>&1 || true
-wc -l /tmp/renderer-tsc-baseline.txt   # note the count — only NEW errors count later
+BASE=/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines && mkdir -p "$BASE"
+npx tsc --noEmit -p tsconfig.json > "$BASE/renderer-tsc-baseline.txt" 2>&1 || true
+wc -l "$BASE/renderer-tsc-baseline.txt"   # note the count — only NEW errors count later (durable location — ledger A10)
 ```
 
 - [ ] **Step 2: Write the failing UI wiring test**
@@ -1207,8 +1230,9 @@ Insert directly after the closing `)}` of the `sttNotConfigured` banner block (t
 
 ```bash
 node --test electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs   # expect: 3 pass
+BASE=/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines
 npx tsc --noEmit -p tsconfig.json > /tmp/renderer-tsc-after.txt 2>&1 || true
-diff /tmp/renderer-tsc-baseline.txt /tmp/renderer-tsc-after.txt             # expect: no NEW error lines
+diff "$BASE/renderer-tsc-baseline.txt" /tmp/renderer-tsc-after.txt          # expect: no NEW error lines
 ```
 
 - [ ] **Step 7: Commit**
@@ -1235,7 +1259,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 **Files:** none (verification only; fix-forward commits allowed if a NEW failure is yours)
 
 **Interfaces:**
-- Consumes: `/tmp/audio-baseline-failures.txt`, `/tmp/services-baseline-failures.txt` from Task 1.
+- Consumes: the durable baselines from Tasks 1 and 7 under `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines/`: `audio-baseline-failures.txt`, `services-baseline-failures.txt`, `renderer-tsc-baseline.txt`.
 - Produces: a green candidate for the Windows gate.
 
 - [ ] **Step 1: Typecheck + rebuild**
@@ -1245,6 +1269,10 @@ cd /home/dan/code/iago/.worktrees/stt-boot-race-repair
 git status --short            # expect: empty
 npm run typecheck:electron    # expect: clean
 npm run build:electron
+BASE=/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines
+ls "$BASE/audio-baseline-failures.txt" "$BASE/services-baseline-failures.txt" "$BASE/renderer-tsc-baseline.txt"
+# ALL three must exist (captured by Tasks 1 and 7). If any is missing, HALT and report —
+# NEVER recapture a baseline post-change (it would mask regressions introduced by Tasks 2-7).
 ```
 
 - [ ] **Step 2: Audio suite vs baseline**
@@ -1252,7 +1280,7 @@ npm run build:electron
 ```bash
 node --test 'electron/audio/__tests__/**/*.test.mjs' > /tmp/audio-after.tap 2>&1 || true
 grep '^not ok' /tmp/audio-after.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/audio-after-failures.txt
-comm -13 /tmp/audio-baseline-failures.txt /tmp/audio-after-failures.txt
+comm -13 "$BASE/audio-baseline-failures.txt" /tmp/audio-after-failures.txt
 ```
 
 PASS criterion: the `comm` output is **empty** (no NEW failing names). If a new name appears, fix it (or your change) before proceeding; commit fixes with conventional messages + trailer.
@@ -1263,7 +1291,7 @@ PASS criterion: the `comm` output is **empty** (no NEW failing names). If a new 
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > /tmp/services-after.tap 2>&1 || true
 grep '^not ok' /tmp/services-after.tap | sed 's/^not ok [0-9]* - //' | sort > /tmp/services-after-failures.txt
-comm -13 /tmp/services-baseline-failures.txt /tmp/services-after-failures.txt
+comm -13 "$BASE/services-baseline-failures.txt" /tmp/services-after-failures.txt
 ```
 
 PASS criterion: empty. NOTE: the Task 1 baseline covered only `electron/services`; if this wider sweep surfaces pre-existing llm/update failures, verify each is also failing on `main` (`git stash` not needed — check the name against `main` by running just that file on a temp worktree ONLY if in doubt) and treat main-failing names as baseline.
@@ -1276,7 +1304,7 @@ node --test --test-force-exit electron/services/__tests__/IntelligenceEngineScre
 
 ```bash
 npx tsc --noEmit -p tsconfig.json > /tmp/renderer-tsc-final.txt 2>&1 || true
-diff /tmp/renderer-tsc-baseline.txt /tmp/renderer-tsc-final.txt   # expect: no NEW error lines
+diff "$BASE/renderer-tsc-baseline.txt" /tmp/renderer-tsc-final.txt   # expect: no NEW error lines
 ```
 
 ---
@@ -1307,6 +1335,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
 
 Expected: the last line printed is the candidate SHA's subject. (PowerShell refuses UNC working directories — the `cd \"$env:TEMP\iago-build\"` inside `-Command` is load-bearing.)
 
+Gateway preflight (verified alive 2026-08-09 — but perishable machine state, so re-check now; ledger A5/A6):
+
+```bash
+powershell.exe -NoProfile -Command "Invoke-RestMethod http://127.0.0.1:10254/v1/health -TimeoutSec 10"
+# expect: status ok — if unreachable, HALT per the gate-cannot-run rule in Step 4.
+```
+
 - [ ] **Step 2: Ensure dependencies + pre-check the stale-native-binary pitfall**
 
 ```bash
@@ -1325,11 +1360,28 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
 
 (Adjust the module path if the failing module is `keytar` instead; same bin→build/Release copy trick.)
 
+- [ ] **Step 2b: Establish the stale-key precondition (ledger A6 — FALSIFIED, repaired here)**
+
+Validated 2026-08-09: BOTH fixture stores (`%TEMP%\iago-fixture-userdata`, `...-discovery`)
+are **empty** (no `credentials.enc`/fallback/salt files), and a **live** `OPENAI_API_KEY` is
+set at User scope on the gate machine. The harness seeds an empty store from the process
+environment (`FixtureRun.ts:155-174`), so running the gate bare would silently seed the
+LIVE key — and a live key succeeds even on an ungated direct connect, making the "zero
+`stage:'stt'` errors" criterion vacuous. The EARLY criterion is only meaningful with a
+STALE key in the store. Therefore Step 3 sets a per-process, deliberately-invalid
+stale-format key for the harness run; seeding then reproduces the original QA scenario
+(stale stored key + gateway coverage ⇒ the deferred first connect must ride the gateway
+placeholder and never burn an auth attempt). No action needed in this step beyond
+understanding it — the override lives in Step 3's command; never modify the User-scope
+variable itself.
+
+
+
 - [ ] **Step 3: Run the gate (long-running: ~2-4 min per scenario; use a 900s+ timeout)**
 
 ```bash
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
-  "cd \"\$env:TEMP\\iago-build\"; npm run test:fixture-smoke -- -Stt openai"
+  "cd \"\$env:TEMP\\iago-build\"; \$env:OPENAI_API_KEY='sk-fixture-stale-deliberately-invalid-0000'; npm run test:fixture-smoke -- -Stt openai"
 ```
 
 - [ ] **Step 4: Evaluate against the landing criterion**
@@ -1338,7 +1390,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
 L=/mnt/c/Users/dan/AppData/Local/Temp/iago-fixture-dnd-smoke.jsonl
 grep -c '"stage":"stt"' "$L"                              # MUST be 0
 grep -o '"resolvedSttProvider":"[^"]*"' "$L" | head -1    # MUST be "openai" (else the run proves nothing)
-grep -o '"openAiSttKey":[a-z]*' "$L" | head -1            # MUST be true (stale key present in the fixture store)
+grep -o '"openAiSttKey":[a-z]*' "$L" | head -1            # MUST be true (the deliberately-stale key seeded per Steps 2b/3)
 grep -nE 'Deferring first connect|Gateway coverage (settled|still pending)|OneCLIGateway\] coverage complete|routed via OneCLI gateway' \
   /mnt/c/Users/dan/AppData/Local/Temp/iago-dev-out-dnd-smoke.log
 ```
@@ -1350,6 +1402,7 @@ Escalation rules (verbatim policy from the checklist):
 - Sole exception: log shows `Gateway coverage still pending after bounded wait — connecting (direct)` AND `[OneCLIGateway] coverage complete` appears more than 3s after the first connect attempt → the pass exceeded the bound on this hardware; re-run ONCE, then escalate with timing evidence if it persists.
 - If only the discovery leg fails and its JSONL (`%TEMP%\iago-fixture-discovery.jsonl`) shows a keyless discovery store (`openAiSttKey: false` in its `run_start`), that is the documented store-state trap, not a code failure: seed the key state to match (the stores persist across runs) and re-run the gate; alternatively run the EARLY leg with `-SkipDiscovery` **only** to isolate the diagnosis — the merge decision still requires the full invocation to exit 0.
 - If the gate cannot be run at all (no gateway coverage available on the machine, missing fixture key seeding), HALT and report — the merge gate is mandatory and must not be waived.
+- If any NON-stt stage fails with OpenAI auth errors traceable to the deliberately-stale seeded key, the single-key assumption broke: HALT and report with the failing stage lines. Do NOT swap in the live key to force a green — a live-key run cannot prove the boot race is closed (any ungated direct connect would silently succeed).
 
 ---
 
@@ -1398,10 +1451,12 @@ Do **not** push. Do **not** delete any branch or worktree — the user cleans up
 ## Verification summary (what proves the user story)
 
 1. **Behavioral unit level:** `OneCLISttBootDeferral.test.mjs` (kept + extended) proves the first connect waits for the pushed route, that mid-deferral setters coalesce into exactly one socket (council interleaving i), and — behaviorally — that the deferral path never logs key material. `OneCLIGatewayService.test.mjs` proves `awaitCoverage` is bounded/early-resolving/pass-preserving and `isCoverageSettled` agrees with it. `OpenAIRealtimeGAProtocol.test.mjs` continues to pin live key-rotation behavior.
-2. **Wiring level (house source-text convention for main.ts/renderer):** `SttSyncConstructionGuard.test.mjs` pins synchronous construction (council interleaving ii) and the synchronous hook arming; `SttOpenAiKeyMissingBanner.test.mjs` + `SttOpenAiKeyMissingBannerUi.test.mjs` pin the banner's answer-gated, idempotent, meeting-surfaces-only emission, its clear-on-key-save path, and the renderer's pull-on-mount + dismissable banner. The regression sweeps prove no existing suite regressed (NEW-failures-only vs Task 1 baselines).
+2. **Wiring level (house source-text convention for main.ts/renderer):** `SttSyncConstructionGuard.test.mjs` pins synchronous construction (council interleaving ii) and the synchronous hook arming; `SttOpenAiKeyMissingBanner.test.mjs` + `SttOpenAiKeyMissingBannerUi.test.mjs` pin the banner's answer-gated, idempotent, meeting-surfaces-only emission, its key-apply + clear-on-key-save path (`await appState.reconfigureSttProvider()` ordered before re-evaluation — ledger A7), and the renderer's pull-on-mount + dismissable banner. The regression sweeps prove no existing suite regressed (NEW-failures-only vs Task 1 baselines).
 3. **Production outcome level:** `npm run test:fixture-smoke -- -Stt openai` on Windows with the stale stored key must pass with **zero `stage:'stt'` errors** — a real end-to-end run against the real gateway; no stubs or fakes stand in for the outcome (test fakes are used only for the wait/probe seams the service constructor already exposes). The keyless banner is real production code driven by the real coverage answer; its automated coverage is the wiring pins plus the behavioral service tests of its trigger primitive (`awaitCoverage`), and it is user-verifiable by booting keyless with the gateway stopped.
 
 Residual behavior note (explicit spec decision, not a gap): when the gateway IS covered but the user is keyless and coverage resolved after prewarm, the spec's decision table says "covered → nothing" (no banner, push owns routing); the keyless GoogleSTT instance in that corner behaves exactly as on `main` today. The banner deliberately targets only the not-covered + no-key corner the spec names.
+
+Gate-time residuals (accepted, measured by Task 9 — load-bearing ledger 2026-08-09): (1) whether the coverage pass settles inside the 3000 ms bound on the gate machine — the read-only HTTP legs measured 28–117 ms (25–100x headroom), but the full pass including the realtime-WS probe is only measurable by the gate itself; Task 9's bound-exceeded escalation is the pre-planned contingency. (2) A bound-expiry direct connect can backoff-retry the stale key until the push lands — the same FAIL/escalation rules cover it. Static closure of every boot-window auth path was verified by exhaustive call-path audit (ledger A4): the class has exactly two auth sites (WS handshake, REST upload) and every raw `_connectWs` caller is gated or inherently post-gate under the planned Tasks 3-4 edits.
 
 ## Self-review record (author)
 
@@ -1409,3 +1464,4 @@ Residual behavior note (explicit spec decision, not a gap): when the gateway IS 
 - **No silent deferrals (1b):** every requirement lands as production behavior in these tasks; no stubs/mocks stand in for user-facing outcomes (test doubles exist only inside unit tests). The one intentionally-uncovered corner (covered + keyless) is the spec's explicit "covered → nothing" arm, recorded above as a decision echo, not moved to future work.
 - **Placeholder scan:** no TBD/TODO/"add validation"/"similar to Task N" items; every code step shows the code; commands carry expected outputs.
 - **Type consistency:** `isCoverageSettled(): boolean` (Tasks 3/6 consistent); `evaluateSttOpenAiKeyMissing()` / `getSttOpenAiKeyMissing()` / channel `'stt-openai-key-missing'` / payload `{ active: boolean }` / preload `onSttOpenAiKeyMissing`/`getSttOpenAiKeyMissing` are identical across Tasks 6, 7 and both test files; `_connectWsGated()` spelling matches the class; constructor 4-arg order `(effectiveSttKey, baseUrl, sttGatewayTransport, hook)` matches `d8df88a`'s signature.
+- **Load-bearing validation (2026-08-09):** 12 assumptions adjudicated — 8 verified, 2 falsified (repaired in this plan), 2 acceptable (ledger: `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/load-bearing-ledger.md`). Falsified + repaired: A6 (fixture stores empty + live env key on the gate machine → Task 9 gained the gateway preflight, Step 2b stale-key seeding via per-process env override, and a no-live-key-substitution escalation rule) and A7 (persist-only key save never restores transcription → Task 6's save handler now applies the key via `await appState.reconfigureSttProvider()` before re-evaluating the banner, with the wiring test pinning the order). A10 eliminated (durable baselines under the logs dir, HALT-if-missing in Task 8). Verified by sandbox replay (rebase/revert/anchor-window/log-literals), read-only Windows probes (PS bridge, wsl.localhost fetch path, natives, gateway health), and exhaustive static audits (connect-path gating, banner predicate mirror, banner visibility class: guaranteed at meeting start). Residual gate-time questions (coverage-pass timing vs the 3000 ms bound; bound-expiry backoff) are measured by Task 9 with pre-planned escalations.
