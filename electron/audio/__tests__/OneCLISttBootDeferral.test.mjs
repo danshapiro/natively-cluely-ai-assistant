@@ -149,14 +149,42 @@ describe('OneCLI STT bounded first-connect deferral', () => {
         assert.strictEqual(calls.length, 0, 'wait function never consulted');
     });
 
-    test('GUARD: _connectWsGated never logs key material (source-text)', () => {
-        const source = fs.readFileSync(path.resolve(__dirname, '../../audio/OpenAIStreamingSTT.ts'), 'utf8');
-        const idx = source.indexOf('private _connectWsGated(');
-        assert.notStrictEqual(idx, -1, 'method must exist');
-        const end = source.indexOf('\n    private ', idx + 1);
-        const body = source.slice(idx, end === -1 ? idx + 3000 : end);
-        assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*apiKey/, 'log lines must not interpolate the key');
-        assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*Bearer/i, 'log lines must not interpolate tokens');
+    test('GUARD: the deferral path never logs key material (behavioral console capture)', async () => {
+        const SENTINEL = 'sk-SENTINEL-DO-NOT-LOG';
+        const captured = [];
+        const orig = { log: console.log, warn: console.warn, error: console.error };
+        console.log = (...a) => { captured.push(a.join(' ')); };
+        console.warn = (...a) => { captured.push(a.join(' ')); };
+        console.error = (...a) => { captured.push(a.join(' ')); };
+        try {
+            // Branch 1: deferral settles with a gateway route pushed mid-wait.
+            {
+                const { wait, resolve } = deferredWait();
+                const stt = trackStt(new OpenAIStreamingSTT(SENTINEL, undefined, null, wait));
+                stt._connectWs = () => {};
+                stt.start();
+                stt.setGatewayTransport(FAKE_TRANSPORT, 'onecli-managed');
+                resolve(true);
+                await tick();
+            }
+            // Branch 2: deferral times out and proceeds direct with the stored key.
+            {
+                const { wait, resolve } = deferredWait();
+                const stt = trackStt(new OpenAIStreamingSTT(SENTINEL, undefined, null, wait));
+                stt._connectWs = () => {};
+                stt.start();
+                resolve(false);
+                await tick();
+            }
+        } finally {
+            console.log = orig.log; console.warn = orig.warn; console.error = orig.error;
+        }
+        assert.ok(captured.some((l) => l.includes('Deferring first connect')),
+            'sanity: the deferral actually ran and logged');
+        for (const line of captured) {
+            assert.ok(!line.includes(SENTINEL), `log line leaks the API key: ${line}`);
+            assert.doesNotMatch(line, /Bearer/i, `log line leaks a bearer token: ${line}`);
+        }
     });
 });
 
