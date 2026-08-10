@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AppState } from './main';
 import { KeybindManager } from './services/KeybindManager';
+import { WindowBoundsStore, isBoundsUsable, PersistedLauncherState } from './services/WindowBoundsStore';
 
 const isEnvDev = process.env.NODE_ENV === 'development';
 const isPackaged = app.isPackaged;
@@ -273,15 +274,28 @@ export class WindowHelper {
     const primaryDisplay = screen.getPrimaryDisplay();
     const workArea = primaryDisplay.workArea;
 
-    // Fixed dimensions per user request
-    const width = 1200;
-    const height = 800;
-
-    // Calculate centered X, and top-centered Y (5% from top)
-    const x = Math.round(workArea.x + (workArea.width - width) / 2);
+    // Default placement: centered X, top-centered Y (5% from top) on the
+    // primary display. Used on first run and when saved bounds are unusable.
+    const defaultWidth = 1200;
+    const defaultHeight = 800;
+    const defaultX = Math.round(workArea.x + (workArea.width - defaultWidth) / 2);
     // Ensure y is at least workArea.y (don't go offscreen top)
     const topMargin = Math.round(workArea.height * 0.05);
-    const y = Math.round(workArea.y + topMargin);
+    const defaultY = Math.round(workArea.y + topMargin);
+
+    // Restore the last-known launcher bounds when they are still usable on
+    // the CURRENT display topology (off-screen guard). Bounds on a secondary
+    // monitor are usable; bounds on a disconnected monitor or hanging almost
+    // entirely off-screen fall back to the default placement.
+    const savedState = WindowBoundsStore.getInstance().getLauncherState();
+    const currentWorkAreas = screen.getAllDisplays().map((d) => d.workArea);
+    const restore: PersistedLauncherState | null =
+      savedState !== null && isBoundsUsable(savedState, currentWorkAreas) ? savedState : null;
+
+    const width = restore ? restore.width : defaultWidth;
+    const height = restore ? restore.height : defaultHeight;
+    const x = restore ? restore.x : defaultX;
+    const y = restore ? restore.y : defaultY;
 
     // --- 1. Create Launcher Window ---
     const isMac = process.platform === 'darwin';
@@ -317,7 +331,10 @@ export class WindowHelper {
       focusable: true,
       resizable: true,
       movable: true,
-      center: true,
+      // No `center` flag: x/y are always provided explicitly (restored from
+      // WindowBoundsStore or computed defaults). Electron ignores `center`
+      // when explicit x/y are present, so the flag was inert -- removed to
+      // avoid implying centering behavior that must not fight restoration.
       icon: (() => {
         const isMac = process.platform === 'darwin';
         const isWin = process.platform === 'win32';
@@ -362,6 +379,19 @@ export class WindowHelper {
       return;
     }
 
+    if (restore && this.launcherWindow) {
+      // Windows mixed-DPI guard: creating a window on a monitor whose DPI
+      // scale differs from the primary's can skew the size applied by the
+      // constructor. Re-asserting the bounds after construction runs once the
+      // window is associated with its target display, in that display's DIP
+      // space. (Same pattern as CropperWindowHelper's post-construction
+      // setBounds on Windows.) Best-effort: Electron 33 has known cross-DPI
+      // placement bugs (electron#10862, #51645, #27054); Task 4's startup
+      // persistence suppression guarantees any resulting skew is never
+      // written back over the user's saved bounds, so errors cannot compound.
+      this.launcherWindow.setBounds({ x, y, width, height });
+    }
+
     this.launcherWindow.setContentProtection(this.contentProtection);
 
     this.launcherWindow
@@ -385,6 +415,8 @@ export class WindowHelper {
     // The in-memory `overlayBounds` is already null here, so `switchToOverlay()`
     // will also fall back to centered logic — but providing explicit x/y in the
     // constructor is the only reliable guard against OS-level position persistence.
+    // NOTE: this is intentional and DIFFERENT from the launcher, which persists
+    // its bounds via WindowBoundsStore. Do not extend persistence to the overlay.
     const overlayDefaultX = Math.floor(
       workArea.x + (workArea.width - WindowHelper.OVERLAY_DEFAULT_WIDTH) / 2,
     );
@@ -497,6 +529,15 @@ export class WindowHelper {
 
     // --- 3. Startup Sequence ---
     this.launcherWindow.once('ready-to-show', () => {
+      if (restore?.isMaximized) {
+        // maximize() on a hidden window SHOWS AND ACTIVATES it on every
+        // platform (verified in Electron 33.4.11 source) -- this call IS the
+        // show moment, which is why it lives here at ready-to-show, where
+        // showing is imminent anyway. Win32 records the constructor-supplied
+        // (re-asserted) bounds as the pre-maximize restore rect, so
+        // unmaximizing returns the window to its remembered NORMAL bounds.
+        this.launcherWindow?.maximize();
+      }
       this.switchToLauncher();
       this.isWindowVisible = true;
     });
