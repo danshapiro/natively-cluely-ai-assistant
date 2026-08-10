@@ -4,6 +4,8 @@ export interface TranscriptGroupEntry<S = string> {
   speaker: S;
   text: string;
   timestamp: number;
+  /** End of utterance (epoch ms); absent on legacy rows. */
+  endTimestamp?: number;
 }
 
 export interface TranscriptGroupBlock<S = string> {

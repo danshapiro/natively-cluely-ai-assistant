@@ -236,3 +236,55 @@ test('findNearestBlockIndex: returns -1 when timestamp is null', () => {
   const blocks = [{ speaker: 'Speaker 1', timestamp: 0, endTimestamp: 1000, text: 'a' }];
   assert.equal(findNearestBlockIndex(blocks, null), -1);
 });
+
+// ---- real per-row end timestamps (2026-08-09) ----
+
+test('a block\'s endTimestamp uses the last row\'s real endTimestamp when present', () => {
+  const entries = [
+    { speaker: 'Speaker 1', text: 'Hello', timestamp: 1000, endTimestamp: 2500 },
+    { speaker: 'Speaker 1', text: 'world', timestamp: 3000, endTimestamp: 7000 },
+  ];
+  const out = groupTranscriptEntries(entries);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].timestamp, 1000);
+  assert.equal(out[0].endTimestamp, 7000,
+    'BUG: with real ends, the block range must extend to the last row\'s END, not its start');
+});
+
+test('rows without endTimestamp keep the legacy start-based block end', () => {
+  const entries = [
+    { speaker: 'Speaker 1', text: 'Hello', timestamp: 1000 },
+    { speaker: 'Speaker 1', text: 'world', timestamp: 3000 },
+  ];
+  const out = groupTranscriptEntries(entries);
+  assert.equal(out[0].endTimestamp, 3000,
+    'BUG: legacy rows must group exactly as before (block end = last row start)');
+});
+
+test('the merge gap is measured from the previous row\'s END when it has one', () => {
+  const entries = [
+    { speaker: 'Speaker 1', text: 'a long turn', timestamp: 0, endTimestamp: 10000 },
+    { speaker: 'Speaker 1', text: 'continues', timestamp: 10000 + GROUP_GAP_MS },
+  ];
+  const out = groupTranscriptEntries(entries);
+  assert.equal(out.length, 1,
+    'BUG: a row starting GROUP_GAP_MS after the previous row\'s real END is the same train of thought; measuring from the previous START would wrongly split it');
+});
+
+test('an endTimestamp earlier than the row start is ignored', () => {
+  const entries = [
+    { speaker: 'Speaker 1', text: 'corrupt end', timestamp: 5000, endTimestamp: 10 },
+  ];
+  const out = groupTranscriptEntries(entries);
+  assert.equal(out[0].endTimestamp, 5000,
+    'BUG: a nonsensical end (before the start) must fall back to the start');
+});
+
+test('findNearestBlockIndex treats a timestamp inside the real end-extended range as an exact match', () => {
+  const blocks = groupTranscriptEntries([
+    { speaker: 'Speaker 1', text: 'long block', timestamp: 0, endTimestamp: 20000 },
+    { speaker: 'Speaker 2', text: 'next block', timestamp: 21000 },
+  ]);
+  assert.equal(findNearestBlockIndex(blocks, 19000), 0,
+    'BUG: 19000 lies inside block 0\'s real range [0, 20000] and must match it exactly, even though it is numerically nearer to block 1\'s start');
+});

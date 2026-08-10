@@ -27,7 +27,7 @@ export const GROUP_GAP_MS = 30000;
 /**
  * Group consecutive same-speaker transcript entries into prose blocks.
  *
- * @param {{speaker: unknown, text: string, timestamp: number}[]} entries
+ * @param {{speaker: unknown, text: string, timestamp: number, endTimestamp?: number}[]} entries
  * @param {{groupGapMs?: number}} [opts]
  * @returns {{speaker: unknown, timestamp: number, text: string}[]}
  */
@@ -40,13 +40,19 @@ export function groupTranscriptEntries(entries, opts = {}) {
     const text = typeof entry.text === 'string' ? entry.text.trim() : '';
     if (text.length === 0) continue; // skip empty/whitespace-only rows entirely
 
+    // A row's end: its real utterance end when sane (segment end timestamps,
+    // 2026-08-09), else its start -- which is exactly the legacy behavior.
+    const entryEnd = typeof entry.endTimestamp === 'number' && entry.endTimestamp >= entry.timestamp
+      ? entry.endTimestamp
+      : entry.timestamp;
+
     const last = blocks[blocks.length - 1];
     const withinGap = last !== undefined && (entry.timestamp - last.lastTimestamp) <= groupGapMs;
     if (last !== undefined && last.speaker === entry.speaker && withinGap) {
       last.texts.push(text);
-      last.lastTimestamp = entry.timestamp;
+      last.lastTimestamp = Math.max(last.lastTimestamp, entryEnd);
     } else {
-      blocks.push({ speaker: entry.speaker, timestamp: entry.timestamp, texts: [text], lastTimestamp: entry.timestamp });
+      blocks.push({ speaker: entry.speaker, timestamp: entry.timestamp, texts: [text], lastTimestamp: entryEnd });
     }
   }
 
