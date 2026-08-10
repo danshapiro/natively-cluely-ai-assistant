@@ -16,7 +16,8 @@
 - **Repo root (worktree):** `/home/dan/code/iago/.worktrees/segment-end-timestamps` — branch `segment-end-timestamps`. All paths below are relative to this root. Run all commands from this directory.
 - **WSL-only verification.** NEVER run `npm install`, `npm run dist`, `npm start`, or `npm run test:fixture-smoke` here (Windows-only per `AGENTS.md`). Allowed and verified working: `npm run typecheck:electron` (~8s), `npx --no-install tsc --noEmit -p tsconfig.json` (renderer, ~12s), `npm run build:electron` (~4s, esbuild — required before any test that imports `dist-electron/`), `node --test <file>`, `npm test`, `npm run test:meeting-notes`.
 - **Do not `npm install`** — the worktree has no `node_modules/`; binaries resolve up to `/home/dan/code/iago/node_modules`. That is expected and works.
-- **9 pre-existing test failures** exist in the audio suite on `main` and are NOT regressions: `CurlProviderPayloadValidation`, `LlmStreamAbortController` (×2), `ModelChangedTargeting` (×2), `NativeAbiGuardStartupOrder` (×2), `ReconnectStormCap`, `TokenBatchFlushNoTrailing`. Task 1 records the exact baseline; later tasks compare against it. Any NEW failure is a regression.
+- **Pre-existing test failures & the full-suite hang (verified 2026-08-09, two identical runs).** Full `npm test` NEVER completes here: `electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs` hangs on every run — always run the suite under `timeout` (all other files finish within ~3 minutes). The suite carries ~147 pre-existing, deterministic leaf-test failures across 26 files — including the 9 audio-suite names (`CurlProviderPayloadValidation`, `LlmStreamAbortController` ×2, `ModelChangedTargeting` ×2, `NativeAbiGuardStartupOrder` ×2, `ReconnectStormCap`, `TokenBatchFlushNoTrailing`), large llm/services prompt suites, and every better-sqlite3-touching file (which fails under plain node; see the runner bullet below). NONE of these are regressions. Task 1 records the exact failing-test NAME set to a baseline file; later tasks re-extract with the same procedure and diff. Any NEW name is a regression; disappearing names are fine.
+- **DB tests need the Electron-ABI runner (verified 2026-08-09).** The shared better-sqlite3 native binary is Electron-ABI (`NODE_MODULE_VERSION` 130); plain `node` (127) fails at `new Database()` with `ERR_DLOPEN_FAILED` / "Module did not self-register". Run every better-sqlite3-touching test file with `ELECTRON_RUN_AS_NODE=1 /home/dan/code/iago/node_modules/.bin/electron --test <file>` — absolute path: the worktree has no local `node_modules/`, so `./node_modules/.bin/electron` does not exist (module resolution from test files still walks up correctly; only the runner path needs the absolute form).
 - **Naming (fixed, use verbatim):** STT `'transcript'` events carry `endedAtMs?: number` (epoch ms, sibling of the existing `startedAtMs`). In-memory segment objects carry `endTimestamp?: number` (sibling of `timestamp`). The SQLite column is `end_timestamp_ms INTEGER` (nullable).
 - **Backward compatibility:** the end time is optional at EVERY layer. Legacy DB rows have `NULL`; every reader must fall back to the start time. Never make `endTimestamp` a required field.
 - **`.mjs` files are not type-checked.** Every `.mjs` change MUST update its hand-written sibling `.d.mts` in the same commit, or TypeScript call sites will silently drift.
@@ -30,10 +31,10 @@
 
 - `TranscriptSegment` (`electron/SessionTracker.ts:8-19`) has a single `timestamp: number` (utterance start, epoch ms).
 - `UtteranceCoalescer` (`electron/audio/utteranceCoalescer.mjs`) tracks `_lastFragmentAtMs` internally (`:129`) but only emits `startedAtMs` (`:110-115`). Its sole consumer is `DeepgramStreamingSTT.ts` (import at `:12`).
-- Deepgram's per-word `words[].start/end` (seconds, relative to the connection's audio stream) are never read for timing — `alt?.words` goes only to `dominantSpeakerIndex()` (`DeepgramStreamingSTT.ts:316`, `:547-561`). There is NO stream-start epoch anchor, and reconnects reset the audio clock — so this plan derives the utterance's **audio duration** (last word end − first word start) and adds it to `startedAtMs`, rather than trying to anchor absolute offsets.
-- ElevenLabs connects with `include_timestamps=true` (`electron/audio/ElevenLabsStreamingSTT.ts:232`) but the handler (`:266-342`) reads only `msg.text` and only handles `partial_transcript` / `committed_transcript`. Per the official ElevenLabs Scribe v2 Realtime API spec, `include_timestamps=true` produces `committed_transcript_with_timestamps` / `final_transcript_with_timestamps` messages carrying `words: [{text, start, end, type: 'word'|'spacing'|'audio_event', ...}]` with start/end in **seconds** relative to the audio stream. Today those messages fall into the handler's `default:` branch and are discarded.
+- Deepgram's per-word `words[].start/end` (seconds, relative to the connection's audio stream) are never read for timing — `alt?.words` goes only to `dominantSpeakerIndex()` (`DeepgramStreamingSTT.ts:316`, `:547-561`). There is NO stream-start epoch anchor, and reconnects reset the audio clock — so this plan derives the utterance's **audio duration** (last word end − first word start) and adds it to `startedAtMs`, rather than trying to anchor absolute offsets. (Verified 2026-08-09: SDK 3.13.0 emits the raw server payload untransformed — `ListenLiveClient.js:58-84`; the official schema marks `words[].start/end` as REQUIRED doubles in seconds, present regardless of `diarize`.)
+- ElevenLabs connects with `include_timestamps=true` (`electron/audio/ElevenLabsStreamingSTT.ts:232`) but the handler (`:266-342`) reads only `msg.text` and only handles `partial_transcript` / `committed_transcript`. Per the official ElevenLabs Scribe v2 Realtime API spec, `include_timestamps=true` produces `committed_transcript_with_timestamps` / `final_transcript_with_timestamps` messages carrying `words: [{text, start, end, type: 'word'|'spacing'|'audio_event', ...}]` with start/end in **seconds** relative to the audio stream. Today those messages fall into the handler's `default:` branch and are discarded. (Verified 2026-08-09 against the official event reference: the timestamped variant is "Only received when `include_timestamps=true`" and is "Sent after the committed transcript"; the docs are silent on sibling text-identity/timing and the schemas carry no commit ids — which is why Task 3's dedup is structural, not time-based. Also noted: the app's `sample_rate=` URL param is not in the current docs' param list — `audio_format=` is; works today by default-coincidence, see the Task 9 checklist.)
 - Local Whisper (`electron/audio/whisper/whisperWorker.ts:480` `return_timestamps: false`) and all other providers (Google, OpenAI, Soniox, Rest) emit no timing at all; `main.ts:2876` falls back to `Date.now()`.
-- Persistence: `transcripts` table (`electron/db/DatabaseManager.ts:225-232`) has a single `timestamp_ms INTEGER`. The only writer is `saveMeeting` (`:1351`, insert at `:1362-1365`/`:1403-1416`); the only production reader is `getMeetingDetails` (`:1639`, map at `:1652-1656`). Migrations use `PRAGMA user_version` sequential arms; current head is **19** (`:783`); new arms append before `:786`.
+- Persistence: `transcripts` table (`electron/db/DatabaseManager.ts:225-232`) has a single `timestamp_ms INTEGER`. The only writer is `saveMeeting` (`:1351`, insert at `:1362-1365`/`:1403-1416`); the only production reader is `getMeetingDetails` (`:1630`; transcript SELECT at `:1639`, map at `:1652-1656`). Migrations use `PRAGMA user_version` sequential arms; current head is **19** (`:783`); new arms append before `:786`.
 - Chunk end times are fake everywhere: `TranscriptChunker.ts:90` uses `Math.max(...segmentStartTimestamps)`; `TranscriptPreprocessor.ts:129,139` sets `CleanedSegment.endMs` to a *start* timestamp.
 
 **Fidelity note (required by spec):** For Deepgram, `endedAtMs = startedAtMs + audio duration` — the absolute value carries the same receipt-latency bias as the existing `startedAtMs`, but the (end − start) span is a true audio duration. For ElevenLabs, `endedAtMs` is the commit-message receipt time (≈ true end + network latency) and `startedAtMs` is back-dated by the word-span duration. For Whisper/Google/OpenAI/Soniox/Rest, `endedAtMs` falls back to `Date.now()` at receipt in `main.ts` = wall-clock at finalization, which overshoots the true end by transcription/finalization latency. These are deliberate, documented approximations.
@@ -61,9 +62,14 @@
 Run:
 ```bash
 cd /home/dan/code/iago/.worktrees/segment-end-timestamps
-npm run build:electron && npm test 2>&1 | tail -30
+npm run build:electron
+timeout 420 npm test > /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-baseline.log 2>&1 || true
+grep -E '^[[:space:]]*not ok' /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-baseline.log \
+  | sed -E 's/^[[:space:]]*not ok [0-9]+ -? ?//; s/ # .*$//' | sort -u \
+  > /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-baseline-names.txt
+wc -l /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-baseline-names.txt
 ```
-Expected: the summary reports failures only in the 9 pre-existing tests listed in Global Constraints. Record the exact failing test names (e.g. paste into your task notes). This is the regression baseline for every later task.
+Expected: `npm test` does NOT complete on its own — it hangs on the pre-existing `IntelligenceEngineScreenContext.test.mjs` and is killed by `timeout` (exit 124); that is normal, all other files' output lands within ~3 minutes. The extracted name list (~165 lines: ~145 leaf failures plus ~20 suite parents) is the regression baseline: later tasks re-run this exact extraction and diff against `test-baseline-names.txt`. Any NEW failing name is a regression; names disappearing is fine. (Verified 2026-08-09: two consecutive full runs produced byte-identical failing-name sets, so the diff gate is sound.)
 
 - [ ] **Step 2: Write the failing tests**
 
@@ -447,7 +453,7 @@ git commit -m "feat(stt): Deepgram passes word audio offsets to coalescer and em
 - Consumes: nothing (new pure module + existing ElevenLabs class).
 - Produces: `ElevenLabsCommitGate` class with `handle(event: { kind: 'plain' | 'timestamped', text: string, words?: unknown, nowMs: number }): { emit?: { text: string, startedAtMs?: number, endedAtMs: number } }`, and helper `extractWordSpanMs(words: unknown): { startMs: number, endMs: number } | undefined`. ElevenLabs's final `'transcript'` events gain `endedAtMs: number` and (when words are usable) `startedAtMs: number`. Task 4 consumes both.
 
-**Why a gate (context for the implementer):** the API contract says that with `include_timestamps=true`, a `committed_transcript_with_timestamps` message (carrying `words[]`) is sent for each commit — the plain `committed_transcript` may be sent as well (sibling pair) or not at all, and the repo has no captured payloads to confirm which. The gate is robust to all three realities: (1) only plain sent → behaves as today plus receipt-time `endedAtMs`; (2) only timestamped sent → finals now flow (today they are DROPPED into the default branch — this task fixes that latent bug) with word timing; (3) both sent → the first plain emits, its timestamped sibling is deduped and flips a latch, and from then on the timestamped variant (with timing) is the emitter while plain duplicates are skipped.
+**Why a gate (context for the implementer):** the official event reference (verified 2026-08-09) says that with `include_timestamps=true` a `committed_transcript_with_timestamps` message (carrying `words[]`) is sent for each commit, and that it is "Sent after the committed transcript" — i.e. both variants arrive, plain first. The docs are SILENT on whether sibling texts are byte-identical and on the inter-sibling gap, and the schemas carry no commit ids to pair them. The gate's dedup is therefore STRUCTURAL and one-shot, not time-based: a time+text dedup window was considered and REJECTED because genuine repeated utterances ("Yeah." … "Yeah.") can legitimately commit within seconds under documented VAD settings (`vad_silence_threshold_secs: 1.5` in the docs' own examples), so a window silently swallows real speech — while the structural pairing's worst case under contra-documented ordering is a single visible, recoverable duplicate. The gate is robust to all three runtime realities: (1) only plain sent → behaves as today plus receipt-time `endedAtMs`; (2) only timestamped sent → finals now flow (today they are DROPPED into the default branch — this task fixes that latent bug) with word timing; (3) both sent → the first plain emits, its immediately-following timestamped sibling is suppressed exactly once and flips a latch, and from then on the timestamped variant (with timing) is the emitter while plain duplicates are skipped.
 
 - [ ] **Step 1: Write the failing gate tests**
 
@@ -553,12 +559,23 @@ describe('ElevenLabsCommitGate', () => {
     assert.equal(g.handle({ kind: 'timestamped', text: '', words: [], nowMs: 1000 }).emit, undefined);
   });
 
-  test('identical text long after the previous emission is NOT treated as a duplicate', () => {
+  test('the sibling dedup is one-shot: a second identical timestamped commit is a genuine repeat and emits', () => {
     const g = new ElevenLabsCommitGate();
     g.handle({ kind: 'plain', text: 'okay', nowMs: 1000 });
-    const later = g.handle({ kind: 'timestamped', text: 'okay', words: [], nowMs: 60000 });
-    assert.ok(later.emit,
-      'BUG: dedup must be time-bounded -- a genuine repeat a minute later is a new utterance');
+    const sibling = g.handle({ kind: 'timestamped', text: 'okay', words: [], nowMs: 1200 });
+    assert.equal(sibling.emit, undefined, 'the plain commit\'s timestamped twin is suppressed once');
+    const repeat = g.handle({ kind: 'timestamped', text: 'okay', words: [], nowMs: 2500 });
+    assert.ok(repeat.emit,
+      'BUG: dedup must be structural and one-shot -- an identical genuine repeat (even seconds later) is REAL speech and must emit');
+  });
+
+  test('when the timestamped variant arrives FIRST, it emits and its plain twin is skipped by the latch', () => {
+    const g = new ElevenLabsCommitGate();
+    const ts = g.handle({ kind: 'timestamped', text: 'hello there', words: [], nowMs: 1000 });
+    assert.ok(ts.emit, 'a timestamped commit always carries the emission');
+    const plain = g.handle({ kind: 'plain', text: 'hello there', nowMs: 1100 });
+    assert.equal(plain.emit, undefined,
+      'BUG: once a timestamped variant has been seen, the plain sibling must never double-emit');
   });
 });
 ```
@@ -578,21 +595,26 @@ Create `electron/audio/elevenLabsCommitGate.mjs`:
 // utteranceCoalescer.mjs). With include_timestamps=true the API sends
 // committed_transcript_with_timestamps messages carrying per-word timing
 // (words[]: {text, start, end, type}, start/end in SECONDS relative to the
-// audio stream); the plain committed_transcript sibling may or may not also
-// be sent. This gate makes exactly ONE emit decision per commit across all
-// three observed realities (plain-only, timestamped-only, both):
+// audio stream), documented as "Sent after the committed transcript" -- so
+// both variants normally arrive, plain first. This gate makes exactly ONE
+// emit decision per commit across all three runtime realities (plain-only,
+// timestamped-only, both):
 //   - Until a timestamped message has been seen, plain commits emit.
 //   - Once one HAS been seen (latch), plain commits are skipped -- their
 //     timestamped twin carries the emission (and the timing).
-//   - A timestamped message whose text duplicates the immediately preceding
-//     emission (sibling pair) is suppressed, time-bounded to DEDUP_WINDOW_MS.
+//   - A timestamped message is suppressed as a sibling duplicate ONLY when
+//     the immediately-preceding EMITTED message was a plain commit with
+//     identical text whose sibling slot is unconsumed (one-shot, structural).
+//     Deliberately NOT time-based: docs give no sibling-gap bound, and a
+//     text+time window silently swallows genuine repeated utterances
+//     ("Yeah." ... "Yeah." can legitimately commit within seconds under
+//     documented VAD settings). Worst case for the structural rule under
+//     contra-documented ordering is one visible duplicate -- recoverable,
+//     unlike silent speech loss.
 // Timing semantics: endedAtMs = commit receipt time (the commit fires right
 // after speech ends, so receipt ~= true end + network latency); startedAtMs =
 // receipt time minus the word-span duration, when words are usable. Both
 // carry the same latency bias, so the span is a true audio duration.
-
-/** Sibling-pair dedup window (ms). Generous vs. observed sibling gaps (<1s). */
-export const DEDUP_WINDOW_MS = 3000;
 
 /**
  * Extract the utterance's audio span from a words[] payload, in ms.
@@ -621,10 +643,8 @@ export function extractWordSpanMs(words) {
 export class ElevenLabsCommitGate {
   constructor() {
     this._timestampedSeen = false;
-    /** @type {string | undefined} */
-    this._lastEmittedText = undefined;
-    /** @type {number | undefined} */
-    this._lastEmittedAtMs = undefined;
+    /** @type {{text: string, kind: 'plain' | 'timestamped', siblingConsumed: boolean} | undefined} */
+    this._lastEmit = undefined;
   }
 
   /**
@@ -636,26 +656,30 @@ export class ElevenLabsCommitGate {
     if (text.length === 0) return {};
     if (event.kind === 'timestamped') {
       this._timestampedSeen = true;
-      if (this._isSiblingDuplicate(text, event.nowMs)) return {};
-      return { emit: this._buildEmit(text, event.words, event.nowMs) };
+      // One-shot structural sibling dedup: suppress ONLY the timestamped twin
+      // of the immediately-preceding emitted PLAIN commit (docs: the
+      // timestamped variant is sent after the plain one). Never suppress a
+      // second timestamped message -- identical text again is a genuine
+      // repeat utterance, not a sibling.
+      if (
+        this._lastEmit !== undefined &&
+        this._lastEmit.kind === 'plain' &&
+        !this._lastEmit.siblingConsumed &&
+        this._lastEmit.text === text
+      ) {
+        this._lastEmit.siblingConsumed = true;
+        return {};
+      }
+      return { emit: this._buildEmit(text, 'timestamped', event.words, event.nowMs) };
     }
     // kind === 'plain': once the API is known to send timestamped variants,
     // the timestamped twin carries the emission.
     if (this._timestampedSeen) return {};
-    return { emit: this._buildEmit(text, undefined, event.nowMs) };
+    return { emit: this._buildEmit(text, 'plain', undefined, event.nowMs) };
   }
 
-  _isSiblingDuplicate(text, nowMs) {
-    return (
-      this._lastEmittedText === text &&
-      this._lastEmittedAtMs !== undefined &&
-      nowMs - this._lastEmittedAtMs < DEDUP_WINDOW_MS
-    );
-  }
-
-  _buildEmit(text, words, nowMs) {
-    this._lastEmittedText = text;
-    this._lastEmittedAtMs = nowMs;
+  _buildEmit(text, kind, words, nowMs) {
+    this._lastEmit = { text, kind, siblingConsumed: false };
     const span = extractWordSpanMs(words);
     if (span && span.endMs > span.startMs) {
       return { text, startedAtMs: nowMs - (span.endMs - span.startMs), endedAtMs: nowMs };
@@ -672,8 +696,6 @@ Create `electron/audio/elevenLabsCommitGate.d.mts`:
 // emit-decision logic for ElevenLabs Scribe v2 Realtime). Hand-written for
 // the same reason utteranceCoalescer.d.mts exists: the .mjs's JSDoc types are
 // not otherwise visible to TypeScript call sites.
-
-export const DEDUP_WINDOW_MS: number;
 
 export interface CommitGateEvent {
   kind: 'plain' | 'timestamped';
@@ -1025,6 +1047,7 @@ git commit -m "feat(transcript): TranscriptSegment.endTimestamp stamped from pro
 **Files:**
 - Modify: `electron/db/DatabaseManager.ts` (`:47-51` type, migration arm before `:786`, insert `:1362-1365` + `:1403-1416`, read map `:1652-1656`)
 - Modify: `electron/services/__tests__/SaveMeetingIdempotency.test.mjs` (hand-mirrored schema + re-implemented insert)
+- Modify: `electron/services/__tests__/ModeDataSafetyMigration.test.mjs` (post-migration `userVersion` pins at `:412`, `:465`)
 - Test: `electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs` (new)
 
 **Interfaces:**
@@ -1042,9 +1065,13 @@ Create `electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs` 
 // omits it for legacy NULL rows. Runs the REAL DatabaseManager methods
 // (compiled dist-electron) against a temp file DB -- precedent:
 // electron/rag/__tests__/EmbeddingMigrationLive.test.mjs.
-// Requires `npm run build:electron` first. If better-sqlite3 was built for
-// the Electron ABI, run under `npm run test:electron` semantics
-// (ELECTRON_RUN_AS_NODE=1 electron --test).
+// Requires `npm run build:electron` first.
+// RUNNER (verified 2026-08-09): the shared better-sqlite3 native binary is
+// Electron-ABI (NODE_MODULE_VERSION 130); plain `node` (127) fails at
+// `new Database()`. Run this file with
+//   ELECTRON_RUN_AS_NODE=1 /home/dan/code/iago/node_modules/.bin/electron --test <file>
+// Under plain node (e.g. the full `npm test` sweep) the suite self-skips
+// below instead of adding new failure names to the baseline.
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1072,7 +1099,14 @@ function cleanup(file) {
   for (const ext of ['', '-wal', '-shm']) { try { fs.unlinkSync(file + ext); } catch { /* ignore */ } }
 }
 
-describe('transcripts.end_timestamp_ms migration + round-trip', () => {
+// Self-skip under a runner whose ABI cannot load the native module (plain
+// node): keeps the npm-test failing-name baseline unchanged. The import above
+// succeeds either way (the native binding loads lazily at construction).
+const sqliteAvailable = (() => {
+  try { new Database(':memory:').close(); return true; } catch { return false; }
+})();
+
+describe('transcripts.end_timestamp_ms migration + round-trip', { skip: sqliteAvailable ? false : 'better-sqlite3 needs the Electron-ABI runner (see header)' }, () => {
   let file, db;
   beforeEach(() => {
     file = tmpDbFile();
@@ -1108,6 +1142,23 @@ describe('transcripts.end_timestamp_ms migration + round-trip', () => {
     assert.equal(row.end_timestamp_ms, null, 'BUG: legacy rows must read back NULL end');
   });
 
+  test('a failed ALTER leaves user_version at 19 so the migration retries next startup', () => {
+    // No transcripts table at all -> the ALTER fails for a NON-duplicate
+    // reason (the arm's catch swallows it, same as it would a transient
+    // SQLITE_BUSY). The arm must then refuse to advance the version: a
+    // swallowed failure that advanced anyway would make every subsequent
+    // saveMeeting throw (the INSERT names end_timestamp_ms explicitly).
+    db.exec(`
+      CREATE TABLE meetings ( id TEXT PRIMARY KEY, title TEXT, start_time INTEGER, duration_ms INTEGER,
+        summary_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP );
+    `);
+    db.pragma('user_version = 19');
+    assert.throws(() => newDM(db).runMigrations(), /end_timestamp_ms/,
+      'BUG: the v20 arm must fail loudly when the column is still missing after the ALTER');
+    assert.equal(db.pragma('user_version', { simple: true }), 19,
+      'BUG: user_version must NOT advance past a failed ALTER');
+  });
+
   test('saveMeeting/getMeetingDetails round-trips endTimestamp and omits it when absent', () => {
     const dm = newDM(db);
     dm.runMigrations();
@@ -1138,10 +1189,11 @@ describe('transcripts.end_timestamp_ms migration + round-trip', () => {
 
 Run:
 ```bash
-npm run build:electron && node --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs
+npm run build:electron
+ELECTRON_RUN_AS_NODE=1 /home/dan/code/iago/node_modules/.bin/electron --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs
 ```
-Expected: FAIL — first test fails (`user_version` is 19 / column missing).
-Note: if `better-sqlite3` in the parent checkout is built for the Electron ABI, `node --test` fails to load it with an ABI error — in that case run this file via `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs` instead (same as `npm run test:electron` does), and use that form for every later run of this file.
+Expected: FAIL — the fresh-DB test (`user_version` stays 19 / column missing), the ALTER-guard test (nothing throws yet), and the round-trip test all fail; the legacy-v19 test also fails (version does not reach 20).
+(Verified 2026-08-09: plain `node --test` can NEVER load better-sqlite3 here — the shared binary is Electron-ABI 130 vs node's 127, and `./node_modules/.bin/electron` does not exist in the worktree. Always use the absolute-path Electron runner above for this file, `SaveMeetingIdempotency.test.mjs`, and `ModeDataSafetyMigration.test.mjs`.)
 
 - [ ] **Step 3: Implement in `DatabaseManager.ts`**
 
@@ -1168,9 +1220,21 @@ Four edits:
         // (chunkers, evidence, UI ranges) can use real utterance spans instead of
         // approximating ends from the next row's start. Nullable: legacy rows
         // keep NULL and every reader falls back to the start timestamp.
+        //
+        // Unlike earlier swallow-and-advance arms, this one VERIFIES the column
+        // before advancing: the catch below also swallows transient failures
+        // (SQLITE_BUSY, I/O errors — demonstrated 2026-08-09), and advancing
+        // without the column would make every subsequent saveMeeting throw
+        // (its INSERT names end_timestamp_ms explicitly). Failing loudly here
+        // leaves user_version at 19 so the migration retries next startup.
         if (version < 20) {
             console.log('[DatabaseManager] Applying migration v19 → v20: Add transcripts.end_timestamp_ms column');
-            try { this.db.exec("ALTER TABLE transcripts ADD COLUMN end_timestamp_ms INTEGER"); } catch (e) { /* column already exists */ }
+            try { this.db.exec("ALTER TABLE transcripts ADD COLUMN end_timestamp_ms INTEGER"); } catch (e) { /* duplicate column (re-run) — any other failure is caught by the check below */ }
+            const hasEndColumn = (this.db.prepare("PRAGMA table_info(transcripts)").all() as Array<{ name: string }>)
+                .some(col => col.name === 'end_timestamp_ms');
+            if (!hasEndColumn) {
+                throw new Error('[DatabaseManager] v19 → v20 migration failed: transcripts.end_timestamp_ms is still missing after ALTER TABLE (transient SQLite error?). user_version left at 19 so the migration retries on next startup.');
+            }
             this.db.pragma('user_version = 20');
         }
 ```
@@ -1213,9 +1277,9 @@ Four edits:
         }));
 ```
 
-- [ ] **Step 4: Update the hand-mirrored idempotency test in lockstep**
+- [ ] **Step 4: Update the lockstep tests (idempotency mirror + version pins)**
 
-`electron/services/__tests__/SaveMeetingIdempotency.test.mjs` mirrors the production schema and re-implements `saveMeeting` verbatim (header says it must be kept in lockstep). Two edits:
+`electron/services/__tests__/SaveMeetingIdempotency.test.mjs` mirrors the production schema and re-implements `saveMeeting` verbatim (header says it must be kept in lockstep). Three edits across two files:
 
 (a) In `makeSchema(db)` (lines ~31-63), the transcripts table becomes:
 
@@ -1226,20 +1290,22 @@ Four edits:
 
 (b) In the file's local `saveMeeting` re-implementation (lines ~67-106), mirror production exactly: the `INSERT INTO transcripts` statement gains `end_timestamp_ms` and a fifth `?`, and its `.run(...)` gains `typeof segment.endTimestamp === 'number' ? segment.endTimestamp : null` as the fifth argument — copy the production statement and loop from Step 3(c) verbatim (adjusted for the local variable names in that file).
 
+(c) `electron/services/__tests__/ModeDataSafetyMigration.test.mjs` pins the POST-migration version and will break at v20 (verified 2026-08-09; the file passes 2/2 under the Electron runner today): change the assertions at `:412` (`assert.equal(after.userVersion, 19);`) and `:465` (`assert.equal(after.userVersion, 19, ...)`) to expect `20`. Leave the `:262` fixture `PRAGMA user_version = 19;` alone — it seeds a legacy DB, which is exactly what the new arm should migrate. Do NOT touch `electron/rag/__tests__/EmbeddingMigrationLive.test.mjs`: its `:160`/`:197` pins of `16` already fail on HEAD — pre-existing failures outside the npm-test baseline (`electron/rag/` is not in the `npm test` globs), identity-stable at v20 and out of scope for this plan.
+
 - [ ] **Step 5: Run tests to verify they pass**
 
 Run:
 ```bash
 npm run build:electron
-node --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs electron/services/__tests__/SaveMeetingIdempotency.test.mjs
+ELECTRON_RUN_AS_NODE=1 /home/dan/code/iago/node_modules/.bin/electron --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs electron/services/__tests__/SaveMeetingIdempotency.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 npm run typecheck:electron
 ```
-Expected: all tests PASS (use the `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test ...` form if the ABI note from Step 2 applies); typecheck exit 0.
+Expected: all tests PASS under the Electron runner; typecheck exit 0.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/db/DatabaseManager.ts electron/services/__tests__/SaveMeetingIdempotency.test.mjs electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs
+git add electron/db/DatabaseManager.ts electron/services/__tests__/SaveMeetingIdempotency.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs
 git commit -m "feat(db): transcripts.end_timestamp_ms column (v20 migration) + endTimestamp round-trip"
 ```
 
@@ -1810,12 +1876,18 @@ cd /home/dan/code/iago/.worktrees/segment-end-timestamps
 npm run typecheck:electron
 npx --no-install tsc --noEmit -p tsconfig.json
 npm run build:electron
-npm test 2>&1 | tail -40
+timeout 420 npm test > /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-final.log 2>&1 || true
+grep -E '^[[:space:]]*not ok' /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-final.log \
+  | sed -E 's/^[[:space:]]*not ok [0-9]+ -? ?//; s/ # .*$//' | sort -u \
+  > /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-final-names.txt
+diff /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-baseline-names.txt \
+     /home/dan/code/iago/.worktrees/.the-usual-logs/segment-end-timestamps/test-final-names.txt
 npm run test:meeting-notes 2>&1 | tail -10
+ELECTRON_RUN_AS_NODE=1 /home/dan/code/iago/node_modules/.bin/electron --test electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs electron/services/__tests__/SaveMeetingIdempotency.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 node --test electron/rag/__tests__/TranscriptPreprocessorEndMs.test.mjs
 node --test src/lib/__tests__/transcriptGrouping.test.mjs
 ```
-Expected: both typechecks exit 0; `npm test` failures are EXACTLY the Task 1 baseline (the 9 pre-existing failures — no new names); all other runs fully green. If any new failure appears, fix it before proceeding (do not rationalize it away).
+Expected: both typechecks exit 0. The `npm test` run is killed by `timeout` (exit 124) — expected: the suite always hangs on the pre-existing `IntelligenceEngineScreenContext.test.mjs` (see Global Constraints). The `diff` must show NO `>` lines (a name only in the final run = a regression — fix it before proceeding; `<` lines, i.e. baseline failures that disappeared, are fine). The three DB test files pass under the Electron runner; all remaining runs fully green. Do not rationalize new failures away.
 
 - [ ] **Step 2: Write the Windows verification checklist**
 
@@ -1825,9 +1897,11 @@ Create `docs/plans/verification/2026-08-09-segment-end-timestamps.md`:
 # Verification checklist: segment end timestamps (2026-08-09)
 
 WSL-side verification already done on branch `segment-end-timestamps`
-(typecheck electron + renderer, build:electron, full node:test suites; only
-the 9 pre-existing audio failures remain). The items below can only be proven
-on the Windows build — run them there.
+(typecheck electron + renderer, build:electron, full node:test sweep diffed
+clean against the recorded pre-existing-failure baseline — the suite's ~147
+pre-existing failures and its known hang are unchanged; DB suites green under
+the Electron-ABI runner). The items below can only be proven on the Windows
+build — run them there.
 
 ## Windows build
 
@@ -1857,9 +1931,20 @@ on the Windows build — run them there.
 - [ ] With ElevenLabs selected, watch the console for
       `[ElevenLabsStreaming] RAW[n]:` lines — confirm whether
       `committed_transcript_with_timestamps` messages arrive alongside or
-      instead of plain `committed_transcript`.
+      instead of plain `committed_transcript`. NOTE: RAW logging caps at the
+      first 10 WS messages (`ElevenLabsStreamingSTT.ts:269-272`), so speak
+      IMMEDIATELY after connecting (or temporarily raise the cap) — a commit
+      arriving after 10 partials would be invisible and could fake a "never
+      arrives" conclusion.
 - [ ] Confirm finals still appear exactly once each (no duplicates, none
-      missing) and new DB rows get end timestamps.
+      missing) and new DB rows get end timestamps. (The commit gate's sibling
+      dedup assumes plain/timestamped sibling texts are identical — a
+      duplicate here would falsify that residual assumption; report it.)
+- [ ] Param hygiene note: the connect URL passes `sample_rate=`, which is NOT
+      in the current docs' URL-param list (`audio_format=` is; default
+      pcm_16000). Audio works today by default-coincidence — while watching
+      the RAW logs, confirm commits arrive; consider a follow-up migrating to
+      `audio_format=` if ElevenLabs tightens param validation.
 
 ## Fidelity expectations (documented approximations — not bugs)
 
