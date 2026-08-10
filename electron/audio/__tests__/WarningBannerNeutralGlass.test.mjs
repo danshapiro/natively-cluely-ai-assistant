@@ -30,8 +30,8 @@ test('banners use the neutral surface; amber/orange lives only on icon + title',
   assert.ok(!tsx.includes('bg-yellow-500/15'), 'BUG: amber action-button fill must be gone');
   assert.ok(!tsx.includes('bg-orange-500/10'), 'BUG: orange container fill must be gone');
   assert.ok(!tsx.includes('bg-orange-500/15'), 'BUG: orange action-button fill must be gone');
-  assert.equal(tsx.split('warning-banner-surface').length - 1, 2, 'both banners use .warning-banner-surface');
-  assert.equal(tsx.split('warning-banner-button').length - 1, 3, 'all three action buttons use .warning-banner-button');
+  assert.equal(tsx.split('warning-banner-surface').length - 1, 3, 'all three banners use .warning-banner-surface');
+  assert.equal(tsx.split('warning-banner-button').length - 1, 4, 'all four action buttons use .warning-banner-button');
   // Warning semantics retained on icon badge + title:
   assert.ok(tsx.includes('bg-yellow-500/20'), 'yellow icon badge stays');
   assert.ok(tsx.includes('bg-orange-500/20'), 'orange icon badge stays');
