@@ -27,6 +27,9 @@ const DEFAULT_OPENAI_BASE = 'https://api.openai.com';
 const REALTIME_WS_URL = 'wss://api.openai.com/v1/realtime?intent=transcription';
 const REST_ENDPOINT   = 'https://api.openai.com/v1/audio/transcriptions';
 
+/** Bounded wait for the OneCLI coverage pass before the FIRST connect (boot-race suspenders). */
+export const STT_GATEWAY_COVERAGE_WAIT_MS = 3_000;
+
 /** Derive REST transcription endpoint from a user-supplied base URL.
  *  Strips a trailing slash so we don't end up with `//v1/...`. Accepts both
  *  `https://my-host.tld` and `https://my-host.tld/v1` (the latter occurs in the wild). */
@@ -205,6 +208,16 @@ export class OpenAIStreamingSTT extends EventEmitter {
     /** OneCLI gateway WS transport (agent tunnels the upgrade; ca trusts the MITM cert). Null = direct. */
     private gatewayTransport: { agent: unknown; ca: string } | null = null;
 
+    /** Resolves when OneCLI gateway coverage is settled (or after its own bounded timeout).
+     *  Injected by main.ts createSTTProvider ONLY when the coverage answer was still
+     *  unresolved at construction time. Null = no gating (gateway off/absent/settled,
+     *  or custom endpoint). */
+    private gatewayCoverageWait: ((timeoutMs: number) => Promise<boolean>) | null = null;
+    /** The first-connect coverage gate has been passed (or was never needed). At most once per instance. */
+    private firstConnectGateDone = false;
+    /** A deferral is currently awaiting coverage; suppresses duplicate connect triggers (write() lazy path). */
+    private connectDeferralInFlight = false;
+
     // Coalesce word-level GA completed events into one final turn per utterance.
     private turnCoalescer = new OpenAITranscriptTurnCoalescer();
 
@@ -219,10 +232,12 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
     // ─── Constructor ──────────────────────────────────────────────────────────
 
-    constructor(apiKey: string, baseUrl?: string, gatewayTransport?: { agent: unknown; ca: string } | null) {
+    constructor(apiKey: string, baseUrl?: string, gatewayTransport?: { agent: unknown; ca: string } | null,
+                gatewayCoverageWait?: ((timeoutMs: number) => Promise<boolean>) | null) {
         super();
         this.apiKey = apiKey;
         this.gatewayTransport = gatewayTransport || null;
+        this.gatewayCoverageWait = gatewayCoverageWait || null;
         const effectiveBase = (baseUrl || '').trim();
         if (effectiveBase && effectiveBase !== DEFAULT_OPENAI_BASE) {
             this.restEndpoint = deriveRestEndpoint(effectiveBase);
@@ -248,7 +263,13 @@ export class OpenAIStreamingSTT extends EventEmitter {
         if (changed && this.isActive && this.mode === 'ws') {
             console.log('[OpenAIStreaming] Reconnecting WS to apply new API key');
             this._closeWs(true);
-            this._connectWs();
+            // Through the GATE, not _connectWs directly: during the bounded
+            // first-connect deferral this coalesces into the pending deferred
+            // connect (which reads this.apiKey at handshake time) instead of
+            // opening an ungated socket that the deferral's proceed() would then
+            // duplicate (_connectWs never closes a live predecessor). Outside a
+            // deferral the gate is a synchronous pass-through.
+            this._connectWsGated();
         }
     }
 
@@ -307,7 +328,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
         if (key !== prev && this.isActive && this.mode === 'ws') {
             console.log(`[OpenAIStreaming] Language changed to ${key} — restarting WS session`);
             this._closeWs(true);
-            this._connectWs();
+            // Through the GATE — same reasoning as setApiKey above: a language
+            // change mid-deferral must coalesce into the single deferred connect,
+            // not open an ungated stale-key socket plus a later duplicate.
+            this._connectWsGated();
         }
     }
 
@@ -348,7 +372,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
 
         this.mode = 'ws';
-        this._connectWs();
+        this._connectWsGated();
     }
 
     public stop(): void {
@@ -405,7 +429,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
                 // socket alongside the still-draining one.
                 if (!this.isConnecting && this.shouldReconnect && !this.reconnectTimer &&
                     !this.sessionRestartInFlight) {
-                    this._connectWs();
+                    this._connectWsGated();
                 }
                 return;
             }
@@ -459,6 +483,40 @@ export class OpenAIStreamingSTT extends EventEmitter {
     }
 
     // ─── WebSocket Path ───────────────────────────────────────────────────────
+
+    /**
+     * BOOT-RACE SUSPENDERS (applySttGatewayRouting's push is the belt): the OneCLI
+     * coverage pass (live realtime-WS probe included) resolves seconds after boot, so an
+     * instance constructed direct at prewarm time would open its FIRST meeting connect
+     * with the (possibly stale) stored key while the gateway answer is still in flight
+     * (2026-07-27 Windows fixture QA: 4x 'Incorrect API key' before the push landed).
+     * Defer the FIRST connect a bounded time until coverage settles; the ring buffer
+     * holds pre-session audio, so no speech is lost. All later connects (backoff
+     * reconnects, session restarts, later start() calls) go straight through.
+     */
+    private _connectWsGated(): void {
+        if (
+            this.firstConnectGateDone ||
+            !this.gatewayCoverageWait ||
+            this.isCustomEndpoint ||
+            this.gatewayTransport
+        ) {
+            this.firstConnectGateDone = true;
+            this._connectWs();
+            return;
+        }
+        if (this.connectDeferralInFlight) return;
+        this.connectDeferralInFlight = true;
+        console.log(`[OpenAIStreaming] Deferring first connect up to ${STT_GATEWAY_COVERAGE_WAIT_MS}ms for OneCLI gateway coverage...`);
+        const proceed = (settled: boolean) => {
+            this.connectDeferralInFlight = false;
+            this.firstConnectGateDone = true;
+            if (!this.isActive || !this.shouldReconnect) return; // stopped during the deferral
+            console.log(`[OpenAIStreaming] Gateway coverage ${settled ? 'settled' : 'still pending after bounded wait'} — connecting (${this.gatewayTransport ? 'gateway' : 'direct'})`);
+            this._connectWs();
+        };
+        this.gatewayCoverageWait(STT_GATEWAY_COVERAGE_WAIT_MS).then(proceed, () => proceed(false));
+    }
 
     private _connectWs(): void {
         if (this.isConnecting || !this.shouldReconnect) return;

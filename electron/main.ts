@@ -433,7 +433,7 @@ import { DeepgramStreamingSTT } from "./audio/DeepgramStreamingSTT"
 import { isIntelligenceFlagEnabled } from "./intelligence/intelligenceFlags"
 import { SonioxStreamingSTT } from "./audio/SonioxStreamingSTT"
 import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
-import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
+import { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } from "./audio/OpenAIStreamingSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
@@ -1008,6 +1008,7 @@ export class AppState {
         // AFTER prewarmSttProviders() constructed the OpenAI STT objects --
         // push the fresh route into live instances (applied on next connect).
         this.applySttGatewayRouting();
+        this.evaluateSttOpenAiKeyMissing();
         BrowserWindow.getAllWindows().forEach((win) => {
           win.webContents.send('onecli-gateway-status-changed', oneCliGateway.getStatus());
         });
@@ -1020,6 +1021,15 @@ export class AppState {
       // configure() above already fired a detection pass (stored config
       // differs from defaults), start() just JOINS it — redetect() never
       // queues a duplicate on plain joins, so exactly one pass runs at boot.
+      // Keyless boot-race compensation (belt for the amputated construction-time
+      // wait): once the boot coverage answer is known — or the bounded wait
+      // expires — decide whether transcription is silently dead for lack of a
+      // key and tell the user. awaitCoverage never starts a pass and its timer
+      // is unref'd, so machines without a gateway pay nothing.
+      void oneCliGateway.awaitCoverage(STT_GATEWAY_COVERAGE_WAIT_MS).then(() => {
+        this.sttCoverageAnswerDue = true;
+        this.evaluateSttOpenAiKeyMissing();
+      });
       // Restore custom notes and persona for non-premium path
       try {
         const savedNotes = DatabaseManager.getInstance().getCustomNotes();
@@ -1774,6 +1784,16 @@ export class AppState {
   // open-folder IPC handler working for the rest of the app session.
   private meetingAudioRecorder: MeetingAudioRecorder | null = null;
   private _lastRecordingDirectory: string | null = null;
+  /** Keyless STT boot-race banner state (docs/plans/2026-08-09-stt-boot-race-repair.md):
+   *  true while [openai selected + no stored key + no gateway coverage] holds after the
+   *  boot coverage answer became due. Renderer pulls this on mount via
+   *  get-stt-openai-key-missing (push can fire before the overlay's listener exists). */
+  private sttOpenAiKeyMissing = false;
+  /** The boot coverage answer is due: the first detection pass completed, or the bounded
+   *  wait expired. evaluateSttOpenAiKeyMissing() never fires before this — a
+   *  gateway-covered keyless user must not see a false alarm at boot while the answer
+   *  is still in flight. */
+  private sttCoverageAnswerDue = false;
 
   /**
    * Audio auto-selection (docs/designs/audio-device-auto-selection.md
@@ -2791,7 +2811,22 @@ export class AppState {
         const effectiveSttKey = sttGatewayTransport ? ONECLI_PLACEHOLDER_KEY : apiKey;
         if (sttGatewayTransport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
         console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
-        stt = new OpenAIStreamingSTT(effectiveSttKey, baseUrl, sttGatewayTransport);
+        // BOOT-RACE SUSPENDERS (docs/plans/2026-08-09-stt-boot-race-repair.md):
+        // construction stays SYNCHRONOUS (an await here would let a reconfigure
+        // clobber a started provider). If the boot coverage answer isn't known yet
+        // (no pass has FOUND the gateway and the boot detection window is open),
+        // arm the instance's bounded FIRST-CONNECT deferral instead — the ring
+        // buffer holds pre-session audio, so no speech is lost while the first
+        // connect waits (<=3s) for the pushed route. Custom endpoints and
+        // already-routed constructions never defer.
+        const gatewayCoverageSettled =
+          !isDefaultSttEndpoint || sttGatewayTransport !== null || oneCliGw.isCoverageSettled();
+        stt = new OpenAIStreamingSTT(
+          effectiveSttKey,
+          baseUrl,
+          sttGatewayTransport,
+          gatewayCoverageSettled ? null : (timeoutMs: number) => oneCliGw.awaitCoverage(timeoutMs),
+        );
       } else {
         console.warn(`[Main] No API key for OpenAI STT, falling back to GoogleSTT`);
         stt = new GoogleSTT(speaker);
@@ -3853,6 +3888,42 @@ export class AppState {
   }
 
   /**
+   * Keyless STT boot-race banner (docs/plans/2026-08-09-stt-boot-race-repair.md):
+   * when the OpenAI STT provider is selected with no stored key and no OneCLI
+   * gateway coverage, the keyless GoogleSTT fallback is silently dead for the
+   * whole meeting (GoogleSTT has no setGatewayTransport, so applySttGatewayRouting
+   * cannot rescue it). Decision table, evaluated only once the boot coverage
+   * answer is due: covered -> no banner (the push fix owns routing);
+   * not-covered + key present -> no banner; not-covered + no key -> banner.
+   * Idempotent: emits only on state transitions. Cleared when a key is saved,
+   * the provider changes, or a later gateway status change falsifies the condition.
+   */
+  public evaluateSttOpenAiKeyMissing(): void {
+    if (!this.sttCoverageAnswerDue) return;
+    const { CredentialsManager } = require('./services/CredentialsManager');
+    const sttProvider = CredentialsManager.getInstance().getSttProvider();
+    const apiKey = CredentialsManager.getInstance().getOpenAiSttApiKey();
+    const baseUrl = CredentialsManager.getInstance().getOpenAiSttBaseUrl();
+    const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+    const oneCliGw = OneCLIGatewayService.getInstance();
+    // MIRROR NOTE: same three-predicate coverage gate as createSTTProvider's
+    // openai branch and applySttGatewayRouting — keep in sync.
+    const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
+    const covered = isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable();
+    const active = sttProvider === 'openai' && !apiKey && !covered;
+    if (active === this.sttOpenAiKeyMissing) return;
+    this.sttOpenAiKeyMissing = active;
+    this.sendToMeetingSurfaces('stt-openai-key-missing', { active });
+  }
+
+  // Pull-side counterpart of the 'stt-openai-key-missing' push (same pairing as
+  // recording-status / get-meeting-active): a one-shot webContents.send can fire
+  // before the overlay's listener exists, so the overlay pulls this once on mount.
+  public getSttOpenAiKeyMissing(): boolean {
+    return this.sttOpenAiKeyMissing;
+  }
+
+  /**
    * PERF: Pre-construct STT provider objects at app launch so the meeting-start
    * critical path doesn't pay for createSTTProvider (which does CredentialsManager
    * lookup + listener wiring + per-provider class init).
@@ -4765,6 +4836,7 @@ export class AppState {
     const { CredentialsManager: CM } = require('./services/CredentialsManager');
     const newProvider = CM.getInstance().getSttProvider();
     this.broadcast('stt-config-changed', { configured: newProvider !== 'none', provider: newProvider });
+    this.evaluateSttOpenAiKeyMissing();
   }
 
   /**

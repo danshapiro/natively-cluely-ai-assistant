@@ -40,6 +40,16 @@ const HEALTH_LOOP_MS = 60_000;
 const REPROBE_BASE_MS = 30_000;
 const REPROBE_MAX_MS = 300_000;
 
+/** BOOT DETECTION WINDOW: how long after service construction an early "not detected"
+ *  pass is still treated as provisional — the daemon may simply be starting. Inside the
+ *  window, "not detected" does NOT settle coverage; after it, absence is the answer. */
+export const BOOT_COVERAGE_WINDOW_MS = 15_000;
+
+/** Reprobe cadence while the boot detection window is open and the coverage answer is
+ *  still unknown — a daemon that is starting at login must be caught within the window,
+ *  not 30s later. The exponential ladder owns every post-window reprobe. */
+export const BOOT_REPROBE_MS = 2_000;
+
 export interface OneCLIGatewayStatus {
     mode: OneCLIMode;
     detected: boolean;
@@ -65,6 +75,10 @@ interface OneCLIGatewayServiceDeps {
     coverageResolver?: (options: CoverageResolverOptions) => Promise<Partial<Record<CloudProvider, boolean>>>;
     wsProbe?: (agent: unknown, caPem: string) => Promise<boolean>;
     scheduleTimers?: boolean;
+    /** Test hook: boot detection window length (default BOOT_COVERAGE_WINDOW_MS). */
+    bootCoverageWindowMs?: number;
+    /** Test hook: boot-window reprobe cadence (default BOOT_REPROBE_MS). */
+    bootReprobeMs?: number;
 }
 
 export class OneCLIGatewayService {
@@ -104,6 +118,14 @@ export class OneCLIGatewayService {
     private redetectQueued = false;
     private loggedAuthFailure = false;
     private loggedUnavailable = false;
+    /** A completed detection pass FOUND the gateway (detected — active, auth-required and
+     *  activation-incomplete all count: the daemon exists and the onStatusChange push will
+     *  finish the job). Sticky true. A pass that found NOTHING while the boot window is
+     *  still open is provisional and does not set this — the daemon may be starting. */
+    private coverageAnswerKnown = false;
+    /** Epoch ms after which the boot detection window is over (anchored at construction). */
+    private readonly bootCoverageDeadline: number;
+    private readonly bootReprobeMs: number;
 
     constructor(deps: OneCLIGatewayServiceDeps = {}) {
         this.fetchImpl = deps.fetchImpl || globalThis.fetch.bind(globalThis);
@@ -111,6 +133,8 @@ export class OneCLIGatewayService {
         this.coverageResolver = deps.coverageResolver || resolveCoverage;
         this.wsProbe = deps.wsProbe || probeRealtimeWsThroughGateway;
         this.scheduleTimers = deps.scheduleTimers !== false;
+        this.bootCoverageDeadline = Date.now() + (deps?.bootCoverageWindowMs ?? BOOT_COVERAGE_WINDOW_MS);
+        this.bootReprobeMs = deps?.bootReprobeMs ?? BOOT_REPROBE_MS;
     }
 
     /**
@@ -179,6 +203,10 @@ export class OneCLIGatewayService {
             return this.detectInFlight;
         }
         this.detectInFlight = this.detect().finally(() => {
+            // Coverage is only ANSWERED by a pass that found the gateway. A pass that
+            // found nothing while the boot window is open stays provisional (the daemon
+            // may be starting); after the window, bootWindowElapsed() supplies "absent".
+            if (this.detected) this.coverageAnswerKnown = true;
             this.detectInFlight = null;
             if (this.redetectQueued) {
                 this.redetectQueued = false;
@@ -186,6 +214,59 @@ export class OneCLIGatewayService {
             }
         });
         return this.detectInFlight;
+    }
+
+    /**
+     * BOOT-RACE BRIDGE (suspenders to applySttGatewayRouting's belt): resolve once the
+     * boot coverage answer is KNOWN — a completed pass that found the gateway, mode
+     * 'off' (no gateway by policy), or the boot detection window elapsed — or after
+     * timeoutMs, whichever comes first. Returns true when the answer is settled/known,
+     * false while it is still provisional (the caller proceeds with whatever is known).
+     * NEVER starts a pass (a machine without a gateway must not pay a live probe on the
+     * meeting-start path) — within the boot window the service itself reprobes on the
+     * fast cadence, so waiters piggyback on the in-flight pass when one exists. Sticky
+     * once known: after a detected pass or window expiry this resolves true immediately
+     * forever; reprobes/redetections are corrected by the onStatusChange push.
+     */
+    public awaitCoverage(timeoutMs: number): Promise<boolean> {
+        if (this.mode === 'off') return Promise.resolve(true);
+        if (this.coverageAnswerKnown || this.bootWindowElapsed()) return Promise.resolve(true);
+        const inFlight = this.detectInFlight;
+        if (!inFlight) return Promise.resolve(false);
+        return new Promise<boolean>((resolve) => {
+            let done = false;
+            const timer = setTimeout(() => {
+                if (!done) { done = true; resolve(false); }
+            }, timeoutMs);
+            timer.unref();
+            const settle = () => {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    resolve(this.coverageAnswerKnown || this.bootWindowElapsed());
+                }
+            };
+            inFlight.then(settle, settle);
+        });
+    }
+
+    private bootWindowElapsed(): boolean {
+        return Date.now() >= this.bootCoverageDeadline;
+    }
+
+    /**
+     * SYNCHRONOUS companion to awaitCoverage(): true once the boot coverage answer is
+     * KNOWN without waiting — mode 'off' (no gateway by policy), a completed detection
+     * pass that FOUND the gateway (sticky; however routing turned out, the answer is
+     * real), or the boot detection window elapsed (a daemon that never showed up within
+     * the window is treated as absent; later arrivals are corrected by the onStatusChange
+     * push). An early "not detected" pass while the window is open is NOT settled — the
+     * daemon may simply be starting (2026-08-10: the previous any-pass-completes
+     * semantics made this sticky-true and disarmed the STT first-connect deferral for
+     * every later construction in the boot window it exists for).
+     */
+    public isCoverageSettled(): boolean {
+        return this.mode === 'off' || this.coverageAnswerKnown || this.bootWindowElapsed();
     }
 
     public getStatus(): OneCLIGatewayStatus {
@@ -293,9 +374,14 @@ export class OneCLIGatewayService {
     private scheduleReprobe(): void {
         if (!this.scheduleTimers || this.mode === 'off') return;
         if (this.reprobeTimer) clearTimeout(this.reprobeTimer);
-        this.reprobeTimer = setTimeout(() => { void this.redetect(); }, this.reprobeDelayMs);
+        // BOOT DETECTION WINDOW: while the boot coverage answer is unknown and the
+        // window is open, retry on the fast cadence; the exponential ladder (30s -> 300s
+        // cap) owns every post-window reprobe and only advances when it is in charge.
+        const inBootWindow = !this.coverageAnswerKnown && !this.bootWindowElapsed();
+        const delayMs = inBootWindow ? this.bootReprobeMs : this.reprobeDelayMs;
+        this.reprobeTimer = setTimeout(() => { void this.redetect(); }, delayMs);
         if (typeof this.reprobeTimer.unref === 'function') this.reprobeTimer.unref();
-        this.reprobeDelayMs = Math.min(this.reprobeDelayMs * 2, REPROBE_MAX_MS);
+        if (!inBootWindow) this.reprobeDelayMs = Math.min(this.reprobeDelayMs * 2, REPROBE_MAX_MS);
     }
 
     /**

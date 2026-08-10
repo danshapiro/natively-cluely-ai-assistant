@@ -3217,6 +3217,14 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('get-stt-openai-key-missing', async () => {
+    try {
+      return appState.getSttOpenAiKeyMissing();
+    } catch {
+      return false;
+    }
+  });
+
   // Shared guard for STT key saves. Keys persist via the OS keyring or, when that is
   // unavailable, an app-managed encrypted fallback. The setter returns whether the
   // write ACTUALLY reached disk — we branch on that real result, NOT on a capability
@@ -3259,6 +3267,14 @@ export function initializeIpcHandlers(appState: AppState): void {
       BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) win.webContents.send('credentials-changed');
       });
+      // APPLY the key, then clear (or raise) the banner. Persisting alone never
+      // restores transcription (ledger A7: teardown never nulls STT instances;
+      // the next meeting reuses the dead keyless GoogleSTT), so mirror the
+      // deepgram/base-URL handlers' serialized MAIN-side reconfigure. The
+      // renderer stays reconfigure-free (SttReconfigureSerialization pins only
+      // renderer-side flows — verified against its regexes).
+      await appState.reconfigureSttProvider();
+      appState.evaluateSttOpenAiKeyMissing();
       return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
     } catch (error: any) {
       console.error('Error saving OpenAI STT API key:', error);
