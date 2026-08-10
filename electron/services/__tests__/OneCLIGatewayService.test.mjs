@@ -400,7 +400,7 @@ describe('awaitCoverage (boot-race bounded wait)', () => {
   });
 
   test('resolves false when the in-flight pass completes not-detected inside the boot window', async () => {
-    const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 60_000 });
+    const svc = new OneCLIGatewayService({ env: {}, scheduleTimers: false, bootCoverageWindowMs: 60_000 });
     svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
     const pass = svc.redetect();                 // in flight (unreachable dashboard, completes not-detected)
     const waiting = svc.awaitCoverage(30_000);   // parked on the in-flight pass
@@ -440,7 +440,7 @@ describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
     test('REGRESSION: an early not-detected pass does NOT settle coverage while the boot window is open', async () => {
         // Unreachable dashboard: the pass completes fast as not-detected — but the
         // daemon may simply still be starting, so this must stay provisional.
-        const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 60_000 });
+        const svc = new OneCLIGatewayService({ env: {}, scheduleTimers: false, bootCoverageWindowMs: 60_000 });
         svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
         await svc.redetect();
         assert.strictEqual(svc.isCoverageSettled(), false,
@@ -463,7 +463,7 @@ describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
     });
 
     test('settled once the boot detection window has elapsed, even when nothing was ever found', async () => {
-        const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 0 });
+        const svc = new OneCLIGatewayService({ env: {}, scheduleTimers: false, bootCoverageWindowMs: 0 });
         svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
         assert.strictEqual(svc.isCoverageSettled(), true, 'window elapsed: gateway treated as absent by policy');
         assert.strictEqual(await svc.awaitCoverage(50), true);

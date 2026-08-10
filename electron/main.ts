@@ -2812,7 +2812,8 @@ export class AppState {
         console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
         // BOOT-RACE SUSPENDERS (docs/plans/2026-08-09-stt-boot-race-repair.md):
         // construction stays SYNCHRONOUS (an await here would let a reconfigure
-        // clobber a started provider). If the boot coverage pass hasn't completed,
+        // clobber a started provider). If the boot coverage answer isn't known yet
+        // (no pass has FOUND the gateway and the boot detection window is open),
         // arm the instance's bounded FIRST-CONNECT deferral instead — the ring
         // buffer holds pre-session audio, so no speech is lost while the first
         // connect waits (<=3s) for the pushed route. Custom endpoints and
