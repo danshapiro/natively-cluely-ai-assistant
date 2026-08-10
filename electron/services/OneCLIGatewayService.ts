@@ -45,6 +45,11 @@ const REPROBE_MAX_MS = 300_000;
  *  window, "not detected" does NOT settle coverage; after it, absence is the answer. */
 export const BOOT_COVERAGE_WINDOW_MS = 15_000;
 
+/** Reprobe cadence while the boot detection window is open and the coverage answer is
+ *  still unknown — a daemon that is starting at login must be caught within the window,
+ *  not 30s later. The exponential ladder owns every post-window reprobe. */
+export const BOOT_REPROBE_MS = 2_000;
+
 export interface OneCLIGatewayStatus {
     mode: OneCLIMode;
     detected: boolean;
@@ -72,6 +77,8 @@ interface OneCLIGatewayServiceDeps {
     scheduleTimers?: boolean;
     /** Test hook: boot detection window length (default BOOT_COVERAGE_WINDOW_MS). */
     bootCoverageWindowMs?: number;
+    /** Test hook: boot-window reprobe cadence (default BOOT_REPROBE_MS). */
+    bootReprobeMs?: number;
 }
 
 export class OneCLIGatewayService {
@@ -118,6 +125,7 @@ export class OneCLIGatewayService {
     private coverageAnswerKnown = false;
     /** Epoch ms after which the boot detection window is over (anchored at construction). */
     private readonly bootCoverageDeadline: number;
+    private readonly bootReprobeMs: number;
 
     constructor(deps: OneCLIGatewayServiceDeps = {}) {
         this.fetchImpl = deps.fetchImpl || globalThis.fetch.bind(globalThis);
@@ -126,6 +134,7 @@ export class OneCLIGatewayService {
         this.wsProbe = deps.wsProbe || probeRealtimeWsThroughGateway;
         this.scheduleTimers = deps.scheduleTimers !== false;
         this.bootCoverageDeadline = Date.now() + (deps?.bootCoverageWindowMs ?? BOOT_COVERAGE_WINDOW_MS);
+        this.bootReprobeMs = deps?.bootReprobeMs ?? BOOT_REPROBE_MS;
     }
 
     /**
@@ -365,9 +374,14 @@ export class OneCLIGatewayService {
     private scheduleReprobe(): void {
         if (!this.scheduleTimers || this.mode === 'off') return;
         if (this.reprobeTimer) clearTimeout(this.reprobeTimer);
-        this.reprobeTimer = setTimeout(() => { void this.redetect(); }, this.reprobeDelayMs);
+        // BOOT DETECTION WINDOW: while the boot coverage answer is unknown and the
+        // window is open, retry on the fast cadence; the exponential ladder (30s -> 300s
+        // cap) owns every post-window reprobe and only advances when it is in charge.
+        const inBootWindow = !this.coverageAnswerKnown && !this.bootWindowElapsed();
+        const delayMs = inBootWindow ? this.bootReprobeMs : this.reprobeDelayMs;
+        this.reprobeTimer = setTimeout(() => { void this.redetect(); }, delayMs);
         if (typeof this.reprobeTimer.unref === 'function') this.reprobeTimer.unref();
-        this.reprobeDelayMs = Math.min(this.reprobeDelayMs * 2, REPROBE_MAX_MS);
+        if (!inBootWindow) this.reprobeDelayMs = Math.min(this.reprobeDelayMs * 2, REPROBE_MAX_MS);
     }
 
     /**

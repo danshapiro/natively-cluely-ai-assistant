@@ -471,3 +471,53 @@ describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
         assert.strictEqual(svc.isCoverageSettled(), true, 'still settled after a post-window not-detected pass');
     });
 });
+
+describe('boot detection window reprobe cadence', () => {
+  test('a not-detected boot pass reprobes fast and settles once the daemon appears', async () => {
+    // Simulate "daemon still starting": every endpoint 503s until healthy=true.
+    let healthy = false;
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (!healthy) { res.writeHead(503); res.end('{\"status\":\"starting\"}'); return; }
+      if (req.url === '/v1/health') { res.end('{\"status\":\"ok\"}'); return; }
+      if (req.url === '/v1/agents') { res.end(JSON.stringify([{ isDefault: true, accessToken: 'aoc_mock_token' }])); return; }
+      if (req.url === '/v1/container-config') {
+        res.end(JSON.stringify({
+          env: {
+            HTTPS_PROXY: 'http://x:aoc_mock_token@host.docker.internal:19999',
+            https_proxy: 'http://x:aoc_mock_token@host.docker.internal:19999',
+          },
+          caCertificate: FAKE_CA,
+        }));
+        return;
+      }
+      res.writeHead(404); res.end('{}');
+    });
+    const url = await new Promise((resolve) => server.listen(0, '127.0.0.1', () =>
+      resolve(`http://127.0.0.1:${server.address().port}`)));
+    const svc = new OneCLIGatewayService({
+      env: {},
+      coverageResolver: async () => ({ openai: true, claude: false, groq: false, deepseek: false }),
+      wsProbe: async () => true,
+      scheduleTimers: true,            // cadence under test: timers ON
+      bootCoverageWindowMs: 60_000,
+      bootReprobeMs: 25,               // fast cadence for the test
+    });
+    try {
+      svc.configure({ mode: 'auto', dashboardUrl: url });
+      await svc.redetect();            // boot pass: 503 -> not detected
+      assert.strictEqual(svc.isCoverageSettled(), false, 'not settled after the failed boot pass');
+      healthy = true;                  // the daemon finishes starting
+      const t0 = Date.now();
+      while (!svc.isCoverageSettled() && Date.now() - t0 < 5_000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.strictEqual(svc.isCoverageSettled(), true, 'boot-cadence reprobe found the daemon');
+      assert.ok(Date.now() - t0 < 5_000, 'settled far below the 30s ladder base');
+      assert.strictEqual(svc.isActive(), true, 'gateway activated by the boot-window reprobe');
+    } finally {
+      svc.stop();
+      server.close();
+    }
+  });
+});
