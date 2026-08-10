@@ -78,8 +78,16 @@ Verify: `ls node_modules/electron/dist >/dev/null && cat node_modules/electron/p
 
 - [ ] **Step 2: Restore the untracked premium overlay**
 
+The worktree ALREADY contains `premium/` as an **empty directory** (git records `premium` as a submodule entry, so the worktree has the mount point but none of the hand-populated contents; the copy will not dirty `git status`). A plain `cp -r SRC DEST` against an existing destination directory nests the source INTO it (`premium/premium/{electron,src}`), and `scripts/build-electron.js:34-37` — which only compiles premium sources `if (fs.existsSync(path.resolve(rootDir, 'premium/electron')))` — would then silently skip them, leaving the ~20 bucket-B failures in place. Use `-T` so the copy treats the destination as the target itself, immune to whether it already exists:
+
 ```bash
-cp -r /home/dan/code/iago/premium /home/dan/code/iago/.worktrees/window-bounds-persistence/premium
+cp -rT /home/dan/code/iago/premium /home/dan/code/iago/.worktrees/window-bounds-persistence/premium
+```
+
+Verify (must list TypeScript sources, NOT a nested `premium/` directory):
+
+```bash
+ls /home/dan/code/iago/.worktrees/window-bounds-persistence/premium/electron
 ```
 
 - [ ] **Step 3: Rebuild and run the full suite**
@@ -1057,13 +1065,14 @@ Insert the flush immediately after `appState.setQuitting(true);`:
   app.on("before-quit", (event) => {
     console.log("App is quitting, cleaning up resources...");
     appState.setQuitting(true);
-    // Flush any pending window-bounds write before teardown begins. Must be
-    // synchronous (before-quit has no async continuation) and must run BEFORE
-    // the native teardown below, which can be slow or throw. Note app.exit()
-    // paths bypass before-quit entirely -- the debounced move/resize saves
-    // cover those.
+    // Flush pending window-bounds before teardown (sync; app.exit() paths
+    // bypass before-quit -- debounced saves cover those).
     WindowBoundsStore.getInstance().flush();
 ```
+
+Rationale for the flush (kept out of the code comment on purpose — see the size constraint below): before-quit has no async continuation, so the flush must be synchronous, and it must run before the native teardown below, which can be slow or throw. `app.exit()` paths (`main.ts:1636`, `:1685`, `:7780`) bypass before-quit entirely; the debounced move/resize saves cover those.
+
+**Size constraint — do NOT expand this insertion:** `electron/audio/__tests__/BeforeQuitShutdownRace.test.mjs:99` slices a FIXED 1200-character window from the `app.on("before-quit"` anchor and asserts the full match `appState.stopDefaultOutputWatcherForShutdown?.()` (which currently ends at char offset 906 from the anchor) still falls inside it. That test is green today and NOT in the Task 0 baseline. Everything inserted above that call must total ≤ 250 characters (hard limit 294, measured 2026-08-10; the 3 lines above total ~180). If a longer comment is ever wanted, widen the test's window in the same change instead of growing the insertion.
 
 - [ ] **Step 8: Typecheck and run the full suite (regression)**
 
