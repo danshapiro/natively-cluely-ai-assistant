@@ -514,6 +514,7 @@ try {
 
 import { CredentialsManager } from "./services/CredentialsManager"
 import { SettingsManager } from "./services/SettingsManager"
+import { WindowBoundsStore } from "./services/WindowBoundsStore"
 import { OneCLIGatewayService } from "./services/OneCLIGatewayService"
 import { normalizeOneCLIMode } from "./services/onecliDetection"
 import { PhoneMirrorService } from "./services/PhoneMirrorService"
@@ -7854,8 +7855,10 @@ async function initializeApp() {
   }
 
   // When a duplicate launch is attempted (e.g. user invokes Spotlight again
-  // while Iago is running), focus and recenter the existing window so the
-  // launch is visibly handled instead of silently absorbed.
+  // while Iago is running), focus and show the existing window in place so
+  // the launch is visibly handled instead of silently absorbed. (It re-centers
+  // only if the window is off-screen -- centerAndShowWindow's guard;
+  // unconditional recentering would defeat window-bounds persistence.)
   app.on('second-instance', () => {
     try {
       const appState = AppState.getInstance();
@@ -8384,6 +8387,9 @@ if (process.env.THINKING_MATRIX === '1') {
   app.on("before-quit", (event) => {
     console.log("App is quitting, cleaning up resources...");
     appState.setQuitting(true);
+    // Flush pending window-bounds before teardown (sync; app.exit() paths
+    // bypass before-quit -- debounced saves cover those).
+    WindowBoundsStore.getInstance().flush();
 
     // Stop an app-managed Hindsight server SYNCHRONOUSLY (kills the detached process group
     // → no orphaned Python/Postgres). No-op unless we spawned one. Must be sync: the app
