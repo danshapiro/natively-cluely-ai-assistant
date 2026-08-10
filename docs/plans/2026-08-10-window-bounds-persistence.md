@@ -14,12 +14,14 @@
 ## Global Constraints
 
 - **WSL edit-only environment:** never run `npm start`, `npm run dist`, or the packaged app here. Allowed verification commands (all verified WSL-runnable): `npm run typecheck:electron`, `npm run build:electron`, `node --test <file>`, `npm test`, `npm run test:services`. Real runtime behavior is verified on Windows after merge via the manual checklist (Task 5).
+- **The `npm test` baseline is NOT green in this worktree** (verified 2026-08-10 by direct execution, twice, deterministic: `tests 3125, pass 2767, fail 319`; typecheck IS clean). Causes: worktree env gaps (missing Electron binary under `node_modules/electron`; untracked `premium/` overlay not propagated) plus tests genuinely red on `main` (stale `IDENTITY GUARD` prompt assertions — string removed by commit 73c6e13 — and one missing benchmark file). Task 0 repairs the env and records the residual failing-file baseline at `/home/dan/code/iago/.worktrees/.the-usual-logs/window-bounds-persistence/test-baseline-failing-files.txt`. **Every `npm test` gate in this plan therefore means: the failing-file set is a subset of that recorded baseline (no NEW failures), and all new `WindowBounds*` tests pass outright.** Evidence: `.the-usual-logs/window-bounds-persistence/reports/validator-A9-baseline.md`.
 - **There is no lint script and no ESLint config in this repo.** The type checker is the lint gate. Do not invent a lint step.
 - **Tests are `.mjs` files that import COMPILED output** from `dist-electron/electron/...`. Always run `npm run build:electron` before `node --test`. New test files MUST live in `electron/services/__tests__/` — `npm test`'s globs do not cover `electron/utils/__tests__/` or `electron/__tests__/`.
 - **Do NOT use `electron-store`** (it is a declared but completely unused dependency) and do NOT route anything through `DatabaseManager`/SQLite. Follow the hand-rolled-JSON singleton pattern of `electron/ThemeManager.ts`: path computed in the constructor via `path.join(app.getPath('userData'), '<name>.json')` (never at module scope), synchronous `fs`, atomic write via `.tmp` + `renameSync`, validate on read, `console.error('[ModuleName] ...')` and fall back to defaults on any error, never throw.
 - **Storage file:** `window-bounds.json` under `userData`. `userData` is `%APPDATA%\Iago` on Windows (rebound in `electron/appIdentity.ts`) and survives uninstall/reinstall because NSIS config has `deleteAppDataOnUninstall: false` (`package.json`, `build.nsis` block). No extra configuration is needed for reinstall survival.
 - **Overlay window behavior must remain unchanged.** The overlay's centered-top placement and per-meeting reset (`resetOverlayPosition()`) are intentional, documented product decisions (`electron/WindowHelper.ts:382-387`, `:634-639`). This feature persists the LAUNCHER window only. See "Scope: window inventory" below.
-- **All window coordinates in Electron are DIPs (device-independent pixels)** on Windows — `getBounds()`, `setBounds()`, constructor `x/y/width/height`, and `display.workArea` are all in the same DIP space. Never multiply or divide saved bounds by `scaleFactor`; store and compare raw `getBounds()` values against `workArea` values.
+- **All window coordinates in Electron are DIPs (device-independent pixels)** on Windows — `getBounds()`, `setBounds()`, constructor `x/y/width/height`, and `display.workArea` are all in the same DIP space. Never multiply or divide saved bounds by `scaleFactor`; store and compare raw `getBounds()` values against `workArea` values. (Verified against Electron 33.4.11 source: one DIP space — correct. BUT cross-DPI *placement* is known-buggy in Electron 33: windows are created at (0,0) on the primary display and repositioned via a double-`SetPosition` workaround (electron#10862), `setBounds` can apply a wrongly-scaled size across DPI boundaries (electron#51645), and `setBounds(getBounds())` is not idempotent cross-DPI (electron#27054). The defense is NOT scale math — it is the startup persistence suppression in Task 4, which guarantees a lossy startup round-trip can never overwrite the user's saved bounds, making any mixed-DPI placement error non-compounding: worst case is a small one-session offset, checked by the manual checklist's Mixed DPI item.)
+- **Startup display-topology race — accepted, documented decision:** the off-screen guard runs ONCE, synchronously, in `createWindow()`. Windows can report transient wrong topologies at that moment (RDP reconnect / dock / login — electron#47016), which would spuriously reset placement FOR THAT SESSION ONLY. This is failure-soft by design: a rejected restore never writes to `window-bounds.json` (startup writes are suppressed until the window is shown — Task 4), so the saved bounds survive and the next normal launch restores them. A VS Code-style `display-added` grace-period re-apply was considered and deliberately deferred (adds lifecycle machinery unverifiable in WSL); Signal ships the same single-shot accept. Related accepted annoyances: OS-forced moves on topology change persist like user moves, and Windows 11's "Remember window locations based on monitor connection" setting can independently reposition windows.
 - **Debounce interval for disk writes: 500 ms** (constant `SAVE_DEBOUNCE_MS` in `WindowBoundsStore`). The debounced write (not a quit hook) is the primary durability mechanism, because `app.exit(0)` at `electron/main.ts:1636/:1685/:7780` bypasses `before-quit` entirely.
 - Branch: `window-bounds-persistence` (the current worktree branch). Small, focused, conventional-style commits, one per plan task step that says "Commit".
 - Repo root for all commands in this plan: the worktree at `/home/dan/code/iago/.worktrees/window-bounds-persistence`. Run all commands from there (or use `git -C` / `npm --prefix`).
@@ -36,9 +38,9 @@ The app creates five `BrowserWindow`s:
 | Model selector popup | `electron/ModelSelectorWindowHelper.ts:162` | NO — same, derived |
 | Screenshot cropper | `electron/CropperWindowHelper.ts:436` | NO — spans all displays, geometry fully derived |
 
-The "center top of the monitor" the user sees on every launch is the launcher's explicit placement math at `electron/WindowHelper.ts:273-284` (`x` = horizontal center of `screen.getPrimaryDisplay().workArea`, `y` = 5% of work-area height from the top). There is no `center()` call on the startup path; the only `center()` in the codebase is in `centerAndShowWindow()` (`WindowHelper.ts:799-811`, reached from tray "Show Iago" and the `center-and-show-window` IPC) — Task 5 guards it.
+The "center top of the monitor" the user sees on every launch is the launcher's explicit placement math at `electron/WindowHelper.ts:273-284` (`x` = horizontal center of `screen.getPrimaryDisplay().workArea`, `y` = 5% of work-area height from the top). There is no `center()` call on the startup path; the only `center()` in the codebase is in `centerAndShowWindow()` (`WindowHelper.ts:799-811`) — Task 5 guards it. Verified caller inventory (exhaustive git grep): five live routes — tray "Show Iago" (`main.ts:7163`), tray double-click (`main.ts:7128`), the `second-instance` handler (`main.ts:7790`), and two calendar-notification flows (`main.ts:8259`, `:8268`) — plus one registered-but-unreachable IPC handler (`center-and-show-window`, `ipcHandlers.ts:2129-2131`: zero senders exist; `contextIsolation: true` blocks unexposed channels).
 
-**How every reposition path funnels into persistence:** the launcher already has `move`/`resize` listeners (`WindowHelper.ts:518-532`). Any way the window moves — OS-native dragging via `-webkit-app-region` (the frameless launcher's drag region, `src/index.css:1430-1466`), the `move-window-left/right/up/down` IPC keybinds (`ipcHandlers.ts:2112-2127` → `moveActiveWindow()` → `setPosition()`), `center()`, or programmatic `setBounds()` — fires the `move`/`resize` events. Hooking those two listeners (Task 4) therefore covers requirement 6 (frameless drag + custom positioning IPC) with no per-path work. Note `moveActiveWindow` is unclamped and can walk the window off-screen; that is acceptable because the off-screen guard (Task 1/3) resets to default at next launch.
+**How every reposition path funnels into persistence:** the launcher already has `move`/`resize` listeners (`WindowHelper.ts:518-532`). Any way the window moves — OS-native dragging via `-webkit-app-region` (the frameless launcher's drag region, `src/index.css:1430-1466`), the `move-window-left/right/up/down` IPC keybinds (`ipcHandlers.ts:2112-2127` → `moveActiveWindow()` → `setPosition()`), `center()`, or programmatic `setBounds()` — fires the `move`/`resize` events. Hooking those two listeners (Task 4) therefore covers requirement 6 (frameless drag + custom positioning IPC) with no per-path work. (Verified against Electron 33.4.11 source: all of these paths emit the events; note `move` fires on position change and `resize` only on size change — BOTH listeners are required, they are not redundant.) Note `moveActiveWindow` is unclamped and can walk the window off-screen; that is acceptable because the off-screen guard (Task 1/3) resets to default at next launch.
 
 ## File Structure
 
@@ -46,10 +48,59 @@ The "center top of the monitor" the user sees on every launch is the launcher's 
 - **Create** `electron/services/__tests__/WindowBoundsUsable.test.mjs` — pure-function tests for the off-screen guard.
 - **Create** `electron/services/__tests__/WindowBoundsPersistence.test.mjs` — behavioral tests: cold-restart round-trip, debounce, flush, corruption, write-failure.
 - **Modify** `electron/WindowHelper.ts` — restore in `createWindow()` (~lines 270-363), save in the launcher `move`/`resize`/`maximize`/`unmaximize` listeners (~lines 518-552), flush in `close`/`closed` handlers, off-screen-guarded re-center in `centerAndShowWindow()` (~lines 799-811).
-- **Modify** `electron/main.ts` — one import + one `flush()` call at the top of the `before-quit` handler (~line 8312).
+- **Modify** `electron/main.ts` — one import + one `flush()` call at the top of the `before-quit` handler (~line 8312), plus a comment rewrite in the `second-instance` handler (Task 5).
 - **Create** `docs/plans/verification/2026-08-10-window-bounds-persistence-manual-checklist.md` — Windows manual verification checklist (repo convention; runtime behavior cannot be verified in WSL).
 
 New `.ts` files under `electron/` are auto-included by `electron/tsconfig.json`'s `**/*.ts` glob and by the esbuild entry-point glob — no manifest edits needed.
+
+---
+
+### Task 0: Repair the worktree test environment + record the `npm test` baseline
+
+**Files:** none committed — environment-only task. The baseline list lands in the logs dir, not the repo.
+
+**Why:** validation (2026-08-10, `.the-usual-logs/window-bounds-persistence/reports/validator-A9-baseline.md`) found `npm test` fails **319/3125 deterministically** in this worktree (typecheck is clean). Buckets: (A) the worktree's `node_modules/electron` is missing `dist/` + `path.txt` (git worktrees don't carry the downloaded binary) — ~54 file-load failures; (B) the untracked `premium/` overlay was not propagated by `git worktree add` — ~20 ERR_MODULE_NOT_FOUND; (C) genuinely red on `main` too: stale `IDENTITY GUARD` prompt assertions (string removed by commit 73c6e13) plus one missing benchmark file — these stay red and are OUT OF SCOPE for this feature. This task repairs A/B and records the residual baseline that every later task's `npm test` gate compares against.
+
+- [ ] **Step 1: Restore the Electron binary in the worktree**
+
+```bash
+cd /home/dan/code/iago/.worktrees/window-bounds-persistence && node node_modules/electron/install.js
+```
+
+If that fails (e.g. offline), copy from the main checkout instead:
+
+```bash
+cp -r /home/dan/code/iago/node_modules/electron/dist /home/dan/code/iago/.worktrees/window-bounds-persistence/node_modules/electron/dist
+cp /home/dan/code/iago/node_modules/electron/path.txt /home/dan/code/iago/.worktrees/window-bounds-persistence/node_modules/electron/path.txt
+```
+
+Verify: `ls node_modules/electron/dist >/dev/null && cat node_modules/electron/path.txt` succeeds.
+
+- [ ] **Step 2: Restore the untracked premium overlay**
+
+```bash
+cp -r /home/dan/code/iago/premium /home/dan/code/iago/.worktrees/window-bounds-persistence/premium
+```
+
+- [ ] **Step 3: Rebuild and run the full suite**
+
+```bash
+npm run build:electron && npm test 2>&1 | tee /home/dan/code/iago/.worktrees/.the-usual-logs/window-bounds-persistence/task0-npmtest.log
+```
+
+Expected: the failure count drops from 319 to roughly the bucket-C/D residue (the stale prompt-assertion files, `AnswerQualityJudge2026_06_08`, and `LicenseVerifyPolicy` if its source is absent even in the main checkout). Zero failures is NOT expected.
+
+- [ ] **Step 4: Record the baseline failing-file list**
+
+Extract the failing top-level test files from the log (one path per line, sorted, unique) and save to:
+
+```
+/home/dan/code/iago/.worktrees/.the-usual-logs/window-bounds-persistence/test-baseline-failing-files.txt
+```
+
+(Pre-repair reference sets: `reports/a9-failing-files-run1.txt` / `-run2.txt` — 70 files, identical across runs.) Re-run `npm test` once and confirm the failing set is identical (the baseline is deterministic; the suite takes ~30 s). **Every later task's `npm test` gate means: the failing-file set is a subset of this baseline, and all new `WindowBounds*` tests pass.**
+
+No commit — nothing tracked changed.
 
 ---
 
@@ -686,7 +737,10 @@ Immediately after the `try { this.launcherWindow = new BrowserWindow(launcherSet
       // constructor. Re-asserting the bounds after construction runs once the
       // window is associated with its target display, in that display's DIP
       // space. (Same pattern as CropperWindowHelper's post-construction
-      // setBounds on Windows.)
+      // setBounds on Windows.) Best-effort: Electron 33 has known cross-DPI
+      // placement bugs (electron#10862, #51645, #27054); Task 4's startup
+      // persistence suppression guarantees any resulting skew is never
+      // written back over the user's saved bounds, so errors cannot compound.
       this.launcherWindow.setBounds({ x, y, width, height });
     }
 ```
@@ -709,10 +763,12 @@ Replace with:
     // --- 3. Startup Sequence ---
     this.launcherWindow.once('ready-to-show', () => {
       if (restore?.isMaximized) {
-        // Restore maximized state only once the window is ready to show;
-        // maximize() on a hidden window can force it visible prematurely on
-        // Windows. The restored x/y/width/height remain the saved NORMAL
-        // bounds, so unmaximizing returns the window to its remembered spot.
+        // maximize() on a hidden window SHOWS AND ACTIVATES it on every
+        // platform (verified in Electron 33.4.11 source) -- this call IS the
+        // show moment, which is why it lives here at ready-to-show, where
+        // showing is imminent anyway. Win32 records the constructor-supplied
+        // (re-asserted) bounds as the pre-maximize restore rect, so
+        // unmaximizing returns the window to its remembered NORMAL bounds.
         this.launcherWindow?.maximize();
       }
       this.switchToLauncher();
@@ -746,7 +802,7 @@ Append two lines to that comment (do not change the existing lines or any overla
 npm run typecheck:electron && npm test
 ```
 
-Expected: typecheck exits 0; all existing tests plus the 16 new Task 1/2 tests pass, 0 fail. (No new runtime test is possible for this task in WSL — see task note.)
+Expected: typecheck exits 0; `npm test` shows no failures beyond the Task 0 baseline, and all 16 `WindowBounds*` tests pass. (No new runtime test is possible for this task in WSL — see task note.)
 
 - [ ] **Step 8: Commit**
 
@@ -761,13 +817,13 @@ git commit -m "feat(window): restore launcher bounds at startup with off-screen 
 
 **Files:**
 - Modify: `electron/WindowHelper.ts` (fields ~lines 40-41; `setupWindowListeners()` launcher section, ~lines 507-562)
-- Modify: `electron/main.ts` (import block ~lines 408-441; `before-quit` handler ~lines 8312-8314)
+- Modify: `electron/main.ts` (import cluster at ~lines 515-524; `before-quit` handler ~lines 8312-8314)
 
 **Interfaces:**
 - Consumes (from Task 2): `WindowBoundsStore.getInstance().scheduleSave(state: PersistedLauncherState): void`, `.flush(): void`.
-- Produces: `private persistLauncherState(): void` and `private lastNormalLauncherBounds: Electron.Rectangle | null` on `WindowHelper` (internal only; no exports). After this task, EVERY reposition path persists: OS-native drag (frameless `-webkit-app-region` drag region), `move-window-left/right/up/down` IPC keybinds, `center()`, and any programmatic `setBounds`/`setPosition` — all of them fire the `move`/`resize` events hooked here.
+- Produces: `private persistLauncherState(): void`, `private lastNormalLauncherBounds: Electron.Rectangle | null`, and `private windowBoundsPersistenceArmed: boolean` on `WindowHelper` (internal only; no exports). After this task, EVERY reposition path persists: OS-native drag (frameless `-webkit-app-region` drag region), `move-window-left/right/up/down` IPC keybinds, `center()`, and any programmatic `setBounds`/`setPosition` — all of them fire the `move`/`resize` events hooked here.
 
-**Durability strategy (why both debounce AND flush):** the 500 ms debounced write on move/resize is the primary mechanism — it survives crashes, kills, and the `app.exit(0)` calls (`main.ts:1636/:1685/:7780`) that bypass `before-quit`. The flushes on `close`/`closed`/`before-quit` close the residual 500 ms window on graceful paths, including the macOS case where closing the launcher destroys the windows while the app stays alive.
+**Durability strategy (why both debounce AND flush):** the 500 ms debounced write on move/resize is the primary mechanism — it survives crashes, kills, and the `app.exit(0)` calls (`main.ts:1636/:1685/:7780`) that bypass `before-quit`. The flushes on `close`/`closed`/`before-quit` close the residual 500 ms window on graceful paths, including the macOS case where closing the launcher destroys the windows while the app stays alive. Persistence is ARMED only after startup completes (end of `ready-to-show`): constructor placement and the mixed-DPI re-assert fire `move`/`resize` with potentially lossy bounds (see Global Constraints), and those must never overwrite the saved state — this also keeps a topology-race-rejected restore failure-soft (the saved file survives untouched).
 
 **Note:** like Task 3, no WSL-runnable runtime test exists for real window events; verification = typecheck + full suite + diff review + Task 5 manual checklist.
 
@@ -780,6 +836,10 @@ In `electron/WindowHelper.ts`, next to the existing declarations of `launcherPos
   // minimized / fullscreen). Persisting only normal bounds means maximizing
   // never overwrites the remembered position/size the user chose.
   private lastNormalLauncherBounds: Electron.Rectangle | null = null;
+  // Gate: persistence stays OFF until createWindow()'s startup sequence
+  // completes (set true at the end of the ready-to-show handler). Startup
+  // placement events must never overwrite the user's saved bounds.
+  private windowBoundsPersistenceArmed = false;
 ```
 
 - [ ] **Step 2: Add the persist helper method**
@@ -794,6 +854,7 @@ Add this private method to the `WindowHelper` class (place it directly above `se
    * only update the isMaximized flag.
    */
   private persistLauncherState(): void {
+    if (!this.windowBoundsPersistenceArmed) return;
     const win = this.launcherWindow;
     if (!win || win.isDestroyed()) return;
     if (!win.isMaximized() && !win.isMinimized() && !win.isFullScreen()) {
@@ -810,7 +871,49 @@ Add this private method to the `WindowHelper` class (place it directly above `se
   }
 ```
 
-- [ ] **Step 3: Hook the existing launcher move/resize listeners**
+- [ ] **Step 3: Seed the normal bounds and arm persistence at startup (`createWindow`)**
+
+Two edits in `createWindow()` (both anchors are post-Task-3 code; trust content anchors over line numbers):
+
+(a) Immediately AFTER the Task 3 Step 4 re-assert block (`if (restore && this.launcherWindow) { ... this.launcherWindow.setBounds({ x, y, width, height }); }`), add:
+
+```ts
+    // Persistence stays suppressed until this (re)creation's startup
+    // sequence completes: constructor placement and the mixed-DPI re-assert
+    // above fire move/resize with potentially lossy bounds (known Electron 33
+    // cross-DPI bugs) -- they must never overwrite the user's saved bounds.
+    this.windowBoundsPersistenceArmed = false;
+    // Seed the last-known NORMAL bounds with the intended startup bounds
+    // (restored or default), so a maximize-only session never persists a
+    // maximized rect as the "normal" bounds.
+    this.lastNormalLauncherBounds = { x, y, width, height };
+```
+
+(b) In the `ready-to-show` handler (as rewritten by Task 3 Step 5), arm persistence at the END of the handler. The final block is:
+
+```ts
+    // --- 3. Startup Sequence ---
+    this.launcherWindow.once('ready-to-show', () => {
+      if (restore?.isMaximized) {
+        // maximize() on a hidden window SHOWS AND ACTIVATES it on every
+        // platform (verified in Electron 33.4.11 source) -- this call IS the
+        // show moment, which is why it lives here at ready-to-show, where
+        // showing is imminent anyway. Win32 records the constructor-supplied
+        // (re-asserted) bounds as the pre-maximize restore rect, so
+        // unmaximizing returns the window to its remembered NORMAL bounds.
+        this.launcherWindow?.maximize();
+      }
+      this.switchToLauncher();
+      this.isWindowVisible = true;
+      // Startup settled: from here on, move/resize events reflect real
+      // user/system repositioning and are safe to persist.
+      this.windowBoundsPersistenceArmed = true;
+    });
+```
+
+(Whether the `resize` fired by `maximize()` lands before or after arming, the persisted state stays correct: before → suppressed; after → `isMaximized` is already true (verified) and the seeded normal bounds are used, never the maximized rect.)
+
+- [ ] **Step 4: Hook the existing launcher move/resize listeners**
 
 In `setupWindowListeners()` (~lines 518-532), the existing code is:
 
@@ -856,9 +959,9 @@ Replace with:
 
 Do NOT touch the overlay's `move`/`resize` listeners (~lines 566-577) — overlay bounds remain in-memory only, by design.
 
-- [ ] **Step 4: Persist the maximize flag on maximize/unmaximize**
+- [ ] **Step 5: Persist the maximize flag on maximize/unmaximize**
 
-In the same method's Windows/Linux block (~lines 527-532), the existing code is:
+In the same method's Windows/Linux block (~lines 545-551, inside the `if (process.platform !== 'darwin')` block), the existing code is:
 
 ```ts
       // Sync maximize state to renderer so WindowControls stays in sync (Windows/Linux only)
@@ -884,9 +987,9 @@ Replace with:
       });
 ```
 
-- [ ] **Step 5: Flush pending saves on close (hide-to-tray) and closed**
+- [ ] **Step 6: Flush pending saves on close (hide-to-tray) and closed**
 
-In the same method, the existing Windows/Linux close-interception (~lines 517-524) is:
+In the same method, the existing Windows/Linux close-interception (~lines 537-543, inside the `if (process.platform !== 'darwin')` block) is:
 
 ```ts
       this.launcherWindow.on('close', (e) => {
@@ -932,9 +1035,9 @@ Replace those two lines with:
 
 (Keep the rest of the `closed` handler body unchanged.)
 
-- [ ] **Step 6: Flush at the top of before-quit in main.ts**
+- [ ] **Step 7: Flush at the top of before-quit in main.ts**
 
-In `electron/main.ts`, add to the main import block (~lines 408-441, next to `import { SettingsManager } from "./services/SettingsManager"`):
+In `electron/main.ts`, add next to `import { SettingsManager } from "./services/SettingsManager"` (which lives in the import cluster at ~lines 515-524 — content anchor beats line numbers):
 
 ```ts
 import { WindowBoundsStore } from "./services/WindowBoundsStore"
@@ -962,15 +1065,15 @@ Insert the flush immediately after `appState.setQuitting(true);`:
     WindowBoundsStore.getInstance().flush();
 ```
 
-- [ ] **Step 7: Typecheck and run the full suite (regression)**
+- [ ] **Step 8: Typecheck and run the full suite (regression)**
 
 ```bash
 npm run typecheck:electron && npm test
 ```
 
-Expected: typecheck exits 0; all tests pass, 0 fail.
+Expected: typecheck exits 0; `npm test` shows no failures beyond the Task 0 baseline, and all `WindowBounds*` tests pass.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add electron/WindowHelper.ts electron/main.ts
@@ -983,13 +1086,14 @@ git commit -m "feat(window): durably save launcher bounds on move/resize/close/q
 
 **Files:**
 - Modify: `electron/WindowHelper.ts` (`centerAndShowWindow()`, ~lines 799-811)
+- Modify: `electron/main.ts` (stale `second-instance` comment, ~lines 7784-7786)
 - Create: `docs/plans/verification/2026-08-10-window-bounds-persistence-manual-checklist.md`
 
 **Interfaces:**
 - Consumes (from Task 1): `isBoundsUsable(bounds, workAreas)` (already imported into `WindowHelper.ts` in Task 3).
-- Produces: tray "Show Iago" / `center-and-show-window` IPC no longer unconditionally re-centers the launcher; it re-centers ONLY when the current bounds fail the off-screen guard. No new exports.
+- Produces: every `centerAndShowWindow()` route (tray "Show Iago", tray double-click, `second-instance`, both calendar-notification flows, and the dead `center-and-show-window` IPC handler) no longer unconditionally re-centers the launcher; it re-centers ONLY when the current bounds fail the off-screen guard. No new exports.
 
-**Why:** `centerAndShowWindow()` contains the codebase's only `center()` call, reached from the tray "Show Iago" item (`main.ts:7160-7165`) and the `center-and-show-window` IPC (`ipcHandlers.ts:2129-2131`). Unconditional re-centering would defeat persistence on every tray-show — the exact "closes and reopens, pops back into the center" behavior the user wants gone. Keeping the re-center behind the off-screen guard preserves its purpose as a lost-window escape hatch. (After a guard-triggered `center()`, the resulting `move` event persists the new centered bounds automatically via the Task 4 listener.)
+**Why:** `centerAndShowWindow()` contains the codebase's only `center()` call. Verified caller inventory (exhaustive git grep, see Scope section): FIVE live routes — tray "Show Iago" (`main.ts:7163`), tray double-click (`main.ts:7128`), the `second-instance` handler (`main.ts:7790`), and two calendar-notification flows (`main.ts:8259`, `:8268`) — plus a registered-but-unreachable IPC handler (`center-and-show-window`, `ipcHandlers.ts:2129-2131`: zero senders anywhere; leave the handler in place, it simply inherits the guarded behavior). Authored intent at four of the five live sites is explicitly "show/open the window" (their own comments/labels), and the method ALREADY never centers in overlay mode, so no caller holds an unconditional-centering contract today. The one ambiguous site — `second-instance`, whose comment says "focus and recenter … so the launch is visibly handled" — was adjudicated during plan validation: its purpose (visible acknowledgment of the duplicate launch) is satisfied by show+focus, and the guard still centers in the one case where show-in-place would genuinely fail the user (off-screen window). Decision: uniform guarded behavior for ALL callers, no per-caller API split; Step 2 rewrites that stale comment. Unconditional re-centering would defeat persistence on every show — the exact "closes and reopens, pops back into the center" behavior the user wants gone. Keeping the re-center behind the off-screen guard preserves its purpose as a lost-window escape hatch. (After a guard-triggered `center()`, the resulting `move` event persists the new centered bounds automatically via the Task 4 listener.)
 
 - [ ] **Step 1: Guard the center() call**
 
@@ -997,8 +1101,12 @@ The existing method (~lines 799-811) is:
 
 ```ts
   public centerAndShowWindow(): void {
+    // If a meeting is active (overlay mode), bring the overlay up instead of the
+    // launcher — switching to the launcher during a meeting would expose it in the
+    // taskbar/dock and break stealth.
     const stealthShow = this.appState.getUndetectable();
     if (this.currentWindowMode === 'overlay') {
+      // In undetectable mode, show without stealing focus from the foreground app.
       this.switchToOverlay(stealthShow ? true : undefined);
     } else {
       this.switchToLauncher(stealthShow ? true : undefined);
@@ -1007,18 +1115,24 @@ The existing method (~lines 799-811) is:
   }
 ```
 
+(Note: the four comment lines above are real, existing comments — preserve them.)
+
 Replace with:
 
 ```ts
   public centerAndShowWindow(): void {
+    // If a meeting is active (overlay mode), bring the overlay up instead of the
+    // launcher — switching to the launcher during a meeting would expose it in the
+    // taskbar/dock and break stealth.
     const stealthShow = this.appState.getUndetectable();
     if (this.currentWindowMode === 'overlay') {
+      // In undetectable mode, show without stealing focus from the foreground app.
       this.switchToOverlay(stealthShow ? true : undefined);
     } else {
       this.switchToLauncher(stealthShow ? true : undefined);
       // Re-center only as an off-screen escape hatch. Unconditional
-      // re-centering here (tray "Show Iago" / center-and-show-window IPC)
-      // would defeat window-position persistence on every tray-show.
+      // re-centering here (tray show/double-click, second-instance, calendar
+      // notifications) would defeat window-position persistence on every show.
       if (this.launcherWindow && !this.launcherWindow.isDestroyed()) {
         const bounds = this.launcherWindow.getBounds();
         const workAreas = screen.getAllDisplays().map((d) => d.workArea);
@@ -1030,7 +1144,29 @@ Replace with:
   }
 ```
 
-- [ ] **Step 2: Write the Windows manual verification checklist**
+- [ ] **Step 2: Rewrite the now-stale `second-instance` comment in main.ts**
+
+The guard makes centering conditional, so the comment above the handler (~`main.ts:7784-7786`) must stop promising it. The existing comment is:
+
+```ts
+  // When a duplicate launch is attempted (e.g. user invokes Spotlight again
+  // while Iago is running), focus and recenter the existing window so the
+  // launch is visibly handled instead of silently absorbed.
+```
+
+Replace with:
+
+```ts
+  // When a duplicate launch is attempted (e.g. user invokes Spotlight again
+  // while Iago is running), focus and show the existing window in place so
+  // the launch is visibly handled instead of silently absorbed. (It re-centers
+  // only if the window is off-screen -- centerAndShowWindow's guard;
+  // unconditional recentering would defeat window-bounds persistence.)
+```
+
+(Do not change the handler body.)
+
+- [ ] **Step 3: Write the Windows manual verification checklist**
 
 Create `docs/plans/verification/2026-08-10-window-bounds-persistence-manual-checklist.md` with exactly:
 
@@ -1046,6 +1182,10 @@ Build: commit + push, then in the Windows checkout (`%TEMP%\iago-build`):
 `release\Iago-Setup-<version>.exe /S`. Saved state lives at
 `%APPDATA%\Iago\window-bounds.json` (delete it to simulate a fresh install).
 
+Note: Windows 11's "Remember window locations based on monitor connection"
+OS setting can independently reposition windows on monitor changes; if
+placements fight during multi-monitor tests, record that setting's state.
+
 ## Core persistence
 - [ ] Fresh state (no `window-bounds.json`): launcher opens centered near the
       top of the primary monitor (unchanged default behavior).
@@ -1058,6 +1198,15 @@ Build: commit + push, then in the Windows checkout (`%TEMP%\iago-build`):
 - [ ] Move the window with the move-window keybinds (arrow-key window
       movement); quit; relaunch: the keybind-moved position is restored.
 
+## Show paths (guarded re-center)
+- [ ] Move the window; tray **double-click**: it appears where it was — no
+      re-center.
+- [ ] With the window visible on a secondary monitor, launch the app again
+      (second instance, e.g. Start menu while running): the existing window
+      is shown/focused in place — it does NOT jump to the primary's center.
+- [ ] Click a calendar reminder notification body: the window opens where it
+      was — no re-center.
+
 ## Maximize
 - [ ] Maximize; quit; relaunch: opens maximized; unmaximize returns the window
       to its last NORMAL (pre-maximize) bounds, not to the default placement.
@@ -1068,6 +1217,9 @@ Build: commit + push, then in the Windows checkout (`%TEMP%\iago-build`):
       monitor (reset), not off-screen.
 - [ ] Being on a secondary monitor is NOT treated as off-screen: with all
       monitors connected, a window on any monitor restores in place.
+- [ ] Drag the launcher so only a ~150 px sliver stays visible at the right
+      edge; quit; relaunch: it restores in place (NOT reset) and the visible
+      top-bar sliver can still be grabbed to drag it back.
 
 ## Reinstall survival
 - [ ] Move the window; quit; uninstall Iago (default uninstall — app data is
@@ -1084,18 +1236,18 @@ Build: commit + push, then in the Windows checkout (`%TEMP%\iago-build`):
       overlay opens re-centered (per-meeting reset preserved).
 ```
 
-- [ ] **Step 3: Typecheck and run the full suite one final time**
+- [ ] **Step 4: Typecheck and run the full suite one final time**
 
 ```bash
 npm run typecheck:electron && npm test
 ```
 
-Expected: typecheck exits 0; all tests pass, 0 fail.
+Expected: typecheck exits 0; `npm test` shows no failures beyond the Task 0 baseline, and all `WindowBounds*` tests pass.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add electron/WindowHelper.ts docs/plans/verification/2026-08-10-window-bounds-persistence-manual-checklist.md
+git add electron/WindowHelper.ts electron/main.ts docs/plans/verification/2026-08-10-window-bounds-persistence-manual-checklist.md
 git commit -m "feat(window): guard tray re-center behind off-screen check; add manual verification checklist"
 ```
 
@@ -1104,8 +1256,8 @@ git commit -m "feat(window): guard tray re-center behind off-screen check; add m
 ## Requirement traceability (spec → tasks)
 
 1. **Restore last-known bounds on launch, across restarts AND reinstalls, persisted in userData** → Tasks 2 (userData JSON store; NSIS `deleteAppDataOnUninstall: false` already preserves it — verified, no config change needed) + 3 (restore at creation). Proven by: `WindowBoundsPersistence.test.mjs` cold-restart round-trip + manual checklist "Core persistence" / "Reinstall survival".
-2. **Durable save on move/resize (crash/kill-safe)** → Task 2 (debounce + flush) + Task 4 (listener wiring; debounce chosen as primary because `app.exit(0)` bypasses `before-quit`). Proven by: debounce/flush tests + manual checklist Task-Manager-kill item.
+2. **Durable save on move/resize (crash/kill-safe)** → Task 2 (debounce + flush) + Task 4 (listener wiring; debounce chosen as primary because `app.exit(0)` bypasses `before-quit`). Startup persistence suppression + normal-bounds seeding (Task 4 Steps 1-3) prevent lossy restore round-trips (known Electron 33 cross-DPI bugs) and maximize-only sessions from corrupting the saved state. Proven by: debounce/flush tests + manual checklist Task-Manager-kill item.
 3. **Off-screen guard: reset only when (almost) entirely off-screen/disconnected; secondary monitor is NOT a reset condition** → Task 1 (pure guard + tests, including negative-coordinate secondary monitor) + Task 3 (applied at restore). Proven by: `WindowBoundsUsable.test.mjs` + manual checklist "Off-screen guard".
 4. **Multi-monitor Windows correctness incl. mixed DPI** → DIP-space comparison throughout (Global Constraints), post-construction `setBounds` re-assert (Task 3 Step 4), manual checklist "Mixed DPI".
 5. **Window inventory + overlay positioning must not break** → "Scope: window inventory" section; overlay code untouched; interaction documented in code (Task 3 Step 6) and re-verified manually (checklist "Overlay unchanged"). Other windows are derived-position popups — same-pattern treatment does not apply, noted above.
-6. **Frameless drag + custom positioning IPC paths persist too** → Task 4 (all paths funnel through `move`/`resize` events) + Task 5 (the one path that fought persistence — tray re-center — now guarded). Proven by: manual checklist keybind-move and tray-show items.
+6. **Frameless drag + custom positioning IPC paths persist too** → Task 4 (all paths funnel through `move`/`resize` events — emission verified against Electron 33.4.11 source) + Task 5 (every `centerAndShowWindow()` route that fought persistence — tray show/double-click, second-instance, calendar notifications — now guarded). Proven by: manual checklist keybind-move, tray-show/double-click, second-instance, and calendar-notification items.
