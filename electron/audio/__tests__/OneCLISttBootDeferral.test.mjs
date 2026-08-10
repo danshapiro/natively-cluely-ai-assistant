@@ -159,3 +159,75 @@ describe('OneCLI STT bounded first-connect deferral', () => {
         assert.doesNotMatch(body, /console\.[a-z]+\([^\n]*Bearer/i, 'log lines must not interpolate tokens');
     });
 });
+
+describe('setters during the deferral are gated (no ungated or duplicate socket)', () => {
+    test('setRecognitionLanguage mid-deferral coalesces into the pending deferral', async () => {
+        const { wait, resolve, calls } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        assert.strictEqual(connected, 0, 'first connect deferred');
+        assert.deepStrictEqual(calls, [STT_GATEWAY_COVERAGE_WAIT_MS]);
+
+        stt.setRecognitionLanguage('spanish');
+        assert.strictEqual(connected, 0,
+            'language change during the deferral must NOT open an ungated socket');
+
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1, 'exactly one socket after the deferral settles');
+        assert.strictEqual(stt.languageKey, 'spanish', 'new language in place for the deferred connect');
+    });
+
+    test('setApiKey mid-deferral coalesces into the pending deferral (rotation applies to the single deferred connect)', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stale-key', undefined, null, wait));
+        let connected = 0;
+        let keyAtConnect = null;
+        stt._connectWs = () => { connected++; keyAtConnect = stt.apiKey; };
+        stt.start();
+        assert.strictEqual(connected, 0);
+
+        stt.setApiKey('sk-rotated-key');
+        assert.strictEqual(connected, 0,
+            'key rotation during the deferral must NOT open an ungated socket');
+
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1, 'exactly one socket after the deferral settles');
+        assert.strictEqual(keyAtConnect, 'sk-rotated-key', 'the deferred connect uses the rotated key');
+    });
+
+    test('both setters plus write() mid-deferral still produce exactly one socket', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt._ringBufferPush = () => {};
+        stt.start();
+        stt.write(Buffer.alloc(320));
+        stt.setRecognitionLanguage('german');
+        stt.setApiKey('sk-rotated-key');
+        stt.write(Buffer.alloc(320));
+        assert.strictEqual(connected, 0, 'nothing connects while coverage is pending');
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1, 'exactly one socket total — never a duplicate');
+    });
+
+    test('after the gate is done, setters reconnect immediately (live rotation preserved)', async () => {
+        const { wait, resolve } = deferredWait();
+        const stt = trackStt(new OpenAIStreamingSTT('sk-stored-key', undefined, null, wait));
+        let connected = 0;
+        stt._connectWs = () => { connected++; };
+        stt.start();
+        resolve(true);
+        await tick();
+        assert.strictEqual(connected, 1);
+        stt.setRecognitionLanguage('french');
+        assert.strictEqual(connected, 2, 'post-gate language change reconnects synchronously');
+        stt.setApiKey('sk-second-rotation');
+        assert.strictEqual(connected, 3, 'post-gate key rotation reconnects synchronously');
+    });
+});

@@ -263,7 +263,13 @@ export class OpenAIStreamingSTT extends EventEmitter {
         if (changed && this.isActive && this.mode === 'ws') {
             console.log('[OpenAIStreaming] Reconnecting WS to apply new API key');
             this._closeWs(true);
-            this._connectWs();
+            // Through the GATE, not _connectWs directly: during the bounded
+            // first-connect deferral this coalesces into the pending deferred
+            // connect (which reads this.apiKey at handshake time) instead of
+            // opening an ungated socket that the deferral's proceed() would then
+            // duplicate (_connectWs never closes a live predecessor). Outside a
+            // deferral the gate is a synchronous pass-through.
+            this._connectWsGated();
         }
     }
 
@@ -322,7 +328,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
         if (key !== prev && this.isActive && this.mode === 'ws') {
             console.log(`[OpenAIStreaming] Language changed to ${key} — restarting WS session`);
             this._closeWs(true);
-            this._connectWs();
+            // Through the GATE — same reasoning as setApiKey above: a language
+            // change mid-deferral must coalesce into the single deferred connect,
+            // not open an ungated stale-key socket plus a later duplicate.
+            this._connectWsGated();
         }
     }
 
