@@ -760,7 +760,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 The corner the amputation gives up: booting with **openai selected + no stored key + no gateway coverage** installs a silently-dead keyless `GoogleSTT` fallback. Decision table (per the repair spec, evaluated only once the coverage answer is due): covered → nothing (the existing push fix owns routing); not-covered + key present → nothing; **not-covered + no key → user-facing error**. Requirements implemented here: fire only after the answer resolves or its bounded wait expires (never synchronously at boot — a gateway-covered keyless user must not be false-alarmed while the answer is in flight); never double-fire (idempotent transition-only emits, evaluated *after* `applySttGatewayRouting()` in the same callback); clear once a key is saved AND applied — validated (load-bearing ledger A7, FALSIFIED): persist-only key save never restores transcription (the handler never reconfigured; meeting teardown never nulls STT instances; the next meeting reuses the dead keyless GoogleSTT), so the key-save handler performs the serialized main-side `reconfigureSttProvider()` (the deepgram/base-URL handlers' existing pattern) before re-evaluating; the reconfigure tail and any later status change that falsifies the condition also clear it.
 
 **Files:**
-- Modify: `electron/main.ts` (import ~line 436; fields after `_lastRecordingDirectory` ~line 1768; constructor block ~lines 1004-1021; helper block after `sendSystemAudioPermissionDenied` ~line 1199; `_doReconfigureSttProvider` tail ~line 4760)
+- Modify: `electron/main.ts` (import ~line 436; fields after `_lastRecordingDirectory` ~line 1768; constructor block ~lines 1004-1021; helper block after `applySttGatewayRouting`'s closing brace ~line 3846, before `prewarmSttProviders`' PERF doc comment — placement is load-bearing, see Step 3e; `_doReconfigureSttProvider` tail ~line 4760)
 - Modify: `electron/ipcHandlers.ts` (`set-openai-stt-api-key` ~line 3255; new handler after `get-stt-provider` ~line 3218)
 - Modify: `electron/preload.ts` (type block near line 171; impl block near line 1210)
 - Test: `electron/services/__tests__/SttOpenAiKeyMissingBanner.test.mjs` (create)
@@ -912,7 +912,9 @@ import { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } from "./audio/OpenAI
       });
 ```
 
-3e. Methods — insert after the closing brace of `sendSystemAudioPermissionDenied(...)` (before `public broadcast(`):
+3e. Methods — insert after the closing brace of `public applySttGatewayRouting(): void` (i.e., directly before the `/** PERF: Pre-construct STT provider objects at app launch ... */` doc comment that precedes `public prewarmSttProviders(): void`):
+
+PLACEMENT IS LOAD-BEARING — do NOT insert this method anywhere earlier in the file. Its body contains the literal `isRealtimeWsRoutable()`, and `OneCLISttWs.test.mjs` anchors on the FIRST `isRealtimeWsRoutable()` occurrence in `main.ts`, which must stay inside `createSTTProvider` (an invariant `OneCLISttLateBinding.test.mjs` documents verbatim: "OneCLISttWs.test.mjs anchors on the FIRST isRealtimeWsRoutable() occurrence, which must stay inside createSTTProvider"). Placed here — after both `createSTTProvider` (~2718, first occurrence ~2784) and `applySttGatewayRouting` (~3822-3846), more than 1000 lines below the anchor and far outside its ±2000-char window — the first occurrence and its anchored region are untouched, and the evaluator sits directly beside the two methods its MIRROR NOTE requires it to stay in sync with. Step 6 runs `OneCLISttWs.test.mjs` to enforce this at this task's gate.
 
 ```ts
   /**
@@ -1027,10 +1029,11 @@ node --test electron/services/__tests__/SttOpenAiKeyMissingBanner.test.mjs \
             electron/audio/__tests__/AudioStatusBroadcastTargeting.test.mjs \
             electron/services/__tests__/OneCLIIpcAndBoot.test.mjs \
             electron/audio/__tests__/OneCLISttLateBinding.test.mjs \
+            electron/audio/__tests__/OneCLISttWs.test.mjs \
             electron/services/__tests__/SttReconfigureSerialization.test.mjs
 ```
 
-Expected: all pass.
+Expected: all pass. (`OneCLISttWs.test.mjs` is in this gate to catch any Step 3e placement error immediately: it pins the first-`isRealtimeWsRoutable()` anchor region inside `createSTTProvider`. If it fails, fix the Step 3e insertion point — never widen the test's window.)
 
 - [ ] **Step 7: Commit**
 
