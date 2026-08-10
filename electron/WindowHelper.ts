@@ -40,6 +40,14 @@ export class WindowHelper {
   // Position/Size tracking for Launcher
   private launcherPosition: { x: number; y: number } | null = null;
   private launcherSize: { width: number; height: number } | null = null;
+  // Last launcher bounds observed in the NORMAL state (not maximized /
+  // minimized / fullscreen). Persisting only normal bounds means maximizing
+  // never overwrites the remembered position/size the user chose.
+  private lastNormalLauncherBounds: Electron.Rectangle | null = null;
+  // Gate: persistence stays OFF until createWindow()'s startup sequence
+  // completes (set true at the end of the ready-to-show handler). Startup
+  // placement events must never overwrite the user's saved bounds.
+  private windowBoundsPersistenceArmed = false;
   private overlayBounds: Electron.Rectangle | null = null;
   // Track current window mode (persists even when overlay is hidden via Cmd+B)
   private currentWindowMode: 'launcher' | 'overlay' = 'launcher';
@@ -392,6 +400,16 @@ export class WindowHelper {
       this.launcherWindow.setBounds({ x, y, width, height });
     }
 
+    // Persistence stays suppressed until this (re)creation's startup
+    // sequence completes: constructor placement and the mixed-DPI re-assert
+    // above fire move/resize with potentially lossy bounds (known Electron 33
+    // cross-DPI bugs) -- they must never overwrite the user's saved bounds.
+    this.windowBoundsPersistenceArmed = false;
+    // Seed the last-known NORMAL bounds with the intended startup bounds
+    // (restored or default), so a maximize-only session never persists a
+    // maximized rect as the "normal" bounds.
+    this.lastNormalLauncherBounds = { x, y, width, height };
+
     this.launcherWindow.setContentProtection(this.contentProtection);
 
     this.launcherWindow
@@ -540,9 +558,35 @@ export class WindowHelper {
       }
       this.switchToLauncher();
       this.isWindowVisible = true;
+      // Startup settled: from here on, move/resize events reflect real
+      // user/system repositioning and are safe to persist.
+      this.windowBoundsPersistenceArmed = true;
     });
 
     this.setupWindowListeners();
+  }
+
+  /**
+   * Capture the launcher's current bounds and schedule a debounced durable
+   * save. Bounds are only captured while the window is in its normal state;
+   * while maximized/minimized/fullscreen we keep the last normal bounds and
+   * only update the isMaximized flag.
+   */
+  private persistLauncherState(): void {
+    if (!this.windowBoundsPersistenceArmed) return;
+    const win = this.launcherWindow;
+    if (!win || win.isDestroyed()) return;
+    if (!win.isMaximized() && !win.isMinimized() && !win.isFullScreen()) {
+      this.lastNormalLauncherBounds = win.getBounds();
+    }
+    const normal = this.lastNormalLauncherBounds ?? win.getBounds();
+    WindowBoundsStore.getInstance().scheduleSave({
+      x: normal.x,
+      y: normal.y,
+      width: normal.width,
+      height: normal.height,
+      isMaximized: win.isMaximized(),
+    });
   }
 
   private setupWindowListeners(): void {
@@ -561,6 +605,7 @@ export class WindowHelper {
         const bounds = this.launcherWindow.getBounds();
         this.launcherPosition = { x: bounds.x, y: bounds.y };
         this.appState.settingsWindowHelper.reposition(bounds);
+        this.persistLauncherState();
       }
     });
 
@@ -569,6 +614,7 @@ export class WindowHelper {
         const bounds = this.launcherWindow.getBounds();
         this.launcherSize = { width: bounds.width, height: bounds.height };
         this.appState.settingsWindowHelper.reposition(bounds);
+        this.persistLauncherState();
       }
     });
 
@@ -576,6 +622,9 @@ export class WindowHelper {
     // unless the app is actually quitting (e.g. from tray "Quit" menu).
     if (process.platform !== 'darwin') {
       this.launcherWindow.on('close', (e) => {
+        // Persist any pending bounds now -- runs both for hide-to-tray and
+        // for a real quit-driven close.
+        WindowBoundsStore.getInstance().flush();
         if (!this.appState.isQuitting()) {
           e.preventDefault();
           this.launcherWindow?.hide();
@@ -586,13 +635,18 @@ export class WindowHelper {
       // Sync maximize state to renderer so WindowControls stays in sync (Windows/Linux only)
       this.launcherWindow.on('maximize', () => {
         this.launcherWindow?.webContents.send('window-maximized-changed', true);
+        this.persistLauncherState();
       });
       this.launcherWindow.on('unmaximize', () => {
         this.launcherWindow?.webContents.send('window-maximized-changed', false);
+        this.persistLauncherState();
       });
     }
 
     this.launcherWindow.on('closed', () => {
+      // macOS: the launcher can close while the app stays alive; make sure
+      // the last bounds are on disk before the window object goes away.
+      WindowBoundsStore.getInstance().flush();
       this.launcherWindow = null;
       // If launcher closes, we should probably quit app or close overlay
       if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
