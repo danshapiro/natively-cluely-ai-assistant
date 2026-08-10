@@ -67,14 +67,14 @@
 export const DEFAULT_UTTERANCE_TIMEOUT_MS = 5000;
 
 /**
- * @typedef {{type: 'result', text: string, isFinal: boolean, speechFinal?: boolean, speakerId?: string, confidence?: number, nowMs: number}} ResultEvent
+ * @typedef {{type: 'result', text: string, isFinal: boolean, speechFinal?: boolean, speakerId?: string, confidence?: number, nowMs: number, audioStartMs?: number, audioEndMs?: number}} ResultEvent
  * @typedef {{type: 'utteranceEnd', nowMs: number}} UtteranceEndEvent
  * @typedef {{type: 'timeoutTick', nowMs: number}} TimeoutTickEvent
  * @typedef {{type: 'flushHard', nowMs?: number}} FlushHardEvent
  * @typedef {ResultEvent | UtteranceEndEvent | TimeoutTickEvent | FlushHardEvent} CoalescerEvent
  *
  * @typedef {{text: string, confidence: number, speakerId?: string}} PartialOutput
- * @typedef {{text: string, confidence: number, speakerId?: string, startedAtMs: number}} UtteranceOutput
+ * @typedef {{text: string, confidence: number, speakerId?: string, startedAtMs: number, endedAtMs: number}} UtteranceOutput
  * @typedef {{partial?: PartialOutput, utterance?: UtteranceOutput}} CoalescerOutput
  */
 
@@ -96,6 +96,13 @@ export class UtteranceCoalescer {
     this._pendingStartedAtMs = undefined;
     /** @type {number | undefined} */
     this._lastFragmentAtMs = undefined;
+    // Provider audio-clock offsets (ms) covering the pending utterance:
+    // first fragment's first-word start, and the max last-word end seen.
+    // Optional -- only set when the provider passes word offsets on results.
+    /** @type {number | undefined} */
+    this._pendingAudioStartMs = undefined;
+    /** @type {number | undefined} */
+    this._pendingAudioEndMs = undefined;
   }
 
   _hasPending() {
@@ -107,17 +114,33 @@ export class UtteranceCoalescer {
     if (!this._hasPending()) return undefined;
     const text = this._pendingTexts.join(' ');
     const confidence = this._pendingConfidences.reduce((sum, c) => sum + c, 0) / this._pendingConfidences.length;
+    const startedAtMs = /** @type {number} */ (this._pendingStartedAtMs);
+    // endedAtMs: prefer real audio duration (last word end - first word start,
+    // added onto startedAtMs so start and end share the same receipt-latency
+    // bias and the span is a true audio duration). Fall back to the last TEXT
+    // fragment's receipt time. Guard against a provider audio-clock reset
+    // (mid-utterance reconnect) producing a nonsensical span.
+    let endedAtMs = /** @type {number} */ (this._lastFragmentAtMs);
+    if (
+      this._pendingAudioStartMs !== undefined &&
+      this._pendingAudioEndMs !== undefined &&
+      this._pendingAudioEndMs > this._pendingAudioStartMs
+    ) {
+      endedAtMs = startedAtMs + (this._pendingAudioEndMs - this._pendingAudioStartMs);
+    }
+    if (endedAtMs < startedAtMs) endedAtMs = startedAtMs;
     const utterance = {
       text,
       confidence,
       ...(this._pendingSpeakerId !== undefined ? { speakerId: this._pendingSpeakerId } : {}),
-      startedAtMs: /** @type {number} */ (this._pendingStartedAtMs),
+      startedAtMs,
+      endedAtMs,
     };
     this._resetPending();
     return utterance;
   }
 
-  _appendFragment(text, confidence, speakerId, nowMs) {
+  _appendFragment(text, confidence, speakerId, nowMs, audioStartMs, audioEndMs) {
     this._pendingTexts.push(text);
     this._pendingConfidences.push(confidence ?? 1.0);
     // Only overwrite the pending speaker when this fragment actually carries
@@ -127,6 +150,17 @@ export class UtteranceCoalescer {
     this._pendingSpeakerId = speakerId ?? this._pendingSpeakerId;
     if (this._pendingStartedAtMs === undefined) this._pendingStartedAtMs = nowMs;
     this._lastFragmentAtMs = nowMs;
+    // Track the audio-clock span across fragments. First usable start wins;
+    // end is the LAST usable end seen -- results arrive in audio order, and a
+    // value that jumps backwards (provider reconnect reset the audio clock)
+    // then trips the span validity guard in _takeUtterance instead of
+    // silently keeping a stale pre-reset end.
+    if (typeof audioStartMs === 'number' && Number.isFinite(audioStartMs) && this._pendingAudioStartMs === undefined) {
+      this._pendingAudioStartMs = audioStartMs;
+    }
+    if (typeof audioEndMs === 'number' && Number.isFinite(audioEndMs)) {
+      this._pendingAudioEndMs = audioEndMs;
+    }
   }
 
   /**
@@ -174,7 +208,7 @@ export class UtteranceCoalescer {
 
     const trimmed = typeof text === 'string' ? text.trim() : '';
     if (trimmed.length > 0) {
-      this._appendFragment(trimmed, confidence, speakerId, nowMs);
+      this._appendFragment(trimmed, confidence, speakerId, nowMs, event.audioStartMs, event.audioEndMs);
     }
 
     if (flushedFromSpeakerChange) {

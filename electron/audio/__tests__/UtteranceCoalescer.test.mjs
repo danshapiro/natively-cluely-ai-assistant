@@ -192,4 +192,68 @@ describe('UtteranceCoalescer', () => {
     const second = c.handle({ type: 'utteranceEnd', nowMs: 300 });
     assert.equal(second.utterance.text, 'second utterance', 'the second utterance must not include text from the first');
   });
+
+  // ---- endedAtMs (segment end timestamps, 2026-08-09) ----
+
+  test('utterance endedAtMs falls back to the LAST text fragment\'s nowMs', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'first', isFinal: true, confidence: 1, nowMs: 1000 });
+    c.handle({ type: 'result', text: 'second', isFinal: true, confidence: 1, nowMs: 4000 });
+    const out = c.handle({ type: 'utteranceEnd', nowMs: 9000 });
+    assert.equal(out.utterance.endedAtMs, 4000,
+      'BUG: without audio offsets, endedAtMs must be the last TEXT fragment\'s nowMs, not the flush signal\'s time');
+  });
+
+  test('an empty speech_final flush fragment does not move endedAtMs', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'hello there', isFinal: true, confidence: 1, nowMs: 1000 });
+    const out = c.handle({ type: 'result', text: '', isFinal: true, speechFinal: true, confidence: 1, nowMs: 6000 });
+    assert.ok(out.utterance, 'empty speech_final must still flush pending content');
+    assert.equal(out.utterance.endedAtMs, 1000,
+      'BUG: an empty (textless) flush fragment must not become the end time');
+  });
+
+  test('audio offsets produce endedAtMs = startedAtMs + audio duration across fragments', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'first', isFinal: true, confidence: 1, nowMs: 5000, audioStartMs: 1000, audioEndMs: 2500 });
+    const out = c.handle({ type: 'result', text: 'second', isFinal: true, speechFinal: true, confidence: 1, nowMs: 8000, audioStartMs: 2600, audioEndMs: 4200 });
+    // duration = 4200 - 1000 = 3200; startedAtMs = 5000 (first fragment's nowMs)
+    assert.equal(out.utterance.endedAtMs, 8200,
+      'BUG: endedAtMs must be startedAtMs + (last word end - first word start) when offsets are available');
+  });
+
+  test('fragments without offsets mixed in do not break the audio span', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'a', isFinal: true, confidence: 1, nowMs: 1000, audioStartMs: 100, audioEndMs: 600 });
+    c.handle({ type: 'result', text: 'b', isFinal: true, confidence: 1, nowMs: 2000 });
+    const out = c.handle({ type: 'result', text: 'c', isFinal: true, speechFinal: true, confidence: 1, nowMs: 3000, audioStartMs: 700, audioEndMs: 1500 });
+    // duration = 1500 - 100 = 1400
+    assert.equal(out.utterance.endedAtMs, 2400,
+      'BUG: offset-less fragments must be skipped by the span tracking, not reset it');
+  });
+
+  test('an invalid audio span (clock reset across reconnect) falls back to last fragment time', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'before reconnect', isFinal: true, confidence: 1, nowMs: 1000, audioStartMs: 50000, audioEndMs: 52000 });
+    // reconnect: provider audio clock restarted at 0 -> span end < span start
+    const out = c.handle({ type: 'result', text: 'after reconnect', isFinal: true, speechFinal: true, confidence: 1, nowMs: 4000, audioStartMs: 100, audioEndMs: 900 });
+    assert.equal(out.utterance.endedAtMs, 4000,
+      'BUG: a nonsensical audio span (end <= start) must fall back to the last text fragment\'s nowMs');
+  });
+
+  test('endedAtMs is never earlier than startedAtMs', () => {
+    const c = new UtteranceCoalescer();
+    const out = c.handle({ type: 'result', text: 'one shot', isFinal: true, speechFinal: true, confidence: 1, nowMs: 12345 });
+    assert.equal(out.utterance.startedAtMs, 12345);
+    assert.equal(out.utterance.endedAtMs, 12345,
+      'BUG: a single-fragment utterance must have endedAtMs === startedAtMs, never earlier');
+  });
+
+  test('audio span state resets between utterances', () => {
+    const c = new UtteranceCoalescer();
+    c.handle({ type: 'result', text: 'first utt', isFinal: true, speechFinal: true, confidence: 1, nowMs: 1000, audioStartMs: 0, audioEndMs: 5000 });
+    const out = c.handle({ type: 'result', text: 'second utt', isFinal: true, speechFinal: true, confidence: 1, nowMs: 20000 });
+    assert.equal(out.utterance.endedAtMs, 20000,
+      'BUG: the previous utterance\'s audio span must not leak into the next one');
+  });
 });
