@@ -5,6 +5,8 @@ export interface RawTranscriptSegment {
   speakerId?: string;
   text?: string;
   timestamp?: number;
+  /** True utterance end (epoch ms); optional, legacy rows have none. */
+  endTimestamp?: number;
   segmentId?: string;
 }
 
@@ -79,6 +81,9 @@ export class TranscriptNormalizer {
       const speakerId = resolvedSpeakerId;
       const speaker = raw?.speakerId ? displayNameForId(resolvedSpeakerId, base.speaker) : base.speaker;
       const timestamp = typeof raw?.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : 0;
+      const endTimestamp = typeof raw?.endTimestamp === 'number' && Number.isFinite(raw.endTimestamp) && raw.endTimestamp >= timestamp
+        ? raw.endTimestamp
+        : undefined;
       const key = `${speaker.toLowerCase()}::${text.toLowerCase()}`;
       if (key === previousKey) {
         dropped++;
@@ -96,6 +101,7 @@ export class TranscriptNormalizer {
         speakerId,
         text,
         timestamp,
+        ...(endTimestamp !== undefined ? { endTimestamp } : {}),
         uncertainSpeaker,
         originalIndex: i,
       });

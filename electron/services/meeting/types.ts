@@ -23,6 +23,9 @@ export interface NormalizedTranscriptSegment {
   speakerId?: string;
   text: string;
   timestamp: number;
+  // True utterance end (epoch ms) when the raw segment carried one. Optional:
+  // absent for legacy rows; consumers fall back to `timestamp`.
+  endTimestamp?: number;
   uncertainSpeaker?: boolean;
   originalIndex: number;
 }
