@@ -7783,8 +7783,10 @@ async function initializeApp() {
   }
 
   // When a duplicate launch is attempted (e.g. user invokes Spotlight again
-  // while Iago is running), focus and recenter the existing window so the
-  // launch is visibly handled instead of silently absorbed.
+  // while Iago is running), focus and show the existing window in place so
+  // the launch is visibly handled instead of silently absorbed. (It re-centers
+  // only if the window is off-screen -- centerAndShowWindow's guard;
+  // unconditional recentering would defeat window-bounds persistence.)
   app.on('second-instance', () => {
     try {
       const appState = AppState.getInstance();

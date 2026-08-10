@@ -901,7 +901,16 @@ export class WindowHelper {
       this.switchToOverlay(stealthShow ? true : undefined);
     } else {
       this.switchToLauncher(stealthShow ? true : undefined);
-      this.launcherWindow?.center();
+      // Re-center only as an off-screen escape hatch. Unconditional
+      // re-centering here (tray show/double-click, second-instance, calendar
+      // notifications) would defeat window-position persistence on every show.
+      if (this.launcherWindow && !this.launcherWindow.isDestroyed()) {
+        const bounds = this.launcherWindow.getBounds();
+        const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+        if (!isBoundsUsable(bounds, workAreas)) {
+          this.launcherWindow.center();
+        }
+      }
     }
   }
 
