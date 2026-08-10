@@ -48,6 +48,9 @@ export interface Meeting {
         speaker: string;
         text: string;
         timestamp: number;
+        // End of utterance (epoch ms). Optional: legacy rows have none (NULL
+        // column); readers fall back to `timestamp`.
+        endTimestamp?: number;
     }>;
     usage?: Array<{
         type: 'assist' | 'followup' | 'chat' | 'followup_questions';
@@ -783,6 +786,29 @@ export class DatabaseManager {
             this.db.pragma('user_version = 19');
         }
 
+        // Version 19 → 20: Per-segment END timestamps. Transcript rows now carry
+        // both a start (timestamp_ms) and an end (end_timestamp_ms) so consumers
+        // (chunkers, evidence, UI ranges) can use real utterance spans instead of
+        // approximating ends from the next row's start. Nullable: legacy rows
+        // keep NULL and every reader falls back to the start timestamp.
+        //
+        // Unlike earlier swallow-and-advance arms, this one VERIFIES the column
+        // before advancing: the catch below also swallows transient failures
+        // (SQLITE_BUSY, I/O errors — demonstrated 2026-08-09), and advancing
+        // without the column would make every subsequent saveMeeting throw
+        // (its INSERT names end_timestamp_ms explicitly). Failing loudly here
+        // leaves user_version at 19 so the migration retries next startup.
+        if (version < 20) {
+            console.log('[DatabaseManager] Applying migration v19 → v20: Add transcripts.end_timestamp_ms column');
+            try { this.db.exec("ALTER TABLE transcripts ADD COLUMN end_timestamp_ms INTEGER"); } catch (e) { /* duplicate column (re-run) — any other failure is caught by the check below */ }
+            const hasEndColumn = (this.db.prepare("PRAGMA table_info(transcripts)").all() as Array<{ name: string }>)
+                .some(col => col.name === 'end_timestamp_ms');
+            if (!hasEndColumn) {
+                throw new Error('[DatabaseManager] v19 → v20 migration failed: transcripts.end_timestamp_ms is still missing after ALTER TABLE (transient SQLite error?). user_version left at 19 so the migration retries on next startup.');
+            }
+            this.db.pragma('user_version = 20');
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -1360,8 +1386,8 @@ export class DatabaseManager {
         `);
 
         const insertTranscript = this.db.prepare(`
-            INSERT INTO transcripts (meeting_id, speaker, content, timestamp_ms)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO transcripts (meeting_id, speaker, content, timestamp_ms, end_timestamp_ms)
+            VALUES (?, ?, ?, ?, ?)
         `);
 
         const insertInteraction = this.db.prepare(`
@@ -1410,7 +1436,8 @@ export class DatabaseManager {
                         meeting.id,
                         segment.speaker,
                         segment.text,
-                        segment.timestamp
+                        segment.timestamp,
+                        typeof segment.endTimestamp === 'number' ? segment.endTimestamp : null
                     );
                 }
             }
@@ -1652,7 +1679,8 @@ export class DatabaseManager {
         const transcript = transcriptRows.map(row => ({
             speaker: row.speaker,
             text: row.content,
-            timestamp: row.timestamp_ms
+            timestamp: row.timestamp_ms,
+            ...(typeof row.end_timestamp_ms === 'number' ? { endTimestamp: row.end_timestamp_ms } : {})
         }));
 
         const usage = usageRows.map(row => {

@@ -14,6 +14,14 @@ export interface TranscriptSegment {
     speakerId?: string;
     text: string;
     timestamp: number;
+    // End of the utterance (epoch ms). Stamped in main.ts from the provider's
+    // endedAtMs (Deepgram: word-offset audio duration; ElevenLabs: commit
+    // receipt minus word span) with a Date.now()-at-receipt fallback (=
+    // wall-clock at finalization) for providers without timing (Whisper,
+    // Google, OpenAI, Soniox, Rest — for those it overshoots the true end by
+    // the finalization latency). Optional: segments loaded from legacy DB rows
+    // have none; consumers must fall back to `timestamp`.
+    endTimestamp?: number;
     final: boolean;
     confidence?: number;
 }

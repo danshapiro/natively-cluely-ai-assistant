@@ -88,6 +88,13 @@ export class TranscriptChunker {
   private buildChunk(chunkIndex: number, segments: NormalizedTranscriptSegment[], overlapFromPrevious: boolean): TranscriptChunk {
     const text = segments.map(formatNormalizedSegment).join('\n');
     const timestamps = segments.map(s => s.timestamp).filter(t => typeof t === 'number' && t > 0);
+    // Chunk end: max of real segment END times, each falling back to that
+    // segment's start when no end is known. Before end timestamps existed this
+    // was the last segment's START, understating the range by the final
+    // utterance's duration.
+    const endTimestamps = segments
+      .map(s => (typeof s.endTimestamp === 'number' && s.endTimestamp > 0 ? s.endTimestamp : s.timestamp))
+      .filter(t => typeof t === 'number' && t > 0);
     return {
       chunkIndex,
       segments,
@@ -96,7 +103,7 @@ export class TranscriptChunker {
       tokenEstimate: tokenEstimate(text),
       overlapFromPrevious,
       timeRange: {
-        ...(timestamps.length ? { startMs: Math.min(...timestamps), endMs: Math.max(...timestamps) } : {}),
+        ...(timestamps.length && endTimestamps.length ? { startMs: Math.min(...timestamps), endMs: Math.max(...endTimestamps) } : {}),
       },
       segmentIds: segments.map(s => s.segmentId),
     };

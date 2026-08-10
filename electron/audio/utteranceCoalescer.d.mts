@@ -13,6 +13,10 @@ export interface ResultEvent {
   speakerId?: string;
   confidence?: number;
   nowMs: number;
+  /** Provider audio-clock offset (ms) of this fragment's first word. Optional; used to derive a real utterance duration. */
+  audioStartMs?: number;
+  /** Provider audio-clock offset (ms) of this fragment's last word. Optional; used to derive a real utterance duration. */
+  audioEndMs?: number;
 }
 
 export interface UtteranceEndEvent {
@@ -43,6 +47,12 @@ export interface UtteranceOutput {
   confidence: number;
   speakerId?: string;
   startedAtMs: number;
+  /**
+   * End of the utterance (epoch ms). Word-offset-derived audio duration added
+   * to startedAtMs when the provider supplied offsets; otherwise the receipt
+   * time of the last text-bearing fragment. Never less than startedAtMs.
+   */
+  endedAtMs: number;
 }
 
 export interface CoalescerOutput {

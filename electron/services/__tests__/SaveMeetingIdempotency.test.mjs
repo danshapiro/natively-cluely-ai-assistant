@@ -43,13 +43,8 @@ function makeSchema(db) {
       source TEXT,
       is_processed INTEGER DEFAULT 1
     );
-    CREATE TABLE transcripts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      meeting_id TEXT,
-      speaker TEXT,
-      content TEXT,
-      timestamp_ms INTEGER
-    );
+    CREATE TABLE transcripts ( id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT,
+      speaker TEXT, content TEXT, timestamp_ms INTEGER, end_timestamp_ms INTEGER );
     CREATE TABLE ai_interactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       meeting_id TEXT,
@@ -70,8 +65,8 @@ function saveMeeting(db, meeting, startTimeMs, durationMs) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertTranscript = db.prepare(`
-    INSERT INTO transcripts (meeting_id, speaker, content, timestamp_ms)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO transcripts (meeting_id, speaker, content, timestamp_ms, end_timestamp_ms)
+    VALUES (?, ?, ?, ?, ?)
   `);
   const insertInteraction = db.prepare(`
     INSERT INTO ai_interactions (meeting_id, type, timestamp, user_query, ai_response, metadata_json)
@@ -91,7 +86,8 @@ function saveMeeting(db, meeting, startTimeMs, durationMs) {
     deleteTranscripts.run(meeting.id);
     if (meeting.transcript) {
       for (const seg of meeting.transcript) {
-        insertTranscript.run(meeting.id, seg.speaker, seg.text, seg.timestamp);
+        insertTranscript.run(meeting.id, seg.speaker, seg.text, seg.timestamp,
+          typeof seg.endTimestamp === 'number' ? seg.endTimestamp : null);
       }
     }
     deleteInteractions.run(meeting.id);

@@ -2845,7 +2845,7 @@ export class AppState {
     stt.setRecognitionLanguage(sttLanguage);
 
     // Wire Transcript Events
-    stt.on('transcript', (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, startedAtMs?: number }) => {
+    stt.on('transcript', (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, startedAtMs?: number, endedAtMs?: number }) => {
       // Accept transcripts while a meeting is active OR while we're draining
       // trailing finals after Stop. `_isDraining` covers the ~250 ms grace
       // window between Stop click and STT socket close so the user's last
@@ -2866,14 +2866,20 @@ export class AppState {
       // (the nowMs of its FIRST fragment) so the persisted transcript row is
       // stamped with when the speaker actually started the utterance, not when
       // this (possibly seconds-later, post-coalescing) event happened to arrive.
-      // Below, the RAG feed and the throttled UI display payload deliberately
-      // keep Date.now() (receipt-time) instead -- only this durable transcript
-      // row uses the utterance's start time.
+      // Segment end timestamps (2026-08-09): endedAtMs is the provider's best
+      // end-of-utterance estimate (Deepgram word offsets / ElevenLabs word
+      // timestamps); providers without timing fall back to Date.now() at
+      // receipt = wall-clock at finalization (overshoots the true end by the
+      // finalization latency — documented fidelity difference).
+      // Below, the RAG live feed and the throttled UI display payload
+      // deliberately keep Date.now() (receipt-time) instead -- only this
+      // durable transcript row uses the utterance's own times.
       this.intelligenceManager.handleTranscript({
         speaker: speaker,
         ...(segment.speakerId ? { speakerId: segment.speakerId } : {}),
         text: segment.text,
         timestamp: segment.startedAtMs ?? Date.now(),
+        endTimestamp: segment.endedAtMs ?? Date.now(),
         final: segment.isFinal,
         confidence: segment.confidence
       });
@@ -6453,7 +6459,8 @@ export class AppState {
       const segments = meeting.transcript.map(t => ({
         speaker: t.speaker,
         text: t.text,
-        timestamp: t.timestamp
+        timestamp: t.timestamp,
+        ...(typeof t.endTimestamp === 'number' ? { endTimestamp: t.endTimestamp } : {})
       }));
 
       // Generate summary from detailedSummary if available

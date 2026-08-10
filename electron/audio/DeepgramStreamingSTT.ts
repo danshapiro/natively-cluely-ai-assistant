@@ -317,6 +317,12 @@ export class DeepgramStreamingSTT extends EventEmitter {
                             if (idx !== undefined) speakerId = `speaker_${idx + 1}`;
                         }
 
+                        // Per-word audio offsets -> utterance end time (see deepgramWordSpanMs).
+                        // NOTE: when the finalization guard substituted interim text above, these
+                        // offsets still describe THIS result's words -- timing stays approximately
+                        // right even though the text came from an earlier interim.
+                        const wordSpan = deepgramWordSpanMs(alt?.words);
+
                         const output = this.coalescer.handle({
                             type: 'result',
                             text: effectiveTranscript,
@@ -325,6 +331,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
                             confidence: alt?.confidence ?? 1.0,
                             ...(speakerId ? { speakerId } : {}),
                             nowMs: Date.now(),
+                            ...(wordSpan ? { audioStartMs: wordSpan.startMs, audioEndMs: wordSpan.endMs } : {}),
                         });
                         this.emitCoalescerOutput(output);
 
@@ -519,7 +526,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
     /** Emit whatever the coalescer decided to produce for this call, if anything. */
     private emitCoalescerOutput(output: {
         partial?: { text: string; confidence: number; speakerId?: string };
-        utterance?: { text: string; confidence: number; speakerId?: string; startedAtMs: number };
+        utterance?: { text: string; confidence: number; speakerId?: string; startedAtMs: number; endedAtMs: number };
     }): void {
         if (output.partial) {
             this.emit('transcript', {
@@ -538,6 +545,7 @@ export class DeepgramStreamingSTT extends EventEmitter {
                 isFinal: true,
                 confidence: output.utterance.confidence,
                 startedAtMs: output.utterance.startedAtMs,
+                endedAtMs: output.utterance.endedAtMs,
                 ...(output.utterance.speakerId ? { speakerId: output.utterance.speakerId } : {}),
             });
         }
@@ -558,4 +566,20 @@ function dominantSpeakerIndex(words: any): number | undefined {
     let best = -1; let bestCount = -1;
     for (const [idx, c] of counts) if (c > bestCount) { best = idx; bestCount = c; }
     return best >= 0 ? best : undefined;
+}
+
+// Audio-clock span (ms offsets from the connection's audio stream start)
+// covered by a Deepgram result's words[]. Deepgram word start/end are seconds
+// relative to the stream; we only ever use the DIFFERENCE between spans (the
+// coalescer turns it into a duration added to startedAtMs), so no epoch anchor
+// is needed and reconnect clock resets are handled by the coalescer's span
+// validity guard. Returns undefined when no usable numeric offsets exist.
+function deepgramWordSpanMs(words: any): { startMs: number; endMs: number } | undefined {
+    if (!Array.isArray(words) || words.length === 0) return undefined;
+    const first = words[0]?.start;
+    const last = words[words.length - 1]?.end;
+    if (typeof first !== 'number' || !Number.isFinite(first)) return undefined;
+    if (typeof last !== 'number' || !Number.isFinite(last)) return undefined;
+    if (last < first) return undefined;
+    return { startMs: Math.round(first * 1000), endMs: Math.round(last * 1000) };
 }

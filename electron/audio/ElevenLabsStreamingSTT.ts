@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { RECOGNITION_LANGUAGES } from '../config/languages';
 import { streamingStttWsOptions } from './dnsHelpers';
+import { ElevenLabsCommitGate } from './elevenLabsCommitGate.mjs';
 
 const ELEVENLABS_WS_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
 // Cap reconnect attempts so a flapping network can't drive an indefinite WS
@@ -36,6 +37,11 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
     private readonly SEND_THRESHOLD_SAMPLES = 4000;
     
     private debugMessageCount = 0;
+
+    // Commit emit decisions + word-timestamp timing (include_timestamps=true).
+    // Re-created per connection in connect() so latch/dedup state never spans
+    // a reconnect.
+    private commitGate = new ElevenLabsCommitGate();
 
     constructor(apiKey: string) {
         super();
@@ -225,6 +231,7 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
         if (this.isConnecting) return;
         this.isConnecting = true;
         this.isSessionReady = false;
+        this.commitGate = new ElevenLabsCommitGate();
         
         console.log(`[ElevenLabsStreaming] Connecting`, { hasApiKey: Boolean(this.apiKey) });
 
@@ -301,14 +308,31 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
                         break;
 
                     case 'committed_transcript':
-                        if (msg.text) {
-                            this.emit('transcript', { 
-                                text: msg.text, 
-                                isFinal: true, 
-                                confidence: 1.0 
+                    case 'committed_transcript_with_timestamps': {
+                        // include_timestamps=true (connect URL) makes the API send the
+                        // *_with_timestamps variant carrying words[] ({text, start, end,
+                        // type}, seconds relative to the audio stream) -- possibly as a
+                        // sibling of the plain message. The gate makes one emit decision
+                        // per commit and derives start/end timing from the words when
+                        // usable; endedAtMs falls back to receipt time (the commit fires
+                        // right after speech ends).
+                        const decision = this.commitGate.handle({
+                            kind: msgType === 'committed_transcript_with_timestamps' ? 'timestamped' : 'plain',
+                            text: typeof msg.text === 'string' ? msg.text : '',
+                            words: msg.words,
+                            nowMs: Date.now(),
+                        });
+                        if (decision.emit) {
+                            this.emit('transcript', {
+                                text: decision.emit.text,
+                                isFinal: true,
+                                confidence: 1.0,
+                                ...(decision.emit.startedAtMs !== undefined ? { startedAtMs: decision.emit.startedAtMs } : {}),
+                                endedAtMs: decision.emit.endedAtMs,
                             });
                         }
                         break;
+                    }
 
                     case 'auth_error':
                         console.error('[ElevenLabsStreaming] Auth error — check key scope/permissions in ElevenLabs dashboard:', msg);

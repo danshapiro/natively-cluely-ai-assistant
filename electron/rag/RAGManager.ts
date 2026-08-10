@@ -393,7 +393,8 @@ export class RAGManager {
             const segments = meeting.transcript.map((t: any) => ({
                 speaker: t.speaker,
                 text: t.text,
-                timestamp: t.timestamp
+                timestamp: t.timestamp,
+                ...(typeof t.endTimestamp === 'number' ? { endTimestamp: t.endTimestamp } : {})
             }));
 
             // Get summary if available

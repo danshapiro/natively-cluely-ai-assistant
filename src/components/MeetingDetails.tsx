@@ -186,6 +186,10 @@ interface Meeting {
         speaker: string;
         text: string;
         timestamp: number;
+        // End of utterance (epoch ms); absent on legacy rows. Mirrors the
+        // electron-side Meeting.transcript row type (DatabaseManager.ts) —
+        // the boundary is synced by hand.
+        endTimestamp?: number;
     }>;
     usage?: Array<{
         type: 'assist' | 'followup' | 'chat' | 'followup_questions';
@@ -421,6 +425,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                     speaker: resolveSpeakerName(t.speaker),
                     text: t.text,
                     timestamp: t.timestamp,
+                    ...(typeof t.endTimestamp === 'number' ? { endTimestamp: t.endTimestamp } : {}),
                 })),
             );
             textToCopy = groupedForCopy.map(b => `[${formatTime(b.timestamp)}] ${b.speaker}: ${b.text}`).join('\n');
@@ -1321,6 +1326,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                 speaker: resolveSpeakerName(entry.speaker),
                                                 text: entry.text,
                                                 timestamp: entry.timestamp,
+                                                ...(typeof entry.endTimestamp === 'number' ? { endTimestamp: entry.endTimestamp } : {}),
                                             })),
                                         );
 

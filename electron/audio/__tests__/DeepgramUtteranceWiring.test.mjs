@@ -91,3 +91,23 @@ test('a safety timeout is armed only when a fragment was buffered without an imm
     'BUG: the Transcript handler must arm the safety timeout when an is_final fragment was buffered (no utterance emitted yet) -- otherwise a speaker trailing off without speech_final/UtteranceEnd ever arriving strands that fragment forever.',
   );
 });
+
+// ---- segment end timestamps (2026-08-09) ----
+
+test('the transcript handler derives a word-offset span for the coalescer', () => {
+  assert.ok(
+    /const wordSpan = deepgramWordSpanMs\(alt\?\.words\)/.test(dgSource),
+    'BUG: the Transcript handler must extract the words[] audio span (first word start / last word end) and pass it to the coalescer so utterance end times are word-accurate.',
+  );
+  assert.ok(
+    /audioStartMs:\s*wordSpan\.startMs,\s*audioEndMs:\s*wordSpan\.endMs/.test(dgSource),
+    'BUG: the word span must reach coalescer.handle() as audioStartMs/audioEndMs.',
+  );
+});
+
+test('the emitted final transcript event carries endedAtMs from the coalesced utterance', () => {
+  assert.ok(
+    /endedAtMs:\s*output\.utterance\.endedAtMs/.test(dgSource),
+    'BUG: emitCoalescerOutput() must forward output.utterance.endedAtMs on the emitted final \'transcript\' event so downstream consumers can stamp segment end times.',
+  );
+});
