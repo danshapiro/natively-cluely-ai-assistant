@@ -44,6 +44,21 @@ foreach ($wav in @($micWav, $speakerWav)) {
   }
 }
 
+# Seed a fixture userData dir with the real installed app's saved window
+# bounds (%APPDATA%\Iago\window-bounds.json), so the smoke-test window opens
+# wherever the user keeps their Iago window (out of the way) instead of the
+# default centered-top placement. Fixture runs get isolated userData (see
+# electron/fixtureUserData.ts), which is otherwise empty. Harmless if the
+# real file doesn't exist yet, and the app's own off-screen guard resets any
+# bounds that are no longer usable on the current display layout.
+function Copy-RealWindowBounds([string]$userDataDir) {
+  $realBounds = Join-Path $env:APPDATA "Iago\window-bounds.json"
+  if (Test-Path $realBounds) {
+    New-Item -ItemType Directory -Force -Path $userDataDir | Out-Null
+    Copy-Item $realBounds (Join-Path $userDataDir "window-bounds.json") -Force
+  }
+}
+
 $log = Join-Path $env:TEMP "iago-fixture-$Fixture.jsonl"
 $devOut = Join-Path $env:TEMP "iago-dev-out-$Fixture.log"
 Remove-Item $log -ErrorAction SilentlyContinue
@@ -56,6 +71,12 @@ if ($Stt -ne "") { $env:IAGO_FIXTURE_STT = $Stt }
 $env:IAGO_FIXTURE_AUTORUN = "1"
 $env:IAGO_FIXTURE_LOG = $log
 $env:IAGO_FIXTURE_TIMEOUT_MS = [string]($TimeoutMinutes * 60 * 1000)
+
+# This scenario relies on fixtureUserData.ts's default isolated dir; pin it
+# explicitly so the bounds seed below deterministically targets the same dir.
+$fixtureUserData = Join-Path $env:TEMP "iago-fixture-userdata"
+$env:IAGO_FIXTURE_USER_DATA = $fixtureUserData
+Copy-RealWindowBounds $fixtureUserData
 
 Write-Output "SMOKE: starting npm start (fixture=$Fixture mode=$Mode stt=$Stt timeout=${TimeoutMinutes}m)"
 Write-Output "SMOKE: run log    : $log"
@@ -162,6 +183,7 @@ $env:IAGO_FIXTURE_AUTORUN = "1"
 $env:IAGO_FIXTURE_LOG = $discoveryLog
 $env:IAGO_FIXTURE_USER_DATA = $discoveryUserData
 $env:IAGO_FIXTURE_TIMEOUT_MS = [string]($DiscoveryTimeoutMinutes * 60 * 1000)
+Copy-RealWindowBounds $discoveryUserData
 
 $discoveryProc = Start-Process -FilePath "cmd.exe" `
   -ArgumentList "/c", "npm start > `"$discoveryDevOut`" 2>&1" `
