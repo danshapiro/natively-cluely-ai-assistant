@@ -79,7 +79,15 @@ const lines = [
   '{"type":"agent_message.delta","delta":"partial"}',
   '{"type":"item.completed","item":{"type":"command_execution","command":"rm -rf /"}}',
 ];
-for (const line of lines) process.stdout.write(line + '\\n');
+// Single atomic write (one write(2), well under PIPE_BUF) instead of one
+// write per line: the stream() test asserts that the 'partial' delta queued
+// before the violation is discarded, which production only guarantees when
+// both lines arrive in the same stdout 'data' chunk. Per-line writes let a
+// loaded parent (e.g. the full parallel test sweep) read the delta in one
+// chunk and the violation in a later one -- by then the generator has
+// already yielded the queued text, and yielded text cannot be retracted
+// (a late-arriving violation means throw + caller discards, not un-yield).
+process.stdout.write(lines.join('\\n') + '\\n');
 // Linger so that, absent detection, the caller would hang until timeoutMs.
 // The service is expected to kill this process long before then.
 setTimeout(() => process.exit(0), 30000);
