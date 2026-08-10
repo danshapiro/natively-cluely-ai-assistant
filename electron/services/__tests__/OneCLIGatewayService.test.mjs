@@ -399,7 +399,18 @@ describe('awaitCoverage (boot-race bounded wait)', () => {
     }
   });
 
-  test('after a completed pass resolves immediately true (sticky — reprobes never re-arm the wait)', async () => {
+  test('resolves false when the in-flight pass completes not-detected inside the boot window', async () => {
+    const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 60_000 });
+    svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
+    const pass = svc.redetect();                 // in flight (unreachable dashboard, completes not-detected)
+    const waiting = svc.awaitCoverage(30_000);   // parked on the in-flight pass
+    assert.strictEqual(await waiting, false,
+        'pass completed not-detected within the window: provisional, not settled');
+    await pass;
+    assert.strictEqual(svc.isCoverageSettled(), false, 'synchronous companion agrees');
+  });
+
+  test('after a completed DETECTED pass resolves immediately true (sticky — reprobes never re-arm the wait)', async () => {
     const { server, url } = await startMockDashboard();
     try {
       const svc = makeService({ ws: true });
@@ -426,12 +437,37 @@ describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
         assert.strictEqual(svc.isCoverageSettled(), true);
     });
 
-    test('sticky true after the first pass completes, agreeing with awaitCoverage', async () => {
-        // Unreachable dashboard: the pass completes fast as not-detected.
-        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+    test('REGRESSION: an early not-detected pass does NOT settle coverage while the boot window is open', async () => {
+        // Unreachable dashboard: the pass completes fast as not-detected — but the
+        // daemon may simply still be starting, so this must stay provisional.
+        const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 60_000 });
         svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
         await svc.redetect();
-        assert.strictEqual(svc.isCoverageSettled(), true);
+        assert.strictEqual(svc.isCoverageSettled(), false,
+            'a pass that found nothing inside the boot window must not count as settled');
+        assert.strictEqual(await svc.awaitCoverage(50), false,
+            'awaitCoverage agrees: the answer is still provisional');
+    });
+
+    test('settled (sticky) once a completed pass FOUND the gateway, agreeing with awaitCoverage', async () => {
+        const { server, url } = await startMockDashboard();
+        try {
+            const svc = makeService();
+            svc.configure({ mode: 'auto', dashboardUrl: url });
+            await svc.redetect();
+            assert.strictEqual(svc.isCoverageSettled(), true);
+            assert.strictEqual(await svc.awaitCoverage(50), true);
+        } finally {
+            server.close();
+        }
+    });
+
+    test('settled once the boot detection window has elapsed, even when nothing was ever found', async () => {
+        const svc = new OneCLIGatewayService({ scheduleTimers: false, bootCoverageWindowMs: 0 });
+        svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
+        assert.strictEqual(svc.isCoverageSettled(), true, 'window elapsed: gateway treated as absent by policy');
         assert.strictEqual(await svc.awaitCoverage(50), true);
+        await svc.redetect();
+        assert.strictEqual(svc.isCoverageSettled(), true, 'still settled after a post-window not-detected pass');
     });
 });
