@@ -6,6 +6,10 @@ export interface RawSegment {
     speaker: string;
     text: string;
     timestamp: number;  // ms
+    // True utterance end (epoch ms) when the source row carries one.
+    // Optional: legacy rows and providers without timing fall back to
+    // `timestamp` (the pre-end-timestamp behavior).
+    endTimestamp?: number;
 }
 
 export interface CleanedSegment {
@@ -112,6 +116,13 @@ function detectActionItem(text: string): boolean {
     return ACTION_PATTERNS.some(pattern => pattern.test(text));
 }
 
+/** A segment's end: its real utterance end when sane, else its start. */
+function segmentEndMs(seg: RawSegment): number {
+    return typeof seg.endTimestamp === 'number' && seg.endTimestamp >= seg.timestamp
+        ? seg.endTimestamp
+        : seg.timestamp;
+}
+
 /**
  * Merge consecutive segments from the same speaker
  * This reduces fragmentation from real-time transcription
@@ -126,24 +137,27 @@ function mergeConsecutiveSpeakerSegments(
         speaker: segments[0].speaker,
         text: segments[0].text,
         startMs: segments[0].timestamp,
-        endMs: segments[0].timestamp
+        endMs: segmentEndMs(segments[0])
     };
 
     for (let i = 1; i < segments.length; i++) {
         const seg = segments[i];
+        // Gap between the previous segment's END and this one's START. With
+        // real end timestamps this is a true silence gap; for legacy rows it
+        // degenerates to the old start-to-start distance.
         const gap = seg.timestamp - current.endMs;
 
         // Merge if same speaker and gap < 5 seconds
         if (seg.speaker === current.speaker && gap < 5000) {
             current.text += ' ' + seg.text;
-            current.endMs = seg.timestamp;
+            current.endMs = Math.max(current.endMs, segmentEndMs(seg));
         } else {
             merged.push(current);
             current = {
                 speaker: seg.speaker,
                 text: seg.text,
                 startMs: seg.timestamp,
-                endMs: seg.timestamp
+                endMs: segmentEndMs(seg)
             };
         }
     }

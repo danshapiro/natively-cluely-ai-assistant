@@ -6459,7 +6459,8 @@ export class AppState {
       const segments = meeting.transcript.map(t => ({
         speaker: t.speaker,
         text: t.text,
-        timestamp: t.timestamp
+        timestamp: t.timestamp,
+        ...(typeof t.endTimestamp === 'number' ? { endTimestamp: t.endTimestamp } : {})
       }));
 
       // Generate summary from detailedSummary if available
