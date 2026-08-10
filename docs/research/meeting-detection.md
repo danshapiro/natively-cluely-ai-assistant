@@ -1,0 +1,295 @@
+# Meeting Detection — Research Report
+
+**Status:** Research complete, pre-design. Feeds a future `docs/designs/meeting-detection.md`.
+**Date:** 2026-08-09
+**Goal:** Iago should notice when a meeting starts on this computer, pop a notification offering to start recording (or auto-start), and auto-stop when the meeting ends — like Granola, Circleback, Fathom 3.0, Notion AI Meeting Notes.
+**Primary platform:** Windows 10/11 (this fork's only real build/test target). macOS mechanisms documented for completeness.
+
+This report synthesizes five parallel research passes: (1) Iago codebase survey, (2) closed-source product teardowns, (3) OS-level API mechanisms, (4) open-source reference implementations, (5) calendar + browser-tab signals.
+
+---
+
+## 1. Executive summary
+
+Every serious bot-free local recorder converged on the **same primary signal: "which process currently holds the microphone"** — plus a classification layer to decide whether that process is a meeting, plus hysteresis (debounce/grace/cooldown) to avoid being a false-positive machine.
+
+- **Granola documents its mechanism outright**: "By detecting that your microphone is in use, Granola will prompt you to take notes… The body shows the name of the app using your microphone." Calendar is a *labeling* layer (title, attendees), not the trigger.
+- **On Windows there are two complementary mic-in-use primitives**: the `CapabilityAccessManager\ConsentStore\microphone` registry (cheap, event-driven via `RegNotifyChangeKeyValue`, gives exe path; `LastUsedTimeStop == 0` ⟺ in use) and **WASAPI audio-session enumeration** (`IAudioSessionManager2` → sessions with `AudioSessionStateActive` → PID; precise start/end edges, event callbacks). The best open-source Windows implementation (screenpipe) uses WASAPI; the registry is the zero-COM quick path.
+- **No single signal is sufficient.** Browsers attribute mic use to `chrome.exe` (not "a Meet call"); Discord idles holding the mic; Zoom holds the mic in the pre-join screen and *between* back-to-back calls (Granola documents merged-transcript failures from exactly this). Best-in-class = **weighted fusion**: mic-holder identity + app allow/deny catalog + window title/class + webcam-in-use + render-side audio/VAD + calendar prior, run through a small state machine with a start debounce (5–15 s) and an end grace period (20–30 s).
+- **End detection is a disjunction of four signals** (Granola's documented set): call app releases the mic; N-minute silence timeout (Granola: 15 min); calendar end time (calendar-linked only); system sleep. Auto-stop should be **undo-able** ("Keep Recording") and have a minimum-session guard (Cluely: 2 min).
+- **Iago is unusually well positioned**: `CalendarManager.showNotification()` already implements the exact notification-with-actions → `startMeeting()` pattern; the Rust native module already does WASAPI (loopback capture) so adding session enumeration is incremental; `startMeeting()/endMeeting()` already have the re-entrancy guards a new automatic trigger path needs.
+
+**Recommended shape (details in §8–9):** a new `electron/services/MeetingDetector.ts` (EventEmitter singleton, mirrors CalendarManager wiring) fed by a native-module WASAPI/registry watcher, with a confidence-scored state machine, prompting by default and offering opt-in auto-start. Phase 1 (registry watch + process catalog + debounce/grace) is ~days of work and covers native Zoom/Teams/Discord-exclusion on Windows.
+
+---
+
+## 2. How the closed-source products do it
+
+### 2.1 Three architecture families
+
+| Family | Products | "Detection" is… |
+|---|---|---|
+| Calendar → bot joins meeting | Otter, Fireflies, Read.ai (classic), tl;dv (bot mode) | A scheduler dispatching a bot to a meeting URL. Not relevant to Iago. |
+| **Local on-device detection** | **Granola, Circleback, Notta, Fathom 3.0, Notion, Cluely** | Watching OS signals — primarily mic-in-use + owning process. **This is our category.** |
+| Platform-native | Zoom AI Companion, Teams auto-record | The conferencing app records itself. |
+
+### 2.2 Granola (the reference implementation)
+
+- **Trigger:** mic-in-use; notification body names the app holding the mic. Notification **title varies by app**: "Huddle detected" (Slack), "Call detected" (FaceTime/WhatsApp), "Meeting detected" (rest).
+- **Notifications are Granola's own popup windows** (top-right), *not* native OS notifications — immune to Focus/DND (which is exactly when people are in meetings), richer affordances. Ad-hoc detections get a dashed left border; calendar ones a solid colored bar.
+- **Prompt, never silent auto-record.** CTA = "Take Notes". Exception: if you already opened an upcoming meeting's note, transcription auto-starts at the scheduled start time.
+- **Calendar reconciliation:** a call detected within **15 minutes after** a scheduled event inherits that event's title/attendees. Calendar notifications only fire for events with **≥2 attendees**, 1 minute before start.
+- **End detection (documented):** transcript length + whether the call software still holds the mic + (calendar-linked only) scheduled end time; **15-min silence timeout**; system sleep. Documented failure: Zoom keeps the mic active between back-to-back calls → **two meetings merge into one transcript**. macOS auto-end detection requires admin rights (privileged helper for per-process mic attribution).
+- **Windows requires no extra permissions** ("automatically granted"); macOS needs Mic + Screen&System-Audio Recording; Accessibility only for Zoom speaker-tags and the auto chat message.
+- **Consent features:** automated chat message ("I'm using granola.ai to transcribe") posted only when transcription started AND speech was captured AND the meeting window is focused ("you won't notify an empty room"); virtual-camera watermark; "never stores audio".
+
+### 2.3 Circleback (clearest auto-start/auto-end spec)
+
+- "Circleback detects when an app (like Zoom or Google Meet) **starts using your microphone** and sends you a notification with the option to record."
+- **Auto-start with countdown**: "recording will begin automatically after a short countdown… click **Don't Record** to cancel." (30 s countdown in the calendar-clock variant.)
+- **Auto-end, undo-able**: "recording will stop when your microphone is no longer in use… click **Keep Recording**" to override.
+- **Bot→local fallback**: tries to join as a bot; if not admitted, falls back to desktop recording.
+- Supports Zoom, Meet, Teams, Webex, Discord, RingCentral.
+
+### 2.4 Others (highlights)
+
+- **Notion AI Meeting Notes:** bot-free, system-audio based, "gentle reminder when it automatically detects meetings" (mechanism unpublished; permission set implies audio-session signal). Start button doubles as consent affirmation. Nice heuristic: offers transcription by default for **recurring events transcribed in a prior instance**. Voice consent message played through speakers; org-enforceable.
+- **Fathom 3.0:** local detection; per-meeting capture-mode picker in the prompt (Off / Transcript / Audio / Audio+Video); auto-capture scope enum **All / External / Internal / None** (internal = all attendees share your domain); mute-state detection.
+- **Notta:** ships a curated known-app list — **26 apps on macOS / 17 on Windows**; end = calendar end or mic change, 2-min minimum on mic-off.
+- **Cluely (Iago's upstream ancestor):** "Accessibility permissions allow us to auto-detect meetings" (macOS); 2-min minimum session on mic-off; moved from 5-min calendar polling to change-listeners; two pre-meeting notifications.
+- **Krisp:** cheats — it *is* a virtual audio device in the call path, so detection is trivial. 30 s minimum call length.
+- **Recall.ai Desktop SDK** (commercial SDK powering several products): event model worth copying — `meeting-detected` (fires also for meetings **already in progress at init**), `meeting-updated` (title/URL arrive *late*, after detection), `meeting-closed`; 2-min network-loss auto-stop.
+
+### 2.5 UX details worth copying (condensed)
+
+1. Prompt by default; auto-start is opt-in **and** cancellable with a visible countdown.
+2. Name the app in the notification body ("Zoom is using your microphone") — user-verifiable, builds trust.
+3. Vary title by context (Meeting/Call/Huddle detected); distinguish ad-hoc vs calendar provenance visually.
+4. **"Not a meeting" and "Ignore this app" actions that are remembered** — the single highest-leverage anti-annoyance feature.
+5. Own in-app popup rather than native toast (survives DND). (Trade-off vs Iago's existing native-Notification pattern — see §10 Q4.)
+6. Auto-stop must be undo-able (Keep Recording) + Resume-after-end on the same note.
+7. Calendar = naming/scoping layer: ±15-min reconciliation window, ≥2-attendee filter, recurring-series learning.
+8. Auto-record scope as a 4-way enum (All/External/Internal/None), not a boolean.
+9. Floating live indicator while recording with another app focused (Iago's overlay already is this).
+10. Handle the cold-start case: detect meetings already in progress when the app launches.
+
+---
+
+## 3. Windows detection mechanisms (primary platform)
+
+### 3.1 CapabilityAccessManager ConsentStore registry (cheap, no COM)
+
+Since Win10 1903 the OS records per-app capability usage:
+
+```
+HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone
+  <PackageFamilyName>                      ← packaged (MSIX) apps, e.g. new Teams
+  NonPackaged\C:#Users#dan#...#Zoom.exe    ← win32 apps, path with \ → #
+    LastUsedTimeStart  REG_QWORD  (FILETIME)
+    LastUsedTimeStop   REG_QWORD  (FILETIME; **0 while in use**)
+```
+
+- **Detection rule: `LastUsedTimeStop == 0` ⟺ that executable currently holds the mic.** Identical schema under `ConsentStore\webcam` (camera-on = high-confidence meeting booster).
+- **Event-driven**: `RegNotifyChangeKeyValue(hKey, watchSubtree=TRUE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_THREAD_AGNOSTIC, event, TRUE)`. One-shot (re-register after each hit); `REG_NOTIFY_THREAD_AGNOSTIC` is mandatory from Node/libuv threadpools; notification is coarse (re-enumerate subkeys on wake). Hybrid with a 2–5 s safety poll.
+- FILETIME→JS: `new Date(Number(ft / 10000n - 11644473600000n))`.
+- **False positives:** Discord holds the mic while idle in a voice channel; dictation/Voice Access; games; meeting apps hold the mic while muted (good for end-detection, bad for "someone is talking") and in the pre-join screen.
+- **False negatives / limits:** browser meetings attribute to `chrome.exe`/`msedge.exe` (tab-blind); new Teams' consent-store identity (packaged PFN vs `msedgewebview2.exe`) is **unverified — spike this first**; exclusive-mode/ASIO may bypass; only most-recent access stored (missed edges unrecoverable).
+- **Verdict:** best cheap wake-up trigger. Never a standalone classifier.
+
+### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
+
+```
+IMMDeviceEnumerator → EnumAudioEndpoints(eCapture|eRender, DEVICE_STATE_ACTIVE)
+  → IMMDevice.Activate(IAudioSessionManager2)
+      → GetSessionEnumerator() → IAudioSessionControl(2): GetState(), GetProcessId(),
+        GetSessionInstanceIdentifier(), IsSystemSoundsSession()
+      → RegisterSessionNotification(IAudioSessionNotification)     // new sessions
+      → per-session RegisterAudioSessionNotification(IAudioSessionEvents) // OnStateChanged
+```
+
+- **"Process X is capturing"** = capture-endpoint session with X's PID in `AudioSessionStateActive`. **"X is rendering"** = same on render endpoint (remote participants' audio exists → strong meeting corroboration). End edge = `Active → Inactive/Expired` (treat `!Active` as the condition; Expired also happens passively).
+- **Hard requirements:** callbacks only fire under **COM MTA** (`CoInitializeEx(NULL, COINIT_MULTITHREADED)` on a dedicated native thread — in Electron this must live inside the native addon, marshaled back via `Napi::ThreadSafeFunction`). The enumerator misses sessions created after registration — **seed from the enumerator once, then maintain your own list from `OnSessionCreated`** (documented MS gotcha).
+- Per-session peak meters (`IAudioMeterInformation` QI'd off the session control) exist but read 0.0 in exclusive mode and flat-zero while muted — **confirmation only, never the end gate**.
+- screenpipe's documented gotcha: `SessionInstanceIdentifier` **rotates when the app switches input device** — don't use it as stable identity; use PID + exe path.
+- **Verdict:** the production-grade signal; this is what screenpipe ships. Natural fit for Iago's native module (already WASAPI-literate in `native-module/src/speaker/windows.rs`).
+
+### 3.3 Process/window enumeration
+
+- `CreateToolhelp32Snapshot` + `Process32First/Next` for process names; `EnumWindows` + `IsWindowVisible` + `GetWindowTextW` + `GetWindowThreadProcessId` for titles. **No permissions, no prompts on Windows.**
+- Zoom exposes a meeting-specific window class **`ZPContentViewWndClass`** (community-verified, version-fragile — re-verify per Zoom release). Teams titles are notoriously unreliable across versions.
+- Electron-only alternative: `desktopCapturer.getSources({types:['window']})` returns window titles cross-platform (already used in `ScreenshotHelper.ts`) — zero native code, but polling-only, slower, and on macOS gated by Screen Recording permission.
+- npm: `get-windows` (ESM-only; on **macOS only** also returns the active browser tab URL), `node-window-manager`. Maintenance status: verify on npm before adopting.
+
+### 3.4 System-audio capture for the recording itself (context)
+
+Iago already captures system audio via WASAPI loopback in the native module. Two upgrades worth knowing about:
+- **Per-process loopback** (`ActivateAudioInterfaceAsync` + `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`, Win10 2004+/20348 docs ambiguity — test): capture *only the meeting app's* audio, excluding Spotify/notification dings. Known failure modes with Teams (StackOverflow: process-tree attribution).
+- Electron 31+ built-in loopback: `session.setDisplayMediaRequestHandler(..., { audio: 'loopback' })` (see `electron-audio-loopback`, MIT, ~60 lines) — device-wide, simpler, no native code.
+
+### 3.5 Layered architecture (recommended by the OS research)
+
+```
+TIER 0  WAKE     ConsentStore RegNotify / WASAPI OnSessionCreated  (event-driven, ~0 cost)
+TIER 1  IDENTIFY exe path → app catalog (meeting app / browser / denylisted / unknown)
+TIER 2  CORROBORATE (5–8 s debounce window, polling): WASAPI capture Active; render session
+        active (remote audio); meeting window class/title; webcam in use; render-side VAD;
+        calendar event in progress  → weighted confidence 0–100
+TIER 3  ACT      ≥85 auto-start + toast · 60–84 prompt w/ timeout · <60 keep watching
+```
+
+Suggested starting weights (calibrate on real logs): known meeting app +45, browser +25, known non-meeting app −40, WASAPI capture active +15, render active +20, meeting window class +25, title pattern +15, webcam +20, VAD speech +20 / silence −15, calendar event now +25. Thresholds: evaluate 20 / prompt 60 / auto 85. Scoring beats AND-ing: muted+camera-off Zoom still clears; idle Discord goes negative without special-casing.
+
+State machine:
+
+```
+IDLE ──wake──▶ EVALUATING ──conf≥auto──▶ RECORDING ──end-gate──▶ ENDING_GRACE ──20–30s──▶ FINALIZE
+                   │  └─conf 60–84─▶ PROMPTING ─accept─▶ RECORDING      │
+                   └────timeout/decline──▶ IDLE          (signal returns)└──▶ RECORDING
+```
+
+`ENDING_GRACE` is the piece naive implementations skip: it makes headset switches, brief app re-inits, and audio-stack hiccups non-fatal.
+
+---
+
+## 4. macOS mechanisms (secondary; for completeness)
+
+- **Mic-in-use:** CoreAudio property listener on `kAudioDevicePropertyDeviceIsRunningSomewhere` for the default input device + a listener on `kAudioHardwarePropertyDefaultInputDevice` to re-attach on device switch + polling fallback (this is exactly Hyprnote/anarlog's implementation, MIT — copyable).
+- **Per-process attribution (macOS 14+):** CoreAudio HAL process objects — `kAudioHardwarePropertyProcessObjectList` + `kAudioProcessPropertyIsRunningInput`. Same source of truth as the orange-dot indicator, **no permissions required** (verified via AVIndicator/MicCheck OSS).
+- **Meeting confirmation:** AX (Accessibility) tree scan for hangup/leave controls (screenpipe, anarlog `meeting_ax`); window titles via `CGWindowListCopyWindowInfo` require **Screen Recording** permission on 10.15+ — an alarming prompt just to read titles; avoid (get-windows with `screenRecordingPermission:false` loses titles but keeps the **active-tab URL** via Apple Events/Automation permission, which is the more useful field).
+- **System audio:** ScreenCaptureKit (13+) or Core Audio process taps (14.2+, `kTCCServiceAudioCapture`) — Iago's native module already implements both (`speaker/sck.rs`, `speaker/core_audio.rs`).
+- Granola's macOS auto-end needs admin rights on managed Macs — expect enterprise breakage; degrade to manual stop with an explanation.
+
+---
+
+## 5. Browser-tab meetings (Meet / Teams web / Zoom web)
+
+- **Without extension (Windows):** window titles only — e.g. `Meet – xyz-abcd-efg – Google Chrome`. Mic attribution stops at `chrome.exe`. Title formats are unverified/fragile — **10-minute empirical test on the target machine before relying on them**.
+- **Without extension (macOS):** `get-windows` returns the active tab URL (Apple Events) — no Windows equivalent exists. **On Windows, an extension is the only path to reliable per-tab meeting identity.**
+- **With extension:** the OSS pattern (Amurex, AGPL — read, don't copy) is: manifest content-script matches on `meet.google.com/*`, `teams.microsoft.com/*`, `teams.live.com/*`; **meeting start sentinel = the hang-up button appears in the DOM** (`call_end` icon on Meet, `#hangup-button` on Teams); end = click listener on the leave button + `chrome.tabs.onRemoved`. Three independent OSS projects (Amurex, screenpipe, anarlog) converged on "the hangup control *is* the meeting sentinel."
+- Extension→desktop transport: Chrome native messaging (per-browser manifest, 1 MB/4 MB limits, Chrome spawns the host) vs **localhost WebSocket with a shared secret (recommended: one artifact works in Chrome/Edge/Brave/Arc; Electron stays one process)**.
+- Maintenance tax is real: Amurex already carries selectors for two generations of Meet UI. Ship the extension last, if at all.
+
+---
+
+## 6. Calendar signals
+
+- **Role: prior + labeling, not trigger.** Never start recording on calendar time alone (no-shows, cancelled-but-not-deleted). Arm at T−2 min ("Standup starts in 2 min — record?"), then let the audio signal trigger.
+- **Link extraction:** MeetingBar (Apache-2.0) maintains the canonical catalog — **~70 provider regexes** (Zoom incl. `zoommtg://` and zoomgov, Meet, Teams incl. gov clouds and both URL shapes, Webex, Slack huddles `app.slack.com/huddle/`, Discord, Chime, Jitsi, Whereby, …) plus three critical design lessons: **source-priority ranking** (conferenceData 60 > event URL 50 > location 40 > notes 30 > stripped-HTML 20; longer URL wins ties so `?pwd=` variants beat truncated copies), **Outlook SafeLinks recursive unwrapping** (bounded at 32 iterations — unbounded "would wedge calendar sync"), and HTML-stripped notes as a separate lower-priority candidate. Trivially portable to TS.
+- **Google:** scope `calendar.events.readonly` (restricted scope → OAuth verification is a multi-week process for a public app); `conferenceData.entryPoints[type=video]` is the structured link; poll `events.list` with `syncToken` every ~60 s (Granola's "within a few minutes" sync implies polling too). Skip push/webhooks — they need a public HTTPS endpoint, contradicting the local-first story.
+- **Microsoft Graph:** `Calendars.Read` delegated; `calendarView/delta` for incremental sync; `onlineMeeting.joinUrl` structured field.
+- **Matching a recording to an event** (no product documents this; recommended algorithm): URL exact-match is decisive; else score time overlap (`start−5min … start+10min` asymmetric window), provider match (detected app vs event's link provider), acceptance status; disqualify declined/OOO/Focus-Time and attendee-less linkless events; **re-query after recording ends** to retro-attach (catches events created mid-call and sync lag); offer manual "link to event" rather than guessing silently.
+- **Iago-specific caveat:** `CalendarManager`'s Google OAuth is currently **neutered in this fork** (token-exchange server doesn't exist here — `startAuthFlow()` throws). Calendar-layer work first requires deciding how to re-enable auth (loopback PKCE flow directly from the app would remove the server dependency).
+
+---
+
+## 7. Open-source reference implementations
+
+| Project | License | What to take |
+|---|---|---|
+| **screenpipe** (mediar-ai) | ⚠️ Relicensed proprietary; **MIT at tag `v0.2.0` and earlier** (verify tag contents) | Best Windows detection reference: `crates/screenpipe-audio/src/meeting_processes.rs` (WASAPI session enum → PID → exe, documented gotchas: session-id rotation, RDP blindness, pid 0); `meeting_watcher/` state machine (Pending/Active/**Ending{grace}**), `shared/profiles.rs` — the only catalog with Windows process names + macOS bundles + browser URL patterns + title patterns + AX/UIA call-signals in one struct; UIA hangup-button scan on Windows. Read `main` for ideas; copy only from MIT-era tags. |
+| **Hyprnote → anarlog** (fastrepl) | **MIT** | Best macOS mic detection (`crates/detect/src/mic/macos/`); **`plugins/detect/src/policy.rs`** — allow/deny catalog by category (Dictation: wispr-flow/superwhisper/VoiceInk…, IDE: VSCode/Cursor/Warp, ScreenRecording: OBS/Loom/Cap, AIAssistant: ChatGPT/Claude desktop) with default "ignore known categories, treat unknown mic-holders as meetings" + user overrides; **`mic_usage_tracker.rs`** — 15 s dwell threshold, generation counter against stale timers, **10-min per-app cooldown**. ⚠️ Its Windows mic detector is a **5-line no-op stub** — do not look there for Windows. Clean WASAPI loopback in `crates/audio-actual/src/speaker/windows.rs`. |
+| **MeetingBar** (leits) | **Apache-2.0** | `Meetings/MeetingProvider.swift` (~70 provider regexes) + `MeetingLinkDetector.swift` (ranking, SafeLinks). Port to TS. |
+| **Amurex** | AGPL-3.0 (patterns only) | DOM sentinel pattern: hangup button = meeting; tab close = end. |
+| **electron-audio-loopback** (alectrocute) | **MIT** | Canonical Electron system-audio recipe (`setDisplayMediaRequestHandler` + `audio:'loopback'`); companion `mic-speaker-streamer` = working mic+system→transcription template. |
+| **Meetily** | MIT | No detection (manual start) — capture/mixing reference only. |
+| Anti-pattern | — | TeamsBusyLight: pixel-samples the taskbar icon color. Don't. |
+
+Gap: no good standalone OSS implementation of the ConsentStore registry watcher was found (technique is documented via StackOverflow/forensics write-ups; GitHub code search was unavailable unauthenticated). Would be new-but-small code.
+
+---
+
+## 8. How this lands in Iago (codebase integration)
+
+Findings from the codebase survey (all paths verified):
+
+- **Trigger paths already exist and are guarded.** `AppState.startMeeting(metadata?)` at `electron/main.ts:5802` and `endMeeting()` at `main.ts:6154` are already multi-source (UI, keybind, calendar) with re-entrancy guards (`_pendingTeardown`, `_endMeetingInFlight`, `_meetingGeneration`, AbortController on async audio init). A detector is *just another event source* — but must respect those guards; read both functions in full before wiring.
+- **The notification pattern is already written.** `CalendarManager.showNotification()` (`electron/services/CalendarManager.ts:300`) — native `Notification` with `actions: [Start Meeting / Dismiss]`, emits `start-meeting-requested`, consumed in `main.ts:8251-8274` → `appState.startMeeting({title, source:'calendar'})`. Clone this shape for `MeetingDetector`.
+- **Where the detector lives:** `electron/services/MeetingDetector.ts` — EventEmitter singleton (`getInstance()`), initialized alongside CalendarManager in the app-init block (~`main.ts:8251`), emitting `meeting-detected` / `meeting-ended`; main.ts translates to `startMeeting({source:'auto-detected'})` / `endMeeting()`. Do **not** add logic to the 8,400-line `main.ts` beyond wiring (the audio-device-auto-selection design doc explicitly calls this out).
+- **Native signal source:** the Rust native module (`native-module/`, napi-rs) already speaks WASAPI (`src/speaker/windows.rs`) and exposes both instant calls and poll-friendly classes. A `MicUsageWatcher` NAPI class (ConsentStore registry watch first; WASAPI session enumeration in phase 2, on its own MTA thread, callback via ThreadSafeFunction) follows the existing `MicrophoneCapture`/`AudioProbe` pattern. Zero-native alternative for a first cut: `desktopCapturer.getSources({types:['window']})` title matching (already used in `ScreenshotHelper.ts`) — but titles-only, polling, weaker.
+- **Settings:** extend `AppSettings` in `electron/services/SettingsManager.ts` (flat JSON, atomic writes, migration hook) with an `autoRecord` block: enabled, mode (`prompt`/`auto`), per-app ignore list, dwell/grace tunables, scope enum. Non-secret → SettingsManager, not localStorage.
+- **Data model:** `Meeting.source: 'manual' | 'calendar'` (`electron/db/DatabaseManager.ts:63`) → add `'auto-detected'`.
+- **Existing adjacent modules to respect:** `MeetingModeDetector.ts` (transcript-based meeting-*type* classifier — good "pure module, no I/O" pattern to imitate); `MeetingAudioRecorder.ts` (best-effort tee pattern); teardown mutex discipline from `audio-device-auto-selection.md` (`_systemAudioRecoveryInProgress` etc. + `BeforeQuitShutdownRace.test.mjs`).
+- **Testing reality:** WSL-edit/Windows-build loop means the detector core must be a **pure, injectable state machine** (signals in → actions out) unit-testable with `node --test`, with the OS layer as a thin adapter verified manually on Windows + via `npm run test:fixture-smoke`. Repo convention: adversarial design review (systems-design-critic / council) before implementing something with this race/false-positive surface.
+
+---
+
+## 9. Recommended phased plan
+
+**Phase 1 — Windows MVP (registry + catalog + prompt).** New native fn or `koffi`-based ConsentStore watcher (`RegNotifyChangeKeyValue` + 3 s safety poll) → exe path → TS app catalog (meeting apps: zoom.exe, ms-teams.exe/Teams.exe, slack.exe, webex, discord*, browsers; denylist: dictation, OBS/Loom, IDEs, Iago itself — port anarlog's category list) → dwell 10–15 s → notification ("Meeting detected — Zoom is using your microphone" / [Start recording] [Not a meeting] [Ignore Zoom]) → `startMeeting({source:'auto-detected'})`. End: mic released 25 s grace → notification with **Keep Recording** → `endMeeting()`. Per-app 10-min cooldown; 2-min minimum session; cold-start scan at app launch. *Discord policy: require a second signal (window title/webcam) rather than blanket-allow.*
+
+**Phase 2 — WASAPI session watcher (native module).** Replaces registry as primary: precise `Active/Inactive` edges, render-side "remote audio exists" corroboration, PID-tree awareness for new Teams/WebView2. MTA thread + ThreadSafeFunction. Add webcam ConsentStore booster + confidence scoring + optional auto-start mode with countdown.
+
+**Phase 3 — Windows title/class corroboration + browser titles.** `EnumWindows` (native) or `desktopCapturer` titles; `ZPContentViewWndClass` for Zoom; empirically verified Meet/Teams-web title regexes. Solves: pre-join false starts, back-to-back merge (window title change / meeting window closed while mic still held), browser-meeting naming.
+
+**Phase 4 — Calendar layer.** Re-enable Google auth via loopback PKCE (removes dead token-server dependency); port MeetingBar's regex catalog + ranking + SafeLinks; T−2 min arm notifications (≥2 attendees); ±15-min reconciliation; retro-attach after end; recurring-series learning.
+
+**Phase 5 (optional) — VAD scoring; browser extension; macOS.** Render-loopback VAD as a score input (native module already has `vad.rs`); extension only if browser-meeting identity proves painful; macOS port (anarlog's MIT CoreAudio listener) only if this fork ever targets macOS.
+
+---
+
+## 10. Questions and trade-offs for you
+
+Each with a recommendation, per house rules.
+
+**Q1. Prompt-first or auto-start-first?**
+Options: (a) always prompt (Granola); (b) auto-start with countdown + "Don't Record" (Circleback); (c) setting with prompt default.
+**Recommendation: (c), defaulting to prompt.** Iago is a stealth-positioned personal tool; silent recording of a therapy call or a personal FaceTime is the trust-destroying failure mode. Ship `prompt` default, add `auto (with 10 s countdown)` as a setting once the false-positive rate is observed to be near zero on your own machine. Per-mode auto-start (e.g. auto for recognized work apps, prompt for browsers) is a natural later refinement using the existing ModesManager.
+
+**Q2. Detection depth for v1: registry-only, or go straight to WASAPI?**
+Registry watcher = ~zero COM complexity, koffi or ~50 lines of Rust, event-driven, gives exe path. WASAPI = precise edges + render-side corroboration but needs an MTA callback thread in the native module and carries the documented COM footguns.
+**Recommendation: registry first (Phase 1), WASAPI as Phase 2.** The registry's weaknesses (coarse, no render info) are acceptable for a prompt-based v1, and it de-risks the UX loop before you invest in native threading. The one thing to spike *immediately* (1 hour on the Windows box): how **new Teams** appears in ConsentStore (packaged PFN vs webview2) — it materially affects Phase 1 coverage.
+
+**Q3. Native module vs desktopCapturer-titles for the first signal?**
+**Recommendation: native (registry) signal, not titles.** Title polling via desktopCapturer is tempting (zero new native code) but it's the weakest signal family (Teams titles are unreliable; polling cost; no "mic in use" ground truth), and this fork already pays the native-module build tax anyway. Keep desktopCapturer titles as Phase 3 corroboration, not the trigger.
+
+**Q4. Notification surface: native Windows toast (existing pattern) or custom always-on-top popup (Granola)?**
+Native toast = already implemented pattern, respects OS conventions; but Focus Assist/DND can suppress it exactly when meetings happen, and action buttons are limited.
+**Recommendation: start with the native `Notification` pattern (reuse CalendarManager's shape) for v1; move to a small frameless always-on-top prompt window if you observe suppression in practice.** WindowHelper already manages multiple windows, so the upgrade path is cheap, and a custom window is also where a countdown UI would live for auto-start mode.
+
+**Q5. What does "Ignore this app" mean?**
+Session-only suppression (OpenOats), 10-min cooldown (anarlog), or permanent per-app setting (Granola)?
+**Recommendation: all three tiers: "Not a meeting" = suppress this mic-session; automatic 10-min per-app cooldown after any dismissal; "Ignore Zoom always" = persistent SettingsManager list with a Settings UI to un-ignore.** Cheap to build, and it's the #1 anti-annoyance feature across every product studied.
+
+**Q6. Auto-end aggressiveness?**
+**Recommendation: conservative composite: mic released → 25 s grace → *notification with Keep Recording* → end; plus 15-min silence timeout; plus system-sleep end; plus calendar end-time only as a *hint* (never hard-stop).** Accept Granola's documented back-to-back-merge failure in v1 (Zoom holding the mic between calls) and note it; fix in Phase 3 via meeting-window-closed signal. 2-min minimum session guard against instant false stops.
+
+**Q7. Discord (and Slack) policy?**
+Discord idling in a voice channel is *the* canonical false positive; but Discord calls are also real meetings for some users.
+**Recommendation: catalog Discord as "requires second signal"** — mic-held alone never fires; mic + (webcam OR window title containing voice/call state OR render-side speech via Phase 2/5) does. Slack: `slack.exe` mic-use is almost always a huddle → treat as a meeting app, with the "Huddle detected" title.
+
+**Q8. Calendar layer: how much, and when?**
+It's the only source of titles/attendees, but OAuth is currently dead in this fork and Google's restricted-scope verification is heavyweight for distributed apps (irrelevant for personal use — you can run as an unverified test app with your own account).
+**Recommendation: Phase 4, personal-mode only.** Wire loopback-PKCE Google OAuth (no token server) as a personal-use unverified app; skip Microsoft Graph until needed. The detection loop must be fully useful without calendar (ad-hoc meetings are the differentiator of local detection anyway); calendar's payoff here is naming + the T−2 min arm notification.
+
+**Q9. Browser extension: build it?**
+**Recommendation: no for now.** On Windows the extension is the only path to per-tab identity, but v1 gets adequate browser coverage from `chrome.exe`-holds-mic + title corroboration, and the extension carries permanent DOM-selector maintenance plus install friction. Revisit if browser-meeting misdetection is a real observed pain.
+
+**Q10. macOS support?**
+**Recommendation: design for it, don't build it.** Keep the detector core platform-agnostic (signals in → decisions out) with a `MicUsageProvider` interface, and stub macOS. This fork builds/tests only on Windows; anarlog's MIT macOS listener makes a later port cheap.
+
+**Q11. Consent/transparency features (chat message, watermark, consent audio)?**
+**Recommendation: skip for v1.** These are trust features for *distributed* products; Iago is a personal stealth tool — the priorities invert. If ever needed, Granola's rules (post only after speech captured + window focused) are the template.
+
+**Q12. Scope of "meeting apps" catalog at launch?**
+**Recommendation: start narrow and grow from logs: Zoom, Teams (new+classic), Slack, Webex, Discord (second-signal), + browsers (Chrome/Edge/Brave/Arc/Firefox) as a class.** Add a debug log of every unknown-process mic acquisition (anarlog's default treats unknowns as meetings; for a stealth personal tool, **prompt on unknowns** is better than ignoring — you'll quickly learn your own long tail).
+
+---
+
+## 11. Key risks / unverified items (spike before design)
+
+1. **New Teams ConsentStore identity** (PFN vs `msedgewebview2.exe`) — 1 h test; affects Phase 1 coverage.
+2. **Browser window-title formats** for Meet/Teams-web/Zoom-web on current Chrome/Edge — 10-min test with title enumeration.
+3. Whether Zoom/Teams open streams with the `eCommunications` role (would unlock `RegisterDuckNotification` as a bonus signal) — 1 h.
+4. Per-process loopback minimum Windows build (docs say 20348; field reports say 19041) — only matters if per-app capture is adopted.
+5. All debounce/threshold/weight numbers in §3.5/§9 are engineering judgment, not measured — plan a "log-only mode" first week where the detector observes and records decisions without acting, then calibrate.
+6. Exclusive-mode/ASIO mic paths may bypass ConsentStore (silent failure for pro-audio setups).
+
+---
+
+## 12. Primary sources (selection)
+
+Closed-source: Granola help docs (notifications, transcription, consent, speaker tags), Circleback support + release notes, Notion AI Meeting Notes help, Fathom/Notta/Cluely docs, Recall.ai Desktop SDK docs.
+Windows APIs: MS Learn — Audio Sessions, `IAudioSessionManager2`/`IAudioSessionEnumerator`/`IAudioSessionControl2`/`IAudioSessionNotification` (MTA note), `AudioSessionState`, `IAudioMeterInformation`, `RegNotifyChangeKeyValue`, loopback + `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`, ApplicationLoopback sample; StackOverflow 63032108 (`LastUsedTimeStop==0`); davidarno.org on-air-sign write-up.
+macOS: `kAudioDevicePropertyDeviceIsRunningSomewhere`; AVIndicator/MicCheck (process objects); insidegui/AudioCap; ScreenCaptureKit docs.
+OSS: fastrepl/anarlog (Hyprnote, MIT); mediar-ai/screenpipe (MIT @ v0.2.0, proprietary now); leits/MeetingBar (Apache-2.0); thepersonalaicompany/amurex (AGPL); alectrocute/electron-audio-loopback + mic-speaker-streamer (MIT).
+Calendar: Google Calendar API (auth/scopes, events, sync, push), MS Graph (event, calendarView/delta, change notifications, throttling); MeetingBar `MeetingProvider.swift` / `MeetingLinkDetector.swift`.
