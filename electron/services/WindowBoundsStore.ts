@@ -6,6 +6,10 @@
  * (see WindowHelper.ts overlay constructor comment and resetOverlayPosition()).
  */
 
+import { app } from 'electron';
+import * as path from 'path';
+import * as fs from 'fs';
+
 /** Minimum sliver of the window that must remain visible on some display
  *  for saved bounds to be considered restorable. */
 const MIN_VISIBLE_WIDTH = 100;
@@ -56,4 +60,98 @@ export function isBoundsUsable(bounds: RectangleLike, workAreas: RectangleLike[]
         // be reachable on this display or the user cannot recover the window.
         return bounds.y >= wa.y && bounds.y <= wa.y + wa.height - MIN_VISIBLE_HEIGHT;
     });
+}
+
+export class WindowBoundsStore {
+    private static instance: WindowBoundsStore | undefined;
+    private static readonly SAVE_DEBOUNCE_MS = 500;
+
+    private configPath: string;
+    private state: PersistedLauncherState | null = null;
+    private pending: PersistedLauncherState | null = null;
+    private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+    private constructor() {
+        // Computed in the constructor (NOT module scope) so tests can inject a
+        // temp userData and so appIdentity.ts has already rebound the path.
+        this.configPath = path.join(app.getPath('userData'), 'window-bounds.json');
+        this.load();
+    }
+
+    public static getInstance(): WindowBoundsStore {
+        if (!WindowBoundsStore.instance) {
+            WindowBoundsStore.instance = new WindowBoundsStore();
+        }
+        return WindowBoundsStore.instance;
+    }
+
+    /** Last-known launcher state (validated on load), or null if none. */
+    public getLauncherState(): PersistedLauncherState | null {
+        return this.state;
+    }
+
+    /**
+     * Debounced save. Called from move/resize listeners which fire at drag
+     * frequency -- collapses bursts into one disk write, last value wins.
+     */
+    public scheduleSave(state: PersistedLauncherState): void {
+        this.pending = { ...state };
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+        }
+        this.saveTimer = setTimeout(() => this.flush(), WindowBoundsStore.SAVE_DEBOUNCE_MS);
+    }
+
+    /**
+     * Write any pending state NOW (synchronous -- safe in before-quit, which
+     * has no async continuation). No-op when nothing is pending. Never throws.
+     */
+    public flush(): void {
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+            this.saveTimer = null;
+        }
+        if (!this.pending) {
+            return;
+        }
+        this.state = this.pending;
+        this.pending = null;
+        try {
+            const tmpPath = this.configPath + '.tmp';
+            fs.writeFileSync(tmpPath, JSON.stringify({ launcher: this.state }, null, 2));
+            fs.renameSync(tmpPath, this.configPath);
+        } catch (error) {
+            console.error('[WindowBoundsStore] Failed to save window bounds:', error);
+        }
+    }
+
+    private load(): void {
+        try {
+            if (!fs.existsSync(this.configPath)) {
+                return;
+            }
+            const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as {
+                launcher?: Partial<PersistedLauncherState>;
+            } | null;
+            const l = raw?.launcher;
+            if (
+                l &&
+                typeof l.x === 'number' && Number.isFinite(l.x) &&
+                typeof l.y === 'number' && Number.isFinite(l.y) &&
+                typeof l.width === 'number' && Number.isFinite(l.width) && l.width >= 1 &&
+                typeof l.height === 'number' && Number.isFinite(l.height) && l.height >= 1
+            ) {
+                this.state = {
+                    x: Math.round(l.x),
+                    y: Math.round(l.y),
+                    width: Math.round(l.width),
+                    height: Math.round(l.height),
+                    isMaximized: l.isMaximized === true,
+                };
+            }
+        } catch (error) {
+            console.error('[WindowBoundsStore] Failed to load window bounds:', error);
+            this.state = null;
+        }
+    }
 }
