@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -333,4 +333,105 @@ test('INTEGRATION: dispatcher.destroy() mid-stream rejects the consumer for-awai
     server.closeAllConnections();
     server.close();
   }
+});
+
+describe('awaitCoverage (boot-race bounded wait)', () => {
+  test('mode off resolves immediately true (no wait when gateway is mode-off)', async () => {
+    const svc = makeService();
+    svc.configure({ mode: 'off', dashboardUrl: null });
+    const t0 = Date.now();
+    assert.equal(await svc.awaitCoverage(5_000), true);
+    assert.ok(Date.now() - t0 < 1_000, 'must not consume the timeout');
+  });
+
+  test('nothing ever probed resolves immediately false (no wait, never starts a pass)', async () => {
+    const svc = makeService(); // no configure(), no redetect(): detectInFlight is null
+    const t0 = Date.now();
+    assert.equal(await svc.awaitCoverage(5_000), false);
+    assert.ok(Date.now() - t0 < 1_000, 'must not consume the timeout');
+    assert.equal(svc.isActive(), false, 'must not have started a detection pass');
+  });
+
+  test('resolves early (true) when the in-flight pass completes before the timeout', async () => {
+    const { server, url } = await startMockDashboard();
+    try {
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      const svc = new OneCLIGatewayService({
+        env: {},
+        coverageResolver: async () => { await gate; return { openai: true, claude: false, groq: false, deepseek: false }; },
+        wsProbe: async () => true,
+        scheduleTimers: false,
+      });
+      svc.configure({ mode: 'auto', dashboardUrl: url });
+      const pass = svc.redetect(); // joins the pass configure() kicked off (or starts the one and only pass)
+      const waiting = svc.awaitCoverage(30_000);
+      assert.equal(svc.isRealtimeWsRoutable(), false, 'unresolved while the pass is held open');
+      release();
+      assert.equal(await waiting, true, 'settled by pass completion, not by the 30s timeout');
+      await pass;
+      assert.equal(svc.isRealtimeWsRoutable(), true, 'the answer is readable the moment awaitCoverage settles');
+    } finally {
+      server.close();
+    }
+  });
+
+  test('times out (false) while the pass is still unresolved, without killing the pass', async () => {
+    const { server, url } = await startMockDashboard();
+    try {
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      const svc = new OneCLIGatewayService({
+        env: {},
+        coverageResolver: async () => { await gate; return { openai: true, claude: false, groq: false, deepseek: false }; },
+        wsProbe: async () => true,
+        scheduleTimers: false,
+      });
+      svc.configure({ mode: 'auto', dashboardUrl: url });
+      const pass = svc.redetect();
+      assert.equal(await svc.awaitCoverage(50), false, 'bounded: gives up after timeoutMs');
+      release();
+      await pass;
+      assert.equal(svc.isRealtimeWsRoutable(), true, 'the pass survives the caller timing out');
+      assert.equal(await svc.awaitCoverage(50), true, 'after a completed pass the answer is known immediately');
+    } finally {
+      server.close();
+    }
+  });
+
+  test('after a completed pass resolves immediately true (sticky — reprobes never re-arm the wait)', async () => {
+    const { server, url } = await startMockDashboard();
+    try {
+      const svc = makeService({ ws: true });
+      svc.configure({ mode: 'auto', dashboardUrl: url });
+      await svc.redetect();
+      const t0 = Date.now();
+      assert.equal(await svc.awaitCoverage(30_000), true);
+      assert.ok(Date.now() - t0 < 1_000, 'must not consume the timeout');
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
+    test('false on a fresh service (no pass ever completed)', () => {
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        assert.strictEqual(svc.isCoverageSettled(), false);
+    });
+
+    test('true when mode is off (no gateway by policy)', () => {
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        svc.configure({ mode: 'off', dashboardUrl: null });
+        assert.strictEqual(svc.isCoverageSettled(), true);
+    });
+
+    test('sticky true after the first pass completes, agreeing with awaitCoverage', async () => {
+        // Unreachable dashboard: the pass completes fast as not-detected.
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
+        await svc.redetect();
+        assert.strictEqual(svc.isCoverageSettled(), true);
+        assert.strictEqual(await svc.awaitCoverage(50), true);
+    });
 });

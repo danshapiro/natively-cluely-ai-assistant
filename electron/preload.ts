@@ -171,6 +171,10 @@ interface ElectronAPI {
   onSttConfigChanged: (
     callback: (data: { configured: boolean; provider: string }) => void,
   ) => () => void;
+  onSttOpenAiKeyMissing: (
+    callback: (data: { active: boolean }) => void,
+  ) => () => void;
+  getSttOpenAiKeyMissing: () => Promise<boolean>;
   onCredentialsChanged: (callback: () => void) => () => void;
 
   // Native Audio Service Events
@@ -1215,6 +1219,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('stt-config-changed', subscription);
     };
   },
+  // Keyless STT boot-race banner (push + pull-on-mount pairing)
+  onSttOpenAiKeyMissing: (callback: (data: { active: boolean }) => void) => {
+    const subscription = (_: any, data: any) => callback(data);
+    ipcRenderer.on('stt-openai-key-missing', subscription);
+    return () => {
+      ipcRenderer.removeListener('stt-openai-key-missing', subscription);
+    };
+  },
+  getSttOpenAiKeyMissing: () => ipcRenderer.invoke('get-stt-openai-key-missing'),
   onCredentialsChanged: (callback: () => void) => {
     const subscription = () => callback();
     ipcRenderer.on('credentials-changed', subscription);

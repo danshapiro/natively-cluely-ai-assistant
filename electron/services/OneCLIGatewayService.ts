@@ -104,6 +104,10 @@ export class OneCLIGatewayService {
     private redetectQueued = false;
     private loggedAuthFailure = false;
     private loggedUnavailable = false;
+    /** At least one full detection pass (coverage + realtime-WS probe included) has run to
+     *  completion since this service was constructed. Sticky true: awaitCoverage() only exists
+     *  to bridge the FIRST boot pass — later reprobes are corrected by the onStatusChange push. */
+    private passCompleted = false;
 
     constructor(deps: OneCLIGatewayServiceDeps = {}) {
         this.fetchImpl = deps.fetchImpl || globalThis.fetch.bind(globalThis);
@@ -179,6 +183,7 @@ export class OneCLIGatewayService {
             return this.detectInFlight;
         }
         this.detectInFlight = this.detect().finally(() => {
+            this.passCompleted = true;
             this.detectInFlight = null;
             if (this.redetectQueued) {
                 this.redetectQueued = false;
@@ -186,6 +191,45 @@ export class OneCLIGatewayService {
             }
         });
         return this.detectInFlight;
+    }
+
+    /**
+     * BOOT-RACE BRIDGE (suspenders to applySttGatewayRouting's belt): resolve once the
+     * in-flight detection pass — coverage and realtime-WS probe included — has completed,
+     * or after timeoutMs, whichever comes first. Returns true when the coverage answer is
+     * settled/known (mode-off counts as known: no gateway by policy), false when it is
+     * still pending (the caller proceeds with whatever is known). NEVER starts a pass
+     * (unlike redetect()) — a machine without a gateway must not pay a live probe on the
+     * meeting-start path. Sticky: after the first completed pass this resolves true
+     * immediately forever; reprobes/redetections are corrected by the onStatusChange push.
+     */
+    public awaitCoverage(timeoutMs: number): Promise<boolean> {
+        if (this.mode === 'off') return Promise.resolve(true);
+        if (this.passCompleted) return Promise.resolve(true);
+        const inFlight = this.detectInFlight;
+        if (!inFlight) return Promise.resolve(false);
+        return new Promise<boolean>((resolve) => {
+            let done = false;
+            const timer = setTimeout(() => {
+                if (!done) { done = true; resolve(false); }
+            }, timeoutMs);
+            timer.unref();
+            const settle = () => {
+                if (!done) { done = true; clearTimeout(timer); resolve(true); }
+            };
+            inFlight.then(settle, settle);
+        });
+    }
+
+    /**
+     * SYNCHRONOUS companion to awaitCoverage(): true once the boot coverage answer
+     * is known without waiting — mode 'off' (no gateway by policy) or at least one
+     * full detection pass completed (sticky, like awaitCoverage). Lets
+     * createSTTProvider stay synchronous while deciding whether to arm the
+     * instance-level first-connect deferral hook.
+     */
+    public isCoverageSettled(): boolean {
+        return this.mode === 'off' || this.passCompleted;
     }
 
     public getStatus(): OneCLIGatewayStatus {

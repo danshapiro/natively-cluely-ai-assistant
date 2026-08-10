@@ -154,6 +154,9 @@ export interface ElectronAPI {
 
   // STT Config Events (fired when STT provider/key changes during a meeting)
   onSttConfigChanged: (callback: (data: { configured: boolean; provider: string }) => void) => () => void
+  // Keyless STT boot-race banner (openai selected + no key + no gateway coverage)
+  onSttOpenAiKeyMissing: (callback: (data: { active: boolean }) => void) => () => void
+  getSttOpenAiKeyMissing: () => Promise<boolean>
   onCredentialsChanged: (callback: () => void) => () => void
 
   // Native Audio Service Events
