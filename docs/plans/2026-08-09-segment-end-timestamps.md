@@ -1700,11 +1700,12 @@ git commit -m "feat(notes): thread endTimestamp through normalizer; chunk timeRa
 **Files:**
 - Modify: `src/components/MeetingDetails.tsx` (row type `:185-189`; grouping maps at `:419-424` and `:1319-1325`)
 - Modify: `src/lib/transcriptGrouping.mjs`
+- Modify: `src/lib/transcriptGrouping.d.mts` (hand-written sibling — lockstep with the `.mjs` per Global Constraints)
 - Test: `src/lib/__tests__/transcriptGrouping.test.mjs` (append tests)
 
 **Interfaces:**
 - Consumes: `endTimestamp?: number` on transcript rows returned by the `get-meeting-details` IPC (Task 5's read map; the IPC handler passes the `Meeting` object through unchanged).
-- Produces: the renderer's `Meeting.transcript` row type mirrors the electron side (`endTimestamp?: number`); `groupTranscriptEntries` block `endTimestamp` becomes the real end of the block's last row (fallback: that row's start — exactly today's value), making `findNearestBlockIndex`'s range matching genuinely range-correct for evidence "jump to transcript".
+- Produces: the renderer's `Meeting.transcript` row type mirrors the electron side (`endTimestamp?: number`); `TranscriptGroupEntry` in the hand-written `transcriptGrouping.d.mts` gains the matching `endTimestamp?: number`; `groupTranscriptEntries` block `endTimestamp` becomes the real end of the block's last row (fallback: that row's start — exactly today's value), making `findNearestBlockIndex`'s range matching genuinely range-correct for evidence "jump to transcript".
 - Explicitly NOT changed: `meetingStartMs` (min of starts — still correct), the rendered timestamp label (block start), the `'native-audio-transcript'` live IPC payload/typings (its sole consumer reads no timestamps).
 
 - [ ] **Step 1: Write the failing tests**
@@ -1798,6 +1799,20 @@ Update the `groupTranscriptEntries` JSDoc `@param` to `{{speaker: unknown, text:
 
 (The trailing `return blocks.map(...)` already emits `endTimestamp: block.lastTimestamp` — unchanged.)
 
+In the same commit, update the hand-written sibling `src/lib/transcriptGrouping.d.mts` (Global Constraint: every `.mjs` change updates its `.d.mts` in lockstep). `TranscriptGroupEntry` (lines 3-7) becomes:
+
+```ts
+export interface TranscriptGroupEntry<S = string> {
+  speaker: S;
+  text: string;
+  timestamp: number;
+  /** End of utterance (epoch ms); absent on legacy rows. */
+  endTimestamp?: number;
+}
+```
+
+(`TranscriptGroupBlock` already declares `endTimestamp: number` on the output side, and `findNearestBlockIndex` already accepts `{ timestamp, endTimestamp }` blocks — both unchanged.)
+
 - [ ] **Step 4: Implement in `MeetingDetails.tsx`**
 
 (a) The row type (lines 185-189) becomes:
@@ -1853,7 +1868,7 @@ Expected: all grouping tests PASS (existing + 5 new); both typechecks exit 0.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/lib/transcriptGrouping.mjs src/lib/__tests__/transcriptGrouping.test.mjs src/components/MeetingDetails.tsx
+git add src/lib/transcriptGrouping.mjs src/lib/transcriptGrouping.d.mts src/lib/__tests__/transcriptGrouping.test.mjs src/components/MeetingDetails.tsx
 git commit -m "feat(ui): transcript rows carry endTimestamp; display grouping uses real block ranges"
 ```
 
