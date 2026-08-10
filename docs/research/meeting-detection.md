@@ -96,6 +96,66 @@ HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentSt
 - **False negatives / limits:** browser meetings attribute to `chrome.exe`/`msedge.exe` (tab-blind); new Teams' consent-store identity (packaged PFN vs `msedgewebview2.exe`) is **unverified — spike this first**; exclusive-mode/ASIO may bypass; only most-recent access stored (missed edges unrecoverable).
 - **Verdict:** best cheap wake-up trigger. Never a standalone classifier.
 
+### 3.1b Field notes from shipped implementations (added 2026-08-10, external survey)
+
+Survey of 15+ OSS implementations (busylight / Home Assistant / local-recorder
+ecosystem). **No reusable library exists in any language** — every serious
+project vendors ~60 lines of this mechanism; do the same. Corrections and
+hardening beyond §3.1:
+
+- **New Teams' ConsentStore identity — ANSWERED**: packaged PFN
+  **`MSTeams_8wekyb3d8bbwe`**, a *direct* subkey of the capability key (NOT
+  under `NonPackaged`). TEAMS2HA reads exactly this key in production. A
+  scanner that only walks `NonPackaged` misses new Teams entirely. (Keep the
+  planned local spike to confirm usage-recording on this machine's build.)
+- **Stale `Stop == 0` — design for it from day one**: if an app crashes or is
+  force-killed while holding the mic, `LastUsedTimeStop` stays 0 **forever**
+  → permanent false "in a meeting". TEAMS2HA hit this in production
+  (2026-07-13). Mitigation: only trust an *active* reading after that entry
+  has been observed *inactive* at least once since app start or system
+  resume; detect resume via a poll-tick gap > 60 s and re-arm the trust flag.
+  Accepted cost: a call already in progress at detector startup goes
+  undetected until it ends.
+- **Harden the rule**: require `LastUsedTimeStart != 0 && LastUsedTimeStop == 0`,
+  never `Stop == 0` alone — never-used/degenerate keys can otherwise read as
+  active.
+- **Hive**: user apps register under HKCU; SYSTEM/service-hosted capture
+  registers under the same path in **HKLM** (hass-workstation-service reads
+  only HKLM because it runs as a service). Read HKCU, add HKLM if service
+  capture ever matters.
+- **Debounce**: turning a device on/off produces a burst of registry writes;
+  debounce transitions ~200–500 ms before acting (litra-autotoggle exposes an
+  explicit `--delay` flag for exactly this).
+- **Enumerate explicitly** (direct children = packaged PFNs, plus
+  `NonPackaged` children); don't recurse blindly — naive recursion also
+  visits the capability root and any future intermediate keys.
+- **WASAPI addendum to §3.2**: TEAMS2HA verified on real calls (2026-07-26)
+  that new Teams' in-app mute is **invisible to WASAPI** — per-session
+  `ISimpleAudioVolume` and endpoint `IAudioEndpointVolume` mute stay `false`
+  through mute toggles, and the old Teams behavior of releasing the capture
+  session on mute is gone (a commit relying on it broke). Per-app mute state
+  requires the Teams local WS API (`isMuted`; unstable — Stream Deck plugin
+  delisted 2025, settings toggle hidden in some builds) or UI Automation.
+- **Reference implementations** (mind the licenses — several are unlicensed,
+  read-don't-copy):
+  - [`BasedHardware/omi` `micConsentStore.ts`](https://github.com/BasedHardware/omi/blob/main/desktop/windows/src/main/meeting/micConsentStore.ts)
+    — MIT; the only event-driven implementation found
+    (`RegNotifyChangeKeyValue` one-shot + re-arm, self-exclusion, `#`→`\`
+    decoding, packaged + NonPackaged). Best structural reference for an
+    Electron/TS implementation.
+  - [`jimmyeao/TEAMS2HA`](https://github.com/jimmyeao/TEAMS2HA)
+    `registry_monitor.rs` + `wasapi_monitor.rs` — **no license**; read for
+    the staleness guard and WASAPI caveats only.
+  - [`timrogers/litra-autotoggle`](https://github.com/timrogers/litra-autotoggle)
+    — MIT, Rust `winreg`, 500 ms poll + debounce.
+  - [`Formlabs/Hackathon-2021-CheckMeet` `driver_win.py`](https://github.com/Formlabs/Hackathon-2021-CheckMeet/blob/master/service/driver_win.py)
+    — clearest ~45-line statement of the algorithm; **no license**.
+  - [`ADeltaX/SnitchCapLib`](https://github.com/ADeltaX/SnitchCapLib) — MIT;
+    wraps the private WinRT `Windows.Internal.CapabilityAccess.Management`
+    `CapabilityUsage` + WNF push notifications (what the shell uses). Higher
+    compat risk than `RegNotifyChangeKeyValue` for negligible gain; noted for
+    completeness.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
