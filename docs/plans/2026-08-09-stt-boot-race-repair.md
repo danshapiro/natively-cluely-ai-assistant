@@ -74,7 +74,7 @@ Files reverted back to main's version by Task 2 (no further edits): `electron/au
 - Modify: `electron/main.ts` (conflict resolution only — one region)
 
 **Interfaces:**
-- Consumes: branch `stt-boot-race-repair` (this plan's commit on top of `7d97c31`), local branch `main` (`d8db3e5`).
+- Consumes: branch `stt-boot-race-repair` (this plan's doc commits on top of `7d97c31`), local branch `main` (`d8db3e5`).
 - Produces: the branch rebased onto `main`; durable baseline failure lists at `/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines/audio-baseline-failures.txt` and `.../services-baseline-failures.txt` (ledger A10: never `/tmp` — it does not survive across per-task sessions) that Task 8 uses for the NEW-failures-only comparison.
 
 - [ ] **Step 1: Confirm starting state**
@@ -82,7 +82,7 @@ Files reverted back to main's version by Task 2 (no further edits): `electron/au
 ```bash
 cd /home/dan/code/iago/.worktrees/stt-boot-race-repair
 git status --short          # expect: empty (clean tree)
-git log --oneline -3        # expect: the plan-doc commit, then 7d97c31, 7d7222f
+git log --oneline -6        # expect: one or more plan-doc commits (docs(plan)/docs: ...) on top, then 7d97c31, then 7d7222f directly beneath them
 ```
 
 - [ ] **Step 2: Rebase onto main**
