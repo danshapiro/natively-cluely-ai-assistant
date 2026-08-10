@@ -433,7 +433,7 @@ import { DeepgramStreamingSTT } from "./audio/DeepgramStreamingSTT"
 import { isIntelligenceFlagEnabled } from "./intelligence/intelligenceFlags"
 import { SonioxStreamingSTT } from "./audio/SonioxStreamingSTT"
 import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
-import { OpenAIStreamingSTT, STT_GATEWAY_COVERAGE_WAIT_MS } from "./audio/OpenAIStreamingSTT"
+import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
@@ -1773,8 +1773,6 @@ export class AppState {
   // open-folder IPC handler working for the rest of the app session.
   private meetingAudioRecorder: MeetingAudioRecorder | null = null;
   private _lastRecordingDirectory: string | null = null;
-  /** Bumped whenever the STT provider configuration is rebuilt; prewarm discards builds that crossed an epoch (stale-provider guard). */
-  private sttBuildEpoch = 0;
 
   /**
    * Audio auto-selection (docs/designs/audio-device-auto-selection.md
@@ -2717,7 +2715,7 @@ export class AppState {
     await this._pendingTeardown;
   }
 
-  private async createSTTProvider(speaker: 'interviewer' | 'user'): Promise<STTProvider | null> {
+  private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
     const { CredentialsManager } = require('./services/CredentialsManager');
     const sttProvider = CredentialsManager.getInstance().getSttProvider();
     const sttLanguage = CredentialsManager.getInstance().getSttLanguage();
@@ -2781,29 +2779,6 @@ export class AppState {
       // forces REST-only against that endpoint) — keep that behavior: never
       // engage the gateway when a custom endpoint is configured.
       const isDefaultSttEndpoint = !baseUrl || baseUrl === 'https://api.openai.com';
-      let gatewayCoverageSettled = true;
-      if (isDefaultSttEndpoint) {
-        // BOOT-RACE FIX: the coverage pass (live realtime-WS probe included)
-        // resolves seconds after boot; reading isRealtimeWsRoutable() while it
-        // is in flight freezes a wrong decision (keyed: direct with a possibly
-        // stale key; keyless: permanent GoogleSTT fallback — GoogleSTT has no
-        // setGatewayTransport, so the push can never rescue it).
-        // KEYED constructions must NOT block here (validation-falsified an
-        // await-everywhere draft): while a construction is pending, live
-        // captures write into a null STT slot and that audio is dropped before
-        // any ring buffer exists. awaitCoverage(0) is an instant probe — is
-        // the answer already known? If not, the instance is built immediately
-        // and its FIRST CONNECT (ring-buffer-covered) does the bounded wait
-        // via the 4th-arg hook. Only the KEYLESS decision — permanent,
-        // un-pushable — blocks for the full bound before the GoogleSTT
-        // fallback. awaitCoverage never starts a pass: gateway
-        // off/absent/already-settled resolves immediately, so machines
-        // without a gateway pay nothing.
-        gatewayCoverageSettled = await oneCliGw.awaitCoverage(apiKey ? 0 : STT_GATEWAY_COVERAGE_WAIT_MS);
-        if (!gatewayCoverageSettled && !apiKey) {
-          console.log('[STT] OneCLI gateway coverage still pending after bounded wait — deciding with what is known');
-        }
-      }
       // MIRROR NOTE: applySttGatewayRouting() re-evaluates this same decision
       // when gateway status changes later (late-bind push) -- keep in sync.
       if (isDefaultSttEndpoint && oneCliGw.isProviderRouted('openai') && oneCliGw.isRealtimeWsRoutable()) {
@@ -2815,17 +2790,7 @@ export class AppState {
         const effectiveSttKey = sttGatewayTransport ? ONECLI_PLACEHOLDER_KEY : apiKey;
         if (sttGatewayTransport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
         console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
-        // 4th arg arms the FIRST-connect deferral (suspenders to the
-        // applySttGatewayRouting push) ONLY when the answer was still
-        // unresolved here: if this instance's first connect still races the
-        // coverage pass, it waits bounded for the answer instead of burning
-        // attempts on the stored key.
-        stt = new OpenAIStreamingSTT(
-          effectiveSttKey,
-          baseUrl,
-          sttGatewayTransport,
-          gatewayCoverageSettled ? null : (timeoutMs: number) => oneCliGw.awaitCoverage(timeoutMs),
-        );
+        stt = new OpenAIStreamingSTT(effectiveSttKey, baseUrl, sttGatewayTransport);
       } else {
         console.warn(`[Main] No API key for OpenAI STT, falling back to GoogleSTT`);
         stt = new GoogleSTT(speaker);
@@ -3784,7 +3749,7 @@ export class AppState {
       if (!this.googleSTT) {
         console.log(`[Main] Creating interviewer STT provider: ${sttProv}`);
         try {
-          this.googleSTT = await this.createSTTProvider('interviewer');
+          this.googleSTT = this.createSTTProvider('interviewer');
         } catch (sttErr) {
           console.error(`[Main] Interviewer STT init failed (${sttProv}):`, sttErr);
           this.googleSTT = null;
@@ -3804,7 +3769,7 @@ export class AppState {
       if (!this.googleSTT_User) {
         console.log(`[Main] Creating user STT provider: ${sttProv}`);
         try {
-          this.googleSTT_User = await this.createSTTProvider('user');
+          this.googleSTT_User = this.createSTTProvider('user');
         } catch (sttErr) {
           console.error(`[Main] User STT init failed (${sttProv}):`, sttErr);
           this.googleSTT_User = null;
@@ -3893,34 +3858,17 @@ export class AppState {
    *
    * Safe to call multiple times: existence guards in setupSystemAudioPipeline
    * prevent duplicate construction.
-   *
-   * ASYNC NOTE (boot-race fix): createSTTProvider now probes gateway coverage
-   * (and, keyless only, awaits it bounded <=3s) before deciding, so prewarm is
-   * async and fire-and-forget (void). GUARD (validation-surfaced): while parked
-   * on an await, a meeting can start (and start() a fresh instance into the
-   * slot) or the STT provider setting can change — the unguarded assignment
-   * would replace a STARTED instance with a dead, never-started one, or install
-   * a stale-provider build. Assign only when the slot is still empty AND the
-   * build epoch is unchanged; otherwise discard our build (never started —
-   * discard is side-effect-free, validation-verified for the OpenAI and Google
-   * constructors).
    */
-  public async prewarmSttProviders(): Promise<void> {
+  public prewarmSttProviders(): void {
     if (this.googleSTT && this.googleSTT_User) return;
     try {
       if (!this.googleSTT) {
         console.log('[Main] Pre-warming interviewer STT provider...');
-        const epoch = this.sttBuildEpoch;
-        const built = await this.createSTTProvider('interviewer');
-        if (!this.googleSTT && this.sttBuildEpoch === epoch) this.googleSTT = built;
-        else console.log('[Main] Pre-warm discarded stale interviewer STT build (slot filled or provider changed during the coverage wait)');
+        this.googleSTT = this.createSTTProvider('interviewer');
       }
       if (!this.googleSTT_User) {
         console.log('[Main] Pre-warming user STT provider...');
-        const epoch = this.sttBuildEpoch;
-        const built = await this.createSTTProvider('user');
-        if (!this.googleSTT_User && this.sttBuildEpoch === epoch) this.googleSTT_User = built;
-        else console.log('[Main] Pre-warm discarded stale user STT build (slot filled or provider changed during the coverage wait)');
+        this.googleSTT_User = this.createSTTProvider('user');
       }
     } catch (err) {
       // Pre-warm failure is non-fatal; setupSystemAudioPipeline will retry on
@@ -4075,7 +4023,7 @@ export class AppState {
     // there is no risk of double-starting an existing provider.
     if (!this.googleSTT) {
       try {
-        this.googleSTT = await this.createSTTProvider('interviewer');
+        this.googleSTT = this.createSTTProvider('interviewer');
         this.googleSTT?.start();
       } catch (sttErr) {
         console.error('[Main] Resume: interviewer STT recreate failed:', sttErr);
@@ -4084,7 +4032,7 @@ export class AppState {
     }
     if (!this.googleSTT_User) {
       try {
-        this.googleSTT_User = await this.createSTTProvider('user');
+        this.googleSTT_User = this.createSTTProvider('user');
         this.googleSTT_User?.start();
       } catch (sttErr) {
         console.error('[Main] Resume: user STT recreate failed:', sttErr);
@@ -4770,7 +4718,6 @@ export class AppState {
   }
 
   private async _doReconfigureSttProvider(): Promise<void> {
-    this.sttBuildEpoch++;
     console.log('[Main] Reconfiguring STT Provider...');
 
     // RC-01 fix: pause audio captures FIRST so their EventEmitter queues drain
@@ -8051,7 +7998,7 @@ if (process.env.THINKING_MATRIX === '1') {
   // credentials are loaded (so the provider can read its API key) and is
   // non-blocking — failures are logged and retried at meeting start.
   try {
-    void appState.prewarmSttProviders();
+    appState.prewarmSttProviders();
   } catch (err) {
     console.warn('[Init] STT pre-warm threw (non-fatal):', err);
   }
