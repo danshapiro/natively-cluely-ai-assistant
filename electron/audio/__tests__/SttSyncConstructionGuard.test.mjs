@@ -44,3 +44,15 @@ describe('STT construction stays synchronous (boot-race amputation guard)', () =
         );
     });
 });
+
+describe('bounded first-connect deferral arming (synchronous)', () => {
+    test('openai branch consults isCoverageSettled() and arms awaitCoverage as the 4th ctor arg', () => {
+        const openaiIdx = mainSrc.indexOf("} else if (sttProvider === 'openai') {");
+        assert.notStrictEqual(openaiIdx, -1, 'anchor: the openai branch must exist in createSTTProvider');
+        const branch = mainSrc.slice(openaiIdx, openaiIdx + 6000);
+        assert.match(branch, /isCoverageSettled\(\)/,
+            'must use the SYNCHRONOUS settled probe (never await) to decide whether to arm the hook');
+        assert.match(branch, /new OpenAIStreamingSTT\([\s\S]{0,500}?awaitCoverage\(/,
+            'the constructor call must arm an awaitCoverage-backed deferral hook');
+    });
+});

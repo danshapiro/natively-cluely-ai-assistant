@@ -2790,7 +2790,21 @@ export class AppState {
         const effectiveSttKey = sttGatewayTransport ? ONECLI_PLACEHOLDER_KEY : apiKey;
         if (sttGatewayTransport) console.log('[STT] OpenAI streaming STT routed via OneCLI gateway');
         console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
-        stt = new OpenAIStreamingSTT(effectiveSttKey, baseUrl, sttGatewayTransport);
+        // BOOT-RACE SUSPENDERS (docs/plans/2026-08-09-stt-boot-race-repair.md):
+        // construction stays SYNCHRONOUS (an await here would let a reconfigure
+        // clobber a started provider). If the boot coverage pass hasn't completed,
+        // arm the instance's bounded FIRST-CONNECT deferral instead — the ring
+        // buffer holds pre-session audio, so no speech is lost while the first
+        // connect waits (<=3s) for the pushed route. Custom endpoints and
+        // already-routed constructions never defer.
+        const gatewayCoverageSettled =
+          !isDefaultSttEndpoint || sttGatewayTransport !== null || oneCliGw.isCoverageSettled();
+        stt = new OpenAIStreamingSTT(
+          effectiveSttKey,
+          baseUrl,
+          sttGatewayTransport,
+          gatewayCoverageSettled ? null : (timeoutMs: number) => oneCliGw.awaitCoverage(timeoutMs),
+        );
       } else {
         console.warn(`[Main] No API key for OpenAI STT, falling back to GoogleSTT`);
         stt = new GoogleSTT(speaker);

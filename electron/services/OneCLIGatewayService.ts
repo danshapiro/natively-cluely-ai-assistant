@@ -221,6 +221,17 @@ export class OneCLIGatewayService {
         });
     }
 
+    /**
+     * SYNCHRONOUS companion to awaitCoverage(): true once the boot coverage answer
+     * is known without waiting — mode 'off' (no gateway by policy) or at least one
+     * full detection pass completed (sticky, like awaitCoverage). Lets
+     * createSTTProvider stay synchronous while deciding whether to arm the
+     * instance-level first-connect deferral hook.
+     */
+    public isCoverageSettled(): boolean {
+        return this.mode === 'off' || this.passCompleted;
+    }
+
     public getStatus(): OneCLIGatewayStatus {
         return {
             mode: this.mode,

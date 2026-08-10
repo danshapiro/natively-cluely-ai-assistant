@@ -413,3 +413,25 @@ describe('awaitCoverage (boot-race bounded wait)', () => {
     }
   });
 });
+
+describe('isCoverageSettled (synchronous companion to awaitCoverage)', () => {
+    test('false on a fresh service (no pass ever completed)', () => {
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        assert.strictEqual(svc.isCoverageSettled(), false);
+    });
+
+    test('true when mode is off (no gateway by policy)', () => {
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        svc.configure({ mode: 'off', dashboardUrl: null });
+        assert.strictEqual(svc.isCoverageSettled(), true);
+    });
+
+    test('sticky true after the first pass completes, agreeing with awaitCoverage', async () => {
+        // Unreachable dashboard: the pass completes fast as not-detected.
+        const svc = new OneCLIGatewayService({ scheduleTimers: false });
+        svc.configure({ mode: 'auto', dashboardUrl: 'http://127.0.0.1:1' });
+        await svc.redetect();
+        assert.strictEqual(svc.isCoverageSettled(), true);
+        assert.strictEqual(await svc.awaitCoverage(50), true);
+    });
+});
