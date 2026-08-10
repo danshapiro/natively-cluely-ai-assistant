@@ -61,6 +61,7 @@
 | `electron/services/__tests__/OneCLIGatewayService.test.mjs` | Extend Task 3 | Behavioral `isCoverageSettled` tests |
 | `electron/services/__tests__/SttOpenAiKeyMissingBanner.test.mjs` | **Create** Task 6 | Main-process banner wiring pins |
 | `electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs` | **Create** Task 7 | Renderer banner wiring pins |
+| `electron/audio/__tests__/WarningBannerNeutralGlass.test.mjs` | Modify Task 7 | Exact-count pins updated for the third warning banner (surfaces 2→3, buttons 3→4) |
 | `docs/plans/verification/2026-07-27-stt-openai-gateway-first-manual-checklist.md` | Task 2 | Align gate wording with the amputated design |
 | `docs/plans/2026-07-27-stt-gateway-boot-race.md` | Task 2 | Status note pointing at this repair plan (kept otherwise — historical record) |
 
@@ -1065,6 +1066,7 @@ Co-Authored-By: Amplifier <240397093+microsoft-amplifier@users.noreply.github.co
 **Files:**
 - Modify: `src/types/electron.d.ts` (after the `onSttConfigChanged` declaration, ~line 156 — NOTE: this file uses NO semicolons)
 - Modify: `src/components/IagoInterface.tsx` (state/effect after the `sttNotConfigured` block ~line 2028; banner JSX after the `sttNotConfigured` banner ~line 6390)
+- Modify: `electron/audio/__tests__/WarningBannerNeutralGlass.test.mjs` (Step 5b — the two exact-count pin assertions at lines ~33-34)
 - Test: `electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs` (create)
 
 **Interfaces:**
@@ -1229,10 +1231,37 @@ Insert directly after the closing `)}` of the `sttNotConfigured` banner block (t
 
 (`sttKeyMissing` requires provider `openai` while `sttNotConfigured` requires provider `none` — mutually exclusive by construction, so no precedence guard is needed between them.)
 
+- [ ] **Step 5b: Update the exact-count pins in `WarningBannerNeutralGlass.test.mjs`**
+
+`electron/audio/__tests__/WarningBannerNeutralGlass.test.mjs` source-scans
+`src/components/IagoInterface.tsx` and pins the EXACT occurrence counts of the shared
+banner classes (currently 2 surfaces / 3 buttons). Step 5 adds the 3rd
+`warning-banner-surface` and the 4th `warning-banner-button` (the dismiss `X` button
+carries neither class), so without this edit the guard fails as a NEW failure in
+Task 8's sweep. Replace exactly these two assertions (lines ~33-34):
+
+```js
+  assert.equal(tsx.split('warning-banner-surface').length - 1, 2, 'both banners use .warning-banner-surface');
+  assert.equal(tsx.split('warning-banner-button').length - 1, 3, 'all three action buttons use .warning-banner-button');
+```
+
+with:
+
+```js
+  assert.equal(tsx.split('warning-banner-surface').length - 1, 3, 'all three banners use .warning-banner-surface');
+  assert.equal(tsx.split('warning-banner-button').length - 1, 4, 'all four action buttons use .warning-banner-button');
+```
+
+Change NOTHING else in that file. Its color prohibitions are already satisfied by
+Step 5's JSX: the banned literals are `bg-orange-500/10`, `bg-orange-500/15`, and
+`text-orange-600/70` — the banner uses `bg-orange-500/20` and plain `text-orange-600`,
+which match none of them.
+
 - [ ] **Step 6: Run — must PASS; renderer typecheck must show no NEW errors**
 
 ```bash
 node --test electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs   # expect: 3 pass
+node --test electron/audio/__tests__/WarningBannerNeutralGlass.test.mjs     # expect: 3 pass (count pins updated in Step 5b)
 BASE=/home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines
 npx tsc --noEmit -p tsconfig.json > /tmp/renderer-tsc-after.txt 2>&1 || true
 diff "$BASE/renderer-tsc-baseline.txt" /tmp/renderer-tsc-after.txt          # expect: no NEW error lines
@@ -1242,13 +1271,18 @@ diff "$BASE/renderer-tsc-baseline.txt" /tmp/renderer-tsc-after.txt          # ex
 
 ```bash
 git add src/types/electron.d.ts src/components/IagoInterface.tsx \
-        electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs
+        electron/audio/__tests__/SttOpenAiKeyMissingBannerUi.test.mjs \
+        electron/audio/__tests__/WarningBannerNeutralGlass.test.mjs
 git commit -m "feat(ui): keyless transcription banner with pull-on-mount sync
 
 Renders the stt-openai-key-missing state on the shared warning-banner surface
 beside the existing Transcription Not Configured banner: actionable copy,
 Open Settings affordance, dismissable, and pull-on-mount so an overlay
 mounted after the push still shows it.
+
+Updates WarningBannerNeutralGlass's exact-count pins (surfaces 2->3,
+buttons 3->4) — that guard source-scans IagoInterface.tsx, so the new
+banner must be counted in.
 
 🤖 Generated with [Amplifier](https://github.com/microsoft/amplifier)
 
@@ -1363,20 +1397,47 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
 
 (Adjust the module path if the failing module is `keytar` instead; same bin→build/Release copy trick.)
 
-- [ ] **Step 2b: Establish the stale-key precondition (ledger A6 — FALSIFIED, repaired here)**
+- [ ] **Step 2b: Establish the stale-key precondition — clear BOTH fixture stores now (ledger A6 — FALSIFIED, repaired here)**
 
-Validated 2026-08-09: BOTH fixture stores (`%TEMP%\iago-fixture-userdata`, `...-discovery`)
-are **empty** (no `credentials.enc`/fallback/salt files), and a **live** `OPENAI_API_KEY` is
-set at User scope on the gate machine. The harness seeds an empty store from the process
-environment (`FixtureRun.ts:155-174`), so running the gate bare would silently seed the
-LIVE key — and a live key succeeds even on an ungated direct connect, making the "zero
-`stage:'stt'` errors" criterion vacuous. The EARLY criterion is only meaningful with a
-STALE key in the store. Therefore Step 3 sets a per-process, deliberately-invalid
-stale-format key for the harness run; seeding then reproduces the original QA scenario
-(stale stored key + gateway coverage ⇒ the deferred first connect must ride the gateway
-placeholder and never burn an auth attempt). No action needed in this step beyond
-understanding it — the override lives in Step 3's command; never modify the User-scope
-variable itself.
+Why this is mandatory at gate time: a **live** `OPENAI_API_KEY` is set at User scope on
+the gate machine, and the harness seeds a store from the process environment **only when
+the store field is empty** (`FixtureRun.ts` `seedFixtureSttCredentialsFromEnv`, guard
+`if (envValue && !seed.get())` at ~:170) into safeStorage files at each store's root
+(`credentials.enc`, `credentials.fallback.enc`, `credentials.salt`).
+`scripts/fixture-smoke.ps1` deletes only its four log files and NEVER cleans the stores,
+so store contents persist across runs. The 2026-08-09 observation that both stores
+(`%TEMP%\iago-fixture-userdata`, `...-discovery`) were empty is perishable machine state
+— exactly like the gateway preflight above — and any intermediate bare harness run since
+then would have permanently seeded the LIVE key. With a live key in the store, Step 3's
+per-process stale override is inert (seeding skips non-empty fields) and every Step 4
+check goes vacuously green: a live key succeeds even on an ungated direct connect, so
+"zero `stage:'stt'` errors" would prove nothing. The EARLY criterion is only meaningful
+with a STALE key in the store. So re-establish the precondition now by clearing the
+credential files from BOTH fixture stores (fixture-only stores; seeding rebuilds them on
+the next run):
+
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+  "Remove-Item \"\$env:TEMP\\iago-fixture-userdata\\credentials.enc\", \
+     \"\$env:TEMP\\iago-fixture-userdata\\credentials.fallback.enc\", \
+     \"\$env:TEMP\\iago-fixture-userdata\\credentials.salt\", \
+     \"\$env:TEMP\\iago-fixture-userdata-discovery\\credentials.enc\", \
+     \"\$env:TEMP\\iago-fixture-userdata-discovery\\credentials.fallback.enc\", \
+     \"\$env:TEMP\\iago-fixture-userdata-discovery\\credentials.salt\" \
+     -Force -ErrorAction SilentlyContinue; \
+   (Get-ChildItem \"\$env:TEMP\\iago-fixture-userdata\", \"\$env:TEMP\\iago-fixture-userdata-discovery\" \
+     -Filter 'credentials*' -ErrorAction SilentlyContinue | Measure-Object).Count"
+# expect: 0 — both stores hold no credentials files, so Step 3's per-process stale
+# key is deterministically what seeding writes into them. If non-zero, HALT: a
+# credentials file survived deletion (locked by a stray Iago.exe/electron.exe —
+# kill them with Step 2's Stop-Process command and re-run this step).
+```
+
+Step 3 then sets a per-process, deliberately-invalid stale-format key for the harness
+run; seeding reproduces the original QA scenario (stale stored key + gateway coverage
+⇒ the deferred first connect must ride the gateway placeholder and never burn an auth
+attempt). The override lives in Step 3's command; never modify the User-scope variable
+itself.
 
 
 
