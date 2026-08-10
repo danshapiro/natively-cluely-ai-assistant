@@ -38,7 +38,7 @@ WSL through `powershell.exe`.
 - **Minimal diff.** This is a surgical semantics fix plus tests — not a redesign. Do NOT reintroduce the amputated async-`createSTTProvider` pattern; do NOT make the deferral fire on later (post-boot-window) reconstructions; preserve the bounded 3s worst case per first connect; keep `mode === 'off'` immediately-settled (no deferral by policy).
 - **NEVER run plain `npm test` in WSL** — it never terminates (`IntelligenceEngineScreenContext.test.mjs` leaks handles). Use the sweep protocol in Task 5. There is no lint script in this repo; do not claim "lint passes".
 - **WSL is edit+unit-test only; the fixture gate runs on Windows** in `%TEMP%\iago-build` via `powershell.exe` (Task 6). Always `npm run build:electron` before running any `.test.mjs` after editing `.ts` files.
-- **Pre-existing unit failures are NOT yours to fix:** baseline is 9 audio + 78 services failing names (recorded in `baselines/` — the spec's "27" figure is not supported by any artifact; the verified baseline is these files). Criterion everywhere: **no NEW failing test names**.
+- **Pre-existing unit failures are NOT yours to fix:** baseline is 9 audio + 78 services + 32 llm failing names (recorded in `baselines/` — the spec's "27" figure is not supported by any artifact; the verified baseline is these files). The llm baseline was captured at validation time from the plain-main control (`baseline-main` @ `99eb87f`, byte-identical to the candidate tree's llm failures — `$LOGS/reports/V5.md`) and already lives at `$LOGS/baselines/llm-baseline-failures.txt`. Criterion everywhere: **no NEW failing test names**.
 - `/home/dan/code/iago` has an uncommitted `AGENTS.md` modification. **Never stage, commit, or revert it.**
 - Leave branches `stt-boot-race-repair`, `boot-race-landing`, `stt-gateway-boot-race` and their worktrees, and the `baseline-main` worktree, in place for the user.
 - README.md is the only end-user markdown doc; this plan under `docs/plans/` is a working/agent doc (fine). No other new markdown docs.
@@ -80,6 +80,16 @@ is partially REFUTED**. Full evidence: `$LOGS/reports/code-root-cause.md`,
 5. **Consumers of the changed semantics** (both stay unchanged in code):
    - `main.ts:2820-2827` — hook arming: `gatewayCoverageSettled = !isDefaultSttEndpoint || sttGatewayTransport !== null || oneCliGw.isCoverageSettled();` then 4th ctor arg `gatewayCoverageSettled ? null : (timeoutMs) => oneCliGw.awaitCoverage(timeoutMs)`.
    - `main.ts:1028-1031` — keyless banner arming: `void oneCliGateway.awaitCoverage(STT_GATEWAY_COVERAGE_WAIT_MS).then(() => { this.sttCoverageAnswerDue = true; this.evaluateSttOpenAiKeyMissing(); });` — **ignores the resolved boolean**, so returning `false` after a not-detected in-window pass does not change banner timing.
+6. **Load-bearing validation (post-planning, 2026-08-10) verified the plan's key premises**
+   (ledger: `$LOGS/load-bearing-ledger.md`; evidence `$LOGS/reports/V1.md`–`V6.md`):
+   the exact Task-1 merge pair is conflict-free and reproduces the examined tree (result
+   tree `34a118e`); the onStatusChange belt DOES re-route live, already-connected STT
+   instances — route is read at every connect attempt, and a stale-key-direct instance's
+   401→backoff loop (1s·2ⁿ≤30s) picks up the pushed gateway transport within the pending
+   backoff; `fetchJson` resolves a 503 as a not-detected pass; `npm start` rebuilds
+   `dist-electron` unconditionally (no stale-bundle door in the gate driver); node
+   v22.21.1 expands the sweep's quoted globs; both fixture userdata dirs still hold the
+   stale `sk-fixtu…0000` key (unmodified since 2026-08-10T06:59Z).
 
 ---
 
@@ -104,9 +114,12 @@ git rev-parse stt-boot-race-repair   # expect 1d20eed83e58eeac934a635beeef4fe96c
 
 - [ ] **Step 2: Merge the candidate branch**
 
-Zero path overlap was verified between `304b151` (only `package.json` + new
-`scripts/fix-native-prebuilts.js`) and the candidate's 16 files; `git merge-tree
---write-tree main boot-race-landing` was clean. Expect a clean merge:
+The exact Task-1 pair was dry-run verified at validation time (`$LOGS/reports/V1.md`):
+`git merge-tree --write-tree stt-boot-race-arming stt-boot-race-repair` → zero conflicts,
+result tree `34a118e`, with `electron/**` + `src/**` byte-identical to the examined
+`boot-race-landing` @ `687abc3` and all Task 3/4 line anchors re-verified on the result
+tree. Additional docs-only commits on the arming branch (e.g. this plan file) do not
+affect that result (the candidate touches no `docs/plans/` path). Expect a clean merge:
 
 ```bash
 git merge --no-ff stt-boot-race-repair -m "Merge branch 'stt-boot-race-repair' into stt-boot-race-arming
@@ -157,6 +170,9 @@ cp /home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-repair/baselines
    /home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-arming/baselines/
 # The services baseline was written with '#' escaped as '\#'; normalize once now:
 sed -i 's/\\#/#/g' /home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-arming/baselines/*.txt
+# The llm baseline is ALREADY seeded (captured at validation time from the plain-main
+# control baseline-main @ 99eb87f — see $LOGS/reports/V5.md); just confirm it exists:
+ls /home/dan/code/iago/.worktrees/.the-usual-logs/stt-boot-race-arming/baselines/llm-baseline-failures.txt
 ```
 
 (No commit for step 5 — baselines live outside the repo tree.)
@@ -251,13 +267,13 @@ describe's existing indentation):
 - [ ] **Step 3: Reconcile the existing sticky awaitCoverage test**
 
 Locate the existing test named `after a completed pass resolves immediately true (sticky —
-reprobes never re-arm the wait)` in the `awaitCoverage` describe. Check its arrangement:
-
-- If it completes its pass against a **healthy `startMockDashboard()`** (detected pass), it
-  remains valid under the new semantics — only rename it to
-  `'after a completed DETECTED pass resolves immediately true (sticky — reprobes never re-arm the wait)'`.
-- If it completes its pass against an **unreachable dashboard** (not-detected), rewrite its
-  arrange to use `startMockDashboard()` exactly like this (keeping its assert shape):
+reprobes never re-arm the wait)` in the `awaitCoverage` describe. **Verified at validation
+time (`$LOGS/reports/V4.md`): its arrange uses a healthy `startMockDashboard()` +
+`makeService({ ws: true })` — a detected pass — so it remains valid under the new
+semantics; only rename it to
+`'after a completed DETECTED pass resolves immediately true (sticky — reprobes never re-arm the wait)'`.**
+(Fallback, only if the file unexpectedly differs: an unreachable-dashboard arrange would
+need this rewrite, keeping its assert shape:)
 
 ```js
   test('after a completed DETECTED pass resolves immediately true (sticky — reprobes never re-arm the wait)', async () => {
@@ -575,9 +591,13 @@ describe('boot detection window reprobe cadence', () => {
 });
 ```
 
-Note: verify `svc.stop()` clears `reprobeTimer` (read `stop()` in the source); if it does
-not, additionally clear it in the `finally` via the same mechanism `stop()` uses for its
-other timers, and flag that as a follow-up finding in the task summary (do not widen scope).
+Note (verified at validation time, `$LOGS/reports/V4.md`): `stop()` → `clearTimers()`
+clears both `healthTimer` and `reprobeTimer` (OneCLIGatewayService.ts:166-168, :309-312 on
+the candidate tree), so the `finally`'s `svc.stop()` is sufficient cleanup. Also verified:
+`scheduleReprobe()` no-ops unless `scheduleTimers: true` (guard at :338) — this test's ctor
+correctly sets it — and `fetchJson` resolves a 503 as `{ ok: false, status: 503 }` (no
+throw) → a not-detected pass that runs `scheduleReprobe()`, so the 503 mock arrange drives
+exactly the intended red→green behavior.
 
 - [ ] **Step 2: Run to verify it fails**
 
@@ -683,15 +703,20 @@ npm run build:electron
 files=$(find electron/services/__tests__ -name '*.test.mjs' ! -name 'IntelligenceEngineScreenContext.test.mjs' | sort)
 node --test $files 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs' > "$LOGS/verification/sweep.tap" 2>&1 || true
 grep '^not ok' "$LOGS/verification/sweep.tap" | sed 's/^not ok [0-9]* - //' | sed 's/\\#/#/g' | sort > "$LOGS/verification/sweep-failures.txt"
-cat "$LOGS/baselines/audio-baseline-failures.txt" "$LOGS/baselines/services-baseline-failures.txt" | sort > "$LOGS/verification/baseline-all.txt"
+cat "$LOGS/baselines/audio-baseline-failures.txt" "$LOGS/baselines/services-baseline-failures.txt" "$LOGS/baselines/llm-baseline-failures.txt" | sort > "$LOGS/verification/baseline-all.txt"
 comm -13 "$LOGS/verification/baseline-all.txt" "$LOGS/verification/sweep-failures.txt"
 ```
 
 Expected: the final `comm -13` prints **NOTHING** (no NEW failing names). Do NOT use
-`--test-force-exit` on the sweep. Exit code 1 from `node --test` is expected (pre-existing
-failures). If new names appear, they are yours — fix before proceeding; if a new name looks
-environmental, verify against a plain-main control (`/home/dan/code/iago/.worktrees/baseline-main`)
-before attributing.
+`--test-force-exit` on the sweep. Exit code 1 from `node --test` is expected (~119
+pre-existing failing names across the three baselines). Validated at planning time
+(`$LOGS/reports/V5.md`): this exact invocation terminates in ~30s on node v22.21.1 (quoted
+globs ARE node-expanded — verified empirically), and the llm suite's 32 failures are
+byte-identical on the plain-main control — pre-existing, not this branch's. One llm name
+(`wiring pins`) can never pass in ANY worktree (it reads untracked `premium/` content that
+exists only in the main checkout); it is in the llm baseline. If new names appear, they are
+yours — fix before proceeding; if a new name looks environmental, verify against a
+plain-main control (`/home/dan/code/iago/.worktrees/baseline-main`) before attributing.
 
 - [ ] **Step 2: Run the excluded file alone**
 
@@ -777,6 +802,24 @@ runs `scripts/fix-native-prebuilts.js` automatically, guarding the better_sqlite
 If the checkout is corrupt (fetch/reset errors), `Remove-Item -Recurse -Force $buildDir`
 from PowerShell and rerun (the clone guard recreates it).
 
+- [ ] **Step 2b: Pre-gate daemon health check (mandatory, read-only)**
+
+The dashboard's `/v1/health` is static-ok (it never reflects proxy death — verified,
+`$LOGS/reports/V6.md`), so probe BOTH ports. The daemon is a docker container INSIDE WSL
+(no Windows service/auto-start), reached from Windows via `wslrelay` — transient relay
+hiccups were observed live, so retry once after ~5s before concluding failure:
+
+```bash
+powershell.exe -NoProfile -Command "(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:10254/v1/health).StatusCode"   # expect 200
+powershell.exe -NoProfile -Command "(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:10255/healthz).StatusCode"     # expect 200
+```
+
+If either probe still fails after one retry, STOP — the daemon/relay is not ready; do not
+run the gate (under the NEW semantics a not-ready daemon produces
+`still pending after bounded wait — connecting (direct)` + stale-key 401s that mimic a fix
+failure). NEVER probe `/v1/container-config` (it has write side effects — auto-creates a
+default agent) or `/v1/agents` (returns access tokens).
+
 - [ ] **Step 3: Run the gate (survives shell timeouts: log file + generous timeout)**
 
 ```bash
@@ -818,6 +861,9 @@ grep -o '"actionType":"[^"]*"' "$J" | sort -u                # (iii) expect dm_s
 grep -c '"type":"error"' "$J"; true                          # (iv) expect 0 (else attribute each line)
 grep -o '"openAiSttKey":[a-z]*' "$J" | head -1               # precondition: true
 grep -c 'Seeded openai STT key' "$D"; true                   # precondition: 0
+grep -c 'sk-fixtu' "$D" "$J"; true                           # NEGATIVE fingerprint: expect 0 in both (a direct connect with the stale key would 401-echo it)
+grep -c 'coverage via /v1/secrets introspection' "$D"        # POSITIVE route proof: expect >= 1
+grep -c 'gateway proxy became unavailable' "$D"; true        # expect 0 (>0 = wslrelay flake mid-run: environment, not the fix — re-run once)
 grep -E 'RESULT: (PASS|FAIL)|stt errors|other errors|dynamic actions' "$LOGS/gate-evidence/candidate-$SHA/gate-script-output.log"
 ```
 
@@ -828,6 +874,22 @@ Known acceptable exception (from the standing checklist): if the log instead sho
 `[OneCLIGateway] coverage complete` more than 3s after the first connect attempt, the pass
 exceeded the bound on this hardware — re-run ONCE; if it persists, STOP and escalate with
 timing evidence. Never loop re-runs against stt errors.
+
+**Pass-case discrimination (validated, `$LOGS/reports/V6.md`):** the stale `sk-fixtu…0000`
+key is confirmed still stored in BOTH fixture userdata dirs (unmodified since
+2026-08-10T06:59Z), and a 401 demonstrably echoes the masked key that was used. So
+`0 stt errors` + zero `sk-fixtu` echoes + the `/v1/secrets introspection` coverage line
+together prove the gateway route. If stt 401s DO appear, read the echoed masked key to
+attribute: fixture `sk-fixtu…0000` means the direct path was taken with the stale key
+(routing/coverage problem or wslrelay flake — check the `gateway proxy became unavailable`
+marker); anything else means the store changed and the precondition is void.
+
+**Criterion (iii) attribution (validated, `$LOGS/reports/V3.md`):** the gate-counted
+dynamic-action emission is pure regex over transcripts (`IntelligenceEngine.ts:624-645`,
+no LLM call on the counted path); the `dm_*` triggers live in ModesManager-persisted
+settings (sqlite-backed). If (iii) fails with transcripts PRESENT but zero dm actions →
+mode-binding/sqlite, outside this plan's scope: STOP and escalate (do not loop re-runs).
+With transcripts ABSENT or empty → STT/routing: investigate against this plan's changes.
 
 **Discovery-leg flake policy:** if the ONLY failure is the discovery scenario's
 `interviewer` opening-phrase check (`opening phrases : {"user":true,"interviewer":false}`),
@@ -943,3 +1005,13 @@ Expected: `# fail 0`.
   names and types in Tasks 2, 3, and 4; `isCoverageSettled(): boolean` and
   `awaitCoverage(timeoutMs: number): Promise<boolean>` signatures unchanged from the
   candidate, matching both `main.ts` consumers.
+- **Load-bearing validation (2026-08-10, post-planning):** 19 assumptions surfaced and
+  adjudicated — 13 verified, 1 falsified (A9: the llm suite carries 32 pre-existing failing
+  names, byte-identical on the plain-main control ⇒ Task 5 now unions a third,
+  validation-time llm baseline), 5 accepted as residual risks with mitigations folded into
+  this plan (A2 window-model constants — bounded by the verified A19 onStatusChange belt;
+  A6 UNC fetch — branch advertised via ls-remote, SYNCED-HEAD guard catches failure; A7
+  key-store state — negative `sk-fixtu` fingerprint + positive route proof added to Task 6
+  Step 5; A12 criterion (iii) — attribution guidance added; A13 gate-time daemon state —
+  mandatory pre-gate health check added as Task 6 Step 2b). Ledger:
+  `$LOGS/load-bearing-ledger.md`; evidence: `$LOGS/reports/V1.md`–`V6.md`.
