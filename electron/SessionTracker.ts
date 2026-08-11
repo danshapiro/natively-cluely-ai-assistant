@@ -61,7 +61,10 @@ export class SessionTracker {
     private currentMeetingMetadata: {
         title?: string;
         calendarEventId?: string;
-        source?: 'manual' | 'calendar';
+        source?: 'manual' | 'calendar' | 'auto-detected';
+        // Display name of the app that triggered an auto-detected meeting (e.g. 'Zoom').
+        // Session-scoped provenance only — deliberately not persisted to SQLite.
+        detectedApp?: string;
     } | null = null;
 
     // Full Session Tracking (Persisted)
