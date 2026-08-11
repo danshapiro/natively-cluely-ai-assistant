@@ -13,7 +13,7 @@ Run on the Windows box after `npm run dist` per AGENTS.md. WSL cannot execute an
       and confirm Start/Stop values get written (Stop `0x0` while in the meeting).
 - [ ] Stop-write release latency (A2 residual): end a capture (e.g. stop a Sound Recorder or
       Zoom session) while polling the app's mic key at 1 s; measure how fast
-      `LastUsedTimeStop` flips `0x0` → timestamp. It must be ≤ the end-grace default (25 s)
+      `LastUsedTimeStop` flips `0x0` → timestamp. It must be ≲ the end-grace default (25 s)
       or auto-end will lag the real meeting end.
 
 ## Detector fundamentals
