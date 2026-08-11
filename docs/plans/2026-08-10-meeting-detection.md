@@ -20,24 +20,27 @@
 - Conventions: `safeHandle` IPC registration in `initializeIpcHandlers` (`electron/ipcHandlers.ts:39-45`); action handlers return `{ success, error?, code? }`, getters return raw; preload wrappers added in 3 places (preload interface, preload object literal, `src/types/electron.d.ts` — no semicolons in the d.ts); `AppSettings` fields optional with `//` doc comments, defaults resolved at read (`x !== false` = default-true, `x === true` = default-false); EventEmitter manager singletons (`private constructor` + `getInstance()` + `init()`) wired in the `main.ts` init block with lazy `require` inside `try/catch`.
 - Detection while a manual/calendar recording is active is a strict no-op. `AppState.startMeeting` (`main.ts:5802`) has **NO re-entrancy guard** — the detector must gate on `appState.getIsMeetingActive()` (`main.ts:1207`). `endMeeting()` (`main.ts:6154`) is idempotent. Respect `_pendingTeardown` / `_endMeetingInFlight` / `_meetingGeneration` by never adding meeting logic to `main.ts` beyond wiring.
 - Copy rules (design doc §3): sentence case; periods in bodies; no exclamation marks; no emoji. All copy strings in this plan are verbatim from the design doc and must not be reworded.
-- Timing defaults (spec-authoritative, all user-tunable via Settings → Advanced): dwell 12 s (3–60), end grace 25 s (5–120), minimum session 120 s (0–600), per-app dismissal cooldown 10 min (1–120). Fixed: 3 s poll, 30 s toast/prompt lifetime, countdown 5/10/15/30 s (default 10).
+- Timing defaults (engineering defaults grounded in the research doc's ranges — dwell 10–15 s, end grace, cooldown, and min-session per `docs/research/meeting-detection.md:218`; countdown default per the design doc §6.3; all user-tunable via Settings → Advanced): dwell 12 s (3–60), end grace 25 s (5–120), minimum session 120 s (0–600), per-app dismissal cooldown 10 min (1–120). Fixed: 3 s poll, 30 s toast/prompt lifetime, countdown 5/10/15/30 s (default 10).
 - OMITTED from this phase (documented seams, not silent gaps): the 15-min silence timeout (the core handles a `silence-timeout` event and it is unit-tested, but no producer is wired — audio-pipeline integration lands later); native `RegNotifyChangeKeyValue` watcher (polling adapter behind `MicUsageProvider` interface). macOS: stub provider returning no detections.
+- Fresh worktrees may have corrupt/incomplete `node_modules` (observed 2026-08-10: 0-byte sourcemaps and missing package dist files made `build:electron` fail). If `npm test` fails on build errors unrelated to your changes, run `npm ci` before the first verification gate and retry.
+- Detection-signal provenance (validated live 2026-08-10, `reports/validator-V1.md`): `LastUsedTimeStop == 0x0` is written AT ACQUISITION on the target box (the zero was observed mid-hold in a passive read-only dump), and the parser contract shape was confirmed end-to-end against real `reg query /s` output. Release-write latency (how fast Stop flips 0→timestamp when a capture ends) is unmeasured — a Task 16 checklist item; it must be ≲ the end-grace default.
 
 ## Decisions resolving spec/design ambiguities (reviewers: these are deliberate)
 
-1. **Dwell = 12 s** (spec overrides the research doc's 10–15 s range; user-tunable 3–60 s).
-2. **Discord second signal = webcam ConsentStore in use by Discord** (same registry mechanism, `ConsentStore\webcam` subkey), pulled into Phase 1 per research digest §1.4 — otherwise Discord could never fire.
-3. **Unknown mic-holders never prompt** — the spec's catalog is authoritative; unknown exes are `console.log`-debug-logged only (diverges from research Q12 "prompt on unknowns"; the spec's catalog paragraph defines prompt eligibility).
-4. **Toast action buttons:** toasts are built exactly per the CalendarManager pattern (`actions: [{type:'button',...}]`, `sound: true`). Electron renders `actions` on macOS only; on Windows the toast shows title/body and click-opens the launcher, where the banner (the design's "guaranteed-visible fallback" and "only keyboard-operable prompt surface", §3.4/§7) plus the tray item carry the buttons for the full prompt lifetime. The v2 floating window surface has full buttons. This matches the design doc's own construction snippet and §7 mitigation ladder; the Windows manual checklist (Task 16) verifies real behavior against the §7 pre-ship gate (flip default surface to `'window'` if needed).
+1. **Dwell = 12 s** — an engineering default chosen within the research doc's 10–15 s range (`docs/research/meeting-detection.md:218`; anarlog, the only shipped precedent, uses 15 s — `:190`). NO spec document states 12 s: the design doc explicitly disclaims detection-timing ownership, deferring to a `MeetingDetector` spec that does not exist (`docs/designs/meeting-detection-ui.md:15-16`, `:38-39`). User-tunable 3–60 s.
+2. **Discord second signal = webcam ConsentStore in use by Discord** (same registry mechanism, `ConsentStore\webcam` subkey), pulled into Phase 1 per research digest §1.4 — otherwise Discord could never fire. The webcam ConsentStore schema was verified live (2026-08-10: identical shape to microphone, 12 entries parsed by a port of the Task 3 parser); Discord itself is NOT installed on the dev box, so its actual write behavior is verified only via the Task 16 checklist.
+3. **Unknown mic-holders never prompt** — this plan's Task 2 catalog (seeded from the design doc's app examples and `docs/research/meeting-detection.md`) is the authoritative definition of prompt eligibility; unknown exes are `console.log`-debug-logged only (diverges from research Q12 "prompt on unknowns"). The design doc places app classification lists in a `MeetingDetector` spec that does not exist (`meeting-detection-ui.md:38-39`), so the catalog is plan-owned, not spec-owned.
+4. **Default prompt surface = `'window'`; toasts are best-effort.** Toasts are built exactly per the CalendarManager pattern (`actions: [{type:'button',...}]`, `sound: true`). Electron renders `actions` on macOS only; on Windows the toast shows title/body and click-opens the launcher, where the banner (the design's "guaranteed-visible fallback" and "only keyboard-operable prompt surface", §3.4/§7) plus the tray item carry the buttons for the full prompt lifetime. The v2 floating window surface has full buttons. Evidence (validator V5, 2026-08-10): the runtime AUMID `com.iago.assistant.${mode}` (`main.ts:7620`, set on every boot) never matches the installer appId `com.iago.assistant` (`package.json:86`); Electron's notification tutorial and electron-builder's NSIS docs both require that match for Windows toasts; no `ToastActivatorCLSID` is registered; the `portable` target installs no Start-Menu shortcut at all. Windows toast display is therefore UNPROVEN-to-likely-broken, so the design's §7 pre-ship gate is flipped preemptively on evidence: `meetingDetectionPromptSurface` ships defaulting to `'window'`. Toast stays selectable in Settings, and toasts remain best-effort for informational moments (T6–T9). Task 16 verifies whether toasts display at all under the dynamic AUMID.
 5. **Ledger and cooldowns are in-memory** (reset on app restart). The design doc explicitly leaves both storage mechanisms unspecified (its §9-noted gaps); "Recent detections" keeps the last 50 rows, returns 20.
 6. **Cooldowns attach to user-independent expiry (`expired` via 30 s timeout), `declined`, and `cancel-auto` only.** Retraction (mic released mid-prompt), replace-live-prompt expiry, system-sleep cancellation, and manual-CTA countdown cancellation do NOT start cooldowns — none of those are user dismissals of a live meeting.
 7. **Type extensions over the design doc's §6.2** (documented in the doc by Task 7): `MeetingPromptPayload.coldStart?: boolean` (T4 copy), `MeetingDetectionSnapshot.session?` (overlay badge needs the app name + kept flag), `RecentDetection.appId` (design gap #6), respond payload gains optional `appId` (cooldown-scoped actions `undo-cooldown`/`ignore-always` target an app, not a detection), plus 2 settings channels and 1 settings broadcast.
 8. **`detectedApp` is session-scoped, not persisted to SQLite** — it flows into `SessionTracker.currentMeetingMetadata` and drives the live overlay badge + toasts via snapshots; nothing in the design reads it back after finalize, so no DB column/migration (YAGNI). `Meeting.source` gains `'auto-detected'` (TEXT column, no migration).
 9. **Cold-start scan applies the same dwell** as live detection (avoids prompting on an about-to-release mic); the cold-start flag only changes copy (T4 "already") and enables retraction semantics.
 10. **Master toggle off / mode 'off' mid-session:** live prompt retracts (`expired`, no cooldown), countdown cancels (no cooldown), an active auto recording keeps recording with auto-end disarmed (freezing detection must never kill a recording).
-11. **New-Teams packaged identity (PFN vs `msedgewebview2.exe`) is unverified** (research risk #1). The catalog matches PFN substrings `msteams`/`microsoftteams`; the Windows manual checklist includes the 1-hour spike to confirm.
+11. **New-Teams packaged identity CONFIRMED; usage-recording still unverified** (research risk #1, revalidated 2026-08-10). The live registry dump shows `MSTeams_8wekyb3d8bbwe` as a packaged child key under both `ConsentStore\microphone` and `ConsentStore\webcam`, and zero `msedgewebview2.exe` entries — the catalog's PFN substrings `msteams`/`microsoftteams` match it. BUT Teams consent on the box is `Value=Prompt` with no `LastUsedTimeStart`/`LastUsedTimeStop` values (never used), so whether a real Teams meeting writes Start/Stop remains unverified; the Windows manual checklist spike now targets usage-recording.
 12. **Escalation offer rendering:** the launcher does not currently use Radix `ui/toast.tsx` anywhere; the §2d.3 escalation offer reuses the launcher's own established toast treatment (the fixed bottom-right `AnimatePresence` pill, `Launcher.tsx:1053-1080`) with the design's exact copy and action.
 13. **T8/T9 "Open summary"** focuses the launcher (`centerAndShowWindow()`), where the finished meeting is the most recent entry — no per-meeting deep-link navigation exists in the launcher today.
+14. **No log-only calibration week (research P1.18) — deliberate.** Phase 1 ships without the research doc's recommended week of log-only calibration: prompt-by-default's blast radius is a dismissible prompt, auto-start is opt-in, and the detection ledger ("Recent detections") plus the Advanced sliders serve as the calibration mechanism in production.
 
 ## File Structure
 
@@ -115,7 +118,10 @@ export type MeetingAppCategory = 'meeting' | 'call' | 'huddle';
 export type DetectionOutcome =
     | 'recorded' | 'declined' | 'expired' | 'cancelled'
     | 'suppressed-cooldown' | 'suppressed-ignored' | 'suppressed-recording'
-    | 'kept-recording' | 'ended';
+    | 'kept-recording' | 'ended'
+    // Extension over design §6.2: the optimistic auto-start was rolled back because
+    // AppState.startMeeting failed/never confirmed (A10 host↔core contract, Task 4).
+    | 'start-failed';
 
 export type PromptAction =
     | 'start'           // Start meeting / Start recording (PROMPTING confirm)
@@ -163,7 +169,7 @@ export interface MeetingDetectionResolvedSettings {
     enabled: boolean;                 // default true
     mode: 'off' | 'ask' | 'auto';     // default 'ask'
     countdownSec: 5 | 10 | 15 | 30;   // default 10
-    promptSurface: 'toast' | 'window'; // default 'toast'
+    promptSurface: 'toast' | 'window'; // default 'window' (toast display unproven under the dynamic AUMID — decision #4)
     ignoredApps: string[];            // appIds, default [], cap 50
     endGraceSec: number;              // default 25, clamp 5..120
     minSessionSec: number;            // default 120, clamp 0..600
@@ -344,8 +350,28 @@ test('browsers classify as meeting category', () => {
 });
 
 test('deny-listed apps classify as denied', () => {
-    for (const exe of ['obs64.exe', 'Code.exe', 'cursor.exe', 'Iago.exe', 'wisprflow.exe', 'loom.exe', 'devenv.exe']) {
+    for (const exe of ['obs64.exe', 'Code.exe', 'cursor.exe', 'Iago.exe', 'wisprflow.exe', 'loom.exe', 'loom-recorder-production.exe', 'devenv.exe']) {
         assert.equal(classifyEntry(nonPackaged(`C:\\apps\\${exe}`)).kind, 'denied', exe);
+    }
+});
+
+test('live-observed deny basenames classify as denied (incl. a basename with a space)', () => {
+    // Real paths observed 2026-08-10 (reports/regdump-microphone.txt).
+    for (const p of [
+        'C:\\Users\\dan\\AppData\\Local\\aqua-voice\\app-0.18.2\\Aqua Voice.exe',
+        'C:\\Users\\dan\\AppData\\Local\\Programs\\Winpepper\\Winpepper.exe',
+        'C:\\Users\\dan\\AppData\\Local\\Programs\\granola\\Granola.exe',
+        'C:\\Users\\dan\\AppData\\Local\\meetily-frontend\\meetily-frontend-app.exe',
+        'C:\\Users\\dan\\AppData\\Local\\Programs\\Loom\\resources\\binaries\\loom-recorder-production.exe',
+    ]) {
+        assert.equal(classifyEntry(nonPackaged(p)).kind, 'denied', p);
+    }
+});
+
+test('packaged ChatGPT/Claude PFNs classify as denied (deny-by-exe cannot express MSIX apps)', () => {
+    // Exact PFN child keys observed live 2026-08-10 (reports/regdump-microphone.txt).
+    for (const key of ['OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0', 'Claude_pzs8sxrjxfjjc']) {
+        assert.equal(classifyEntry(entry({ key, packaged: true })).kind, 'denied', key);
     }
 });
 
@@ -400,6 +426,23 @@ test('eligibleCandidates dedupes by appId and skips denied/unknown', () => {
     assert.equal(out.length, 1);
     assert.equal(out[0].appId, 'zoom');
 });
+
+test('versioned install paths (app-x.y.z) dedupe to one candidate by decoded basename', () => {
+    // NonPackaged keys accumulate one entry PER INSTALLED VERSION and stale versions are never
+    // cleaned (observed live 2026-08-10: 36 versioned keys for one product). Classification
+    // keys on the decoded exe basename, and dedupe keys on appId.
+    const snap = {
+        mic: [
+            nonPackaged('C:\\Users\\dan\\AppData\\Local\\zoom\\app-1.0.1\\Zoom.exe'),
+            nonPackaged('C:\\Users\\dan\\AppData\\Local\\zoom\\app-1.0.2\\Zoom.exe'),
+            nonPackaged('C:\\Users\\dan\\AppData\\Local\\zoom\\app-1.0.3\\Zoom.exe'),
+        ],
+        webcam: [],
+    };
+    const out = eligibleCandidates(snap);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].appId, 'zoom');
+});
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -416,10 +459,20 @@ Create `electron/services/meeting-detection/appCatalog.ts`:
 // No I/O, no Electron, no clock — unit-tested directly via node --test.
 //
 // Catalog notes:
-// - exeNames are matched on the lowercased basename of the decoded NonPackaged path.
+// - exeNames are matched on the lowercased basename of the DECODED NonPackaged path — never
+//   the raw registry key. Classification and dedupe key on that decoded exe basename:
+//   versioned install paths accumulate forever under NonPackaged (live validation 2026-08-10
+//   observed 36 `aqua-voice\app-x.y.z\Aqua Voice.exe` keys for ONE product —
+//   reports/regdump-microphone.txt), and eligibleCandidates dedupes by appId so multiple
+//   versioned paths of one app yield exactly one candidate.
 // - pfnSubstrings match lowercased PackageFamilyName child keys (MSIX apps). The new-Teams
-//   ConsentStore identity (PFN vs msedgewebview2.exe) is UNVERIFIED — research doc risk #1;
-//   see the Windows manual-verification checklist. Adding/adjusting entries is a data-only edit.
+//   ConsentStore identity was CONFIRMED live 2026-08-10 (`MSTeams_8wekyb3d8bbwe` present under
+//   mic + webcam; zero msedgewebview2.exe entries); whether Teams WRITES usage values is still
+//   unverified (consent was `Prompt`, no LastUsedTime*) — see the Windows manual-verification
+//   checklist. Adding/adjusting entries is a data-only edit.
+// - Deny support exists in TWO shapes: exe basenames (NonPackaged) AND PFN substrings
+//   (packaged/MSIX) — ChatGPT and Claude are PACKAGED on the target box, so deny-by-exe alone
+//   cannot express them (validator V1, 2026-08-10).
 // - Discord requires a second signal (webcam in use by Discord) so an idle voice channel
 //   never prompts — research doc Q7; webcam ConsentStore read pulled into Phase 1.
 
@@ -459,18 +512,34 @@ export const MEETING_APPS: CatalogApp[] = [
 ];
 
 // Known non-meeting mic holders: never prompt, never debug-log (they are expected).
-// Dictation, screen recorders, IDEs, AI assistants, and Iago itself (incl. dev-mode electron).
+// Dictation, screen recorders, notetakers, IDEs, AI assistants, and Iago itself (incl.
+// dev-mode electron). Matched on the DECODED lowercase exe basename (note 'aqua voice.exe'
+// contains a space — real basenames do).
 export const DENY_LIST_EXES: string[] = [
-    // dictation / voice input
+    // dictation / voice input (last two observed live 2026-08-10, reports/regdump-microphone.txt)
     'wisprflow.exe', 'wispr-flow.exe', 'superwhisper.exe', 'voiceink.exe', 'voiceaccess.exe',
-    // screen recording
-    'obs64.exe', 'obs32.exe', 'obs.exe', 'loom.exe', 'cap.exe', 'sharex.exe',
+    'aqua voice.exe', 'winpepper.exe',
+    // screen recording ('loom-recorder-production.exe' is Loom's ACTUAL recorder child binary,
+    // observed live — 'loom.exe' alone never covers the entry that holds the mic)
+    'obs64.exe', 'obs32.exe', 'obs.exe', 'loom.exe', 'loom-recorder-production.exe', 'cap.exe', 'sharex.exe',
+    // competing meeting notetakers (observed live; their mic use correlates with meetings but
+    // must never trigger Iago prompts)
+    'granola.exe', 'meetily-frontend-app.exe',
     // IDEs / terminals
     'code.exe', 'code-insiders.exe', 'cursor.exe', 'warp.exe', 'devenv.exe', 'idea64.exe', 'rider64.exe',
-    // AI assistants
+    // AI assistants (ALSO deny-listed by PFN below — both are packaged on the target box)
     'chatgpt.exe', 'claude.exe',
     // Iago itself (packaged + dev)
     'iago.exe', 'electron.exe',
+];
+
+// Packaged (MSIX) apps that must be denied: deny-by-exe cannot express them. Matched as
+// lowercase substrings of the PackageFamilyName child key. Exact keys observed live on the
+// target box, 2026-08-10 (reports/regdump-microphone.txt):
+//   'OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0'  (Value=Prompt)
+//   'Claude_pzs8sxrjxfjjc'                  (Value=Deny)
+export const DENY_LIST_PFN_SUBSTRINGS: string[] = [
+    'openai.chatgpt', 'claude_',
 ];
 
 export type Classification =
@@ -492,6 +561,7 @@ function basenameLower(p: string): string {
 export function classifyEntry(entry: ConsentStoreEntry): Classification {
     if (entry.packaged) {
         const pfn = entry.key.toLowerCase();
+        if (DENY_LIST_PFN_SUBSTRINGS.some((s) => pfn.includes(s))) return { kind: 'denied' };
         for (const app of MEETING_APPS) {
             if ((app.pfnSubstrings || []).some((s) => pfn.includes(s))) {
                 return {
@@ -581,7 +651,10 @@ const { parseRegQueryOutput, filetimeToEpochMs } = await load('consentStoreParse
 
 const MIC_ROOT = 'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';
 
-// Real `reg query <root> /s` shape: key-path lines, then indented `Name  REG_TYPE  Value` rows.
+// Real `reg query <root> /s` shape, VERIFIED against a live capture on the target box on
+// 2026-08-10 (reports/regdump-microphone.txt): key-path lines unindented, value rows
+// 4-space-indented `Name    REG_TYPE    data` (real spaces, not tabs), REG_QWORD data as
+// 0x-hex (BigInt-parseable; zero renders exactly as `0x0`).
 const SAMPLE = [
     MIC_ROOT,
     '    Value    REG_SZ    Allow',
@@ -625,6 +698,28 @@ test('parseRegQueryOutput returns [] for missing-key error output', () => {
     assert.deepEqual(parseRegQueryOutput('ERROR: The system was unable to find the specified registry key or value.', MIC_ROOT), []);
 });
 
+test('consent-only subkey (Value/LastSetTime but NO LastUsedTime*) is skipped — never in-use, never a crash', () => {
+    // Observed live 2026-08-10 for pre-consent new Teams: `MSTeams_8wekyb3d8bbwe` holds only
+    // `Value REG_SZ Prompt` + `LastSetTime` and ZERO LastUsedTimeStart/Stop values
+    // (reports/regdump-microphone.txt).
+    const consentOnly = [
+        `${MIC_ROOT}\\MSTeams_8wekyb3d8bbwe`,
+        '    Value    REG_SZ    Prompt',
+        '    LastSetTime    REG_QWORD    0x1dd28917ac4b67c',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(consentOnly, MIC_ROOT);
+    assert.equal(entries.length, 0, 'no usage values means never used: skip, do not report in-use');
+});
+
+test('root-prefix matching requires the EXPANDED HKEY_CURRENT_USER form reg.exe echoes', () => {
+    // reg.exe expands `HKCU` to `HKEY_CURRENT_USER` in its output. Matching the abbreviated
+    // query string against real output silently yields 0 entries (verified live 2026-08-10) —
+    // this pins the invariant that callers pass the expanded root (Task 8 does).
+    const abbreviated = MIC_ROOT.replace('HKEY_CURRENT_USER', 'HKCU');
+    assert.equal(parseRegQueryOutput(SAMPLE, abbreviated).length, 0);
+});
+
 test('filetimeToEpochMs converts via BigInt without precision loss', () => {
     // 2020-01-01T00:00:00Z == FILETIME 132223104000000000 (100 ns ticks since 1601)
     assert.equal(filetimeToEpochMs(132223104000000000n), Date.UTC(2020, 0, 1));
@@ -642,10 +737,17 @@ Expected: FAIL — `Cannot find module .../consentStoreParser.js` (Task 2's test
 Create `electron/services/meeting-detection/consentStoreParser.ts`:
 
 ```ts
-// Pure parser for `reg query <ConsentStore root> /s` output (research doc §3.1).
+// Pure parser for `reg query <ConsentStore root> /s` output (research doc §3.1; output shape
+// verified against a live capture 2026-08-10 — reports/regdump-microphone.txt).
 // Detection rule: LastUsedTimeStop == 0  ⟺  that executable currently holds the capability.
 // FILETIME values are REG_QWORD hex strings; convert with BigInt arithmetic BEFORE narrowing
 // to Number — reading a QWORD as a JS number first would lose precision.
+//
+// ⚠ Root-prefix caution (verified live): reg.exe echoes the EXPANDED `HKEY_CURRENT_USER\...`
+// root in its output even when the query used the `HKCU\...` abbreviation. rootKeyPath MUST
+// be the expanded form — matching an abbreviated `HKCU\...` query string against real output
+// silently yields 0 entries. The poller (Task 8) defines its roots in expanded form and
+// passes the same string to both the query and this parser.
 
 import type { ConsentStoreEntry } from './types';
 import { decodeNonPackagedKey } from './appCatalog';
@@ -697,7 +799,10 @@ export function parseRegQueryOutput(stdout: string, rootKeyPath: string): Consen
         if (!key) continue;
         const start = k.values['LastUsedTimeStart'];
         const stop = k.values['LastUsedTimeStop'];
-        if (start === undefined && stop === undefined) continue; // permission-only key, never used
+        // Consent-only key: values like `Value=Prompt`/`LastSetTime` but NO LastUsedTime*
+        // (observed live for pre-consent MSTeams_8wekyb3d8bbwe, 2026-08-10). Never used →
+        // skip — such keys must never parse as in-use and must never crash the parser.
+        if (start === undefined && stop === undefined) continue;
         const inUse = stop !== undefined && stop === 0n;
         entries.push({
             key,
@@ -760,7 +865,7 @@ const load = (name) => import(pathToFileURL(path.join(base, name)).href);
 const { createInitialState, reduceDetector } = await load('meetingDetectorCore.js');
 
 const CFG = {
-    enabled: true, mode: 'ask', countdownSec: 10, promptSurface: 'toast', ignoredApps: [],
+    enabled: true, mode: 'ask', countdownSec: 10, promptSurface: 'window', ignoredApps: [],
     endGraceSec: 25, minSessionSec: 120, cooldownMin: 10, dwellSec: 12,
 };
 const ZOOM = { appId: 'zoom', appName: 'Zoom', category: 'meeting' };
@@ -860,6 +965,50 @@ test('stale responses (wrong detectionId, or no live prompt) are no-ops', () => 
     assert.equal(r.state.phase, 'prompting');
     assert.equal(find(r.actions, 'start-recording').length, 0);
     r = run(boot(), respond(100, 'not-a-meeting', {}));
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+});
+
+// ── optimistic start: confirmation + start-failed (A10 race, validator V6) ──────────
+
+test('own session starts UNCONFIRMED; recordingActive:false during the startMeeting drain does not clear it', () => {
+    let r = toPrompting();
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    assert.equal(r.state.session.confirmed, false);
+    // Host pull-sync observes isRecordingActive() === false while startMeeting drains a
+    // previous teardown for up to ~30 s (main.ts:5810-5817) — NOT an external stop.
+    r = run(r.state, recording(18000, false));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.ok(r.state.session, 'the optimistic session must survive the drain window');
+    assert.equal(r.state.recordingActive, true, 'optimistic recordingActive stands until confirm/start-failed');
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+});
+
+test('recordingActive:true confirms the own session', () => {
+    let r = toPrompting();
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    r = run(r.state, recording(21000, true));
+    assert.equal(r.state.session.confirmed, true);
+});
+
+test('start-failed rolls the optimistic session back: ledger start-failed, NO cooldown, idle', () => {
+    let r = toPrompting();
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    r = run(r.state, { type: 'start-failed', nowMs: 16000, reason: 'mic-permission-denied' });
+    assert.equal(r.state.phase, 'idle');
+    assert.equal(r.state.session, null);
+    assert.equal(r.state.ownRecording, false);
+    assert.equal(r.state.recordingActive, false);
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['start-failed']);
+    assert.equal(r.state.cooldowns['zoom'], undefined, 'start failure is not a user dismissal');
+});
+
+test('start-failed after confirmation is a no-op', () => {
+    let r = toPrompting();
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    r = run(r.state, recording(21000, true));
+    r = run(r.state, { type: 'start-failed', nowMs: 22000 });
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.ok(r.state.session);
     assert.equal(find(r.actions, 'record-outcome').length, 0);
 });
 
@@ -1066,6 +1215,17 @@ Create `electron/services/meeting-detection/meetingDetectorCore.ts`:
 // Cooldowns attach ONLY to user-independent expiry ('expired' via 30 s timeout), 'declined',
 // and 'cancel-auto'. Retraction, replace-expiry, sleep-cancel, and manual-CTA races are not
 // dismissals and start no cooldown (plan decision #6).
+//
+// OPTIMISTIC START (A10, validator V6 — deterministic race): emitting 'start-recording' marks
+// the own session UNCONFIRMED. The host's AppState.startMeeting can await a previous
+// teardown's drain for up to ~30 s before isMeetingActive flips true (main.ts:5810-5817), or
+// throw before the flag flips (mic-permission-denied, main.ts:5835-5848). Therefore:
+// - recording-changed{active:true} CONFIRMS the session;
+// - a 'start-failed' event rolls the optimistic session back to idle (ledger outcome
+//   'start-failed', NO cooldown — a start failure is not a user dismissal);
+// - while unconfirmed, recording-changed{active:false} is IGNORED — it must never be read as
+//   an external stop (realistic trigger: auto-end → same-app re-acquire → auto-start while
+//   the previous teardown drains).
 
 import type {
     DetectionOutcome, MeetingAppCategory, MeetingDetectionResolvedSettings,
@@ -1087,6 +1247,9 @@ export type DetectorEvent =
     | { type: 'timer-fired'; nowMs: number; timerId: TimerId }
     | { type: 'user-response'; nowMs: number; action: PromptAction; detectionId?: string; appId?: string }
     | { type: 'recording-changed'; nowMs: number; active: boolean }
+    // startMeeting rejected in the host (e.g. code 'mic-permission-denied') — rolls the
+    // optimistic own session back (see OPTIMISTIC START above).
+    | { type: 'start-failed'; nowMs: number; reason?: string }
     | { type: 'config-changed'; nowMs: number; config: DetectorConfig };
 
 export type DetectorAction =
@@ -1116,6 +1279,10 @@ export interface DetectorState {
     session: {
         detectionId: string; appId: string; appName: string; category: MeetingAppCategory;
         startedAtMs: number; kept: boolean; disarmed: boolean;
+        /** OPTIMISTIC START: false until a recording-changed{active:true} is observed after
+         * our start-recording action. Unconfirmed sessions are never externally stopped and
+         * are rolled back by 'start-failed'. */
+        confirmed: boolean;
     } | null;
     graceDeadlineMs: number | null;
     graceKind: 'mic-released' | 'silence' | null;
@@ -1198,7 +1365,8 @@ function startRecordingFromPrompt(ctx: Ctx): void {
     ctx.actions.push({ type: 'start-recording', detectionId: p.detectionId, appId: p.appId, appName: p.appName });
     ctx.s.session = {
         detectionId: p.detectionId, appId: p.appId, appName: p.appName, category: p.category,
-        startedAtMs: ctx.nowMs, kept: false, disarmed: false,
+        // UNCONFIRMED until the host observes recordingActive===true; 'start-failed' rolls back.
+        startedAtMs: ctx.nowMs, kept: false, disarmed: false, confirmed: false,
     };
     ctx.s.prompt = null;
     ctx.s.candidate = null;
@@ -1347,7 +1515,19 @@ function onUserResponse(ctx: Ctx, action: PromptAction, detectionId?: string, ap
 
 function onRecordingChanged(ctx: Ctx, active: boolean): void {
     const { s } = ctx;
+    if (!active && s.ownRecording && s.session && !s.session.confirmed) {
+        // OPTIMISTIC START window (A10/V6): startMeeting may drain a previous teardown for up
+        // to ~30 s before isMeetingActive flips true (main.ts:5810-5817), or throw before the
+        // flag (mic-permission-denied, main.ts:5835-5848 — surfaced as 'start-failed', never
+        // as a recording-changed). active:false here is NOT an external stop; the optimistic
+        // state stands. Realistic trigger: auto-end → same-app re-acquire → auto-start during
+        // the drain.
+        return;
+    }
     s.recordingActive = active;
+    if (active && s.ownRecording && s.session && !s.session.confirmed) {
+        s.session.confirmed = true; // startMeeting completed — the own session is now real
+    }
     if (active && !s.ownRecording) {
         // External (manual/calendar) recording started: §2f strict no-op posture.
         if (s.phase === 'countdown' && s.prompt) resolvePrompt(ctx, 'cancelled', false);
@@ -1357,7 +1537,19 @@ function onRecordingChanged(ctx: Ctx, active: boolean): void {
     if (!active && s.ownRecording && !s.session) {
         s.ownRecording = false; // our own finalize completed
     }
-    // External stop of an in-flight own session is handled in Task 5.
+    // External stop of an in-flight (confirmed) own session is handled in Task 5.
+}
+
+function onStartFailed(ctx: Ctx): void {
+    const { s } = ctx;
+    if (!s.session || !s.ownRecording || s.session.confirmed) return; // stale/no-op
+    // Roll the optimistic start back: no recording ever existed. NOT a user dismissal —
+    // no cooldown (decision #6 posture); the app may re-prompt on the next detection.
+    outcome(ctx, s.session.appId, s.session.appName, 'start-failed');
+    s.session = null;
+    s.ownRecording = false;
+    s.recordingActive = false;
+    s.phase = 'idle';
 }
 
 function onConfigChanged(ctx: Ctx, config: DetectorConfig): void {
@@ -1391,6 +1583,7 @@ export function reduceDetector(
             break;
         case 'user-response': onUserResponse(ctx, event.action, event.detectionId, event.appId); break;
         case 'recording-changed': onRecordingChanged(ctx, event.active); break;
+        case 'start-failed': onStartFailed(ctx); break;
         case 'config-changed': onConfigChanged(ctx, event.config); break;
     }
     return { state: ctx.s, actions: ctx.actions };
@@ -1529,12 +1722,33 @@ test('silence-timeout seam enters grace with kind silence, even for kept session
     assert.deepEqual(find(r.actions, 'grace-started').map((a) => a.kind), ['silence']);
 });
 
-test('external stop of the auto session (overlay Stop) finalizes without an end-recording action', () => {
+test('external stop of the CONFIRMED auto session (overlay Stop) finalizes without an end-recording action', () => {
     let r = toRecording();
+    r = run(r.state, recording(20000, true)); // startMeeting completed → session confirmed
     r = run(r.state, recording(200000, false));
     assert.equal(r.state.phase, 'idle');
     assert.equal(r.state.session, null);
     assert.equal(find(r.actions, 'end-recording').length, 0, 'endMeeting already ran; do not call it again');
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+    assert.deepEqual(find(r.actions, 'show-toast').map((a) => a.toast), ['T8']);
+});
+
+test('no external-stop finalize while the own session is UNCONFIRMED (startMeeting drain window)', () => {
+    // A10/V6: realistic trigger — auto-end → same app re-acquires → auto-start dispatched
+    // while the previous teardown drains (up to ~30 s); polls read isMeetingActive() === false.
+    let r = toRecording();
+    r = run(r.state, recording(18000, false), recording(21000, false));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.ok(r.state.session, 'no spurious external-stop during the drain');
+    assert.equal(find(r.actions, 'end-recording').length, 0);
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+    assert.equal(find(r.actions, 'show-toast').length, 0, 'no spurious T8');
+    // Teardown resolves → recording actually starts → confirmation…
+    r = run(r.state, recording(30000, true));
+    assert.equal(r.state.session.confirmed, true);
+    // …after which a REAL external stop follows the normal path.
+    r = run(r.state, recording(200000, false));
+    assert.equal(r.state.phase, 'idle');
     assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
     assert.deepEqual(find(r.actions, 'show-toast').map((a) => a.toast), ['T8']);
 });
@@ -1563,6 +1777,7 @@ export type DetectorEvent =
     | { type: 'timer-fired'; nowMs: number; timerId: TimerId }
     | { type: 'user-response'; nowMs: number; action: PromptAction; detectionId?: string; appId?: string }
     | { type: 'recording-changed'; nowMs: number; active: boolean }
+    | { type: 'start-failed'; nowMs: number; reason?: string }
     | { type: 'config-changed'; nowMs: number; config: DetectorConfig }
     // Seam (plan decision + spec): 15-min silence timeout is OMITTED from Phase 1 — the audio
     // pipeline will emit this event in a later phase. Fully handled + tested here.
@@ -1683,11 +1898,15 @@ and replace the acquisition-loop line `if (s.session && s.session.appId === c.ap
             return;
 ```
 
-3e. In `onRecordingChanged`, replace the trailing comment `// External stop of an in-flight own session is handled in Task 5.` with:
+3e. In `onRecordingChanged`, replace the trailing comment `// External stop of an in-flight (confirmed) own session is handled in Task 5.` with:
 
 ```ts
     if (!active && s.ownRecording && s.session) {
         // The user stopped OUR auto session from the overlay/IPC: endMeeting already ran.
+        // Only reachable for a CONFIRMED session: while the optimistic start is unconfirmed
+        // (startMeeting still draining a previous teardown, main.ts:5810-5817, or about to
+        // throw mic-permission-denied, main.ts:5835-5848 — validator V6), active:false is
+        // swallowed by the guard at the top of onRecordingChanged and MUST NOT finalize.
         finalizeSession(ctx, 'external-stop');
     }
 ```
@@ -1865,6 +2084,16 @@ function onResume(ctx: Ctx): void {
 }
 ```
 
+> **T9 / suspend-finalize semantics (validator V6, A9):** on resume, T9 is shown when (and only
+> when) the detector dispatched a suspend-finalize (`finalizeSession(ctx, 'sleep')` queued
+> `pendingWakeToast`). The durable save — the placeholder row written at
+> `MeetingPersistence.ts:113-133` — completes via the interrupted teardown drain shortly AFTER
+> resume: sleep freezes the process, it does not kill it, so the pending `_pendingTeardown`
+> drain resumes on wake and writes the row (verified nominal path). Known pre-existing loss
+> windows — process death before the placeholder write, and a swallowed post-resume STT error
+> before `stopMeeting()` (the catch at `main.ts:6426`) — are accepted residual risk:
+> pre-existing app behavior shared with manual recordings, NOT new risk added by the detector.
+
 3c. In `onConfigChanged`, replace the comment `// Freezing must never kill a recording: session freeze semantics land in Task 6.` with:
 
 ```ts
@@ -1951,7 +2180,7 @@ const { resolveMeetingDetectionSettings } = await load('settingsResolver.js');
 
 test('resolver applies every default on an empty settings object', () => {
     assert.deepEqual(resolveMeetingDetectionSettings({}), {
-        enabled: true, mode: 'ask', countdownSec: 10, promptSurface: 'toast', ignoredApps: [],
+        enabled: true, mode: 'ask', countdownSec: 10, promptSurface: 'window', ignoredApps: [],
         endGraceSec: 25, minSessionSec: 120, cooldownMin: 10, dwellSec: 12,
     });
 });
@@ -1959,7 +2188,7 @@ test('resolver applies every default on an empty settings object', () => {
 test('resolver default idioms: enabled !== false; explicit values pass through', () => {
     assert.equal(resolveMeetingDetectionSettings({ meetingDetectionEnabled: false }).enabled, false);
     assert.equal(resolveMeetingDetectionSettings({ meetingDetectionMode: 'auto' }).mode, 'auto');
-    assert.equal(resolveMeetingDetectionSettings({ meetingDetectionPromptSurface: 'window' }).promptSurface, 'window');
+    assert.equal(resolveMeetingDetectionSettings({ meetingDetectionPromptSurface: 'toast' }).promptSurface, 'toast');
 });
 
 test('resolver clamps the advanced numeric ranges', () => {
@@ -1980,7 +2209,7 @@ test('resolver rejects invalid enums and countdown values back to defaults', () 
     });
     assert.equal(r.mode, 'ask');
     assert.equal(r.countdownSec, 10);
-    assert.equal(r.promptSurface, 'toast');
+    assert.equal(r.promptSurface, 'window');
     assert.deepEqual(r.ignoredApps, []);
 });
 
@@ -2033,7 +2262,9 @@ export function resolveMeetingDetectionSettings(
     const mode = s.meetingDetectionMode === 'off' || s.meetingDetectionMode === 'auto' ? s.meetingDetectionMode : 'ask';
     const countdownSec = COUNTDOWN_VALUES.includes(s.meetingDetectionCountdownSec as 5 | 10 | 15 | 30)
         ? (s.meetingDetectionCountdownSec as 5 | 10 | 15 | 30) : 10;
-    const promptSurface = s.meetingDetectionPromptSurface === 'window' ? 'window' : 'toast';
+    // Default 'window' (decision #4): Windows toast display is unproven under the dynamic
+    // AUMID; 'toast' is honored only when explicitly selected.
+    const promptSurface = s.meetingDetectionPromptSurface === 'toast' ? 'toast' : 'window';
     const rawIgnored = Array.isArray(s.meetingDetectionIgnoredApps)
         ? s.meetingDetectionIgnoredApps.filter((x): x is string => typeof x === 'string') : [];
     return {
@@ -2068,7 +2299,8 @@ In `electron/services/SettingsManager.ts`, append inside `export interface AppSe
     meetingDetectionMode?: 'off' | 'ask' | 'auto';
     // Countdown length in seconds for auto mode. Default: 10.
     meetingDetectionCountdownSec?: 5 | 10 | 15 | 30;
-    // Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'toast'.
+    // Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'window'
+    // (toast display unproven under the dynamic AUMID — plan decision #4).
     meetingDetectionPromptSurface?: 'toast' | 'window';
     // App ids permanently suppressed via "Ignore this app always". Default: [].
     // Capped at 50; remove oldest on overflow.
@@ -2138,12 +2370,35 @@ meetingDetectionDwellSec?: number;
 ```markdown
 **Implementation additions (2026-08-10):** `MeetingPromptPayload.coldStart?: boolean` (T4 copy);
 `MeetingDetectionSnapshot.session?: { detectionId; appId; appName; kept }` (overlay badge);
-`RecentDetection.appId` (per-app actions); the respond payload is
+`RecentDetection.appId` (per-app actions); `DetectionOutcome` gains `'start-failed'` (the
+optimistic auto-start was rolled back because `AppState.startMeeting` failed or never
+confirmed — host↔core start contract); the respond payload is
 `{ detectionId?: string; appId?: string; action: PromptAction }` — cooldown-scoped actions
 (`undo-cooldown`, `ignore-always`) target an app id. Settings IPC:
 `'meeting-detection:get-settings'` / `'meeting-detection:set-setting'` (invoke) and
 `'meeting-detection:settings-changed'` (broadcast), with wrappers
 `getMeetingDetectionSettings` / `setMeetingDetectionSetting` / `onMeetingDetectionSettingsChanged`.
+```
+
+6d. In §6.3, replace the `meetingDetectionPromptSurface` doc-comment line (currently `/** Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'toast'. */`) with:
+
+```ts
+/** Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'window' —
+ *  the §7 pre-ship gate was exercised pre-ship: the runtime AUMID (`com.iago.assistant.${mode}`)
+ *  never matches the installer appId, so Windows toast display is unproven (plan decision #4). */
+```
+
+(keep the `meetingDetectionPromptSurface?: 'toast' | 'window';` line beneath it unchanged).
+
+6e. In §3.7 row 4 and the §4.6 settings wireframe, change the select option label `"Notification (recommended)"` to `"Notification"` (both occurrences). Rationale: with the default flipped to `'window'` on the toast-AUMID evidence, "recommended" would mislabel the non-default, unproven surface; no other copy changes.
+
+6f. In §3.2, replace the fragment `category title, close "x" at right, title row doubles as drag strip.` with:
+
+```markdown
+category title, close "x" at right. Phase 1 limitation: the window is
+fixed top-center and NOT draggable — `-webkit-app-region: drag` does not
+work under `focusable: false` on Windows 11
+(https://github.com/electron/electron/issues/42282).
 ```
 
 - [ ] **Step 7: Verify and commit**
@@ -2318,7 +2573,7 @@ git commit -m "feat(meeting-detection): reg-query MicUsageProvider with injectab
 - Consumes: everything from Tasks 1–8.
 - Produces (used by Tasks 10–15; exact signatures):
   - `toastCopy.ts`: `categoryTitle(category)`, `primaryStartLabel(category)`, `detectionToastSpec(category, appName, coldStart): ToastSpec`, `countdownToastSpec(appName, secondsLeft)`, `graceToastSpec(kind, appName, graceSec)`, `endedToastSpec(appName, durationMs)`, `sleepToastSpec()`, `formatDuration(ms)` where `interface ToastSpec { title: string; body: string; buttons: string[] }`
-  - `MeetingDetector` (EventEmitter singleton): `static getInstance(): MeetingDetector`, `static maybeGetInstance(): MeetingDetector | null`, `init(host: MeetingDetectorHost): void`, `respond(payload: { detectionId?: string; appId?: string; action: string }): void`, `getSnapshot(): MeetingDetectionSnapshot`, `getRecentDetections(): RecentDetection[]`, `clearRecentDetections(): void`, `removeIgnoredApp(appId: string): void`, `getSettingsForRenderer(): { settings: MeetingDetectionResolvedSettings; ignoredApps: Array<{ appId: string; appName: string; ignoredAt?: number }> }`, `setSetting(key: string, value: unknown): void`, `handleSuspend(): void`, `handleResume(): void` (a further method, `getTrayMenuItems()`, is added by Task 14 — it does not exist in this task)
+  - `MeetingDetector` (EventEmitter singleton): `static getInstance(): MeetingDetector`, `static maybeGetInstance(): MeetingDetector | null`, `init(host: MeetingDetectorHost): void`, `respond(payload: { detectionId?: string; appId?: string; action: string }): void`, `getSnapshot(): MeetingDetectionSnapshot`, `getRecentDetections(): RecentDetection[]`, `clearRecentDetections(): void`, `removeIgnoredApp(appId: string): void`, `getSettingsForRenderer(): { settings: MeetingDetectionResolvedSettings; ignoredApps: Array<{ appId: string; appName: string; ignoredAt?: number }> }`, `setSetting(key: string, value: unknown): void`, `handleSuspend(): void`, `handleResume(): void`, `handleStartFailed(reason?: string): void` (a further method, `getTrayMenuItems()`, is added by Task 14 — it does not exist in this task)
   - `interface MeetingDetectorHost { isRecordingActive(): boolean; broadcast(channel: string, ...args: unknown[]): void; updateTrayMenu(): void; getSettings(): MeetingDetectionResolvedSettings; persistSetting(key: string, value: unknown): void }`
   - Service events consumed by `main.ts`: `'start-meeting-requested'` (`{ detectedApp: string }`), `'end-meeting-requested'`, `'open-requested'`, `'show-prompt-window'` (`MeetingPromptPayload`), `'close-prompt-window'`.
   - Broadcast channels emitted: `'meeting-detection:prompt'` (`MeetingPromptPayload`), `'meeting-detection:tick'` (`{ detectionId, secondsLeft }`), `'meeting-detection:grace'` (`{ detectionId, secondsLeft }`), `'meeting-detection:resolved'` (`{ detectionId, outcome }`), `'meeting-detection:changed'` (`MeetingDetectionSnapshot`), `'meeting-detection:settings-changed'` (`getSettingsForRenderer()` shape).
@@ -2491,6 +2746,10 @@ Create `electron/services/MeetingDetector.ts`:
 // Responsibilities (thin adapter only):
 // - 3 s ConsentStore poll loop + cold-start scan → 'poll' events into the core
 // - real setTimeout handles for the core's arm-timer/cancel-timer intents
+// - prompt surface selection: the resolved config's promptSurface defaults to 'window'
+//   (decision #4 — Windows toast display is unproven under the dynamic AUMID); 'toast' fires
+//   native toasts only when the user explicitly selects it. T6–T9 informational toasts stay
+//   best-effort native toasts regardless of the prompt surface.
 // - native toasts (CalendarManager showNotification pattern: lazy require, sound: true,
 //   actions render on macOS only — the launcher banner/tray/v2 window carry Windows buttons)
 // - in-memory detections ledger (last 50 kept, 20 served) and ignored-at timestamps
@@ -2611,10 +2870,16 @@ export class MeetingDetector extends EventEmitter {
     private dispatch(event: DetectorEvent): void {
         if (!this.state || !this.host) return;
         // Pull-based recording sync: startMeeting has no re-entrancy guard, so the core must
-        // always know whether ANY recording is active before poll/tick decisions.
+        // always know whether ANY recording is active before poll/tick decisions. While an
+        // optimistic own start is UNCONFIRMED (A10/V6), an observed active===true is forwarded
+        // even though state.recordingActive is already (optimistically) true — that
+        // observation IS the start confirmation; an observed false during the drain window is
+        // forwarded too and deliberately ignored by the core (never an external stop).
         if (event.type === 'poll' || event.type === 'timer-fired') {
             const active = this.host.isRecordingActive();
-            if (active !== this.state.recordingActive) {
+            const awaitingConfirm = active && !!this.state.session
+                && this.state.ownRecording && !this.state.session.confirmed;
+            if (active !== this.state.recordingActive || awaitingConfirm) {
                 this.applyReduction({ type: 'recording-changed', nowMs: event.nowMs, active });
             }
         }
@@ -2863,6 +3128,12 @@ export class MeetingDetector extends EventEmitter {
         this.dispatch({ type: 'system-resume', nowMs: Date.now() });
         if (this.state?.config.enabled) this.startPolling();
     }
+
+    // A10/V6: main wiring calls this from startMeeting's .catch — rolls the optimistic
+    // session back (ledger 'start-failed', no cooldown).
+    public handleStartFailed(reason?: string): void {
+        this.dispatch({ type: 'start-failed', nowMs: Date.now(), reason });
+    }
 }
 ```
 
@@ -2888,7 +3159,15 @@ Run: `npx tsc -p electron/tsconfig.json --noEmit` → exit 0.
         return;
       }
       console.log('[Main] Start meeting requested by meeting detection:', info?.detectedApp);
-      appState.startMeeting({ source: 'auto-detected', detectedApp: info?.detectedApp });
+      // NOT fire-and-forget (A10/V6): startMeeting can reject (e.g. code
+      // 'mic-permission-denied', main.ts:5835-5848) — feed the failure back so the core
+      // rolls its optimistic session back instead of leaving ghost state + an unhandled
+      // rejection.
+      appState.startMeeting({ source: 'auto-detected', detectedApp: info?.detectedApp })
+        .catch((err: any) => {
+          console.error('[Main] meeting-detection startMeeting failed:', err);
+          detector.handleStartFailed(err?.code ?? err?.message);
+        });
     });
 
     detector.on('end-meeting-requested', () => {
@@ -3094,7 +3373,7 @@ export type MeetingAppCategory = 'meeting' | 'call' | 'huddle'
 export type MeetingDetectionOutcome =
   | 'recorded' | 'declined' | 'expired' | 'cancelled'
   | 'suppressed-cooldown' | 'suppressed-ignored' | 'suppressed-recording'
-  | 'kept-recording' | 'ended'
+  | 'kept-recording' | 'ended' | 'start-failed'
 export type MeetingPromptAction =
   | 'start' | 'not-a-meeting' | 'ignore-always' | 'cancel-auto'
   | 'start-now' | 'keep-recording' | 'end-now' | 'undo-cooldown'
@@ -3198,6 +3477,16 @@ Create `electron/MeetingPromptWindowHelper.ts`:
 // window enumeration (Phase 3), so we use the §7 fallback ladder: display under the cursor,
 // then primary. Anchored top-center of the work area, 48 px below the top edge; re-clamped on
 // display/DPI changes.
+//
+// Win32 hardening (validator V5 — every content-protected window in this repo needs both):
+// - Opacity shield on show (repo precedents: ModelSelectorWindowHelper.ts:72-84,
+//   WindowHelper.ts:860-876): setOpacity(0) → show → setContentProtection → restore opacity
+//   after DWM applies WDA_EXCLUDEFROMCAPTURE — prevents a first-frame capture leak.
+// - setAlwaysOnTop(true, 'screen-saver') re-asserted on EVERY show — DWM can silently demote
+//   the HWND after hide/show (WindowHelper.ts:872-873 precedent).
+// Phase 1 limitation (deliberate): the window is fixed top-center and NOT draggable —
+// `-webkit-app-region: drag` does not work under `focusable: false` on Windows 11
+// (https://github.com/electron/electron/issues/42282).
 
 import { BrowserWindow, app, screen } from 'electron';
 import path from 'path';
@@ -3213,6 +3502,7 @@ const HEIGHT = 192;
 export class MeetingPromptWindowHelper {
     private window: BrowserWindow | null = null;
     private contentProtection = true;
+    private opacityTimeout: NodeJS.Timeout | null = null;
 
     public setContentProtection(enabled: boolean): void {
         this.contentProtection = enabled;
@@ -3221,12 +3511,35 @@ export class MeetingPromptWindowHelper {
         }
     }
 
+    // Win32 opacity shield + z-order re-assert, applied on EVERY show (repo precedents:
+    // ModelSelectorWindowHelper.ts:72-84, WindowHelper.ts:860-876): show at 0 opacity until
+    // Windows DWM processes WDA_EXCLUDEFROMCAPTURE (prevents a first-frame capture leak),
+    // then restore opacity and re-assert the 'screen-saver' always-on-top level — DWM can
+    // silently demote the HWND after hide/show (WindowHelper.ts:872-873).
+    private showShielded(win: BrowserWindow): void {
+        if (process.platform === 'win32' && this.contentProtection) {
+            win.setOpacity(0);
+            win.showInactive();
+            win.setContentProtection(true);
+            if (this.opacityTimeout) clearTimeout(this.opacityTimeout);
+            this.opacityTimeout = setTimeout(() => {
+                if (win && !win.isDestroyed()) {
+                    win.setOpacity(1);
+                    win.setAlwaysOnTop(true, 'screen-saver');
+                }
+            }, 60);
+        } else {
+            win.showInactive();
+            win.setAlwaysOnTop(true, 'screen-saver');
+        }
+    }
+
     public showPrompt(): void {
         if (this.window && !this.window.isDestroyed()) {
             // One instance at a time (§5 global rule): a replacing prompt reuses the window;
             // the renderer re-renders from the meeting-detection:prompt broadcast.
             this.position();
-            this.window.showInactive();
+            this.showShielded(this.window);
             return;
         }
         const win = new BrowserWindow({
@@ -3254,7 +3567,7 @@ export class MeetingPromptWindowHelper {
         win.loadURL(`${startUrl}?window=meeting-prompt`);
         win.once('ready-to-show', () => {
             this.position();
-            win.showInactive();
+            this.showShielded(win);
         });
         win.on('closed', () => {
             if (this.window === win) this.window = null;
@@ -3263,6 +3576,7 @@ export class MeetingPromptWindowHelper {
     }
 
     public closePrompt(): void {
+        if (this.opacityTimeout) { clearTimeout(this.opacityTimeout); this.opacityTimeout = null; }
         screen.removeListener('display-metrics-changed', this.onDisplayChange);
         if (this.window && !this.window.isDestroyed()) this.window.destroy();
         this.window = null;
@@ -3373,13 +3687,14 @@ export default function MeetingPromptWindow() {
 Create `src/components/meeting/MeetingPromptCard.tsx`:
 
 ```tsx
-import type { CSSProperties } from 'react';
 import type { MeetingAppCategory, MeetingPromptAction } from '../../types/electron';
 
 // Shared shell for the ask + countdown variants (design doc §3.2, wireframes §4.1/§4.2):
-// status dot (pulsing amber = ask, red = countdown), category title, close x, title row doubles
-// as the drag strip. Never keyboard-operable by design (§7) — the launcher banner is the
-// keyboard path.
+// status dot (pulsing amber = ask, red = countdown), category title, close x. Never
+// keyboard-operable by design (§7) — the launcher banner is the keyboard path.
+// Phase 1 limitation (deliberate): NO drag strip — `-webkit-app-region: drag` is broken
+// under `focusable: false` on Windows 11 (electron/electron#42282); the window is fixed
+// top-center (see MeetingPromptWindowHelper placement).
 
 interface MeetingPromptCardProps {
     variant: 'ask' | 'countdown';
@@ -3426,11 +3741,8 @@ export default function MeetingPromptCard({
             aria-label={`${title}: ${appName} is using your microphone`}
             className="flex h-[192px] w-[348px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#111111]/95 text-white shadow-2xl backdrop-blur-xl"
         >
-            {/* Title row = drag strip */}
-            <div
-                className="flex items-center gap-2 border-b border-white/10 px-3 py-2"
-                style={{ WebkitAppRegion: 'drag' } as CSSProperties}
-            >
+            {/* Title row (static header — deliberately no drag, electron#42282) */}
+            <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2">
                 <span className="relative flex h-2.5 w-2.5 shrink-0">
                     {variant === 'ask' && (
                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60" />
@@ -3443,7 +3755,6 @@ export default function MeetingPromptCard({
                     aria-label="Dismiss"
                     onClick={() => onAction(ghostAction)}
                     className="ml-auto rounded px-1 text-white/50 hover:text-white"
-                    style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
                 >
                     x
                 </button>
@@ -3989,6 +4300,7 @@ const OUTCOME_LABELS: Record<MeetingDetectionOutcome, string> = {
     'suppressed-recording': 'Suppressed (recording)',
     'kept-recording': 'Kept recording',
     ended: 'Ended',
+    'start-failed': 'Start failed',
 };
 
 const COUNTDOWN_OPTIONS = [5, 10, 15, 30] as const;
@@ -4094,7 +4406,7 @@ export default function MeetingDetectionSettings() {
                 <div className={`px-4 py-3 ${dim}`}>
                     <h4 className="mb-2 text-sm font-bold text-text-primary">Prompt surface</h4>
                     <div className="flex gap-2">
-                        {([['toast', 'Notification (recommended)'], ['window', 'Floating window']] as const).map(([value, label]) => (
+                        {([['toast', 'Notification'], ['window', 'Floating window']] as const).map(([value, label]) => (
                             <button
                                 key={value}
                                 type="button"
@@ -4258,18 +4570,33 @@ Create `docs/plans/verification/2026-08-10-meeting-detection.md`:
 Run on the Windows box after `npm run dist` per AGENTS.md. WSL cannot execute any of this.
 
 ## Pre-flight spike (research risk #1 — do this FIRST, ~1 h)
-- [ ] Join a new-Teams meeting; run `reg query "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone" /s`
-      and record whether new Teams appears as a PFN child key (containing `MSTeams`) or as
-      `NonPackaged\...msedgewebview2.exe`. If webview2: add its identity handling to
-      `appCatalog.ts` (data-only edit) and re-verify.
+- [ ] New-Teams USAGE recording. Identity is already confirmed: the live registry dump on this
+      box (2026-08-10) shows `MSTeams_8wekyb3d8bbwe` as a packaged child key under BOTH
+      `ConsentStore\microphone` and `ConsentStore\webcam`, and ZERO `msedgewebview2.exe`
+      entries. But Teams mic consent is currently `Value=Prompt` with NO
+      `LastUsedTimeStart`/`LastUsedTimeStop` values (never used). Join a real Teams meeting,
+      grant the OS mic consent prompt, then run
+      `reg query "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\MSTeams_8wekyb3d8bbwe"`
+      and confirm Start/Stop values get written (Stop `0x0` while in the meeting).
+- [ ] Stop-write release latency (A2 residual): end a capture (e.g. stop a Sound Recorder or
+      Zoom session) while polling the app's mic key at 1 s; measure how fast
+      `LastUsedTimeStop` flips `0x0` → timestamp. It must be ≲ the end-grace default (25 s)
+      or auto-end will lag the real meeting end.
 
 ## Detector fundamentals
 - [ ] Launch Iago; `[Main] MeetingDetector initialized` in the log; CPU stays quiet with the 3 s reg poll.
-- [ ] Start a Zoom meeting → after ~12 s dwell, T1 toast "Meeting detected / Zoom is using your microphone."
-- [ ] Check whether toast action buttons render on Windows (Electron `actions` are macOS-only —
-      §7 pre-ship gate: if buttons are missing AND Focus Assist suppression is common in dogfood,
-      flip the default `meetingDetectionPromptSurface` to `'window'`).
-- [ ] Toast body click opens the launcher showing the ask banner; banner "Start meeting" starts
+- [ ] Start a Zoom meeting → after ~12 s dwell, the floating prompt window (default surface)
+      shows "Meeting detected / Zoom is using your microphone."
+- [ ] Toast viability (§7 pre-ship gate — the default was ALREADY flipped to 'window' on the
+      V5 AUMID evidence): set Prompt surface → Notification and verify whether toasts display
+      AT ALL under the dynamic AUMID (`com.iago.assistant.${mode}`, main.ts:7620, never
+      matches installer appId `com.iago.assistant`, package.json:86; no ToastActivatorCLSID;
+      the portable target has no Start-Menu shortcut). If they DO display: check whether
+      action buttons render (Electron `actions` are macOS-only) and that body-click opens the
+      launcher; then optionally flip the default back to `'toast'` and/or consider pinning a
+      stable AUMID — a follow-up product decision (interacts with the disguise modes'
+      per-mode AUMIDs).
+- [ ] Launcher shows the ask banner while a prompt is live; banner "Start meeting" starts
       recording; overlay opens with `auto-detected · Zoom` badge (lower-left).
 - [ ] Meeting record persists with `source: 'auto-detected'`.
 
@@ -4291,14 +4618,24 @@ Run on the Windows box after `npm run dist` per AGENTS.md. WSL cannot execute an
       the meeting before answering → prompt retracts.
 - [ ] §2f: start a manual recording, then join Zoom → zero UI; ledger shows Suppressed (recording).
 - [ ] Discord: idle in a voice channel (mic only) → no prompt ever; enable the webcam in Discord →
-      "Call detected" prompt appears.
-- [ ] Sleep: sleep the machine during an auto recording → on wake, T9 "Iago suspended with your
-      system. Recording saved." and the meeting is finalized.
+      "Call detected" prompt appears. (Discord is NOT installed on the dev box — this item is
+      unverifiable until it is; the webcam ConsentStore schema itself was verified live
+      2026-08-10.)
+- [ ] Sleep: sleep the machine during an auto recording → wake → verify the meeting row EXISTS
+      in the DB and is finalized (the placeholder save completes via the teardown drain shortly
+      AFTER resume) AND T9 "Iago suspended with your system. Recording saved." appears.
+- [ ] Modern Standby runway (electron#47739 caveat): on Modern Standby (S0ix) hardware, observe
+      whether the 'suspend' handler's dispatch completes before the freeze (log line present at
+      suspend) or only on wake — either way the meeting must be finalized after resume.
 
 ## Surfaces
-- [ ] v2 window: set Prompt surface → Floating window; verify 348×192 frameless card, top-center
-      48 px below the top edge on the cursor's display, never steals focus, absent from
-      screen-share/capture (content protection) and taskbar; countdown ring ticks live.
+- [ ] v2 window (default surface): verify 348×192 frameless card, top-center 48 px below the
+      top edge on the cursor's display, never steals focus, absent from screen-share/capture
+      (content protection, incl. the FIRST frame — the win32 opacity shield must prevent any
+      pre-protection flash or capture leak), stays above the meeting app after hide/show
+      ('screen-saver' z-order re-assert), absent from taskbar; countdown ring ticks live.
+      Note: the window is deliberately NOT draggable in Phase 1 (electron#42282 —
+      `-webkit-app-region: drag` is broken under `focusable:false` on Win11).
 - [ ] Tray: status line reflects mode; pending items appear/disappear per phase with no zombie
       entries; Pause detection freezes everything and flips to Resume detection.
 - [ ] Settings: all rows render; master toggle greys rows 2–7; countdown select enabled only in
