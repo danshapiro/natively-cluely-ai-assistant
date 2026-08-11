@@ -370,6 +370,98 @@ AV/EDR interference with registry watchers, Windows N; MuteDeck's
 "troubleshooting meeting detection" KB exists but its article URLs
 resisted discovery — worth one more attempt with working search.
 
+### 3.1e Fourth-pass findings: WNF names, subsystem failure modes, local ground truth (added 2026-08-10)
+
+Sources not previously mined: public WNF state-name dumps, MuteDeck's KB,
+German/Chinese/Japanese dev communities, StackExchange, and an EMPIRICAL
+SURVEY OF THIS MACHINE's ConsentStore.
+
+**Notification layer — named WNF states exist (Tier 1):**
+
+- `WNF_CAM_MICROPHONE_USAGE_CHANGED` / `WNF_CAM_CAMERA_USAGE_CHANGED`
+  ("usage of the capability changes"), `WNF_CAM_MICROPHONE_ACCESS_CHANGED`
+  (privacy-TOGGLE changes — the notification for our blindness self-check),
+  `WNF_CAM_CDS_DEVICE_PRIVACY_SETTINGS_CHANGED`. Names stable in public
+  dumps 2019→current (rbmm/WnfNames; himselfv/viper); **encoded 64-bit
+  values are NOT stable across builds — never hardcode the hex**, keep
+  SnitchCapLib's runtime `GetWNFStateNameForChanges()` approach.
+- **`WNF_AUDC_CAPTURE` — spike candidate**: Microsoft's own description:
+  "reports the number of, and process ids of, all applications currently
+  capturing audio" (returns `WNF_CAPTURE_STREAM_EVENT_HEADER`). Audio-engine
+  layer — PIDs directly, no path/PFN parsing, no zombie keys. Zero public
+  consumers; struct undocumented (needs reversing audiosrv.dll). Sibling:
+  `WNF_AUDC_PHONECALL_ACTIVE` fires on active **Communications-category
+  streams** — an orthogonal meeting signal nobody uses.
+
+**Subsystem failure modes (Tier 1 — feeds the diagnostic surface):**
+
+- The 24H2 `CapabilityAccessManager.db` is **SYSTEM-ACL'd** (user-mode
+  cannot read it without elevation; schema: `BinaryFullPaths` →
+  `NonPackagedIdentityRelationship` → `NonPackagedGlobalPromptHistory`).
+- A real 2026 user population has a **damaged/disabled CAM subsystem**: the
+  WAL-bloat bug (30–276 GB reported; persists post-KB5095093 for some) has
+  users following circulated fixes that `net stop camsvc` and delete DB
+  files — **stopping the service that writes ConsentStore**, and a
+  half-deleted DB reportedly breaks mic capability itself. Diagnostics must
+  distinguish "camsvc not running / keys absent" from "no meeting".
+- New pathological claimant class: **high-frequency churners** (Dell
+  SmartByte hammers capability logging continuously) — distinct from
+  permanent claimants; a Stop==0 watcher sees constant flapping; debounce
+  must handle churn, not just startup.
+- ConsentStore is a **one-way log, experimentally proven** (msxfaq.de):
+  hand-writing `Stop=0` does NOT raise the tray indicator. And a dated
+  independent report that a 2026 Win11 update changed registry behavior —
+  converging with the DB migration from another direction.
+- **24H2 alternate key shape to verify**: one report (location capability)
+  shows `NonPackaged\Executables\<bare.exe>` instead of the #-encoded full
+  path. If it generalizes to microphone, the path model is incomplete.
+
+**Policy facts:**
+
+- **Teams marks the mic in-use even when MUTED and even when joined with
+  "no audio"** (msxfaq.de, experimentally). Feature for meeting detection;
+  false positive for is-the-user-talking. Mute state is never in the
+  registry.
+- **MuteDeck (most mature commercial tool) uses UI/accessibility scraping,
+  NOT mic-in-use** — and its KB documents the cost: Zoom needs "keep
+  controls visible", Webex is English-only ("Cisco actively works against
+  third-party integrations"), web meetings need a browser extension
+  (localhost:3491), and it can only track ONE call at a time. Strong
+  evidence against any UI/title-scraping fallback.
+- **Webex spawns a dedicated per-meeting process** (process-presence works
+  for Webex only; Teams runs the same exe for chat) — Qiita. Resolve the
+  Teams PFN **dynamically** (`Get-AppxPackage -Name MSTeams`) rather than
+  hardcoding (SEM.WebCamMonitor's approach).
+- **Exclusive-mode capture streams may not appear as WASAPI sessions at
+  all** (tally SPEC.md full read) — holes the WASAPI fallback in addition
+  to virtual soundcards; the camera path has no WASAPI second opinion.
+
+**Local ground truth (THIS machine, 2026-08-10 survey — HKCU/HKLM, mic+cam):**
+
+- HKCU microphone: **65 NonPackaged leaves + 12 packaged**; HKLM exists but
+  is empty here (present, unused — HKLM readiness still cheap insurance).
+- **Aqua Voice has ~40 leaves — one per Squirrel version directory**
+  (app-0.2.11 → app-0.18.2): the per-version zombie-accumulation finding,
+  observed at scale on a real machine.
+- **A live permanent claimant exists right now**: Winpepper.exe (push-to-
+  talk dictation) holds `Stop==0` at survey time. Iago.exe itself is also
+  in the store. **Exclusion list must include Winpepper and self.**
+- **No `MSTeams_8wekyb3d8bbwe` entry exists on this machine** despite Teams
+  use — new Teams has never recorded mic usage here (only a Teams-classic
+  leaf from 2025). The "verify new Teams locally" spike is REAL and open.
+- All NonPackaged timestamps here are REG_QWORD; both hives' `Value=Allow`.
+- Windows Hello (`Microsoft.BioEnrollment`) present under webcam (confirms
+  the filter requirement); Insta360 `VirtualCameraService.exe` and two
+  different ffmpeg.exe builds appear as webcam claimants.
+
+**Empties this pass** (checked, dry): NirSoft (no such tool), SystemInformer
+(no mic/cam feature, no WNF table), Geoff Chappell (no WNF section),
+Zenn, Sourcegraph/grep.app/searchcode/GitLab/Codeberg (nothing new), HA
+forums (nothing beyond GitHub issues), Granola/Krisp/Otter/tl;dv/Fathom KBs
+(publish nothing). AutoHotkey forum thread t=76726 is 403-walled (OP
+recovered: they used tray-icon detection and found it inadequate; replies
+unretrieved — needs a browser if ever needed).
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
