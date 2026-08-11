@@ -30,6 +30,7 @@ import {
 } from '../lib/overlayAppearance';
 import { getMeetingInterfaceTheme, setMeetingInterfaceTheme, type MeetingInterfaceTheme } from '../lib/meetingInterfaceTheme';
 import { KeyRecorder } from './ui/KeyRecorder';
+import MeetingDetectionSettings from './meeting/MeetingDetectionSettings';
 import icon from './icon.png';
 
 // ---------------------------------------------------------------------------
@@ -2067,6 +2068,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 </div>
                                             </div>
                                             </div>
+
+                                                <MeetingDetectionSettings />
 
                                                 {/* ------------------------------------------------------------------ */}
                                                 {/* Interface Opacity (Stealth Mode)                                   */}
