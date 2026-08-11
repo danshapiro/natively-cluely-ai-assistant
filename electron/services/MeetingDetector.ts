@@ -383,6 +383,54 @@ export class MeetingDetector extends EventEmitter {
         };
     }
 
+    // Tray insertions (design doc §3.3) — implement §3.3's full strings, not §5's abbreviations.
+    public getTrayMenuItems(): Array<Record<string, unknown>> {
+        if (!this.state) return [];
+        const cfg = this.state.config;
+        const snap = this.getSnapshot();
+        const items: Array<Record<string, unknown>> = [];
+
+        // 1. Status item (disabled).
+        const modeLabel = cfg.mode === 'auto' ? 'Start automatically' : cfg.mode === 'off' ? 'Off' : 'Ask me';
+        items.push({
+            label: snap.detectorState === 'recording-auto' && snap.session
+                ? `Recording · ${snap.session.appName}`
+                : `Meeting detection · ${modeLabel}`,
+            enabled: false,
+        });
+
+        // 2–4. Pending items, one per live phase — removed silently on resolve (§7 "no zombie
+        // entries": updateTrayMenu() re-runs after every dispatch).
+        const p = snap.activePrompt;
+        if (p && snap.detectorState === 'prompting') {
+            items.push({
+                label: `${p.appName} detected — Start meeting`,
+                click: () => this.respond({ detectionId: p.detectionId, action: 'start' }),
+            });
+        }
+        if (p && snap.detectorState === 'countdown') {
+            const n = this.lastCountdownSecondsLeft ?? p.countdownSeconds ?? 0;
+            items.push({
+                label: `${p.appName} · recording in ${n} s — Cancel`,
+                click: () => this.respond({ detectionId: p.detectionId, action: 'cancel-auto' }),
+            });
+        }
+        if (snap.detectorState === 'ending-grace' && snap.session) {
+            const sessionId = snap.session.detectionId;
+            items.push({
+                label: `${snap.session.appName} ended — Keep recording`,
+                click: () => this.respond({ detectionId: sessionId, action: 'keep-recording' }),
+            });
+        }
+
+        // 5. Pause/Resume — flips the master toggle only (§3.3: without touching mode/durations).
+        items.push({
+            label: cfg.enabled ? 'Pause detection' : 'Resume detection',
+            click: () => this.setSetting('enabled', !cfg.enabled),
+        });
+        return items;
+    }
+
     public setSetting(key: string, value: unknown): void {
         const settingsKey = SETTING_KEYS[key];
         if (!settingsKey) throw new Error(`[MeetingDetector] unknown setting: ${key}`);

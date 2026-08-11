@@ -7136,6 +7136,15 @@ export class AppState {
   public updateTrayMenu() {
     if (!this.tray) return;
 
+    const meetingDetectionTrayItems = (): any[] => {
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        return MeetingDetector.maybeGetInstance()?.getTrayMenuItems() ?? [];
+      } catch {
+        return [];
+      }
+    };
+
     const keybindManager = KeybindManager.getInstance();
     const screenshotAccel = keybindManager.getKeybind('general:take-screenshot') || 'CommandOrControl+H';
 
@@ -7195,6 +7204,10 @@ export class AppState {
           }
         }
       },
+      {
+        type: 'separator'
+      },
+      ...meetingDetectionTrayItems(),
       {
         type: 'separator'
       },
