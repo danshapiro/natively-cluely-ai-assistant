@@ -17,7 +17,7 @@
 ## Global Constraints
 
 - Worktree root (all paths relative to it): `/home/dan/code/iago/.worktrees/meeting-detection`. Branch: `meeting-detection`. Never push; never modify `~/.amplifier` or the Windows build checkout.
-- **WSL is edit-only. Do NOT build, launch, or E2E-test the Electron app here** (AGENTS.md). Verification per task = (a) `npx tsc -p electron/tsconfig.json --noEmit`, (b) `node --test` on the pure modules, (c) `npm test` still green. There is no renderer typecheck script; renderer-touching tasks run `npx tsc --noEmit` (root tsconfig covers `src/`). There is no lint script.
+- **WSL is edit-only. Do NOT build, launch, or E2E-test the Electron app here** (AGENTS.md). Verification per task = (a) `npx tsc -p electron/tsconfig.json --noEmit`, (b) `node --test` on the pure modules, (c) no NEW test failures: `npm run build:electron` exit 0, then `node --test` on this plan's test files (`electron/services/__tests__/MeetingDetectorCore.test.mjs`, `MeetingDetectionSupport.test.mjs`, `MeetingDetectionCatalog.test.mjs` — whichever exist yet) plus any pre-existing suite the task edits. Do NOT gate on bare full-suite `npm test`: verified 2026-08-10 post-`npm ci`, the full sweep on this WSL machine is red at baseline (59 pre-existing failures, reproduced identically on current `main` — spot-checked `electron/audio/__tests__/CurlProviderPayloadValidation.test.mjs` and `electron/services/__tests__/HeuristicExtractor.test.mjs` standalone on both checkouts) and never terminates (hangs indefinitely inside `electron/services/__tests__/IntelligenceEngineScreenContext.test.mjs` when run as the full suite; the same file passes standalone). There is no renderer typecheck script; renderer-touching tasks run `npx tsc --noEmit` (root tsconfig covers `src/`). There is no lint script.
 - `docs/` is **gitignored** (`.gitignore:372`). Every commit that touches a file under `docs/` MUST use `git add -f <path>`.
 - Unit tests live in `electron/services/__tests__/*.test.mjs` (that glob is in the default `npm test` sweep); they import compiled output from `dist-electron/electron/...` via `pathToFileURL` (see `electron/services/meeting/__tests__/MeetingNotesV3.test.mjs:1-25`). `npm test` runs `build:electron` first. No fake timers anywhere in the repo — time is injected via event `nowMs` fields.
 - Conventions: `safeHandle` IPC registration in `initializeIpcHandlers` (`electron/ipcHandlers.ts:39-45`); action handlers return `{ success, error?, code? }`, getters return raw; preload wrappers added in 3 places (preload interface, preload object literal, `src/types/electron.d.ts` — no semicolons in the d.ts); `AppSettings` fields optional with `//` doc comments, defaults resolved at read (`x !== false` = default-true, `x === true` = default-false); EventEmitter manager singletons (`private constructor` + `getInstance()` + `init()`) wired in the `main.ts` init block with lazy `require` inside `try/catch`.
@@ -25,7 +25,7 @@
 - Copy rules (design doc §3): sentence case; periods in bodies; no exclamation marks; no emoji. All copy strings in this plan are verbatim from the design doc and must not be reworded.
 - Timing defaults (engineering defaults grounded in the research doc's ranges — dwell 10–15 s, end grace, cooldown, and min-session per `docs/research/meeting-detection.md:218`; countdown default per the design doc §6.3; all user-tunable via Settings → Advanced): dwell 12 s (3–60), end grace 25 s (5–120), minimum session 120 s (0–600), per-app dismissal cooldown 10 min (1–120). Fixed: 3 s poll, 30 s toast/prompt lifetime, countdown 5/10/15/30 s (default 10).
 - OMITTED from this phase (documented seams, not silent gaps): the 15-min silence timeout (the core handles a `silence-timeout` event and it is unit-tested, but no producer is wired — audio-pipeline integration lands later); native `RegNotifyChangeKeyValue` watcher (polling adapter behind `MicUsageProvider` interface). macOS: stub provider returning no detections.
-- Fresh worktrees may have corrupt/incomplete `node_modules` (observed 2026-08-10: 0-byte sourcemaps and missing package dist files made `build:electron` fail). If `npm test` fails on build errors unrelated to your changes, run `npm ci` before the first verification gate and retry.
+- Fresh worktrees may have corrupt/incomplete `node_modules` (observed 2026-08-10: 0-byte sourcemaps and missing package dist files made `build:electron` fail). If `npm test` fails on build errors unrelated to your changes, run `npm ci` before the first verification gate and retry. Post-remediation finding (2026-08-10): even after `npm ci` restored `build:electron`, the bare full-suite `npm test` remains unusable as a gate on this machine — 59 failures pre-exist on current `main` and the full sweep hangs in `IntelligenceEngineScreenContext.test.mjs`. Gate on the targeted per-task command from the verification bullet above; if you ever run a broader sweep, judge it only by NEW failures relative to that recorded baseline.
 - Detection-signal provenance (validated live 2026-08-10, `reports/validator-V1.md`): `LastUsedTimeStop == 0x0` is written AT ACQUISITION on the target box (the zero was observed mid-hold in a passive read-only dump), and the parser contract shape was confirmed end-to-end against real `reg query /s` output. Release-write latency (how fast Stop flips 0→timestamp when a capture ends) is unmeasured — a Task 16 checklist item; it must be ≲ the end-grace default.
 
 ## Decisions resolving spec/design ambiguities (reviewers: these are deliberate)
@@ -2140,7 +2140,7 @@ export function buildSnapshot(s: DetectorState): MeetingDetectionSnapshot {
 - [ ] **Step 4: Run the full unit suite and typecheck**
 
 Run: `npm run build:electron && node --test electron/services/__tests__/MeetingDetectorCore.test.mjs && npx tsc -p electron/tsconfig.json --noEmit`
-Expected: PASS / exit 0. Then run `npm test` — everything green (pre-existing suites unaffected).
+Expected: PASS / exit 0. (Do not run bare full-suite `npm test` as a gate — this machine's baseline is red and the full sweep hangs; see Global Constraints. If the task touched a pre-existing suite, re-run that suite's file standalone instead.)
 
 - [ ] **Step 5: Commit**
 
@@ -3223,8 +3223,8 @@ and inside the existing `resume` handler, after the `restartCapturesAfterResume(
 
 - [ ] **Step 6: Verify and commit**
 
-Run: `npx tsc -p electron/tsconfig.json --noEmit && npm test`
-Expected: typecheck exit 0; all suites pass (the detector is inert until a Windows machine runs it — nothing here executes in tests).
+Run: `npx tsc -p electron/tsconfig.json --noEmit && npm run build:electron && node --test electron/services/__tests__/MeetingDetectorCore.test.mjs electron/services/__tests__/MeetingDetectionSupport.test.mjs electron/services/__tests__/MeetingDetectionCatalog.test.mjs`
+Expected: typecheck exit 0; the plan's suites pass (the detector is inert until a Windows machine runs it — nothing here executes in tests). Bare full-suite `npm test` is not a usable gate on this machine (Global Constraints: pre-existing baseline failures + full-suite hang).
 
 ```bash
 git add electron/services/meeting-detection/toastCopy.ts electron/services/MeetingDetector.ts electron/main.ts electron/services/__tests__/MeetingDetectionSupport.test.mjs
@@ -4548,7 +4548,7 @@ git commit -m "feat(meeting-detection): settings section with mode/surface/ignor
 
 **Interfaces:**
 - Consumes: everything above.
-- Produces: the committed Windows manual-verification checklist; a fully green WSL verification run.
+- Produces: the committed Windows manual-verification checklist; a green WSL verification run for this plan's suites (machine-baseline failures excluded — see Global Constraints).
 
 - [ ] **Step 1: Run the complete WSL verification gate**
 
@@ -4557,11 +4557,12 @@ Run, in order, expecting success from each:
 ```bash
 npx tsc -p electron/tsconfig.json --noEmit          # main-process typecheck → exit 0
 npx tsc --noEmit                                    # renderer typecheck → exit 0
-npm test                                            # full default suite incl. the 3 new test files → all pass
+npm run build:electron                              # suite-prerequisite build → exit 0
+node --test electron/services/__tests__/MeetingDetectorCore.test.mjs electron/services/__tests__/MeetingDetectionSupport.test.mjs electron/services/__tests__/MeetingDetectionCatalog.test.mjs   # the 3 new test files → all pass
 node --test electron/audio/__tests__/AudioDiscoveryCore.test.mjs   # spot-check neighboring pure suite → 25/25 pass
 ```
 
-If anything fails, fix it before proceeding — do not commit a red gate.
+Do NOT run bare full-suite `npm test` as this gate: on this machine it is red at baseline (59 pre-existing failures, present on `main` too) and hangs in `IntelligenceEngineScreenContext.test.mjs` (Global Constraints). If anything in the commands above fails, fix it before proceeding — do not commit a red gate.
 
 - [ ] **Step 2: Write the Windows manual-verification checklist**
 
