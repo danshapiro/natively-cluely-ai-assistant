@@ -18,6 +18,7 @@ import { analytics } from "./lib/analytics/analytics.service"
 import { ErrorBoundary } from "./components/ErrorBoundary"
 import ModesSettings from "./components/settings/ModesSettings"
 import { ProfileIntelligenceSettings } from "./components/ProfileIntelligenceSettings"
+import MeetingPromptWindow from './windows/MeetingPromptWindow'
 
 const queryClient = new QueryClient()
 const CropperWindow = React.lazy(() => import('./components/Cropper'))
@@ -29,9 +30,10 @@ const App: React.FC = () => {
   const isOverlayWindow = new URLSearchParams(window.location.search).get('window') === 'overlay';
   const isModelSelectorWindow = new URLSearchParams(window.location.search).get('window') === 'model-selector';
   const isCropperWindow = new URLSearchParams(window.location.search).get('window') === 'cropper';
+  const isMeetingPromptWindow = new URLSearchParams(window.location.search).get('window') === 'meeting-prompt';
 
   // Default to launcher if not specified (dev mode safety)
-  const isDefault = !isSettingsWindow && !isOverlayWindow && !isModelSelectorWindow && !isCropperWindow;
+  const isDefault = !isSettingsWindow && !isOverlayWindow && !isModelSelectorWindow && !isCropperWindow && !isMeetingPromptWindow;
 
   // Overlay-family windows (meeting overlay, detached settings popup,
   // model selector) all render token-driven overlay surfaces
@@ -448,6 +450,8 @@ const App: React.FC = () => {
       </React.Suspense>
     );
   }
+
+  if (isMeetingPromptWindow) { return <MeetingPromptWindow />; }
 
   if (isSettingsWindow) {
     return (
