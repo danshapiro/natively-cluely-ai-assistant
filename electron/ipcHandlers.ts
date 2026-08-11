@@ -4630,6 +4630,59 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   // ==========================================
+  // Meeting Detection Handlers
+  // ==========================================
+  {
+    const getDetector = () => {
+      const { MeetingDetector } = require('./services/MeetingDetector');
+      return MeetingDetector.getInstance();
+    };
+
+    safeHandle('meeting-detection:respond', async (_event, payload: { detectionId?: string; appId?: string; action: string }) => {
+      try {
+        getDetector().respond(payload);
+        return { success: true };
+      } catch (error: any) {
+        console.error('meeting-detection:respond failed:', error);
+        return { success: false, error: error?.message };
+      }
+    });
+
+    safeHandle('meeting-detection:get-state', async () => getDetector().getSnapshot());
+
+    safeHandle('meeting-detection:get-recent', async () => getDetector().getRecentDetections());
+
+    safeHandle('meeting-detection:clear-recent', async () => {
+      try {
+        getDetector().clearRecentDetections();
+        return { success: true };
+      } catch (error: any) {
+        return { success: false, error: error?.message };
+      }
+    });
+
+    safeHandle('meeting-detection:remove-ignored', async (_event, payload: { appId: string }) => {
+      try {
+        getDetector().removeIgnoredApp(payload.appId);
+        return { success: true };
+      } catch (error: any) {
+        return { success: false, error: error?.message };
+      }
+    });
+
+    safeHandle('meeting-detection:get-settings', async () => getDetector().getSettingsForRenderer());
+
+    safeHandle('meeting-detection:set-setting', async (_event, payload: { key: string; value: unknown }) => {
+      try {
+        getDetector().setSetting(payload.key, payload.value);
+        return { success: true };
+      } catch (error: any) {
+        return { success: false, error: error?.message };
+      }
+    });
+  }
+
+  // ==========================================
   // Intelligence Mode Handlers
   // ==========================================
 

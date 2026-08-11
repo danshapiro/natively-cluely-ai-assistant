@@ -311,6 +311,21 @@ interface ElectronAPI {
   ) => Promise<boolean>;
   onMeetingsUpdated: (callback: () => void) => () => void;
 
+  // Meeting Detection
+  respondToMeetingDetection: (payload: { detectionId?: string; appId?: string; action: string }) => Promise<{ success: boolean; error?: string }>;
+  getMeetingDetectionState: () => Promise<any>;
+  getMeetingDetectionRecent: () => Promise<any[]>;
+  clearMeetingDetectionRecent: () => Promise<{ success: boolean; error?: string }>;
+  removeIgnoredMeetingApp: (appId: string) => Promise<{ success: boolean; error?: string }>;
+  getMeetingDetectionSettings: () => Promise<any>;
+  setMeetingDetectionSetting: (key: string, value: unknown) => Promise<{ success: boolean; error?: string }>;
+  onMeetingDetectionPrompt: (callback: (payload: any) => void) => () => void;
+  onMeetingDetectionTick: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => () => void;
+  onMeetingDetectionGrace: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => () => void;
+  onMeetingDetectionResolved: (callback: (data: { detectionId: string; outcome: string }) => void) => () => void;
+  onMeetingDetectionChanged: (callback: (snapshot: any) => void) => () => void;
+  onMeetingDetectionSettingsChanged: (callback: (data: any) => void) => () => void;
+
   // Intelligence Mode Events
   onIntelligenceAssistUpdate: (callback: (data: { insight: string }) => void) => () => void;
   onIntelligenceSuggestedAnswer: (
@@ -1514,6 +1529,60 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('meetings-updated', subscription);
     return () => {
       ipcRenderer.removeListener('meetings-updated', subscription);
+    };
+  },
+
+  // Meeting Detection (docs/designs/meeting-detection-ui.md §6.2)
+  respondToMeetingDetection: (payload: { detectionId?: string; appId?: string; action: string }) =>
+    ipcRenderer.invoke('meeting-detection:respond', payload),
+  getMeetingDetectionState: () => ipcRenderer.invoke('meeting-detection:get-state'),
+  getMeetingDetectionRecent: () => ipcRenderer.invoke('meeting-detection:get-recent'),
+  clearMeetingDetectionRecent: () => ipcRenderer.invoke('meeting-detection:clear-recent'),
+  removeIgnoredMeetingApp: (appId: string) =>
+    ipcRenderer.invoke('meeting-detection:remove-ignored', { appId }),
+  getMeetingDetectionSettings: () => ipcRenderer.invoke('meeting-detection:get-settings'),
+  setMeetingDetectionSetting: (key: string, value: unknown) =>
+    ipcRenderer.invoke('meeting-detection:set-setting', { key, value }),
+  onMeetingDetectionPrompt: (callback: (payload: any) => void) => {
+    const subscription = (_: any, payload: any) => callback(payload);
+    ipcRenderer.on('meeting-detection:prompt', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:prompt', subscription);
+    };
+  },
+  onMeetingDetectionTick: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => {
+    const subscription = (_: any, data: { detectionId: string; secondsLeft: number }) => callback(data);
+    ipcRenderer.on('meeting-detection:tick', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:tick', subscription);
+    };
+  },
+  onMeetingDetectionGrace: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => {
+    const subscription = (_: any, data: { detectionId: string; secondsLeft: number }) => callback(data);
+    ipcRenderer.on('meeting-detection:grace', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:grace', subscription);
+    };
+  },
+  onMeetingDetectionResolved: (callback: (data: { detectionId: string; outcome: string }) => void) => {
+    const subscription = (_: any, data: { detectionId: string; outcome: string }) => callback(data);
+    ipcRenderer.on('meeting-detection:resolved', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:resolved', subscription);
+    };
+  },
+  onMeetingDetectionChanged: (callback: (snapshot: any) => void) => {
+    const subscription = (_: any, snapshot: any) => callback(snapshot);
+    ipcRenderer.on('meeting-detection:changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:changed', subscription);
+    };
+  },
+  onMeetingDetectionSettingsChanged: (callback: (data: any) => void) => {
+    const subscription = (_: any, data: any) => callback(data);
+    ipcRenderer.on('meeting-detection:settings-changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('meeting-detection:settings-changed', subscription);
     };
   },
 
