@@ -4672,6 +4672,10 @@ export function initializeIpcHandlers(appState: AppState): void {
 
     safeHandle('meeting-detection:get-settings', async () => getDetector().getSettingsForRenderer());
 
+    // R8 diagnostics: one fresh 4-root scan, every leaf + exclusion reasons. On-demand only —
+    // the result is returned to the renderer and never logged or persisted.
+    safeHandle('meeting-detection:diagnose', async () => getDetector().getDiagnosticSnapshot());
+
     safeHandle('meeting-detection:set-setting', async (_event, payload: { key: string; value: unknown }) => {
       try {
         getDetector().setSetting(payload.key, payload.value);

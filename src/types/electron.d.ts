@@ -53,9 +53,36 @@ export interface MeetingPromptPayload {
 }
 export interface MeetingDetectionSnapshot {
   detectorState: 'idle' | 'evaluating' | 'prompting' | 'countdown' | 'recording-auto' | 'ending-grace'
+  detectionHealth: 'ok' | 'cannot-detect'
   activePrompt?: MeetingPromptPayload
   cooldowns: Array<{ appId: string; appName: string; until: number }>
   session?: { detectionId: string; appId: string; appName: string; kept: boolean }
+}
+export interface MeetingDetectionDiagnosticLeaf {
+  capability: 'microphone' | 'webcam'
+  hive: 'HKCU' | 'HKLM'
+  keyPath: string
+  claimant: string
+  packaged: boolean
+  classification: 'known' | 'denied' | 'unknown'
+  appId?: string
+  appName?: string
+  category?: MeetingAppCategory
+  inUse: boolean
+  lastStartMs?: number
+  lastStartIso?: string
+  lastStopMs?: number
+  lastStopIso?: string
+  suppressReason?: 'denied' | 'unknown' | 'quarantined' | 'cooldown' | 'ignored' | 'liveness-dropped' | 'second-signal-missing'
+}
+export interface MeetingDetectionDiagnostics {
+  at: number
+  detectionHealth: 'ok' | 'cannot-detect'
+  scanFailed?: boolean
+  lastScanError?: string
+  consentDenied?: boolean
+  quarantined: Array<{ claimant: string; untilMs: number }>
+  leaves: MeetingDetectionDiagnosticLeaf[]
 }
 export interface MeetingRecentDetection {
   at: number
@@ -330,6 +357,7 @@ export interface ElectronAPI {
   clearMeetingDetectionRecent: () => Promise<{ success: boolean; error?: string }>
   removeIgnoredMeetingApp: (appId: string) => Promise<{ success: boolean; error?: string }>
   getMeetingDetectionSettings: () => Promise<MeetingDetectionSettingsPayload>
+  diagnoseMeetingDetection: () => Promise<MeetingDetectionDiagnostics>
   setMeetingDetectionSetting: (key: string, value: unknown) => Promise<{ success: boolean; error?: string }>
   onMeetingDetectionPrompt: (callback: (payload: MeetingPromptPayload) => void) => () => void
   onMeetingDetectionTick: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => () => void

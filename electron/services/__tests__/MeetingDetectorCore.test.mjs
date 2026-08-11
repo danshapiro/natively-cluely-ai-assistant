@@ -391,7 +391,9 @@ test('grace respects the configured endGraceSec and minSessionSec', () => {
 
 test('grace timeout finalizes: end-recording, outcome ended, T8 toast with duration', () => {
     let r = toRecording();
-    r = run(r.state, poll(145000, []), timer(145000 + 25_000, 'grace-tick'));
+    // A fresh poll precedes the final timer fire (round-3 P1 gate: mic-released finalize
+    // requires a healthy poll within 3 poll intervals — the realistic steady-state shape).
+    r = run(r.state, poll(145000, []), poll(145000 + 24_000, []), timer(145000 + 25_000, 'grace-tick'));
     assert.equal(r.state.phase, 'idle');
     assert.equal(r.state.session, null);
     assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['grace-timeout']);
@@ -584,4 +586,172 @@ test('buildSnapshot lists cooldowns with absolute until timestamps', () => {
     r = run(r.state, timer(42000, 'prompt-timeout'));
     const snap = buildSnapshot(r.state);
     assert.deepEqual(snap.cooldowns, [{ appId: 'zoom', appName: 'Zoom', until: 42000 + 600000 }]);
+});
+
+// ────── R7 scan health: failed/denied polls carry no release information ──────────────────
+
+const failedPoll = (nowMs) => ({ type: 'poll', nowMs, candidates: [], coldStart: false, scanHealth: 'failed' });
+const deniedPoll = (nowMs) => ({ type: 'poll', nowMs, candidates: [], coldStart: false, scanHealth: 'denied' });
+
+test('R7 LOAD-BEARING: a failed scan during recording-auto is never read as mic-released', () => {
+    let r = toRecording();
+    // Way past minSessionSec — a normal empty poll here WOULD enter grace.
+    r = run(r.state, failedPoll(15000 + 300_000));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+    assert.equal(find(r.actions, 'end-recording').length, 0);
+    assert.ok(r.state.session, 'session survives the failed scan');
+});
+
+test('R7: a failed scan suspends an in-flight mic-released grace instead of finalizing on stale info', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));           // real release → grace
+    assert.equal(r.state.phase, 'ending-grace');
+    r = run(r.state, failedPoll(148000));         // scan breaks mid-grace
+    assert.equal(r.state.phase, 'recording-auto', 'grace suspended, recording kept');
+    assert.deepEqual(find(r.actions, 'grace-cancelled').map((a) => a.silent), [true]);
+    // A grace-tick timer racing in after the cancel must not finalize.
+    r = run(r.state, timer(145000 + 25_000, 'grace-tick'));
+    assert.equal(find(r.actions, 'end-recording').length, 0);
+    // Recovery with the app still absent: the state-based auto-end re-enters grace.
+    r = run(r.state, poll(180000, []));
+    assert.equal(r.state.phase, 'ending-grace');
+    assert.deepEqual(find(r.actions, 'grace-started').map((a) => a.kind), ['mic-released']);
+});
+
+test('R7: silence grace is NOT suspended by a failed scan (it is not scan-derived)', () => {
+    let r = toRecording();
+    r = run(r.state, { type: 'silence-timeout', nowMs: 200000 });
+    assert.equal(r.state.phase, 'ending-grace');
+    r = run(r.state, failedPoll(201000));
+    assert.equal(r.state.phase, 'ending-grace');
+    assert.equal(find(r.actions, 'grace-cancelled').length, 0);
+});
+
+test('R7: three consecutive failures flip detectionHealth to cannot-detect; recovery flips back', () => {
+    let r = run(boot(), failedPoll(0), failedPoll(1500));
+    assert.equal(r.state.detectionHealth, 'ok', 'one or two failures are transient');
+    assert.equal(find(r.actions, 'detection-health-changed').length, 0);
+    r = run(r.state, failedPoll(3000));
+    assert.equal(r.state.detectionHealth, 'cannot-detect');
+    assert.deepEqual(find(r.actions, 'detection-health-changed'),
+        [{ type: 'detection-health-changed', health: 'cannot-detect', reason: 'scan-failed' }]);
+    assert.equal(buildSnapshot(r.state).detectionHealth, 'cannot-detect');
+    // No duplicate action while it stays broken.
+    r = run(r.state, failedPoll(4500));
+    assert.equal(find(r.actions, 'detection-health-changed').length, 0);
+    // Recovery: one successful scan restores health and normal tracking.
+    r = run(r.state, poll(6000, [ZOOM]));
+    assert.equal(r.state.detectionHealth, 'ok');
+    assert.deepEqual(find(r.actions, 'detection-health-changed'),
+        [{ type: 'detection-health-changed', health: 'ok' }]);
+    assert.equal(r.state.phase, 'evaluating', 'recovery resumes normal candidate tracking');
+    assert.ok(find(r.actions, 'arm-timer').some((a) => a.id === 'dwell'));
+});
+
+test('R7: an intervening successful scan resets the consecutive-failure count', () => {
+    let r = run(boot(), failedPoll(0), failedPoll(1500), poll(3000, []), failedPoll(4500), failedPoll(6000));
+    assert.equal(r.state.detectionHealth, 'ok');
+});
+
+test('R7: consent Deny flips to cannot-detect immediately (privacy toggle off)', () => {
+    const r = run(boot(), deniedPoll(0));
+    assert.equal(r.state.detectionHealth, 'cannot-detect');
+    assert.deepEqual(find(r.actions, 'detection-health-changed'),
+        [{ type: 'detection-health-changed', health: 'cannot-detect', reason: 'consent-denied' }]);
+});
+
+test('R7: failed scans do not fake acquisitions or prune state', () => {
+    // Candidate armed, then the scan breaks: the candidate and holding stay frozen (no
+    // retraction from a blind poll) — dwell may still resolve against last-known state.
+    let r = run(boot(), poll(0, [ZOOM]), failedPoll(1500));
+    assert.equal(r.state.phase, 'evaluating');
+    assert.ok(r.state.holding['zoom'], 'holding is not pruned by a failed scan');
+    assert.ok(r.state.candidate);
+});
+
+// ────── R9: steady-state polls are action-free (host short-circuits side effects) ─────────
+
+test('R9: steady-state polls yield zero actions (idle, held-candidate, and recording)', () => {
+    // Idle, nothing held.
+    let r = run(boot(), poll(0, []), poll(1500, []), poll(3000, []));
+    assert.equal(r.actions.length, 0);
+    // Candidate held, dwell armed once — repeat polls with the same candidate add nothing.
+    r = run(boot(), poll(0, [ZOOM]));
+    r = run(r.state, poll(1500, [ZOOM]), poll(3000, [ZOOM]));
+    assert.equal(r.actions.length, 0);
+    // Recording with the app still holding: no actions per poll.
+    let rec = toRecording();
+    rec = run(rec.state, poll(20000, [ZOOM]));
+    const steady = run(rec.state, poll(21500, [ZOOM]), poll(23000, [ZOOM]));
+    assert.equal(steady.actions.length, 0);
+});
+
+// ────── P1 (round 3): scan-freshness gate on mic-released grace finalization ──────────────
+
+test('grace timer fires with stale polls → no end-recording; subsequent good poll with mic still free → grace completes and finalizes', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));            // real release → grace; last good poll = 145000
+    assert.equal(r.state.phase, 'ending-grace');
+    // The scan wedges (latch held: NO poll of any health reaches the core). The independent
+    // grace-tick setTimeout still fires at the 25 s deadline — 25 s > 3 × 1.5 s poll
+    // interval, so polls are stale → must NOT finalize on stale information.
+    r = run(r.state, timer(170000, 'grace-tick'));
+    assert.equal(r.state.phase, 'ending-grace', 'session stays alive under stale polls');
+    assert.ok(r.state.session);
+    assert.equal(find(r.actions, 'end-recording').length, 0);
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+    assert.ok(find(r.actions, 'arm-timer').some((a) => a.id === 'grace-tick'),
+        'keeps ticking, waiting for scan truth');
+    // Scan recovers: a good poll shows the mic STILL free → the next timer fire is fresh
+    // and finalizes normally.
+    r = run(r.state, poll(171000, []));
+    assert.equal(r.state.phase, 'ending-grace', 'good poll alone does not finalize');
+    r = run(r.state, timer(172000, 'grace-tick'));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['grace-timeout']);
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+});
+
+test('grace timer fires with fresh good polls → finalizes as before', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []), poll(145000 + 24_000, []));
+    r = run(r.state, timer(145000 + 25_000, 'grace-tick')); // 1 s after the last good poll
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['grace-timeout']);
+});
+
+test('P1 gate resolution via scan outcome: re-acquire flap-cancels; scanFailed suspends (existing F1 path)', () => {
+    // Stale-gated grace + the app RE-ACQUIRES on the recovering poll → flap-cancel, no end.
+    let r = toRecording();
+    r = run(r.state, poll(145000, []), timer(170000, 'grace-tick'));
+    assert.equal(r.state.phase, 'ending-grace');
+    r = run(r.state, poll(171000, [ZOOM]));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.deepEqual(find(r.actions, 'grace-cancelled').map((a) => a.silent), [true]);
+    // Stale-gated grace + the wedge resolves as scanFailed → grace suspended (F1), no end.
+    let r2 = toRecording();
+    r2 = run(r2.state, poll(145000, []), timer(170000, 'grace-tick'));
+    r2 = run(r2.state, failedPoll(171000));
+    assert.equal(r2.state.phase, 'recording-auto');
+    assert.equal(find(r2.actions, 'end-recording').length, 0);
+});
+
+test('silence-kind grace finalization is deliberately ungated by scan freshness', () => {
+    // Silence grace is not derived from scan truth — a stale-poll timer fire still finalizes.
+    let r = toRecording();
+    r = run(r.state, { type: 'silence-timeout', nowMs: 200000 });
+    assert.equal(r.state.phase, 'ending-grace');
+    r = run(r.state, timer(200000 + 25_000, 'grace-tick')); // last good poll was at t=0 → stale
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['grace-timeout']);
+});
+
+test('the freshness bound respects an injected pollIntervalMs', () => {
+    // pollIntervalMs 10_000 → bound 30 s: a fire 25 s after the last good poll is FRESH.
+    let r = run(boot({ pollIntervalMs: 10_000 }), poll(0, [ZOOM]), timer(12000, 'dwell'));
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, timer(170000, 'grace-tick'));
+    assert.equal(r.state.phase, 'idle', '25 s staleness is within 3 × 10 s — finalizes');
 });

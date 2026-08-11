@@ -306,3 +306,74 @@ test('filetimeToEpochMs converts via BigInt without precision loss', () => {
     assert.equal(filetimeToEpochMs(132223104000000000n), Date.UTC(2020, 0, 1));
     assert.equal(filetimeToEpochMs(0n), -11644473600000);
 });
+
+// ────── R1/R10: hive tagging + the 24H2 NonPackaged\Executables alternate shape ───────────
+
+test('parser records the queried hive on every entry (default HKCU, explicit HKLM)', () => {
+    const cu = parseRegQueryOutput(SAMPLE, MIC_ROOT);
+    assert.ok(cu.length > 0);
+    assert.ok(cu.every((e) => e.hive === 'HKCU'));
+    const HKLM_ROOT = MIC_ROOT.replace('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE');
+    const lm = parseRegQueryOutput(SAMPLE.split(MIC_ROOT).join(HKLM_ROOT), HKLM_ROOT, 'HKLM');
+    assert.ok(lm.length > 0);
+    assert.ok(lm.every((e) => e.hive === 'HKLM'));
+});
+
+test('parser preserves the raw child key path for diagnostics', () => {
+    const entries = parseRegQueryOutput(SAMPLE, MIC_ROOT);
+    const zoom = entries.find((e) => !e.packaged);
+    assert.equal(zoom.rawChildKey, 'NonPackaged\\C:#Users#dan#AppData#Zoom#bin#Zoom.exe');
+});
+
+test('alt 24H2 shape NonPackaged\\Executables\\<bare.exe> is modeled explicitly (addenda 3.1e/3.1f)', () => {
+    const alt = [
+        `${MIC_ROOT}\\NonPackaged\\Executables`,
+        '',
+        `${MIC_ROOT}\\NonPackaged\\Executables\\chrome.exe`,
+        '    LastUsedTimeStart    REG_QWORD    0x1dbf1b2a3c4d5e0',
+        '    LastUsedTimeStop    REG_QWORD    0x0',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(alt, MIC_ROOT);
+    assert.equal(entries.length, 1, 'the bare Executables container is skipped; its child is kept');
+    assert.equal(entries[0].packaged, false);
+    assert.equal(entries[0].key, 'chrome.exe');
+    assert.equal(entries[0].exePath, 'chrome.exe', 'bare exe NAME, not a #-encoded path');
+    assert.equal(entries[0].inUse, true);
+    // The bare name classifies like any decoded path (basename matching).
+    const c = classifyEntry(entries[0]);
+    assert.equal(c.kind, 'known');
+    assert.equal(c.appId, 'chrome');
+});
+
+// ────── R2: dynamic Teams PFN injection (catalog stays pure) ──────────────────────────────
+
+test('classifyEntry matches the runtime-resolved Teams PFN exactly, before substrings', () => {
+    // A hypothetical future PFN that no substring would catch.
+    const weird = entry({ key: 'SomeFutureTeams_zzz123abc456', packaged: true });
+    assert.equal(classifyEntry(weird).kind, 'unknown', 'substring fallback alone cannot match');
+    const c = classifyEntry(weird, { teamsPfn: 'SomeFutureTeams_zzz123abc456' });
+    assert.equal(c.kind, 'known');
+    assert.equal(c.appId, 'teams');
+});
+
+test('classifyEntry substring fallback still works when no PFN is resolved or it mismatches', () => {
+    const teams = entry({ key: 'MSTeams_8wekyb3d8bbwe', packaged: true });
+    assert.equal(classifyEntry(teams, undefined).appId, 'teams');
+    assert.equal(classifyEntry(teams, { teamsPfn: 'MSTeams_othermachine1' }).appId, 'teams');
+});
+
+test('eligibleCandidates passes the catalog config through', () => {
+    const snap = { mic: [entry({ key: 'FutureTeams_zzz123abc456', packaged: true })], webcam: [] };
+    assert.deepEqual(eligibleCandidates(snap), []);
+    const out = eligibleCandidates(snap, undefined, { teamsPfn: 'FutureTeams_zzz123abc456' });
+    assert.equal(out.length, 1);
+    assert.equal(out[0].appId, 'teams');
+});
+
+// ────── R4: Windows Hello exclusion ───────────────────────────────────────────────────────
+
+test('Microsoft.BioEnrollment (Windows Hello) classifies as denied (addenda 3.1e)', () => {
+    const c = classifyEntry(entry({ key: 'Microsoft.BioEnrollment_cw5n1h2txyewy', packaged: true }));
+    assert.equal(c.kind, 'denied');
+});

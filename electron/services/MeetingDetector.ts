@@ -18,21 +18,37 @@
 
 import { EventEmitter } from 'events';
 import type {
+    MeetingDetectionDiagnosticLeaf, MeetingDetectionDiagnostics,
     MeetingDetectionResolvedSettings, MeetingDetectionSnapshot, MeetingPromptPayload,
-    MicUsageProvider, PromptAction, RecentDetection,
+    MicUsageProvider, PromptAction, RecentDetection, UsageSnapshot,
 } from './meeting-detection/types';
 import {
     buildSnapshot, createInitialState, reduceDetector,
-    type DetectorAction, type DetectorEvent, type DetectorState, type TimerId,
+    type DetectorAction, type DetectorEvent, type DetectorState, type ScanHealth, type TimerId,
 } from './meeting-detection/meetingDetectorCore';
-import { classifyEntry, eligibleCandidates } from './meeting-detection/appCatalog';
-import { createMicUsageProvider } from './meeting-detection/consentStorePoller';
+import { classifyEntry, eligibleCandidates, type CatalogConfig } from './meeting-detection/appCatalog';
+import { createMicUsageProvider, MIC_ROOT, MIC_ROOT_HKLM, WEBCAM_ROOT, WEBCAM_ROOT_HKLM } from './meeting-detection/consentStorePoller';
+import { resolveTeamsPfn } from './meeting-detection/teamsPfnResolver';
+import {
+    createLivenessTracking, dropDeadEntries, exesNeedingLivenessCheck, inUseNonPackagedExes,
+    recordChecks, trackInUse, type LivenessTracking,
+} from './meeting-detection/livenessGuard';
+import {
+    activeQuarantines, claimantKey, createChurnState, dropQuarantinedEntries, inUseClaimants,
+    isQuarantined, recordTransitions, transitionsBetween, type ChurnState,
+} from './meeting-detection/churnQuarantine';
 import {
     countdownToastSpec, detectionToastSpec, endedToastSpec, graceToastSpec, sleepToastSpec,
     type ToastSpec,
 } from './meeting-detection/toastCopy';
 
-const POLL_INTERVAL_MS = 3000;
+// 1.5 s (compliance fix R6): camsvc's own write latency measured live on this machine is
+// Start +1.45 s / Stop ≤ ~1 s (addenda §3.1g — first published numbers); a 750 ms–2 s poll
+// matches the OS's write latency, so 3 s was leaving detection latency on the table. The
+// R9 short-circuit in applyReduction keeps no-change ticks side-effect-free.
+// Exported (review round 4, P2-1) so tests can pin that this exact cadence is injected into
+// the core config's pollIntervalMs (the mic-released grace freshness gate depends on it).
+export const POLL_INTERVAL_MS = 1500;
 const LEDGER_MAX = 50;
 const LEDGER_SERVED = 20;
 
@@ -75,9 +91,33 @@ export class MeetingDetector extends EventEmitter {
     private activeToast: { detectionId: string | null; close: () => void } | null = null;
     private lastCountdownSecondsLeft: number | null = null;
     private suspended = false;
-    // Set on system resume: the next poll is a baseline scan (stale-Start zombie guard +
-    // cold-start copy) because onResume re-baselined `holding` (banner divergence D2).
-    private resumeRebaselinePending = false;
+    // Set at init and on system resume: the NEXT SUCCESSFUL scan is a baseline scan
+    // (stale-Start zombie guard + cold-start copy). Cleared only on scan success — a failed
+    // scan must not consume the baseline (R7).
+    private baselineScanPending = false;
+    // Baseline generation counter (review round 4, P2-2): handleResume increments it; a scan
+    // captures the generation at start and may clear the flag only if no NEW baseline request
+    // arrived mid-flight. Covers the residual straddle where a scan that STARTED as baseline
+    // spans suspend→resume (10+ s in-flight is possible via awaited tasklist checks) and
+    // would otherwise consume the fresh resume's flag with pre-suspend data.
+    private baselineGen = 0;
+    // R2: runtime-resolved new-Teams PFN (null until/unless resolution succeeds).
+    private teamsPfn: string | null = null;
+    // R3: liveness continuity tracking + adapter cache of alive-results.
+    private liveness: LivenessTracking = createLivenessTracking();
+    private lastAliveResult = new Map<string, boolean>();
+    private livenessDrops = new Map<string, number>(); // exe basename → last drop time (diagnostics)
+    // R4: churn quarantine state + previous poll's in-use claimant set.
+    private churn: ChurnState = createChurnState();
+    private prevInUseClaimants: string[] | null = null;
+    // R7: last scan error surfaced by diagnostics.
+    private lastScanError: string | null = null;
+    // R9 short-circuit: last snapshot broadcast to the renderer/tray.
+    private lastBroadcastSnapshotJson: string | null = null;
+    // Reentrancy latch: at most one scanAndDispatch in flight (the 1.5 s tick can overtake
+    // a scan slowed by awaited tasklist checks; overlap would dispatch out of order and
+    // fake churn transitions).
+    private scanInFlight = false;
 
     private constructor() {
         super();
@@ -95,9 +135,19 @@ export class MeetingDetector extends EventEmitter {
 
     public init(host: MeetingDetectorHost): void {
         this.host = host;
-        this.state = createInitialState(host.getSettings());
-        // Cold-start scan (§2e) before normal polling begins.
-        void this.scanAndDispatch(true).finally(() => this.startPolling());
+        // pollIntervalMs is injected into the core config (review round 4, P2-1): the core's
+        // mic-released grace freshness gate must run on the REAL host cadence, not a
+        // coincidentally-equal fallback constant.
+        this.state = createInitialState({ ...host.getSettings(), pollIntervalMs: POLL_INTERVAL_MS });
+        // R2: resolve the new-Teams PFN in the background — cached, never blocks startup,
+        // graceful fallback to the catalog's 'msteams' substring match on failure/timeout.
+        if (process.platform === 'win32') {
+            void resolveTeamsPfn().then((pfn) => { this.teamsPfn = pfn; });
+        }
+        // Cold-start scan (§2e) before normal polling begins. The baseline flag is consumed
+        // by the first SUCCESSFUL scan (R7: a failed scan must not eat the zombie guard).
+        this.baselineScanPending = true;
+        void this.scanAndDispatch().finally(() => this.startPolling());
     }
 
     // ── polling ─────────────────────────────────────────────────────────────
@@ -105,35 +155,158 @@ export class MeetingDetector extends EventEmitter {
     private startPolling(): void {
         if (this.pollTimer || !this.state) return;
         if (!this.state.config.enabled) return;
-        this.pollTimer = setInterval(() => { void this.scanAndDispatch(false); }, POLL_INTERVAL_MS);
+        this.pollTimer = setInterval(() => { void this.scanAndDispatch(); }, POLL_INTERVAL_MS);
     }
 
     private stopPolling(): void {
         if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     }
 
-    private async scanAndDispatch(coldStart: boolean): Promise<void> {
+    private catalogConfig(): CatalogConfig | undefined {
+        return this.teamsPfn ? { teamsPfn: this.teamsPfn } : undefined;
+    }
+
+    private async scanAndDispatch(): Promise<void> {
+        // Reentrancy latch (review P2): the 1.5 s tick can overtake a scan slowed by the
+        // awaited tasklist checks (10 s timeout each) — overlapping scans would dispatch
+        // out of order and fake churn transitions in the prevInUseClaimants diff. One scan
+        // at a time; an overtaken tick is simply skipped (the next tick rescans).
+        if (this.scanInFlight) return;
+        this.scanInFlight = true;
+        try {
+            await this.scanAndDispatchInner();
+        } finally {
+            this.scanInFlight = false;
+        }
+    }
+
+    private async scanAndDispatchInner(): Promise<void> {
         if (!this.state || this.suspended) return;
         // Baseline scans — boot cold start and the first poll after resume — apply the
         // stale-Start zombie guard (Task 2) and flag coldStart for the T4 "already" copy.
-        const baseline = coldStart || this.resumeRebaselinePending;
-        this.resumeRebaselinePending = false;
-        const snap = await this.provider.scanOnce();
+        const baseline = this.baselineScanPending;
+        // Review round 4, P2-2: capture the baseline generation at scan start — if
+        // handleResume fires mid-await (new generation), this scan's data predates the
+        // resume and must not consume the fresh flag.
+        const baselineGenAtStart = this.baselineGen;
+        const raw = await this.provider.scanOnce();
+
+        // R7 three-outcome rule: a failed scan or a denied privacy toggle carries NO release
+        // information — dispatch the health signal and nothing else. The baseline flag is
+        // NOT consumed: the next successful scan is still the baseline.
+        if (raw.scanFailed || raw.consentDenied) {
+            this.lastScanError = raw.scanError ?? null;
+            const scanHealth: ScanHealth = raw.consentDenied ? 'denied' : 'failed';
+            this.dispatch({ type: 'poll', nowMs: Date.now(), candidates: [], coldStart: baseline, scanHealth });
+            return;
+        }
+        this.lastScanError = null;
+        // Review round 3 P2 + round 4 P2-2: only a scan that STARTED as baseline consumes
+        // the flag, and only if no NEW baseline request (handleResume incrementing
+        // baselineGen) arrived while it was in flight. Both straddle shapes are covered:
+        // - started NON-baseline, flag set mid-await → `baseline` is false → flag survives;
+        // - started AS baseline, suspend→resume mid-await → generation moved on → this
+        //   scan's pre-suspend data must not consume the fresh resume's flag.
+        if (baseline && this.baselineGen === baselineGenAtStart) this.baselineScanPending = false;
+        const nowMs = Date.now();
+
+        // R3 asymmetric staleness guard (adapter half — decisions are pure, livenessGuard.ts):
+        // baseline in-use or >30 min continuously in-use NonPackaged claimants get a process
+        // liveness check (≤1/exe/60 s); dead process → zombie leaf → treated as released.
+        const rawInUseExes = inUseNonPackagedExes(raw);
+        // Review P1 (fail-open): a cached "dead" verdict is only valid for the CONTINUOUS
+        // in-use run it was observed in. When an exe leaves the raw in-use set (continuity
+        // break — e.g. the relaunched app did a brief acquire/release), the stale verdict is
+        // pruned; a later real acquisition is transition-observed, not suspicious, and must
+        // never be dropped on the old verdict. Also prunes livenessDrops so the R8 diagnose
+        // reason cannot outlive recovery.
+        {
+            const present = new Set(rawInUseExes);
+            for (const exe of [...this.lastAliveResult.keys()]) {
+                if (!present.has(exe)) this.lastAliveResult.delete(exe);
+            }
+            for (const exe of [...this.livenessDrops.keys()]) {
+                if (!present.has(exe)) this.livenessDrops.delete(exe);
+            }
+        }
+        this.liveness = trackInUse(this.liveness, rawInUseExes, nowMs, baseline);
+        const toCheck = exesNeedingLivenessCheck(this.liveness, nowMs);
+        if (toCheck.length > 0) {
+            this.liveness = recordChecks(this.liveness, toCheck, nowMs);
+            const results = await this.checkProcessesAlive(toCheck);
+            for (const [exe, alive] of results) {
+                this.lastAliveResult.set(exe, alive);
+                // A live check finding the process running clears the drop record (review
+                // P2: diagnose must not keep reporting 'liveness-dropped' after recovery).
+                if (alive) this.livenessDrops.delete(exe);
+            }
+        }
+        const dead = new Set([...this.lastAliveResult].filter(([, alive]) => !alive).map(([exe]) => exe));
+        const { snapshot: lively, dropped } = dropDeadEntries(raw, dead);
+        for (const exe of dropped) {
+            if (!this.livenessDrops.has(exe)) {
+                console.log('[MeetingDetector] dropping zombie ConsentStore leaf (process not running):', exe);
+            }
+            this.livenessDrops.set(exe, nowMs);
+        }
+
+        // R4 churn quarantine (pure, churnQuarantine.ts): claimants flapping >6 transitions
+        // per rolling 60 s are excluded from eligibility for 10 min. Transitions are diffed
+        // on the RAW registry view so the churn itself is what gets measured.
+        const currClaimants = inUseClaimants(raw);
+        if (this.prevInUseClaimants !== null) {
+            this.churn = recordTransitions(this.churn, transitionsBetween(this.prevInUseClaimants, currClaimants), nowMs);
+        }
+        this.prevInUseClaimants = currClaimants;
+        // Review P2: quarantine governs candidate selection ONLY. Dropping the ACTIVE
+        // SESSION's own claimant would erase it from `present` and synthesize a mic release
+        // (grace → auto-end). Exempt every in-use claimant that classifies as the session's
+        // app so release/flap-cancel detection keeps seeing the truth.
+        let exemptClaimants: Set<string> | undefined;
+        const sessionAppId = this.state.session?.appId;
+        if (sessionAppId) {
+            exemptClaimants = new Set();
+            for (const e of [...lively.mic, ...lively.webcam]) {
+                if (!e.inUse) continue;
+                const c = classifyEntry(e, this.catalogConfig());
+                if (c.kind === 'known' && c.appId === sessionAppId) exemptClaimants.add(claimantKey(e));
+            }
+        }
+        const snap = dropQuarantinedEntries(lively, this.churn, nowMs, exemptClaimants);
+
         // Q12 divergence (plan decision #3): unknown mic holders are debug-logged, never prompted.
         for (const e of snap.mic) {
             if (!e.inUse) continue;
-            const c = classifyEntry(e);
+            const c = classifyEntry(e, this.catalogConfig());
             if (c.kind === 'unknown' && c.exeName && !this.loggedUnknownExes.has(c.exeName)) {
                 this.loggedUnknownExes.add(c.exeName);
                 console.log('[MeetingDetector] unknown process holding the microphone:', c.exeName);
             }
         }
-        const nowMs = Date.now();
         this.dispatch({
             type: 'poll', nowMs,
-            candidates: eligibleCandidates(snap, baseline ? { nowMs } : undefined),
+            candidates: eligibleCandidates(snap, baseline ? { nowMs } : undefined, this.catalogConfig()),
             coldStart: baseline,
         });
+    }
+
+    // R3 adapter: `tasklist /FI "IMAGENAME eq <exe>"` per exe. A check failure counts as
+    // ALIVE — dropping a leaf on tooling failure would fake a mic release (R7 posture).
+    private async checkProcessesAlive(exes: string[]): Promise<Map<string, boolean>> {
+        const { execFile } = require('child_process') as typeof import('child_process');
+        const check = (exe: string): Promise<[string, boolean]> =>
+            new Promise((resolve) => {
+                execFile(
+                    'tasklist.exe',
+                    ['/FI', `IMAGENAME eq ${exe}`, '/FO', 'CSV', '/NH'],
+                    { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 10_000 },
+                    (err, stdout) => {
+                        if (err) return resolve([exe, true]); // fail open
+                        resolve([exe, String(stdout).toLowerCase().includes(exe.toLowerCase())]);
+                    },
+                );
+            });
+        return new Map(await Promise.all(exes.map(check)));
     }
 
     // ── core dispatch + effects ─────────────────────────────────────────────
@@ -164,7 +337,14 @@ export class MeetingDetector extends EventEmitter {
         this.state = state;
         let pendingResolvedId: string | null = null;
         for (const a of actions) this.applyAction(a, preSessionId, (id) => { pendingResolvedId = id; }, () => pendingResolvedId, () => { pendingResolvedId = null; });
-        this.host.broadcast('meeting-detection:changed', this.getSnapshot());
+        // R9 short-circuit: a steady-state poll tick that produced no actions and no material
+        // snapshot change causes NO side effects — no renderer broadcast, no tray rebuild
+        // (load-bearing at the 1.5 s poll rate).
+        const snapshot = this.getSnapshot();
+        const snapshotJson = JSON.stringify(snapshot);
+        if (actions.length === 0 && snapshotJson === this.lastBroadcastSnapshotJson) return;
+        this.lastBroadcastSnapshotJson = snapshotJson;
+        this.host.broadcast('meeting-detection:changed', snapshot);
         this.host.updateTrayMenu();
     }
 
@@ -279,6 +459,19 @@ export class MeetingDetector extends EventEmitter {
                 this.refreshConfig();
                 return;
             }
+            case 'detection-health-changed': {
+                // R7: surfaced via the tray status line + settings hint (broadcast/tray refresh
+                // follow in applyReduction because actions were produced).
+                if (a.health === 'cannot-detect') {
+                    console.warn('[MeetingDetector] detection unavailable:', a.reason,
+                        this.lastScanError ? `(${this.lastScanError})` : '');
+                    this.emit('scan-failed', { reason: a.reason });
+                } else {
+                    console.log('[MeetingDetector] detection recovered');
+                    this.emit('scan-recovered');
+                }
+                return;
+            }
         }
     }
 
@@ -344,11 +537,85 @@ export class MeetingDetector extends EventEmitter {
     }
 
     public getSnapshot(): MeetingDetectionSnapshot {
-        return this.state ? buildSnapshot(this.state) : { detectorState: 'idle', cooldowns: [] };
+        return this.state ? buildSnapshot(this.state) : { detectorState: 'idle', detectionHealth: 'ok', cooldowns: [] };
     }
 
     public getRecentDetections(): RecentDetection[] {
         return this.ledger.slice(0, LEDGER_SERVED);
+    }
+
+    // R8 diagnostic surface (addenda 3.1d: "a user-invoked 'why do you think the mic is in
+    // use?' listing every leaf ... is a product requirement"). One fresh 4-root scan; EVERY
+    // leaf (not just in-use) with hive/path/claimant/classification/timestamps and the
+    // exclusion reason. ON-DEMAND ONLY — never logged, never persisted (app-name privacy).
+    public async getDiagnosticSnapshot(): Promise<MeetingDetectionDiagnostics> {
+        const nowMs = Date.now();
+        const scan: UsageSnapshot = this.provider.scanAllLeaves
+            ? await this.provider.scanAllLeaves()
+            : await this.provider.scanOnce();
+        const health = this.state?.detectionHealth ?? 'ok';
+        const quarantined = activeQuarantines(this.churn, nowMs);
+        const diagnostics: MeetingDetectionDiagnostics = {
+            at: nowMs,
+            detectionHealth: scan.scanFailed || scan.consentDenied ? 'cannot-detect' : health,
+            quarantined,
+            leaves: [],
+        };
+        if (scan.scanFailed) diagnostics.scanFailed = true;
+        if (scan.consentDenied) diagnostics.consentDenied = true;
+        const lastError = scan.scanError ?? this.lastScanError;
+        if (lastError) diagnostics.lastScanError = lastError;
+
+        const cfg = this.state?.config;
+        const rootOf = (capability: 'microphone' | 'webcam', hive: 'HKCU' | 'HKLM'): string =>
+            capability === 'microphone'
+                ? (hive === 'HKCU' ? MIC_ROOT : MIC_ROOT_HKLM)
+                : (hive === 'HKCU' ? WEBCAM_ROOT : WEBCAM_ROOT_HKLM);
+        // Second-signal check: which known appIds hold the webcam right now.
+        const webcamApps = new Set<string>();
+        for (const e of scan.webcam) {
+            if (!e.inUse) continue;
+            const c = classifyEntry(e, this.catalogConfig());
+            if (c.kind === 'known') webcamApps.add(c.appId);
+        }
+        const iso = (ms?: number): string | undefined =>
+            ms === undefined ? undefined : new Date(ms).toISOString();
+
+        for (const capability of ['microphone', 'webcam'] as const) {
+            for (const e of (capability === 'microphone' ? scan.mic : scan.webcam)) {
+                const c = classifyEntry(e, this.catalogConfig());
+                const leaf: MeetingDetectionDiagnosticLeaf = {
+                    capability,
+                    hive: e.hive,
+                    keyPath: `${rootOf(capability, e.hive)}\\${e.rawChildKey}`,
+                    claimant: e.packaged ? e.key : (e.exePath ?? e.key),
+                    packaged: e.packaged,
+                    classification: c.kind,
+                    inUse: e.inUse,
+                    lastStartMs: e.lastStartMs,
+                    lastStartIso: iso(e.lastStartMs),
+                    lastStopMs: e.lastStopMs,
+                    lastStopIso: iso(e.lastStopMs),
+                };
+                if (c.kind === 'known') {
+                    leaf.appId = c.appId;
+                    leaf.appName = c.appName;
+                    leaf.category = c.category;
+                }
+                if (e.inUse) {
+                    const key = claimantKey(e);
+                    if (c.kind === 'denied') leaf.suppressReason = 'denied';
+                    else if (c.kind === 'unknown') leaf.suppressReason = 'unknown';
+                    else if (this.livenessDrops.has(key)) leaf.suppressReason = 'liveness-dropped';
+                    else if (isQuarantined(this.churn, key, nowMs)) leaf.suppressReason = 'quarantined';
+                    else if (cfg?.ignoredApps.includes(c.appId)) leaf.suppressReason = 'ignored';
+                    else if (this.state?.cooldowns[c.appId] && this.state.cooldowns[c.appId].untilMs > nowMs) leaf.suppressReason = 'cooldown';
+                    else if (capability === 'microphone' && c.requiresSecondSignal && !webcamApps.has(c.appId)) leaf.suppressReason = 'second-signal-missing';
+                }
+                diagnostics.leaves.push(leaf);
+            }
+        }
+        return diagnostics;
     }
 
     public clearRecentDetections(): void {
@@ -390,12 +657,15 @@ export class MeetingDetector extends EventEmitter {
         const snap = this.getSnapshot();
         const items: Array<Record<string, unknown>> = [];
 
-        // 1. Status item (disabled).
+        // 1. Status item (disabled). R7: a live session outranks the unavailable line; blind
+        // detection outranks the mode label.
         const modeLabel = cfg.mode === 'auto' ? 'Start automatically' : cfg.mode === 'off' ? 'Off' : 'Ask me';
         items.push({
             label: snap.detectorState === 'recording-auto' && snap.session
                 ? `Recording · ${snap.session.appName}`
-                : `Meeting detection · ${modeLabel}`,
+                : snap.detectionHealth === 'cannot-detect'
+                    ? 'Meeting detection · unavailable'
+                    : `Meeting detection · ${modeLabel}`,
             enabled: false,
         });
 
@@ -440,7 +710,9 @@ export class MeetingDetector extends EventEmitter {
 
     public refreshConfig(): void {
         if (!this.host || !this.state) return;
-        const config = this.host.getSettings();
+        // pollIntervalMs injection (review round 4, P2-1) — same spread as init, so a
+        // settings change never drops the cadence from the core config.
+        const config = { ...this.host.getSettings(), pollIntervalMs: POLL_INTERVAL_MS };
         this.applyReduction({ type: 'config-changed', nowMs: Date.now(), config });
         if (config.enabled && !this.suspended) this.startPolling(); else this.stopPolling();
         this.host.broadcast('meeting-detection:settings-changed', this.getSettingsForRenderer());
@@ -456,7 +728,10 @@ export class MeetingDetector extends EventEmitter {
     public handleResume(): void {
         this.suspended = false;
         this.dispatch({ type: 'system-resume', nowMs: Date.now() }); // onResume re-baselines `holding`
-        this.resumeRebaselinePending = true; // next poll = baseline scan (zombie guard + coldStart copy)
+        // New baseline generation (review round 4, P2-2): a scan already in flight — even one
+        // that itself started as baseline — must not consume this fresh request.
+        this.baselineGen += 1;
+        this.baselineScanPending = true; // next SUCCESSFUL poll = baseline scan (zombie guard + coldStart copy)
         if (this.state?.config.enabled) this.startPolling();
     }
 

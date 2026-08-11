@@ -1541,6 +1541,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeIgnoredMeetingApp: (appId: string) =>
     ipcRenderer.invoke('meeting-detection:remove-ignored', { appId }),
   getMeetingDetectionSettings: () => ipcRenderer.invoke('meeting-detection:get-settings'),
+  diagnoseMeetingDetection: () => ipcRenderer.invoke('meeting-detection:diagnose'),
   setMeetingDetectionSetting: (key: string, value: unknown) =>
     ipcRenderer.invoke('meeting-detection:set-setting', { key, value }),
   onMeetingDetectionPrompt: (callback: (payload: any) => void) => {

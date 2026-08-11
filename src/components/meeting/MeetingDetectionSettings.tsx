@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
-    MeetingDetectionOutcome, MeetingDetectionSettingsPayload, MeetingRecentDetection,
+    MeetingDetectionDiagnosticLeaf, MeetingDetectionDiagnostics, MeetingDetectionOutcome,
+    MeetingDetectionSettingsPayload, MeetingRecentDetection,
 } from '../../types/electron';
 
 // Settings → "Meeting detection" (design doc §3.7 rows 1–6, plus the Advanced group from the
@@ -31,15 +32,21 @@ const fmtDate = (ms: number) =>
 export default function MeetingDetectionSettings() {
     const [data, setData] = useState<MeetingDetectionSettingsPayload | null>(null);
     const [recent, setRecent] = useState<MeetingRecentDetection[]>([]);
+    const [health, setHealth] = useState<'ok' | 'cannot-detect'>('ok');
+    const [diagText, setDiagText] = useState<string | null>(null);
+    const [diagBusy, setDiagBusy] = useState(false);
 
     const refresh = () => {
         window.electronAPI?.getMeetingDetectionSettings?.().then(setData).catch(() => { });
         window.electronAPI?.getMeetingDetectionRecent?.().then(setRecent).catch(() => { });
+        window.electronAPI?.getMeetingDetectionState?.()
+            .then((s) => setHealth(s.detectionHealth ?? 'ok')).catch(() => { });
     };
 
     useEffect(() => {
         const unsubSettings = window.electronAPI?.onMeetingDetectionSettingsChanged?.(setData);
-        const unsubChanged = window.electronAPI?.onMeetingDetectionChanged?.(() => {
+        const unsubChanged = window.electronAPI?.onMeetingDetectionChanged?.((snapshot) => {
+            setHealth(snapshot.detectionHealth ?? 'ok');
             window.electronAPI?.getMeetingDetectionRecent?.().then(setRecent).catch(() => { });
         });
         refresh();
@@ -48,6 +55,14 @@ export default function MeetingDetectionSettings() {
             unsubChanged?.();
         };
     }, []);
+
+    const runDiagnose = () => {
+        setDiagBusy(true);
+        window.electronAPI?.diagnoseMeetingDetection?.()
+            .then((d) => setDiagText(formatDiagnostics(d)))
+            .catch(() => setDiagText('Diagnostics failed.'))
+            .finally(() => setDiagBusy(false));
+    };
 
     if (!data) return null;
     const s = data.settings;
@@ -67,6 +82,13 @@ export default function MeetingDetectionSettings() {
             <p className="mb-2 text-xs text-text-secondary">
                 Detect meeting apps using the microphone and offer to record
             </p>
+            {health === 'cannot-detect' && (
+                <p className="mb-2 rounded-lg border border-border-subtle bg-bg-card px-3 py-2 text-xs text-text-secondary">
+                    Meeting detection is currently unavailable. Windows is not reporting microphone
+                    usage — check that microphone access is allowed in Windows Settings &gt; Privacy
+                    &amp; security &gt; Microphone, then use Diagnose below.
+                </p>
+            )}
             <div className="rounded-xl border border-border-subtle bg-bg-card divide-y divide-border-subtle/40">
 
                 {/* Row 1 — master toggle */}
@@ -209,9 +231,70 @@ export default function MeetingDetectionSettings() {
                         onChange={(v) => set('dwellSec', v)}
                     />
                 </div>
+
+                {/* Row 8 — Diagnose (compliance fix R8): one fresh scan across every registry
+                    root, every leaf with the exclusion reason. On-demand only — the result is
+                    rendered here and never logged or persisted. */}
+                <div className="px-4 py-3">
+                    <div className="mb-2 flex items-center justify-between">
+                        <div>
+                            <h4 className="text-sm font-bold text-text-primary">Diagnose</h4>
+                            <p className="mt-0.5 text-xs text-text-secondary">
+                                List every app Windows reports as using the microphone or camera
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={diagBusy}
+                            className="rounded-full border border-border-subtle px-3 py-1 text-[12px] text-text-secondary hover:text-text-primary disabled:opacity-40"
+                            onClick={runDiagnose}
+                        >
+                            {diagBusy ? 'Scanning…' : 'Diagnose'}
+                        </button>
+                    </div>
+                    {diagText !== null && (
+                        <pre className="max-h-64 overflow-auto whitespace-pre rounded-lg border border-border-subtle bg-bg-toggle-switch/30 p-2 font-mono text-[11px] leading-4 text-text-secondary">
+                            {diagText}
+                        </pre>
+                    )}
+                </div>
             </div>
         </div>
     );
+}
+
+function formatDiagnostics(d: MeetingDetectionDiagnostics): string {
+    const lines: string[] = [];
+    lines.push(`Scanned ${new Date(d.at).toLocaleString()}`);
+    lines.push(`Detection health: ${d.detectionHealth === 'ok' ? 'ok' : 'cannot detect'}`);
+    if (d.scanFailed) lines.push('Scan failed: registry query error.');
+    if (d.lastScanError) lines.push(`Last scan error: ${d.lastScanError}`);
+    if (d.consentDenied) lines.push('Microphone access is denied in Windows privacy settings.');
+    if (d.quarantined.length > 0) {
+        lines.push(`Quarantined (churn): ${d.quarantined.map((q) => `${q.claimant} until ${new Date(q.untilMs).toLocaleTimeString()}`).join(', ')}`);
+    }
+    lines.push('');
+    const fmt = (leaf: MeetingDetectionDiagnosticLeaf): string => {
+        const cls = leaf.classification === 'known' ? `known: ${leaf.appName ?? leaf.appId}` : leaf.classification;
+        const parts = [
+            `[${leaf.hive} ${leaf.capability === 'microphone' ? 'mic' : 'cam'}]`,
+            leaf.claimant,
+            leaf.inUse ? 'IN USE' : 'idle',
+            cls,
+        ];
+        if (leaf.lastStartIso) parts.push(`start ${leaf.lastStartIso}`);
+        if (leaf.lastStopIso) parts.push(`stop ${leaf.lastStopIso}`);
+        if (leaf.suppressReason) parts.push(`suppressed: ${leaf.suppressReason}`);
+        return parts.join(' · ');
+    };
+    const inUse = d.leaves.filter((l) => l.inUse);
+    const idle = d.leaves.filter((l) => !l.inUse);
+    lines.push(`In use (${inUse.length}):`);
+    lines.push(...(inUse.length ? inUse.map(fmt) : ['  none']));
+    lines.push('');
+    lines.push(`Not in use (${idle.length}):`);
+    lines.push(...idle.map(fmt));
+    return lines.join('\n');
 }
 
 function AdvancedSlider({ label, unit, min, max, value, hint, onChange }: {
