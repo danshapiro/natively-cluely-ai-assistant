@@ -60,7 +60,7 @@ export interface Meeting {
         items?: string[];
     }>;
     calendarEventId?: string;
-    source?: 'manual' | 'calendar';
+    source?: 'manual' | 'calendar' | 'auto-detected';
     isProcessed?: boolean;
     summaryStatus?: SummaryStatus;
 }

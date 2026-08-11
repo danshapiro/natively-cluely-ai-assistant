@@ -228,6 +228,9 @@ import ResizeToggle from './ui/ResizeToggle';
 import RollingTranscript from './ui/RollingTranscript';
 import AudioSourcePills, { AudioSourcePillState, AudioSourceSide } from './ui/AudioSourcePills';
 import TopPill from './ui/TopPill';
+import OverlayProvenanceBadge from './meeting/OverlayProvenanceBadge';
+import EndingGraceStrip from './meeting/EndingGraceStrip';
+import type { MeetingDetectionSnapshot } from '../types/electron';
 
 // PERF: hoisted plugin arrays. ReactMarkdown receives `remarkPlugins` and
 // `rehypePlugins` as new array literals if defined inline at the call site —
@@ -688,6 +691,10 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   // Debug meeting-audio recording indicator (docs/designs/meeting-audio-recording.md):
   // driven purely by the main process's recording-status broadcast.
   const [debugRecording, setDebugRecording] = useState(false);
+  // Meeting-detection provenance (docs/designs/meeting-detection-ui.md §3.5): driven purely by
+  // the main process's meeting-detection broadcasts.
+  const [detectionSnapshot, setDetectionSnapshot] = useState<MeetingDetectionSnapshot | null>(null);
+  const [graceSecondsLeft, setGraceSecondsLeft] = useState<number | null>(null);
   const [sttInterviewerError, setSttInterviewerError] = useState<string>('');
   const [sttInterviewerProvider, setSttInterviewerProvider] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -2860,6 +2867,19 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
       .then((status) => setDebugRecording(status.recording))
       .catch(() => {});
     return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    const unsubChanged = window.electronAPI?.onMeetingDetectionChanged?.((snap) => {
+      setDetectionSnapshot(snap);
+      if (snap.detectorState !== 'ending-grace') setGraceSecondsLeft(null);
+    });
+    const unsubGrace = window.electronAPI?.onMeetingDetectionGrace?.((g) => setGraceSecondsLeft(g.secondsLeft));
+    window.electronAPI?.getMeetingDetectionState?.().then(setDetectionSnapshot).catch(() => {});
+    return () => {
+      unsubChanged?.();
+      unsubGrace?.();
+    };
   }, []);
 
   // ── PERF: streaming-token rAF coalescing ─────────────────────────────────
@@ -7089,6 +7109,26 @@ Provide only the answer, nothing else.`;
                   </button>
                 </div>
               </div>
+              {detectionSnapshot?.session && (
+                <div className="absolute bottom-2 left-2 z-40 flex flex-col items-start gap-1.5">
+                  {detectionSnapshot.detectorState === 'ending-grace' && graceSecondsLeft !== null && (
+                    <EndingGraceStrip
+                      appName={detectionSnapshot.session.appName}
+                      secondsLeft={graceSecondsLeft}
+                      onKeep={() => {
+                        void window.electronAPI?.respondToMeetingDetection?.({
+                          detectionId: detectionSnapshot.session?.detectionId,
+                          action: 'keep-recording',
+                        });
+                      }}
+                    />
+                  )}
+                  <OverlayProvenanceBadge
+                    appName={detectionSnapshot.session.appName}
+                    kept={detectionSnapshot.session.kept}
+                  />
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}

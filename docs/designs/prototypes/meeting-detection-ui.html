@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meeting detection — UI prototype</title>
+<!--
+  Interactive prototype of docs/designs/meeting-detection-ui.md (Draft 2026-08-10)
+  Self-contained: inline CSS + vanilla JS, file:// safe, no external resources.
+  Drives the section 2 state machine; section 3 surfaces are live mocks with exact spec copy.
+  Prototype accelerations (production values stay in the on-screen copy):
+    - 10-minute dismissal cooldown -> 30 s
+    - 25-second ENDING_GRACE       -> 5 s
+    - 30-second prompt lifetime    -> 15 s
+    - 120 s minimum session rule   -> 8 s
+-->
+<style>
+:root{
+  --bg:#0d0d0f; --panel:#141417; --line:#26262c;
+  --text:#e6e6ea; --muted:#9a9aa3; --faint:#63636d;
+  --amber:#e2a63d; --red:#e15555; --good:#4caf7d; --link:#7daaee;
+  --mono:ui-monospace,"Cascadia Mono","Segoe UI Mono",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:none;text-align:left}
+select{font:inherit}
+.hidden{display:none!important}
+code{font-family:var(--mono);font-size:11px;color:var(--muted)}
+
+/* ---------- page layout ---------- */
+#rail{position:fixed;inset:0 auto 0 0;width:298px;overflow-y:auto;
+  background:#101013;border-right:1px solid var(--line);padding:16px 14px 40px}
+#app{margin-left:298px;padding:24px 32px 90px;max-width:920px}
+.stage-title{font-size:17px;font-weight:650;letter-spacing:.01em}
+.stage-sub{color:var(--muted);font-size:12px;margin-top:4px}
+.stage-note{margin-top:12px;font-size:11.5px;color:var(--faint);border:1px dashed var(--line);
+  border-radius:8px;padding:8px 11px;max-width:700px}
+.stage-note b{color:var(--muted);font-weight:600}
+.surface{margin-top:30px}
+.slabel{display:flex;align-items:baseline;gap:10px;margin-bottom:9px;flex-wrap:wrap}
+.slabel h2{font-size:11px;font-weight:650;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.slabel .spec{font-size:10.5px;font-family:var(--mono);color:var(--faint)}
+.slabel .live{font-size:10.5px;font-family:var(--mono);color:var(--good)}
+.frame{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.empty-hint{color:var(--faint);font-size:12px;padding:16px 2px;font-style:italic}
+
+/* ---------- shared buttons + fields ---------- */
+.btn{display:inline-block;padding:6px 12px;border-radius:7px;border:1px solid var(--line);
+  background:#1d1d22;color:var(--text);transition:background .12s}
+.btn:hover{background:#232329}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:#e6e6ea;color:#101013;border-color:transparent;font-weight:600}
+.btn.primary:hover{background:#fff;text-align:center}
+.btn.ghost{background:transparent;color:var(--muted)}
+.btn.ghost:hover{color:var(--text);background:rgba(255,255,255,.05)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+/* ---------- control rail ---------- */
+.rail-title{font-size:13px;font-weight:650;margin-bottom:2px}
+.rail-sub{font-size:10.5px;color:var(--faint);margin-bottom:4px}
+.rail-h{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+  margin:16px 0 6px;font-weight:650}
+.simrow{display:block;width:100%;margin-bottom:6px;padding:7px 10px;
+  border:1px solid var(--line);border-radius:7px;background:#17171b;color:var(--text)}
+.simrow:hover{background:#1f1f25;border-color:#34343c}
+.simrow small{color:var(--faint);display:block;font-size:10.5px;margin-top:1px}
+.simrow.reset{border-style:dashed;color:var(--muted)}
+.field{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.field label{color:var(--muted);font-size:12px}
+.field select{background:#1c1c21;color:var(--text);border:1px solid var(--line);border-radius:6px;
+  padding:4px 6px;font-size:12px;max-width:170px}
+.stateread{margin-top:4px;display:flex;align-items:center;gap:8px;padding:8px 10px;
+  border:1px solid var(--line);border-radius:8px;background:#141418}
+.stateread .dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.stateread b{font-family:var(--mono);font-size:12px;letter-spacing:.06em}
+.stateread .sub{color:var(--faint);font-size:10.5px;font-family:var(--mono);margin-left:auto;text-align:right}
+#elog{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:#0c0c0e;
+  padding:8px 9px;font-family:var(--mono);font-size:10.5px;min-height:64px}
+#elog div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:1px 0;color:var(--muted)}
+#elog div:first-child{color:var(--text)}
+#elog .t{color:var(--faint)}
+.modehint{font-size:10px;color:var(--faint);margin-top:6px;line-height:1.5}
+
+/* ---------- v2 prompt window (section 3.2, 348x192 frameless) ---------- */
+.pw{width:348px;height:192px;position:absolute;z-index:60;border-radius:10px;
+  background:#1a1a1f;border:1px solid #33333b;box-shadow:0 18px 50px rgba(0,0,0,.6);
+  display:flex;flex-direction:column;overflow:hidden;user-select:none}
+.pw-title{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px 0 12px;
+  border-bottom:1px solid var(--line);cursor:move;background:#1e1e24;flex:none}
+.pw-dot{width:9px;height:9px;border-radius:50%;flex:none}
+.pw-dot.amber{background:var(--amber);animation:pulse 1.6s ease-in-out infinite}
+.pw-dot.red{background:var(--red)}
+@keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(226,166,61,.35)}
+  50%{opacity:.55;box-shadow:0 0 0 5px rgba(226,166,61,0)}}
+.pw-ttl{font-size:12.5px;font-weight:650;letter-spacing:.02em}
+.pw-x{margin-left:auto;color:var(--faint);font-size:12px;line-height:1;padding:4px 6px;border-radius:5px}
+.pw-x:hover{color:var(--text);background:rgba(255,255,255,.07)}
+.pw-body{flex:1;display:flex;flex-direction:column;padding:13px 14px 11px}
+.pw-copy{font-size:12.5px}
+.pw-copy .dim{color:var(--muted)}
+.pw-row{display:flex;align-items:center;gap:14px;flex:1}
+.pw-btns{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto}
+.pw-hint{font-size:10px;opacity:.5;margin-top:8px}
+.ring{position:relative;width:64px;height:64px;flex:none}
+.ring svg{display:block;transform:rotate(-90deg)}
+.ring .bgc{stroke:#2c2c33}
+.ring .fgc{stroke:var(--red);stroke-linecap:round;transition:stroke-dashoffset .9s linear}
+.ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+
+/* ---------- v1 native toast mock (section 3.1, top-right) ---------- */
+#toasts{position:fixed;top:14px;right:14px;z-index:80;display:flex;flex-direction:column;
+  gap:10px;width:364px;pointer-events:none}
+.toast{pointer-events:auto;background:#1f1f24;border:1px solid #34343c;border-radius:8px;
+  padding:10px 12px 11px;box-shadow:0 10px 30px rgba(0,0,0,.55);animation:tin .18s ease-out}
+@keyframes tin{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.toast .t-app{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--muted);margin-bottom:5px}
+.toast .t-mark{width:12px;height:12px;border-radius:3px;background:#3d3d46;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;font-size:7.5px;color:var(--muted);
+  font-family:var(--mono)}
+.toast .t-x{margin-left:auto;color:var(--faint);cursor:pointer;padding:1px 4px;font-size:11px}
+.toast .t-x:hover{color:var(--text)}
+.toast h4{font-size:12.5px;font-weight:650;margin-bottom:2px}
+.toast p{font-size:12px;color:var(--muted)}
+.toast .t-actions{display:flex;gap:14px;margin-top:9px}
+.toast .t-actions button{color:var(--link);font-size:12px;padding:2px 0}
+.toast .t-actions button:hover{text-decoration:underline}
+.toast .t-tag{font-family:var(--mono);font-size:9.5px;color:var(--faint);margin-left:4px}
+
+/* ---------- launcher mock (section 3.4) ---------- */
+.launcher{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.l-banner{display:none;border-left:2px solid var(--amber);background:#1d1a14;
+  padding:12px 14px;border-bottom:1px solid var(--line)}
+.l-banner.show{display:block}
+.l-banner p{font-size:12.5px;margin-bottom:9px}
+.l-banner p b{font-weight:650}
+.l-banner .lbtns{display:flex;gap:16px;align-items:center}
+.l-banner.quiet{display:none;align-items:center;gap:8px;border-left-color:#3d3d46;
+  background:#17171b;padding:10px 14px}
+.l-banner.quiet.show{display:flex}
+.l-banner.quiet p{margin:0;color:var(--muted);flex:1}
+.l-banner.quiet a{color:var(--link);font-size:12px;cursor:pointer}
+.l-banner.quiet a:hover{text-decoration:underline}
+.l-home{padding:26px 20px 24px;text-align:center}
+.l-cta{display:inline-block;padding:11px 34px;border-radius:9px;background:#e6e6ea;color:#101013;
+  font-weight:650;letter-spacing:.14em;font-size:12px;text-align:center}
+.l-cta:hover{background:#fff}
+.l-cap{color:var(--faint);font-size:11px;margin-top:9px}
+/* escalation: Radix toast on launcher focus (section 2d.3, simulated) */
+.l-esc{display:flex;align-items:center;gap:10px;margin:12px auto 0;padding:10px 12px;
+  background:#1f1f24;border:1px solid #34343c;border-radius:8px;font-size:12px;color:var(--muted);
+  width:fit-content;box-shadow:0 8px 24px rgba(0,0,0,.45);animation:tin .18s ease-out}
+.l-esc button{color:var(--link);font-size:12px}
+.l-esc button:hover{text-decoration:underline}
+.l-esc .esc-x{color:var(--faint);margin-left:2px}
+.l-esc .esc-cap{font-family:var(--mono);font-size:9px;color:var(--faint)}
+
+/* ---------- overlay mock (section 3.5) ---------- */
+.overlay{position:relative;height:170px;border-radius:12px;border:1px solid var(--line);
+  background:linear-gradient(180deg,#101013,#0b0b0d);overflow:hidden}
+.overlay .o-cap{position:absolute;top:10px;left:12px;font-family:var(--mono);font-size:10px;color:var(--faint)}
+.overlay .o-rect{position:absolute;inset:34px 12px 48px;border:1px dashed #232329;border-radius:8px;
+  display:flex;align-items:center;justify-content:center;color:var(--faint);font-size:11px;font-style:italic}
+.badge{position:absolute;left:12px;bottom:12px;font-size:12px;opacity:.6;color:var(--text);
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:20px;
+  padding:3px 10px;pointer-events:none}
+.grace{position:absolute;left:12px;bottom:46px;display:flex;align-items:center;gap:10px;
+  background:#241b12;border:1px solid #4a3a20;border-radius:8px;padding:5px 10px;
+  font-size:12px;color:#e8c98a}
+.grace b{font-variant-numeric:tabular-nums}
+.grace button{font-size:11.5px;color:var(--link)}
+.grace button:hover{text-decoration:underline}
+
+/* ---------- settings mock (section 3.7) ---------- */
+.settings{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.settings h3{font-size:13px;font-weight:650;margin-bottom:10px}
+.srow{padding:9px 0;border-top:1px solid rgba(255,255,255,.05);font-size:12.5px}
+.srow:first-of-type{border-top:none}
+#set-body.dim{opacity:.45;pointer-events:none}
+.rname{color:var(--muted);font-size:11px;margin-bottom:6px}
+.check{display:flex;align-items:center;gap:8px;cursor:pointer;width:fit-content}
+.radio{display:flex;align-items:center;gap:8px;padding:2.5px 0 2.5px 18px;cursor:pointer;color:var(--muted)}
+.radio.on{color:var(--text)}
+.pill{width:13px;height:13px;border-radius:50%;border:1px solid #4a4a54;flex:none;position:relative}
+.radio.on .pill::after{content:"";position:absolute;inset:2.5px;border-radius:50%;background:var(--amber)}
+.cbx{width:14px;height:14px;border-radius:4px;border:1px solid #4a4a54;flex:none;
+  display:flex;align-items:center;justify-content:center;font-size:10px;color:#101013}
+.check.on .cbx{background:var(--amber);border-color:var(--amber)}
+.kv{display:flex;align-items:center;justify-content:space-between;gap:10px;max-width:560px}
+.kv span{padding-left:18px;color:var(--muted)}
+.kv select{background:#1c1c21;color:var(--text);border:1px solid var(--line);border-radius:6px;
+  padding:4px 8px;font-size:12px}
+.kv select:disabled{opacity:.45}
+.mini-hint{font-size:11px;color:var(--faint);margin-top:5px;padding-left:18px}
+.ignored-row{display:flex;align-items:center;gap:10px;padding:4px 0 4px 18px;font-size:12px}
+.ignored-row span{flex:1;color:var(--muted)}
+.ignored-row button{font-size:11.5px;color:var(--link)}
+.ignored-row button:hover{text-decoration:underline}
+.empty5{padding:4px 0 4px 18px;color:var(--faint);font-size:12px}
+.recent-head{display:flex;justify-content:space-between;align-items:center;max-width:560px}
+.recent-head a{font-size:11.5px;color:var(--link);cursor:pointer}
+.recent-head a:hover{text-decoration:underline}
+#recent-list{margin-top:4px}
+.rrow{display:flex;gap:10px;padding:2.5px 0;font-size:12px;font-family:var(--mono)}
+.rrow .t{color:var(--faint);width:44px;flex:none}
+.rrow .a{color:var(--muted);width:80px;flex:none;overflow:hidden;text-overflow:ellipsis}
+</style>
+</head>
+<body>
+<aside id="rail">
+  <div class="rail-title">Detector simulation</div>
+  <div class="rail-sub">drives the section 2 state machine</div>
+
+  <div class="rail-h">Simulate</div>
+  <button class="simrow" id="sim-zoom">Zoom detected<small>meeting category → T1 · "Meeting detected"</small></button>
+  <button class="simrow" id="sim-slack">Slack huddle<small>huddle category → T3 · "Huddle detected"</small></button>
+  <button class="simrow" id="sim-discord">Discord call<small>call category → T2 · "Call detected"</small></button>
+  <button class="simrow" id="sim-mic">mic released<small>during auto RECORDING → ENDING_GRACE (T6)</small></button>
+  <button class="simrow" id="sim-silence">15-min silence<small>during auto RECORDING → ENDING_GRACE (T7)</small></button>
+  <button class="simrow" id="sim-cold">cold start<small>launch scan: Zoom already in a call (T4)</small></button>
+  <button class="simrow reset" id="sim-reset">Reset<small>clear runtime state (keeps ledger + ignored apps)</small></button>
+
+  <div class="rail-h">Settings (mirrors §3.7)</div>
+  <div class="field"><label>Mode</label>
+    <select id="sel-mode">
+      <option value="off">Off</option>
+      <option value="ask" selected>Ask me</option>
+      <option value="auto">Start automatically</option>
+    </select></div>
+  <div class="field"><label>Countdown length</label>
+    <select id="sel-count">
+      <option>5 s</option><option selected>10 s</option><option>15 s</option><option>30 s</option>
+    </select></div>
+  <div class="field"><label>Prompt surface</label>
+    <select id="sel-surface">
+      <option value="toast" selected>Notification</option>
+      <option value="window">Floating window</option>
+    </select></div>
+
+  <div class="rail-h">Detector state</div>
+  <div class="stateread">
+    <span class="dot" id="st-dot"></span><b id="st-name">IDLE</b><span class="sub" id="st-sub"></span>
+  </div>
+
+  <div class="rail-h">Event log</div>
+  <div id="elog"></div>
+  <div class="modehint">Ledger (Settings → Recent detections) keeps the last 20 outcomes.
+    Cooldowns are per-app; ignored apps stay silent until removed in Settings.</div>
+</aside>
+
+<main id="app">
+  <div class="stage-title">Meeting detection — UI prototype</div>
+  <div class="stage-sub">Interactive walk-through of <code>docs/designs/meeting-detection-ui.md</code>
+    · Iago dark visual language · Windows 10/11</div>
+  <div class="stage-note">Prototype accelerations (production values kept in on-screen copy):
+    10-minute cooldown → <b>30 s</b> · 25 s ending grace → <b>5 s</b> · 30 s prompt lifetime →
+    <b>15 s</b> · 120 s minimum session → <b>8 s</b>. Drive flows from the rail; every transition
+    lands in the event log and in Settings → Recent detections.</div>
+
+  <!-- ===== v2 prompt window (section 3.2) ===== -->
+  <section class="surface">
+    <div class="slabel">
+      <h2>v2 prompt window</h2>
+      <span class="spec">§3.2 · ?window=meeting-prompt · 348×192 · frameless · content-protected · drag by title row</span>
+      <span class="live hidden" id="pw-live">● live</span>
+    </div>
+    <div class="frame" id="pw-frame" style="position:relative;height:236px;overflow:hidden">
+      <div class="empty-hint" id="pw-empty">Hidden — prompt surface is “Notification”, or no detection
+        is pending. Set Prompt surface → Floating window, then simulate a detection. Ask variant shows a
+        pulsing amber dot; countdown variant swaps in a red dot with a live ring and number.</div>
+    </div>
+  </section>
+
+  <!-- ===== v1 native toast (section 3.1) ===== -->
+  <section class="surface">
+    <div class="slabel">
+      <h2>v1 native toast</h2>
+      <span class="spec">§3.1 · Electron Notification · top-right of screen · 30 s lifetime · sound on · ≤2 actions</span>
+      <span class="live hidden" id="t-live">● live</span>
+    </div>
+    <div class="frame">
+      <div class="empty-hint" id="t-empty">Hidden — prompt surface is “Floating window”, or no detection is
+        pending. Toasts render fixed at the top-right of this page, as they would on Windows. Inventory:
+        T1 ask / T2 call / T3 huddle / T4 cold start / T5 auto countdown (static copy) / T6 mic released /
+        T7 silence / T8 finalized.</div>
+    </div>
+  </section>
+
+  <!-- ===== launcher (section 3.4) ===== -->
+  <section class="surface">
+    <div class="slabel">
+      <h2>Launcher</h2>
+      <span class="spec">§3.4 · banner = full-width strip above START MEETING, amber 2 px left border · ask/countdown/grace/cooldown-quiet variants</span>
+    </div>
+    <div class="launcher">
+      <div class="l-banner" id="lb-main"></div>
+      <div class="l-home">
+        <button class="l-cta" id="l-cta">START MEETING</button>
+        <div class="l-cap">(home screen) · during a countdown the CTA cancels it and records manually (§7)</div>
+        <div id="esc-slot"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== in-meeting overlay (section 3.5) ===== -->
+  <section class="surface">
+    <div class="slabel">
+      <h2>In-meeting overlay</h2>
+      <span class="spec">§3.5 · provenance badge lower-left (auto-detected only) · ENDING_GRACE strip stacks above it · live 0:{ss} countdown (5 s proto)</span>
+      <span class="live hidden" id="o-live">● recording</span>
+    </div>
+    <div class="overlay" id="overlay">
+      <span class="o-cap">IagoInterface.tsx · overlay window (content-protected)</span>
+      <div class="o-rect" id="o-rect">hidden — no recording active</div>
+      <div class="grace hidden" id="o-grace">
+        <span id="o-grace-txt"></span><b id="o-grace-n"></b>
+        <button id="o-grace-keep">Keep recording</button>
+      </div>
+      <div class="badge hidden" id="o-badge"></div>
+    </div>
+  </section>
+
+  <!-- ===== settings → meeting detection (section 3.7) ===== -->
+  <section class="surface">
+    <div class="slabel">
+      <h2>Settings → Meeting detection</h2>
+      <span class="spec">§3.7 · rows 1–6 · synced with the rail controls</span>
+    </div>
+    <div class="settings">
+      <h3>Meeting detection</h3>
+      <div class="srow">
+        <div class="check on" id="set-master"><span class="cbx">✓</span>Detect meeting apps using the microphone</div>
+      </div>
+      <div id="set-body">
+        <div class="srow" id="row-mode">
+          <div class="rname">When a meeting is detected</div>
+          <div class="radio" data-mode="off"><span class="pill"></span>Off — never prompt</div>
+          <div class="radio on" data-mode="ask"><span class="pill"></span>Ask me — show a prompt</div>
+          <div class="radio" data-mode="auto"><span class="pill"></span>Start automatically — record after a countdown</div>
+        </div>
+        <div class="srow" id="row-count">
+          <div class="kv"><span>Countdown length</span>
+            <select id="set-count"><option value="5">5 s</option><option value="10" selected>10 s</option>
+              <option value="15">15 s</option><option value="30">30 s</option></select></div>
+        </div>
+        <div class="srow" id="row-surface">
+          <div class="kv"><span>Prompt surface</span>
+            <select id="set-surface"><option value="toast" selected>Notification (recommended)</option>
+              <option value="window">Floating window</option></select></div>
+          <div class="mini-hint">Use the floating window if prompts never appear during presentations.</div>
+        </div>
+        <div class="srow" id="row-ignored">
+          <div class="rname">Ignored apps</div>
+          <div id="ignored-list"></div>
+        </div>
+        <div class="srow" id="row-recent">
+          <div class="recent-head"><span class="rname" style="margin:0">Recent detections</span>
+            <a id="clear-recent">Clear history</a></div>
+          <div id="recent-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts"></div>
+
+<script>
+"use strict";
+/* ================= catalog + copy tables (section 3) ================= */
+const APPS = {
+  zoom:    { id:"zoom",    name:"Zoom",    cat:"meeting" },
+  slack:   { id:"slack",   name:"Slack",   cat:"huddle" },
+  discord: { id:"discord", name:"Discord", cat:"call" },
+};
+const TITLE   = { meeting:"Meeting detected", call:"Call detected", huddle:"Huddle detected" };
+const PRIMARY = { meeting:"Start meeting",    call:"Start recording", huddle:"Start recording" };
+const ASKKEY  = { meeting:"T1", call:"T2", huddle:"T3" };
+const LABEL = { "recorded":"Recorded","declined":"Declined","expired":"Expired","cancelled":"Cancelled",
+  "suppressed-cooldown":"Muted (cooldown)","suppressed-ignored":"Ignored",
+  "suppressed-recording":"Suppressed (recording)","kept-recording":"Kept recording","ended":"Ended" };
+/* proto-accelerated timers: spec = 30 s prompt · 10 min cooldown · 25 s grace · 120 s min session */
+const TIMES = { PROMPT:15, COOLDOWN:30, GRACE:5, MINSESSION:8 };
+
+const settings = { enabled:true, mode:"ask", count:10, surface:"toast", ignored:[] };
+const ignoredOn = {};   // appId -> "ignored on {date}"
+
+const M = {
+  state:"IDLE", active:null,          // active = { id, appId, cold }
+  cooldowns:{},                       // appId -> ms epoch end
+  timers:{ eval:null, prompt:null, tick:null, grace:null, esc:null },
+  countLeft:0, graceLeft:0, graceKind:null,   // graceKind: "release" | "silence"
+  disarmed:false,
+  rec:null,                           // { source:"auto"|"manual", appId, at }
+  ledger:[], seq:0,
+};
+const $ = id => document.getElementById(id);
+const now = () => Date.now();
+const p2 = n => String(n).padStart(2,"0");
+const ts  = () => { const d=new Date(); return p2(d.getHours())+":"+p2(d.getMinutes())+":"+p2(d.getSeconds()); };
+const tstr = ms => { const d=new Date(ms); return p2(d.getHours())+":"+p2(d.getMinutes()); };
+const fmtDur = ms => { const s=Math.max(1,Math.round(ms/1000)); return Math.floor(s/60)+":"+p2(s%60); };
+
+/* ================= event log + ledger ================= */
+function elog(msg){
+  const el=$("elog"), d=document.createElement("div");
+  d.innerHTML='<span class="t">'+ts()+'</span> '+msg;
+  el.prepend(d);
+  while(el.children.length>10) el.lastChild.remove();
+}
+function ledger(appName,outcome){
+  M.ledger.unshift({ at:now(), appName, outcome });
+  if(M.ledger.length>20) M.ledger.pop();
+  renderRecent();
+  elog("ledger · "+appName+" · "+LABEL[outcome]);
+}
+
+/* ================= derived state + rail readout (section 5) ================= */
+function anyCooldown(){ return Object.values(M.cooldowns).some(u=>u>now()); }
+function visibleState(){
+  if(M.state!=="IDLE"&&M.state!=="EVALUATING") return M.state;
+  if(M.state==="EVALUATING") return "EVALUATING";
+  return anyCooldown() ? "COOLDOWN" : "IDLE";
+}
+const STATE_COLOR={ IDLE:"#63636d",EVALUATING:"#7daaee",PROMPTING:"#e2a63d",COUNTDOWN:"#e15555",
+  RECORDING:"#4caf7d",ENDING_GRACE:"#e15555",COOLDOWN:"#8a6d3b" };
+function renderReadout(){
+  const s=visibleState();
+  $("st-dot").style.background=STATE_COLOR[s];
+  $("st-name").textContent=s;
+  let sub="";
+  if((s==="PROMPTING"||s==="COUNTDOWN")&&M.active)
+    sub=APPS[M.active.appId].name+(s==="COUNTDOWN"?" · "+M.countLeft+" s":"");
+  else if(s==="RECORDING")
+    sub=M.rec.source==="auto"?"auto · "+APPS[M.rec.appId].name+(M.disarmed?" · kept":""):"manual";
+  else if(s==="ENDING_GRACE") sub="ending in 0:0"+M.graceLeft;
+  else if(s==="COOLDOWN"){
+    const k=Object.keys(M.cooldowns).find(x=>M.cooldowns[x]>now());
+    if(k) sub=APPS[k].name+" until "+tstr(M.cooldowns[k]);
+  }
+  $("st-sub").textContent=sub;
+}
+function clearTimers(){
+  for(const k in M.timers){ clearTimeout(M.timers[k]); clearInterval(M.timers[k]); M.timers[k]=null; }
+}
+function renderAll(){ renderReadout(); renderPrompt(); renderLauncher(); renderOverlay(); renderSettings(); }
+
+/* ================= v2 prompt window (section 3.2) ================= */
+const RING_R=26, CIRC=2*Math.PI*RING_R;
+function ringHTML(){
+  return '<div class="ring" aria-live="polite"><svg width="64" height="64">'
+    +'<circle class="bgc" cx="32" cy="32" r="'+RING_R+'" fill="none" stroke-width="4"/>'
+    +'<circle class="fgc" id="pw-ring" cx="32" cy="32" r="'+RING_R+'" fill="none" stroke-width="4"'
+    +' stroke-dasharray="'+CIRC+'" stroke-dashoffset="0"/></svg>'
+    +'<b id="pw-num">'+M.countLeft+'</b></div>';
+}
+function renderPrompt(){
+  const old=$("pw"); if(old) old.remove();
+  const live = settings.enabled && M.active && settings.surface==="window"
+    && (M.state==="PROMPTING"||M.state==="COUNTDOWN");
+  $("pw-live").classList.toggle("hidden",!live);
+  $("pw-empty").classList.toggle("hidden",!!live);
+  if(!live) return;
+  const app=APPS[M.active.appId], ask=M.state==="PROMPTING";
+  const title=ask?TITLE[app.cat]:"Meeting starting";
+  const body=app.name+(M.active.cold?" is already using your microphone.":" is using your microphone.");
+  const div=document.createElement("div");
+  div.className="pw"; div.id="pw";
+  div.setAttribute("role","alertdialog"); div.setAttribute("aria-label",title+": "+body);
+  div.innerHTML =
+    '<div class="pw-title" id="pw-drag"><span class="pw-dot '+(ask?"amber":"red")+'"></span>'
+    +'<span class="pw-ttl">'+title+'</span><button class="pw-x" id="pw-x" title="Dismiss">✕</button></div>'
+    +(ask
+      ? '<div class="pw-body"><p class="pw-copy">'+body+'</p>'
+        +'<div class="pw-btns"><button class="btn primary" id="pw-pri">'+PRIMARY[app.cat]+'</button>'
+        +'<button class="btn ghost" id="pw-sec">Not a meeting</button></div>'
+        +'<div class="pw-hint">Ignored prompts mute '+app.name+' for 10 minutes.</div></div>'
+      : '<div class="pw-body"><div class="pw-row">'+ringHTML()
+        +'<div><p class="pw-copy">'+body+'</p>'
+        +'<p class="pw-copy dim" style="margin-top:3px">Recording starts in <b id="pw-inn">'+M.countLeft+'</b> s.</p></div></div>'
+        +'<div class="pw-btns"><button class="btn primary" id="pw-pri">Start now</button>'
+        +'<button class="btn ghost" id="pw-sec">Cancel</button></div></div>');
+  $("pw-frame").appendChild(div);
+  placePrompt(div); wirePrompt(div,ask);
+}
+function placePrompt(div){
+  const fr=$("pw-frame");
+  div.style.left=Math.max(4,(fr.clientWidth-348)/2)+"px";   // spec: top-center of work area
+  div.style.top="16px";
+}
+function wirePrompt(div,ask){
+  $("pw-x").onclick  =()=>act(ask?"not-a-meeting":"cancel-auto");
+  $("pw-pri").onclick=()=>act(ask?"start":"start-now");
+  $("pw-sec").onclick=()=>act(ask?"not-a-meeting":"cancel-auto");
+  $("pw-drag").onmousedown=e=>{
+    if(e.target.closest("button")) return;
+    const r=div.getBoundingClientRect(), fr=$("pw-frame").getBoundingClientRect();
+    const ox=e.clientX-r.left, oy=e.clientY-r.top;
+    const mv=ev=>{
+      let x=ev.clientX-fr.left-ox, y=ev.clientY-fr.top-oy;
+      x=Math.min(Math.max(0,x),fr.width-div.offsetWidth);
+      y=Math.min(Math.max(0,y),fr.height-div.offsetHeight);
+      div.style.left=x+"px"; div.style.top=y+"px";
+    };
+    const up=()=>{ removeEventListener("mousemove",mv); removeEventListener("mouseup",up); };
+    addEventListener("mousemove",mv); addEventListener("mouseup",up);
+  };
+}
+function renderTick(){   // countdown ring + number, up to per-second here (4 Hz capable)
+  const fg=$("pw-ring"); if(fg) fg.style.strokeDashoffset=CIRC*(1-M.countLeft/settings.count);
+  const n=$("pw-num");   if(n)  n.textContent=M.countLeft;
+  const inn=$("pw-inn"); if(inn) inn.textContent=M.countLeft;
+  renderLauncher(); renderReadout();
+}
+
+/* ================= v1 native toasts (section 3.1) ================= */
+const toasts={};   // key -> element
+function toast(key,title,body,actions,opts){
+  opts=opts||{};
+  removeToast(key);
+  const t=document.createElement("div");
+  t.className="toast"; t.id="toast-"+key;
+  t.innerHTML='<div class="t-app" style="display:flex;align-items:center;gap:7px">'
+    +'<span class="t-mark">ia</span> Iago <span class="t-tag">'+key+'</span>'
+    +'<span class="t-x" title="Dismiss">✕</span></div>'
+    +'<h4>'+title+'</h4><p>'+body+'</p>'
+    +(actions.length?'<div class="t-actions">'
+      +actions.map((a,i)=>'<button data-i="'+i+'">'+a.label+'</button>').join("")+'</div>':"");
+  actions.forEach((a,i)=>{ t.querySelector('[data-i="'+i+'"]').onclick=()=>a.fn(); });
+  t.querySelector(".t-x").onclick=()=>{ (opts.onx||(()=>removeToast(key)))(); };
+  $("toasts").appendChild(t); toasts[key]=t; toastHint();
+  if(!opts.persistent)
+    setTimeout(()=>{ if(toasts[key]){ opts.onexpire?opts.onexpire():removeToast(key); } },(opts.ttl||8)*1000);
+}
+function removeToast(key){ const t=toasts[key]; if(t){ t.remove(); delete toasts[key]; toastHint(); } }
+function clearPromptToasts(){ ["T1","T2","T3","T4","T5"].forEach(removeToast); }
+function toastHint(){
+  const any=Object.keys(toasts).length>0;
+  $("t-empty").classList.toggle("hidden",any);
+  $("t-live").classList.toggle("hidden",!any);
+}
+
+/* ================= launcher banner (section 3.4) ================= */
+function el2(html){ const d=document.createElement("div"); d.innerHTML=html; return d.firstElementChild; }
+function lrow(pri,sec,fnP,fnS){
+  const r=el2('<div class="lbtns"><button class="btn primary">'+pri+'</button>'
+    +(sec?'<button class="btn ghost">'+sec+'</button>':"")+'</div>');
+  r.children[0].onclick=fnP; if(sec) r.children[1].onclick=fnS;
+  return r;
+}
+function renderLauncher(){
+  const b=$("lb-main"); b.className="l-banner"; b.innerHTML="";
+  if(M.state==="PROMPTING"&&M.active){
+    const app=APPS[M.active.appId];
+    b.classList.add("show");
+    b.innerHTML="<p><b>"+app.name+"</b>"+(M.active.cold?" is already using your microphone.":" is using your microphone.")+"</p>";
+    b.appendChild(lrow(PRIMARY[app.cat],"Not a meeting",()=>act("start"),()=>act("not-a-meeting")));
+  } else if(M.state==="COUNTDOWN"&&M.active){
+    b.classList.add("show");
+    b.innerHTML="<p>Recording starts in <b>"+M.countLeft+"</b> s.</p>";
+    b.appendChild(lrow("Start now","Cancel",()=>act("start-now"),()=>act("cancel-auto")));
+  } else if(M.state==="ENDING_GRACE"&&M.rec){
+    const app=APPS[M.rec.appId];
+    b.classList.add("show");
+    b.innerHTML="<p><b>"+app.name+"</b>"+(M.graceKind==="silence"
+      ?" — no speech for 15 minutes — keep recording?":" released the mic — keep recording?")+"</p>";
+    b.appendChild(lrow("Keep recording","End now",()=>act("keep-recording"),()=>act("end-now")));
+  } else if(!M.rec){
+    const cid=Object.keys(M.cooldowns).find(x=>M.cooldowns[x]>now());
+    if(cid){
+      b.classList.add("show","quiet");
+      b.innerHTML="<p>"+APPS[cid].name+" prompts muted until "+tstr(M.cooldowns[cid])+"</p>";
+      const u=el2('<a>Undo</a>'); u.onclick=()=>act("undo-cooldown",cid); b.appendChild(u);
+    }
+  }
+}
+
+/* ================= overlay badge + grace strip (section 3.5) ================= */
+function renderOverlay(){
+  const on=!!M.rec;
+  $("o-live").classList.toggle("hidden",!on);
+  $("o-rect").textContent=on?"…meeting content…":"hidden — no recording active";
+  const auto=M.rec&&M.rec.source==="auto";
+  $("o-badge").classList.toggle("hidden",!auto);
+  if(auto)
+    $("o-badge").textContent="auto-detected · "+APPS[M.rec.appId].name+(M.disarmed?" · kept":"");
+  $("o-grace").classList.toggle("hidden",M.state!=="ENDING_GRACE");
+}
+function graceTick(){
+  if(M.state!=="ENDING_GRACE") return;
+  const app=APPS[M.rec.appId];
+  $("o-grace-txt").textContent=(M.graceKind==="silence"
+    ?"No speech for 15 minutes · ending in ":app.name+" released the mic · ending in ");
+  $("o-grace-n").textContent="0:0"+M.graceLeft;
+  renderReadout();
+}
+
+/* ================= settings rows (section 3.7) ================= */
+function renderSettings(){
+  $("set-master").classList.toggle("on",settings.enabled);
+  $("set-body").classList.toggle("dim",!settings.enabled);
+  document.querySelectorAll("#row-mode .radio")
+    .forEach(r=>r.classList.toggle("on",r.dataset.mode===settings.mode));
+  $("set-count").value=String(settings.count);
+  $("set-count").disabled=settings.mode!=="auto";
+  $("row-count").style.opacity=settings.mode!=="auto"?.45:1;
+  $("set-surface").value=settings.surface;
+  const il=$("ignored-list"); il.innerHTML="";
+  if(!settings.ignored.length) il.innerHTML='<div class="empty5">No ignored apps.</div>';
+  settings.ignored.forEach(id=>{
+    const r=el2('<div class="ignored-row"><span>'+APPS[id].name+' · ignored on '+(ignoredOn[id]||"today")
+      +'</span><button>Remove</button></div>');
+    r.querySelector("button").onclick=()=>{
+      settings.ignored=settings.ignored.filter(x=>x!==id);
+      if(M.cooldowns[id]){ delete M.cooldowns[id]; elog(APPS[id].name+" cooldown cleared with ignore removal (§2d.5)"); }
+      elog(APPS[id].name+" removed from ignored apps — prompting re-enabled");
+      renderSettings(); renderReadout(); renderLauncher();
+    };
+    il.appendChild(r);
+  });
+  $("sel-mode").value=settings.mode;
+  $("sel-count").value=settings.count+" s";
+  $("sel-surface").value=settings.surface;
+}
+function renderRecent(){
+  const el=$("recent-list"); el.innerHTML="";
+  if(!M.ledger.length){ el.innerHTML='<div class="empty5">No detections yet.</div>'; return; }
+  M.ledger.forEach(r=>el.appendChild(
+    el2('<div class="rrow"><span class="t">'+tstr(r.at)+'</span><span class="a">'+r.appName
+      +'</span><span class="o">'+LABEL[r.outcome]+'</span></div>')));
+}
+
+/* ================= cooldown + escalation ladder (§2d) ================= */
+function cooldownStart(appId){
+  M.cooldowns[appId]=now()+TIMES.COOLDOWN*1000;
+  elog(APPS[appId].name+" → 10-minute cooldown (proto 30 s)");
+  scheduleEscalation(appId);
+}
+function scheduleEscalation(appId){
+  clearTimeout(M.timers.esc);
+  M.timers.esc=setTimeout(()=>{          // §2d.3: "next launcher focus during cooldown" (simulated here)
+    if(!M.cooldowns[appId]||M.cooldowns[appId]<=now()) return;
+    if($("esc")) $("esc").remove();
+    const app=APPS[appId];
+    const e=el2('<div class="l-esc" id="esc"><span>'+app.name+' prompts are muted for 10 minutes.</span>'
+      +'<button id="esc-ig">Ignore '+app.name+' always</button>'
+      +'<span class="esc-cap">radix toast · launcher focus (simulated)</span>'
+      +'<button class="esc-x" id="esc-x">✕</button></div>');
+    $("esc-slot").appendChild(e);
+    $("esc-ig").onclick=()=>act("ignore-always",appId);
+    $("esc-x").onclick=()=>e.remove();
+  },900);
+}
+
+/* ================= state machine (section 2) ================= */
+function detect(appId,cold){
+  const app=APPS[appId];
+  if(!settings.enabled){ elog(app.name+" detected · master toggle off → frozen, silent"); return; }
+  if(M.state==="ENDING_GRACE"&&M.rec.appId===appId){          // §2c.7 flap protection
+    clearTimers(); removeToast("T6"); removeToast("T7");
+    M.state="RECORDING";
+    elog("mic re-acquired by "+app.name+" · grace cancelled silently"); renderAll(); return;
+  }
+  if(M.rec){ ledger(app.name,"suppressed-recording"); return; }        // §2f.1
+  if(settings.ignored.includes(appId)){ ledger(app.name,"suppressed-ignored"); return; }
+  if(M.cooldowns[appId]&&M.cooldowns[appId]>now()){ ledger(app.name,"suppressed-cooldown"); return; }
+  if(settings.mode==="off"){ elog(app.name+" detected · mode=Off → no prompt (§2f.4)"); return; }
+  if(M.active&&(M.state==="PROMPTING"||M.state==="COUNTDOWN")){        // §5: one live prompt
+    ledger(APPS[M.active.appId].name,"expired");
+    clearPromptToasts(); clearTimers();
+    elog("live prompt replaced by new detection ("+app.name+")");
+  }
+  clearTimers();
+  M.active={ id:++M.seq, appId:appId, cold:!!cold };
+  M.state="EVALUATING"; renderAll();
+  elog(app.name+" holding the mic → EVALUATING"+(cold?" (launch scan, §2e)":""));
+  M.timers.eval=setTimeout(openPrompt,450);
+}
+function openPrompt(){
+  if(!M.active) return;
+  if(settings.mode==="auto"){
+    M.state="COUNTDOWN"; M.countLeft=settings.count;
+    if(settings.surface==="toast") showSurfaceToast();
+    M.timers.tick=setInterval(()=>{
+      M.countLeft--;
+      if(M.countLeft<=0){ clearInterval(M.timers.tick); act("start-now"); return; }
+      renderTick();
+    },1000);
+    elog("COUNTDOWN · "+APPS[M.active.appId].name+" · "+settings.count+" s");
+  } else {
+    M.state="PROMPTING";
+    if(settings.surface==="toast") showSurfaceToast();
+    M.timers.prompt=setTimeout(()=>expirePrompt(),TIMES.PROMPT*1000);
+    elog("PROMPTING · "+APPS[M.active.appId].name+" · ask mode (30 s spec · 15 s proto)");
+  }
+  renderAll();
+}
+function showSurfaceToast(){
+  const app=APPS[M.active.appId], cold=M.active.cold;
+  const body=app.name+(cold?" is already using your microphone.":" is using your microphone.");
+  if(M.state==="PROMPTING")
+    toast(cold?"T4":ASKKEY[app.cat], TITLE[app.cat], body,
+      [{label:PRIMARY[app.cat],fn:()=>act("start")},{label:"Not a meeting",fn:()=>act("not-a-meeting")}],
+      { persistent:true, onx:()=>act("not-a-meeting") });
+  else if(M.state==="COUNTDOWN")   // T5 is static — native toasts cannot live-update (§2b.1)
+    toast("T5","Meeting starting",body+" Recording starts in "+settings.count+" s.",
+      [{label:"Start now",fn:()=>act("start-now")},{label:"Cancel",fn:()=>act("cancel-auto")}],
+      { persistent:true, onx:()=>act("cancel-auto") });
+}
+function expirePrompt(){
+  if(!M.active) return;
+  const app=APPS[M.active.appId];
+  clearTimers(); clearPromptToasts(); M.active=null; M.state="IDLE";
+  ledger(app.name,"expired"); cooldownStart(app.id); renderAll();   // §2a.5
+}
+
+/* ================= prompt / grace actions (§6.2 PromptAction) ================= */
+function act(a,appId){
+  switch(a){
+    case "start": case "start-now":{                           // §2a.3 / §2b.4
+      if(!M.active) return;
+      const app=APPS[M.active.appId];
+      clearTimers(); clearPromptToasts(); M.active=null;
+      ledger(app.name,"recorded"); beginRecording(app.id); break; }
+    case "not-a-meeting": case "cancel-auto":{                 // §2a.6 / §2b.3 — tier-1, then tier-2 cooldown
+      if(!M.active) return;
+      const app=APPS[M.active.appId];
+      clearTimers(); clearPromptToasts(); M.active=null; M.state="IDLE";
+      ledger(app.name,a==="not-a-meeting"?"declined":"cancelled");
+      cooldownStart(app.id); renderAll(); break; }
+    case "keep-recording":{                                    // §2c.2
+      if(M.state!=="ENDING_GRACE") return;
+      clearTimers(); removeToast("T6"); removeToast("T7");
+      M.disarmed=true; M.state="RECORDING";
+      ledger(APPS[M.rec.appId].name,"kept-recording");
+      elog("auto-end disarmed for the rest of the session"); renderAll(); break; }
+    case "end-now": finalize("end-now"); break;                // §2c.3
+    case "undo-cooldown":                                      // §2f.2
+      delete M.cooldowns[appId];
+      elog(APPS[appId].name+" cooldown undone (no ignore added)"); renderAll(); break;
+    case "ignore-always":                                      // §2d.4 tier 3
+      if(!settings.ignored.includes(appId)){
+        settings.ignored.push(appId);
+        ignoredOn[appId]=new Date().toLocaleDateString(undefined,{month:"short",day:"numeric"});
+      }
+      delete M.cooldowns[appId];
+      if($("esc")) $("esc").remove();
+      elog(APPS[appId].name+" → ignored always (silent; Settings-only)"); renderAll(); break;
+  }
+}
+function beginRecording(appId){
+  M.rec={ source:"auto", appId:appId, at:now() };
+  M.disarmed=false; M.state="RECORDING";
+  elog("RECORDING (auto) · "+APPS[appId].name+" · startMeeting({source:'auto-detected'})"); renderAll();
+}
+function beginManual(){
+  if(M.rec){ elog("START MEETING · recording already active"); return; }
+  if(M.state==="COUNTDOWN"&&M.active){                          // §7 countdown race
+    ledger(APPS[M.active.appId].name,"cancelled");
+    clearTimers(); clearPromptToasts(); cooldownStart(M.active.appId);
+    elog("CTA during countdown → countdown cancelled, recording manually");
+  } else if(M.state==="PROMPTING"&&M.active){
+    ledger(APPS[M.active.appId].name,"expired");
+    clearTimers(); clearPromptToasts(); elog("prompt replaced by manual start");
+  }
+  M.active=null; M.rec={ source:"manual", appId:null, at:now() }; M.state="RECORDING";
+  elog("RECORDING (manual) · detections now log suppressed-recording"); renderAll();
+}
+
+/* ================= ending grace + finalize (§2c) ================= */
+function micRelease(){
+  if(M.state==="PROMPTING"||M.state==="COUNTDOWN"){            // §2e.4 retract dead prompt
+    const app=APPS[M.active.appId];
+    clearTimers(); clearPromptToasts(); M.active=null; M.state="IDLE";
+    ledger(app.name,"expired"); cooldownStart(app.id);
+    elog("mic released mid-prompt · prompt retracted"); renderAll(); return;
+  }
+  if(M.state==="EVALUATING"){ clearTimers(); M.active=null; M.state="IDLE";
+    elog("mic released during EVALUATING · abandoned"); renderAll(); return; }
+  if(M.state!=="RECORDING"){ elog("mic released · nothing recording → no-op"); return; }
+  if(M.rec.source!=="auto"){ elog("mic released · manual recording → auto-end N/A (§2f.1)"); return; }
+  if(M.disarmed){ elog("mic released · ignored — auto-end disarmed after Keep recording"); return; }
+  if((now()-M.rec.at)/1000<TIMES.MINSESSION){
+    elog("mic released · minimum-session rule blocks auto-end (120 s spec · 8 s proto, §2c.6)"); return; }
+  enterGrace("release");
+}
+function silence(){
+  if(M.state!=="RECORDING"||M.rec.source!=="auto"){ elog("15-min silence · no auto recording → no-op"); return; }
+  enterGrace("silence");
+}
+function enterGrace(kind){
+  clearTimers(); M.state="ENDING_GRACE"; M.graceKind=kind; M.graceLeft=TIMES.GRACE;
+  const app=APPS[M.rec.appId];
+  toast(kind==="release"?"T6":"T7", kind==="release"?"Meeting ended":"Meeting quiet",
+    kind==="release" ? app.name+" released the microphone. Recording stops in 25 s."
+                     : "No speech for 15 minutes. Recording stops in 25 s.",
+    [{label:"Keep recording",fn:()=>act("keep-recording")},{label:"End now",fn:()=>act("end-now")}],
+    { persistent:true, onx:()=>act("keep-recording") });
+  M.timers.grace=setInterval(()=>{
+    M.graceLeft--; graceTick();
+    if(M.graceLeft<=0) finalize("grace timeout");
+  },1000);
+  elog("ENDING_GRACE · "+app.name+" · "+(kind==="release"?"T6":"T7")+" (25 s spec · 5 s proto)");
+  renderAll(); graceTick();
+}
+function finalize(why){
+  clearTimers(); removeToast("T6"); removeToast("T7");
+  const app=APPS[M.rec.appId], dur=fmtDur(now()-M.rec.at);
+  M.rec=null; M.active=null; M.disarmed=false; M.state="IDLE";
+  ledger(app.name,"ended");
+  toast("T8","Meeting ended",dur+" · "+app.name+" · auto-detected.",
+    [{label:"Open summary",fn:()=>{ removeToast("T8"); elog("open summary → launcher summary view"); }}],
+    { ttl:8 });
+  elog("finalize ("+why+") → endMeeting() teardown · "+dur); renderAll();
+}
+
+/* ================= wiring ================= */
+$("sim-zoom").onclick=()=>detect("zoom");
+$("sim-slack").onclick=()=>detect("slack");
+$("sim-discord").onclick=()=>detect("discord");
+$("sim-mic").onclick=micRelease;
+$("sim-silence").onclick=silence;
+$("sim-cold").onclick=()=>{ elog("cold start · immediate launch scan before polling (§2e.1)"); detect("zoom",true); };
+$("sim-reset").onclick=()=>{
+  clearTimers(); M.state="IDLE"; M.active=null; M.rec=null; M.disarmed=false; M.cooldowns={};
+  clearPromptToasts(); ["T6","T7","T8"].forEach(removeToast);
+  if($("esc")) $("esc").remove();
+  elog("reset → IDLE (ledger + ignored apps kept)"); renderAll();
+};
+$("l-cta").onclick=beginManual;
+$("o-grace-keep").onclick=()=>act("keep-recording");
+
+/* rail selects + settings rows stay in sync */
+function setMode(m){ settings.mode=m; elog("mode → "+({off:"Off",ask:"Ask me",auto:"Start automatically"})[m]); renderAll(); }
+function setCount(n){ settings.count=n; renderSettings(); if(M.state==="COUNTDOWN") renderTick(); }
+function setSurface(s){
+  settings.surface=s; clearPromptToasts();
+  if(M.active&&settings.surface==="toast") showSurfaceToast();   // swap surface mid-prompt
+  elog("prompt surface → "+(s==="window"?"Floating window":"Notification"));
+  renderAll();
+}
+$("sel-mode").onchange=e=>setMode(e.target.value);
+$("sel-count").onchange=e=>setCount(parseInt(e.target.value,10));
+$("sel-surface").onchange=e=>setSurface(e.target.value);
+$("set-master").onclick=()=>{
+  settings.enabled=!settings.enabled;
+  if(!settings.enabled){                       // §3.7.1: master off freezes every detection state
+    clearTimers(); clearPromptToasts();
+    if(M.active){ M.active=null; M.state=mrec(); elog("detection frozen — live prompt retracted silently"); }
+    else elog("master toggle → off (every detection state frozen)");
+  } else elog("master toggle → on");
+  renderAll();
+};
+function mrec(){ return M.rec?M.state:"IDLE"; }
+document.querySelectorAll("#row-mode .radio").forEach(r=>{ r.onclick=()=>setMode(r.dataset.mode); });
+$("set-count").onchange=e=>setCount(+e.target.value);
+$("set-surface").onchange=e=>setSurface(e.target.value);
+$("clear-recent").onclick=()=>{ M.ledger=[]; renderRecent(); elog("detection history cleared"); };
+
+/* 1 s housekeeping: expires cooldown quiet lines + readout without touching prompts */
+setInterval(()=>{ renderReadout(); renderLauncher(); },1000);
+
+renderAll(); renderRecent(); elog("ready · §2 state machine armed");
+</script>
+</body>
+</html>

@@ -32,6 +32,79 @@ export interface DynamicActionPayload {
   }
 }
 
+// Meeting detection — mirrors electron/services/meeting-detection/types.ts (structural copy;
+// the renderer never imports from electron/*).
+export type MeetingAppCategory = 'meeting' | 'call' | 'huddle'
+export type MeetingDetectionOutcome =
+  | 'recorded' | 'declined' | 'expired' | 'cancelled'
+  | 'suppressed-cooldown' | 'suppressed-ignored' | 'suppressed-recording'
+  | 'kept-recording' | 'ended' | 'start-failed'
+export type MeetingPromptAction =
+  | 'start' | 'not-a-meeting' | 'ignore-always' | 'cancel-auto'
+  | 'start-now' | 'keep-recording' | 'end-now' | 'undo-cooldown'
+export interface MeetingPromptPayload {
+  detectionId: string
+  appId: string
+  appName: string
+  category: MeetingAppCategory
+  mode: 'ask' | 'auto'
+  countdownSeconds?: number
+  coldStart?: boolean
+}
+export interface MeetingDetectionSnapshot {
+  detectorState: 'idle' | 'evaluating' | 'prompting' | 'countdown' | 'recording-auto' | 'ending-grace'
+  detectionHealth: 'ok' | 'cannot-detect'
+  activePrompt?: MeetingPromptPayload
+  cooldowns: Array<{ appId: string; appName: string; until: number }>
+  session?: { detectionId: string; appId: string; appName: string; kept: boolean }
+}
+export interface MeetingDetectionDiagnosticLeaf {
+  capability: 'microphone' | 'webcam'
+  hive: 'HKCU' | 'HKLM'
+  keyPath: string
+  claimant: string
+  packaged: boolean
+  classification: 'known' | 'denied' | 'unknown'
+  appId?: string
+  appName?: string
+  category?: MeetingAppCategory
+  inUse: boolean
+  lastStartMs?: number
+  lastStartIso?: string
+  lastStopMs?: number
+  lastStopIso?: string
+  suppressReason?: 'denied' | 'unknown' | 'quarantined' | 'cooldown' | 'ignored' | 'liveness-dropped' | 'second-signal-missing'
+}
+export interface MeetingDetectionDiagnostics {
+  at: number
+  detectionHealth: 'ok' | 'cannot-detect'
+  scanFailed?: boolean
+  lastScanError?: string
+  consentDenied?: boolean
+  quarantined: Array<{ claimant: string; untilMs: number }>
+  leaves: MeetingDetectionDiagnosticLeaf[]
+}
+export interface MeetingRecentDetection {
+  at: number
+  appId: string
+  appName: string
+  outcome: MeetingDetectionOutcome
+}
+export interface MeetingDetectionSettingsPayload {
+  settings: {
+    enabled: boolean
+    mode: 'off' | 'ask' | 'auto'
+    countdownSec: 5 | 10 | 15 | 30
+    promptSurface: 'toast' | 'window'
+    ignoredApps: string[]
+    endGraceSec: number
+    minSessionSec: number
+    cooldownMin: number
+    dwellSec: number
+  }
+  ignoredApps: Array<{ appId: string; appName: string; ignoredAt?: number }>
+}
+
 export interface ElectronAPI {
   updateContentDimensions: (dimensions: {
     width: number
@@ -279,6 +352,22 @@ export interface ElectronAPI {
   setWindowMode: (mode: 'launcher' | 'overlay', inactive?: boolean) => Promise<void>
   setMeetingInterfaceTheme: (theme: string) => void
   onMeetingInterfaceThemeChanged: (callback: (theme: string) => void) => () => void
+
+  // Meeting Detection
+  respondToMeetingDetection: (payload: { detectionId?: string; appId?: string; action: MeetingPromptAction }) => Promise<{ success: boolean; error?: string }>
+  getMeetingDetectionState: () => Promise<MeetingDetectionSnapshot>
+  getMeetingDetectionRecent: () => Promise<MeetingRecentDetection[]>
+  clearMeetingDetectionRecent: () => Promise<{ success: boolean; error?: string }>
+  removeIgnoredMeetingApp: (appId: string) => Promise<{ success: boolean; error?: string }>
+  getMeetingDetectionSettings: () => Promise<MeetingDetectionSettingsPayload>
+  diagnoseMeetingDetection: () => Promise<MeetingDetectionDiagnostics>
+  setMeetingDetectionSetting: (key: string, value: unknown) => Promise<{ success: boolean; error?: string }>
+  onMeetingDetectionPrompt: (callback: (payload: MeetingPromptPayload) => void) => () => void
+  onMeetingDetectionTick: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => () => void
+  onMeetingDetectionGrace: (callback: (data: { detectionId: string; secondsLeft: number }) => void) => () => void
+  onMeetingDetectionResolved: (callback: (data: { detectionId: string; outcome: MeetingDetectionOutcome }) => void) => () => void
+  onMeetingDetectionChanged: (callback: (snapshot: MeetingDetectionSnapshot) => void) => () => void
+  onMeetingDetectionSettingsChanged: (callback: (data: MeetingDetectionSettingsPayload) => void) => () => void
 
   // Phase 3 — dynamic dynamic action cards.
   onIntelligenceDynamicAction: (callback: (data: { action: DynamicActionPayload }) => void) => () => void

@@ -412,6 +412,7 @@ import { WindowHelper } from "./WindowHelper"
 import { SettingsWindowHelper } from "./SettingsWindowHelper"
 import { ModelSelectorWindowHelper } from "./ModelSelectorWindowHelper"
 import { CropperWindowHelper } from "./CropperWindowHelper"
+import { MeetingPromptWindowHelper } from "./MeetingPromptWindowHelper"
 import { ScreenshotHelper } from "./ScreenshotHelper"
 import { KeybindManager } from "./services/KeybindManager"
 import { ProcessingHelper } from "./ProcessingHelper"
@@ -565,6 +566,7 @@ export class AppState {
   public settingsWindowHelper: SettingsWindowHelper
   public modelSelectorWindowHelper: ModelSelectorWindowHelper
   public cropperWindowHelper: CropperWindowHelper
+  public meetingPromptWindowHelper: MeetingPromptWindowHelper
   private screenshotHelper: ScreenshotHelper
   public processingHelper: ProcessingHelper
 
@@ -698,6 +700,7 @@ export class AppState {
     this.settingsWindowHelper = new SettingsWindowHelper()
     this.modelSelectorWindowHelper = new ModelSelectorWindowHelper()
     this.cropperWindowHelper = new CropperWindowHelper()
+    this.meetingPromptWindowHelper = new MeetingPromptWindowHelper()
 
     // 3. Initialize other helpers
     this.screenshotHelper = new ScreenshotHelper(this.view)
@@ -707,6 +710,7 @@ export class AppState {
     this.settingsWindowHelper.setContentProtection(this.isUndetectable);
     this.modelSelectorWindowHelper.setContentProtection(this.isUndetectable);
     this.cropperWindowHelper.setContentProtection(this.isUndetectable);
+    this.meetingPromptWindowHelper.setContentProtection(this.isUndetectable);
 
     if (process.platform === 'win32' || process.platform === 'darwin') {
       this.cropperWindowHelper.preload();
@@ -7205,6 +7209,15 @@ export class AppState {
   public updateTrayMenu() {
     if (!this.tray) return;
 
+    const meetingDetectionTrayItems = (): any[] => {
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        return MeetingDetector.maybeGetInstance()?.getTrayMenuItems() ?? [];
+      } catch {
+        return [];
+      }
+    };
+
     const keybindManager = KeybindManager.getInstance();
     const screenshotAccel = keybindManager.getKeybind('general:take-screenshot') || 'CommandOrControl+H';
 
@@ -7267,6 +7280,10 @@ export class AppState {
       {
         type: 'separator'
       },
+      ...meetingDetectionTrayItems(),
+      {
+        type: 'separator'
+      },
       {
         label: 'Quit',
         accelerator: 'Command+Q',
@@ -7316,6 +7333,7 @@ export class AppState {
     this.settingsWindowHelper.setContentProtection(state)
     this.modelSelectorWindowHelper.setContentProtection(state)
     this.cropperWindowHelper.setContentProtection(state)
+    this.meetingPromptWindowHelper.setContentProtection(state)
 
     if (process.platform === 'win32') {
       this.windowHelper.syncOverlayInteractionPolicy();
@@ -8147,9 +8165,21 @@ if (process.env.THINKING_MATRIX === '1') {
       appState.restartCapturesAfterResume().catch((err) =>
         console.error('[Main] restartCapturesAfterResume threw:', err)
       );
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        MeetingDetector.maybeGetInstance()?.handleResume();
+      } catch (err) {
+        console.warn('[Main] meeting-detection resume hook failed:', err);
+      }
     });
     powerMonitor.on('suspend', () => {
       console.log('[Main] powerMonitor: system suspending. Captures will be recreated on resume if a meeting is active.');
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        MeetingDetector.maybeGetInstance()?.handleSuspend();
+      } catch (err) {
+        console.warn('[Main] meeting-detection suspend hook failed:', err);
+      }
     });
   } catch (err) {
     console.warn('[Main] powerMonitor unavailable — sleep/wake recovery disabled:', err);
@@ -8346,6 +8376,67 @@ if (process.env.THINKING_MATRIX === '1') {
     console.log('[Main] CalendarManager initialized');
   } catch (e) {
     console.error('[Main] Failed to initialize CalendarManager:', e);
+  }
+
+  // Initialize MeetingDetector (docs/designs/meeting-detection-ui.md).
+  // main.ts does wiring only — all detection logic lives in services/meeting-detection/.
+  try {
+    const { MeetingDetector } = require('./services/MeetingDetector');
+    const { SettingsManager } = require('./services/SettingsManager');
+    const detector = MeetingDetector.getInstance();
+
+    detector.on('start-meeting-requested', (info: any) => {
+      // startMeeting has NO re-entrancy guard (main.ts:5897) — the strict no-op rule for
+      // detection during an active recording is enforced here AND in the detector core.
+      if (appState.getIsMeetingActive()) {
+        // Roll the core's optimistic session back exactly like the .catch below — otherwise
+        // the next poll's awaitingConfirm sync confirms the user's manual/calendar recording
+        // as detector-owned, and grace may later endMeeting() it (§2f violation).
+        // queueMicrotask: this listener fires synchronously from inside the detector's own
+        // action loop — never dispatch back into it re-entrantly.
+        console.warn('[Main] meeting-detection start ignored — a recording is already active.');
+        queueMicrotask(() => detector.handleStartFailed('recording-already-active'));
+        return;
+      }
+      console.log('[Main] Start meeting requested by meeting detection:', info?.detectedApp);
+      // NOT fire-and-forget (A10/V6): startMeeting can reject (e.g. code
+      // 'mic-permission-denied', main.ts:5835-5848) — feed the failure back so the core
+      // rolls its optimistic session back instead of leaving ghost state + an unhandled
+      // rejection.
+      appState.startMeeting({ source: 'auto-detected', detectedApp: info?.detectedApp })
+        .catch((err: any) => {
+          console.error('[Main] meeting-detection startMeeting failed:', err);
+          detector.handleStartFailed(err?.code ?? err?.message);
+        });
+    });
+
+    detector.on('end-meeting-requested', () => {
+      appState.endMeeting().catch((err: any) =>
+        console.error('[Main] meeting-detection endMeeting failed:', err));
+    });
+
+    detector.on('open-requested', () => {
+      appState.centerAndShowWindow();
+    });
+
+    detector.on('show-prompt-window', () => {
+      appState.meetingPromptWindowHelper.showPrompt();
+    });
+    detector.on('close-prompt-window', () => {
+      appState.meetingPromptWindowHelper.closePrompt();
+    });
+
+    detector.init({
+      isRecordingActive: () => appState.getIsMeetingActive(),
+      broadcast: (channel: string, ...args: any[]) => appState.broadcast(channel, ...args),
+      updateTrayMenu: () => appState.updateTrayMenu(),
+      getSettings: () => SettingsManager.getInstance().getMeetingDetectionSettings(),
+      persistSetting: (key: string, value: any) => SettingsManager.getInstance().set(key as any, value),
+    });
+
+    console.log('[Main] MeetingDetector initialized');
+  } catch (e) {
+    console.error('[Main] Failed to initialize MeetingDetector:', e);
   }
 
   // Recover unprocessed meetings (persistence check)
