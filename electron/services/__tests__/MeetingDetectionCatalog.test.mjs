@@ -16,7 +16,7 @@ function nonPackaged(exePath, over = {}) {
     return entry({ key: exePath.replace(/\\/g, '#'), exePath, ...over });
 }
 
-// ────────────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('decodeNonPackagedKey turns # back into backslashes', () => {
     assert.equal(
@@ -25,7 +25,7 @@ test('decodeNonPackagedKey turns # back into backslashes', () => {
     );
 });
 
-// ────────────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('zoom.exe classifies as meeting category', () => {
     const c = classifyEntry(nonPackaged('C:\\Users\\dan\\AppData\\Zoom\\bin\\Zoom.exe'));
@@ -113,7 +113,7 @@ test('unrecognized PFN classifies as unknown', () => {
     assert.equal(classifyEntry(entry({ key: 'RandomVendor.App_abc123', packaged: true })).kind, 'unknown');
 });
 
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test('idle Discord (mic only) is NOT an eligible candidate', () => {
     const snap = { mic: [nonPackaged('C:\\apps\\Discord.exe')], webcam: [] };
@@ -172,7 +172,7 @@ test('versioned install paths (app-x.y.z) dedupe to one candidate by decoded bas
     assert.equal(out[0].appId, 'zoom');
 });
 
-// ────────────────── baseline-scan zombie guard (addenda 3.1b/3.1d; banner divergence D2) ──────────────
+// ────────────────────────────────────────────────────── baseline-scan zombie guard (addenda 3.1b/3.1d; banner divergence D2) ──────────────────────────────────
 
 test('baseline scans drop in-use entries whose Start is stale (zombie Stop==0 leaves)', () => {
     const nowMs = 1_000_000_000_000;
@@ -196,4 +196,113 @@ test('the baseline guard also applies to the webcam second signal', () => {
         webcam: [nonPackaged('C:\\apps\\Discord.exe', { lastStartMs: nowMs - MAX_BASELINE_START_AGE_MS - 1 })],
     };
     assert.deepEqual(eligibleCandidates(snap, { nowMs }), [], 'a zombie webcam leaf must not satisfy the second signal');
+});
+
+// ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const { parseRegQueryOutput, filetimeToEpochMs } = await load('consentStoreParser.js');
+
+const MIC_ROOT = 'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';
+
+// Real `reg query <root> /s` shape, VERIFIED against a live capture on the target box on
+// 2026-08-10 (reports/regdump-microphone.txt): key-path lines unindented, value rows
+// 4-space-indented `Name    REG_TYPE    data` (real spaces, not tabs), REG_QWORD data as
+// 0x-hex (BigInt-parseable; zero renders exactly as `0x0`).
+const SAMPLE = [
+    MIC_ROOT,
+    '    Value    REG_SZ    Allow',
+    '',
+    `${MIC_ROOT}\\Microsoft.WindowsCamera_8wekyb3d8bbwe`,
+    '    Value    REG_SZ    Allow',
+    '    LastUsedTimeStart    REG_QWORD    0x1dbf1b2a3c4d5e0',
+    '    LastUsedTimeStop    REG_QWORD    0x1dbf1b2b0000000',
+    '',
+    `${MIC_ROOT}\\NonPackaged`,
+    '',
+    `${MIC_ROOT}\\NonPackaged\\C:#Users#dan#AppData#Zoom#bin#Zoom.exe`,
+    '    Value    REG_SZ    Allow',
+    '    LastUsedTimeStart    REG_QWORD    0x1dbf1b2a3c4d5e0',
+    '    LastUsedTimeStop    REG_QWORD    0x0',
+    '',
+].join('\r\n');
+
+test('parseRegQueryOutput extracts packaged and NonPackaged entries with in-use flags', () => {
+    const entries = parseRegQueryOutput(SAMPLE, MIC_ROOT);
+    assert.equal(entries.length, 2);
+
+    const packaged = entries.find((e) => e.packaged);
+    assert.equal(packaged.key, 'Microsoft.WindowsCamera_8wekyb3d8bbwe');
+    assert.equal(packaged.inUse, false);
+    assert.ok(packaged.lastStopMs > 0);
+
+    const zoom = entries.find((e) => !e.packaged);
+    assert.equal(zoom.key, 'C:#Users#dan#AppData#Zoom#bin#Zoom.exe');
+    assert.equal(zoom.exePath, 'C:\\Users\\dan\\AppData\\Zoom\\bin\\Zoom.exe');
+    assert.equal(zoom.inUse, true, 'Start != 0 && Stop == 0 means the mic is held');
+    assert.equal(zoom.lastStopMs, undefined);
+});
+
+test('parseRegQueryOutput skips the root and the bare NonPackaged container keys', () => {
+    const entries = parseRegQueryOutput(SAMPLE, MIC_ROOT);
+    assert.ok(entries.every((e) => e.key !== '' && e.key.toLowerCase() !== 'nonpackaged'));
+});
+
+test('parseRegQueryOutput returns [] for missing-key error output', () => {
+    assert.deepEqual(parseRegQueryOutput('ERROR: The system was unable to find the specified registry key or value.', MIC_ROOT), []);
+});
+
+test('consent-only subkey (Value/LastSetTime but NO LastUsedTime*) is skipped — never in-use, never a crash', () => {
+    // Observed live 2026-08-10 for pre-consent new Teams: `MSTeams_8wekyb3d8bbwe` holds only
+    // `Value REG_SZ Prompt` + `LastSetTime` and ZERO LastUsedTimeStart/Stop values
+    // (reports/regdump-microphone.txt).
+    const consentOnly = [
+        `${MIC_ROOT}\\MSTeams_8wekyb3d8bbwe`,
+        '    Value    REG_SZ    Prompt',
+        '    LastSetTime    REG_QWORD    0x1dd28917ac4b67c',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(consentOnly, MIC_ROOT);
+    assert.equal(entries.length, 0, 'no usage values means never used: skip, do not report in-use');
+});
+
+test('Stop==0 without a nonzero Start is NOT in use (hardened rule, addenda 3.1b)', () => {
+    // Degenerate/zombie shapes: Start present-but-zero, and Stop-only with no Start.
+    const degenerate = [
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Weird.exe`,
+        '    LastUsedTimeStart    REG_QWORD    0x0',
+        '    LastUsedTimeStop    REG_QWORD    0x0',
+        '',
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Odd.exe`,
+        '    LastUsedTimeStop    REG_QWORD    0x0',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(degenerate, MIC_ROOT);
+    assert.equal(entries.length, 2);
+    assert.ok(entries.every((e) => e.inUse === false), 'Stop == 0 alone must never read as in use');
+});
+
+test('REG_DWORD timestamps coerce like REG_QWORD (addenda 3.1d: some systems write DWORD)', () => {
+    const dword = [
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Zoom.exe`,
+        '    LastUsedTimeStart    REG_DWORD    0x1dbf1b2',
+        '    LastUsedTimeStop    REG_DWORD    0x0',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(dword, MIC_ROOT);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].inUse, true);
+});
+
+test('root-prefix matching requires the EXPANDED HKEY_CURRENT_USER form reg.exe echoes', () => {
+    // reg.exe expands `HKCU` to `HKEY_CURRENT_USER` in its output. Matching the abbreviated
+    // query string against real output silently yields 0 entries (verified live 2026-08-10) —
+    // this pins the invariant that callers pass the expanded root (Task 8 does).
+    const abbreviated = MIC_ROOT.replace('HKEY_CURRENT_USER', 'HKCU');
+    assert.equal(parseRegQueryOutput(SAMPLE, abbreviated).length, 0);
+});
+
+test('filetimeToEpochMs converts via BigInt without precision loss', () => {
+    // 2020-01-01T00:00:00Z == FILETIME 132223104000000000 (100 ns ticks since 1601)
+    assert.equal(filetimeToEpochMs(132223104000000000n), Date.UTC(2020, 0, 1));
+    assert.equal(filetimeToEpochMs(0n), -11644473600000);
 });
