@@ -580,6 +580,16 @@ decompiled RPC clients, and DLL string dumps.
   value as "not in use", never coerce to 0. Live Start/Stop during a real
   Teams call remains the one open live test.
 
+  **RESOLVED live (2026-08-11 Teams test call):** packaged-PFN attribution
+  confirmed positive — `MSTeams_8wekyb3d8bbwe` populated `Value=Allow`
+  (Prompt→Allow on grant), `LastUsedTimeStart` set, `LastUsedTimeStop=0` while
+  in-call. Two undocumented values appear on packaged keys:
+  `PersistedInDatabase=1` (proves registry↔CAM-db mirroring — the two are
+  views of one write) and `LastUserAnnotatedLabel` (DWord, semantics unknown).
+  Webcam MSTeams key had Value=Allow but no usage (camera unused → mic-only
+  state is cleanly distinguishable). Winpepper.exe was a concurrent Stop==0
+  claimant — a live proof of why two-signal AND is required.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
