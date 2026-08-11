@@ -590,6 +590,26 @@ decompiled RPC clients, and DLL string dumps.
   state is cleanly distinguishable). Winpepper.exe was a concurrent Stop==0
   claimant — a live proof of why two-signal AND is required.
 
+### 3.1i IMFSensorActivityMonitor spike verdict (added 2026-08-10)
+
+**VERDICT: treat as camera-only; the mic detector ships on the ConsentStore
+path.** Empirical build was blocked (no usable Windows SDK headers on this
+machine; confirming would need a ~1-2 GB SDK install — declined as a poor
+trade). Documentary + structural evidence is convergent: the API is Media
+Foundation **Frame Server** infrastructure (camera broker,
+KSCATEGORY_SENSOR_CAMERA / KSCATEGORY_VIDEO_CAMERA); audio capture runs on a
+separate stack (audiodg/audiosrv, KSCATEGORY_AUDIO) that never touches the
+frame server; `MFSensorDeviceType` has no audio category; all MS samples/docs
+are camera-only.
+
+**Implementation directive:** proceed with the ConsentStore poller exactly as
+planned (Tasks 8-9) — it is now exhaustively de-risked and live-validated
+against a real Teams call on this machine (§3.1h). Keep the signal source
+behind a clean interface (the plan's pure-reducer split already does this) so
+a camera-specific push source (IMFSensorActivityMonitor) or an audio-engine
+source (WNF_AUDC_CAPTURE, if ever reversed) can be added later without
+touching policy.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
