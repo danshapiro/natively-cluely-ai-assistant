@@ -87,3 +87,61 @@ test('stub provider returns no detections; factory selects it off-Windows', asyn
     assert.ok(createMicUsageProvider('linux') instanceof StubMicUsageProvider);
     assert.ok(createMicUsageProvider('win32') instanceof WindowsConsentStorePoller);
 });
+
+const {
+    detectionToastSpec, countdownToastSpec, graceToastSpec, endedToastSpec, sleepToastSpec, formatDuration,
+} = await load('toastCopy.js');
+
+test('T1–T3 detection toasts: category titles, body, exact buttons', () => {
+    assert.deepEqual(detectionToastSpec('meeting', 'Zoom', false), {
+        title: 'Meeting detected', body: 'Zoom is using your microphone.',
+        buttons: ['Start meeting', 'Not a meeting'],
+    });
+    assert.deepEqual(detectionToastSpec('call', 'Discord', false), {
+        title: 'Call detected', body: 'Discord is using your microphone.',
+        buttons: ['Start recording', 'Not a meeting'],
+    });
+    assert.deepEqual(detectionToastSpec('huddle', 'Slack', false), {
+        title: 'Huddle detected', body: 'Slack is using your microphone.',
+        buttons: ['Start recording', 'Not a meeting'],
+    });
+});
+
+test('T4 cold start switches to the "already" body', () => {
+    assert.equal(detectionToastSpec('meeting', 'Zoom', true).body, 'Zoom is already using your microphone.');
+});
+
+test('T5 countdown toast', () => {
+    assert.deepEqual(countdownToastSpec('Zoom', 10), {
+        title: 'Meeting starting',
+        body: 'Zoom is using your microphone. Recording starts in 10 s.',
+        buttons: ['Start now', 'Cancel'],
+    });
+});
+
+test('T6/T7 grace toasts', () => {
+    assert.deepEqual(graceToastSpec('mic-released', 'Zoom', 25), {
+        title: 'Meeting ended',
+        body: 'Zoom released the microphone. Recording stops in 25 s.',
+        buttons: ['Keep recording', 'End now'],
+    });
+    assert.deepEqual(graceToastSpec('silence', 'Zoom', 25), {
+        title: 'Meeting quiet',
+        body: 'No speech for 15 minutes. Recording stops in 25 s.',
+        buttons: ['Keep recording', 'End now'],
+    });
+});
+
+test('T8/T9 finalize toasts', () => {
+    assert.deepEqual(endedToastSpec('Zoom', 47 * 60 * 1000), {
+        title: 'Meeting ended', body: '47 min · Zoom · auto-detected.', buttons: ['Open summary'],
+    });
+    assert.deepEqual(sleepToastSpec(), {
+        title: 'Meeting ended', body: 'Iago suspended with your system. Recording saved.', buttons: ['Open summary'],
+    });
+});
+
+test('formatDuration rounds to whole minutes with a 1 min floor', () => {
+    assert.equal(formatDuration(30_000), '1 min');
+    assert.equal(formatDuration(125 * 60 * 1000), '125 min');
+});

@@ -8072,9 +8072,21 @@ if (process.env.THINKING_MATRIX === '1') {
       appState.restartCapturesAfterResume().catch((err) =>
         console.error('[Main] restartCapturesAfterResume threw:', err)
       );
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        MeetingDetector.maybeGetInstance()?.handleResume();
+      } catch (err) {
+        console.warn('[Main] meeting-detection resume hook failed:', err);
+      }
     });
     powerMonitor.on('suspend', () => {
       console.log('[Main] powerMonitor: system suspending. Captures will be recreated on resume if a meeting is active.');
+      try {
+        const { MeetingDetector } = require('./services/MeetingDetector');
+        MeetingDetector.maybeGetInstance()?.handleSuspend();
+      } catch (err) {
+        console.warn('[Main] meeting-detection suspend hook failed:', err);
+      }
     });
   } catch (err) {
     console.warn('[Main] powerMonitor unavailable — sleep/wake recovery disabled:', err);
@@ -8271,6 +8283,60 @@ if (process.env.THINKING_MATRIX === '1') {
     console.log('[Main] CalendarManager initialized');
   } catch (e) {
     console.error('[Main] Failed to initialize CalendarManager:', e);
+  }
+
+  // Initialize MeetingDetector (docs/designs/meeting-detection-ui.md).
+  // main.ts does wiring only — all detection logic lives in services/meeting-detection/.
+  try {
+    const { MeetingDetector } = require('./services/MeetingDetector');
+    const { SettingsManager } = require('./services/SettingsManager');
+    const detector = MeetingDetector.getInstance();
+
+    detector.on('start-meeting-requested', (info: any) => {
+      // startMeeting has NO re-entrancy guard (main.ts:5897) — the strict no-op rule for
+      // detection during an active recording is enforced here AND in the detector core.
+      if (appState.getIsMeetingActive()) {
+        // Roll the core's optimistic session back exactly like the .catch below — otherwise
+        // the next poll's awaitingConfirm sync confirms the user's manual/calendar recording
+        // as detector-owned, and grace may later endMeeting() it (§2f violation).
+        // queueMicrotask: this listener fires synchronously from inside the detector's own
+        // action loop — never dispatch back into it re-entrantly.
+        console.warn('[Main] meeting-detection start ignored — a recording is already active.');
+        queueMicrotask(() => detector.handleStartFailed('recording-already-active'));
+        return;
+      }
+      console.log('[Main] Start meeting requested by meeting detection:', info?.detectedApp);
+      // NOT fire-and-forget (A10/V6): startMeeting can reject (e.g. code
+      // 'mic-permission-denied', main.ts:5835-5848) — feed the failure back so the core
+      // rolls its optimistic session back instead of leaving ghost state + an unhandled
+      // rejection.
+      appState.startMeeting({ source: 'auto-detected', detectedApp: info?.detectedApp })
+        .catch((err: any) => {
+          console.error('[Main] meeting-detection startMeeting failed:', err);
+          detector.handleStartFailed(err?.code ?? err?.message);
+        });
+    });
+
+    detector.on('end-meeting-requested', () => {
+      appState.endMeeting().catch((err: any) =>
+        console.error('[Main] meeting-detection endMeeting failed:', err));
+    });
+
+    detector.on('open-requested', () => {
+      appState.centerAndShowWindow();
+    });
+
+    detector.init({
+      isRecordingActive: () => appState.getIsMeetingActive(),
+      broadcast: (channel: string, ...args: any[]) => appState.broadcast(channel, ...args),
+      updateTrayMenu: () => appState.updateTrayMenu(),
+      getSettings: () => SettingsManager.getInstance().getMeetingDetectionSettings(),
+      persistSetting: (key: string, value: any) => SettingsManager.getInstance().set(key as any, value),
+    });
+
+    console.log('[Main] MeetingDetector initialized');
+  } catch (e) {
+    console.error('[Main] Failed to initialize MeetingDetector:', e);
   }
 
   // Recover unprocessed meetings (persistence check)
