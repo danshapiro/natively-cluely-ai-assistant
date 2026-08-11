@@ -1,6 +1,11 @@
 # Meeting Detection (Phase 1 Detector + Full UI) Implementation Plan
 
-> **REQUIRED READING (added 2026-08-10):** before implementing any detection task, read `docs/research/meeting-detection.md` sections **3.1b, 3.1c, 3.1d, 3.1e** — post-plan research addenda from three external survey passes. They CORRECT assumptions made in this plan, including: new Teams' ConsentStore identity (packaged PFN `MSTeams_8wekyb3d8bbwe`, not NonPackaged); read {HKCU,HKLM}x{microphone,webcam} (4 keys, not 1); accept REG_DWORD as well as REG_QWORD; stale/zombie `Stop==0` guards (incl. `<app>_old` leaves); per-leaf transition tracking with startup baseline seeding; Windows Hello webcam filtering; the `MicrosoftOfficeHub` chat-window false positive; and the supported `IMFSensorActivityMonitor` alternative worth a spike. Where this plan and the addenda conflict, the addenda win.
+> **REQUIRED READING (added 2026-08-10):** before implementing any detection task, read `docs/research/meeting-detection.md` sections **3.1b, 3.1c, 3.1d, 3.1e** — post-plan research addenda from three external survey passes. They CORRECT assumptions made in this plan, and each correction has been reconciled into the tasks below (second reconciliation pass, 2026-08-10). **Adopted — already folded into the tasks' verbatim code and tests:** new Teams' ConsentStore identity (packaged PFN `MSTeams_8wekyb3d8bbwe`, not NonPackaged); the hardened in-use rule `Start != 0 && Stop == 0`, never `Stop == 0` alone (3.1b — Task 3); REG_DWORD accepted alongside REG_QWORD (3.1d — Task 3); the consent-only-key skip (Task 3); a stale-`Start` zombie guard on baseline scans against zombie `Stop==0` / `<app>_old` leaves (3.1b/3.1d — Tasks 2 and 9); re-baselining held apps on system resume (3.1b trust re-arms at resume — Task 6). **Deliberate divergences — for these two, and ONLY these two, this plan overrides the addenda:**
+>
+> - **D1 — two HKCU roots, not the addenda's {HKCU,HKLM}×{microphone,webcam} four-key read (3.1d).** HKLM-only usage recording affects services and system-context apps (the Nudge #119 defect class); every Phase 1 catalog app is a user-session app, and the live sweep on the target box (`reports/validator-V1.md`) found all real meeting-app and deny-list entries under HKCU. Two roots also halve the per-tick `reg query` cost. Seam: `MIC_ROOT`/`WEBCAM_ROOT` are exported constants behind the injectable `RegQueryFn` (Task 8), so adding the HKLM roots later is a constants-level change; the Task 16 Windows checklist verifies each target app actually surfaces under HKCU.
+> - **D2 — cold-start/resume scans MAY prompt; the addenda's strict never-prompt startup baseline seeding is rejected (3.1b/3.1d).** The addenda's stated accepted cost — "a call already in progress at detector startup goes undetected until it ends" — is the wrong trade for a meeting-recording tool whose primary job is catching meetings (decision #9). The zombie false-positive scenario that motivates baseline seeding (a crashed app leaving `Stop==0` forever) is bounded instead by the baseline-scan stale-`Start` guard (`eligibleCandidates` baseline option, Task 2; wired in Task 9), the 12 s dwell, and mid-prompt retraction; a residual same-day zombie is one dismiss/"Don't ask again" away, and cooldown/ignore state covers repeats.
+>
+> Everything else in the addenda (catalog identities, timing guidance, failure-mode catalogs) remains authoritative where this plan is silent.
 
 
 > **For agentic workers:** This plan is executed task-by-task by the
@@ -38,7 +43,7 @@
 6. **Cooldowns attach to user-independent expiry (`expired` via 30 s timeout), `declined`, and `cancel-auto` only.** Retraction (mic released mid-prompt), replace-live-prompt expiry, system-sleep cancellation, and manual-CTA countdown cancellation do NOT start cooldowns — none of those are user dismissals of a live meeting.
 7. **Type extensions over the design doc's §6.2** (documented in the doc by Task 7): `MeetingPromptPayload.coldStart?: boolean` (T4 copy), `MeetingDetectionSnapshot.session?` (overlay badge needs the app name + kept flag), `RecentDetection.appId` (design gap #6), respond payload gains optional `appId` (cooldown-scoped actions `undo-cooldown`/`ignore-always` target an app, not a detection), plus 2 settings channels and 1 settings broadcast.
 8. **`detectedApp` is session-scoped, not persisted to SQLite** — it flows into `SessionTracker.currentMeetingMetadata` and drives the live overlay badge + toasts via snapshots; nothing in the design reads it back after finalize, so no DB column/migration (YAGNI). `Meeting.source` gains `'auto-detected'` (TEXT column, no migration).
-9. **Cold-start scan applies the same dwell** as live detection (avoids prompting on an about-to-release mic); the cold-start flag only changes copy (T4 "already") and enables retraction semantics.
+9. **Cold-start/resume baseline scans may prompt (banner divergence D2), applying the same dwell** as live detection (avoids prompting on an about-to-release mic); the cold-start flag changes copy only (T4 "already") — retraction (mic released mid-prompt) tears down ANY live prompt, cold-start or not. Zombie protection (addenda 3.1b/3.1d): baseline scans — boot, and the first poll after system resume — drop in-use entries whose `LastUsedTimeStart` is older than 8 h (`MAX_BASELINE_START_AGE_MS`, Task 2); a genuinely fresh acquisition observed by transition has `Start ≈ now`, so steady-state detection is never age-filtered.
 10. **Master toggle off / mode 'off' mid-session:** live prompt retracts (`expired`, no cooldown), countdown cancels (no cooldown), an active auto recording keeps recording with auto-end disarmed (freezing detection must never kill a recording).
 11. **New-Teams packaged identity CONFIRMED; usage-recording still unverified** (research risk #1, revalidated 2026-08-10). The live registry dump shows `MSTeams_8wekyb3d8bbwe` as a packaged child key under both `ConsentStore\microphone` and `ConsentStore\webcam`, and zero `msedgewebview2.exe` entries — the catalog's PFN substrings `msteams`/`microsoftteams` match it. BUT Teams consent on the box is `Value=Prompt` with no `LastUsedTimeStart`/`LastUsedTimeStop` values (never used), so whether a real Teams meeting writes Start/Stop remains unverified; the Windows manual checklist spike now targets usage-recording.
 12. **Escalation offer rendering:** the launcher does not currently use Radix `ui/toast.tsx` anywhere; the §2d.3 escalation offer reuses the launcher's own established toast treatment (the fixed bottom-right `AnimatePresence` pill, `Launcher.tsx:1053-1080`) with the design's exact copy and action.
@@ -53,7 +58,7 @@ New files:
 |---|---|
 | `electron/services/meeting-detection/types.ts` | All shared meeting-detection types (payloads, snapshot, outcomes, config, adapter seam). Type-only module. |
 | `electron/services/meeting-detection/appCatalog.ts` | Pure: catalog data + exe/PFN classification + NonPackaged key decoding + candidate eligibility (Discord second signal). |
-| `electron/services/meeting-detection/consentStoreParser.ts` | Pure: parse `reg query /s` output → `ConsentStoreEntry[]`; FILETIME BigInt conversion; `LastUsedTimeStop === 0` rule. |
+| `electron/services/meeting-detection/consentStoreParser.ts` | Pure: parse `reg query /s` output → `ConsentStoreEntry[]`; FILETIME BigInt conversion; hardened `Start != 0 && Stop == 0` in-use rule (REG_QWORD + REG_DWORD). |
 | `electron/services/meeting-detection/meetingDetectorCore.ts` | Pure reducer: `reduceDetector(state, event) → { state, actions }`. The whole state machine. No I/O, no clock, no Electron. |
 | `electron/services/meeting-detection/toastCopy.ts` | Pure: exact T1–T9 copy builders + duration formatting. |
 | `electron/services/meeting-detection/consentStorePoller.ts` | `MicUsageProvider` impl: spawn `reg query` (injectable exec fn), assemble `UsageSnapshot`; macOS stub provider; native-watcher seam docs. |
@@ -266,7 +271,8 @@ git commit -m "feat(meeting-detection): shared types; widen Meeting.source with 
 - Produces:
   - `decodeNonPackagedKey(key: string): string` — `'C:#Users#dan#Zoom.exe'` → `'C:\Users\dan\Zoom.exe'`.
   - `classifyEntry(entry: ConsentStoreEntry): Classification` where `type Classification = { kind: 'known'; appId: string; appName: string; category: MeetingAppCategory; requiresSecondSignal: boolean } | { kind: 'denied' } | { kind: 'unknown'; exeName?: string }`.
-  - `eligibleCandidates(snapshot: UsageSnapshot): Array<{ appId: string; appName: string; category: MeetingAppCategory }>` — known apps with mic in use, second-signal rule applied, deduped by appId.
+  - `eligibleCandidates(snapshot: UsageSnapshot, baseline?: { nowMs: number }): Array<{ appId: string; appName: string; category: MeetingAppCategory }>` — known apps with mic in use, second-signal rule applied, deduped by appId. When `baseline` is given (boot/post-resume scans only — Task 9), in-use entries with a stale `LastUsedTimeStart` are dropped (zombie guard, banner divergence D2).
+  - `MAX_BASELINE_START_AGE_MS` — the baseline-scan stale-`Start` threshold constant (8 h).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -282,7 +288,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const base = path.resolve(__dirname, '../../../dist-electron/electron/services/meeting-detection');
 const load = (name) => import(pathToFileURL(path.join(base, name)).href);
 
-const { decodeNonPackagedKey, classifyEntry, eligibleCandidates } = await load('appCatalog.js');
+const { decodeNonPackagedKey, classifyEntry, eligibleCandidates, MAX_BASELINE_START_AGE_MS } = await load('appCatalog.js');
 
 function entry(over = {}) {
     return { key: '', packaged: false, inUse: true, ...over };
@@ -446,6 +452,32 @@ test('versioned install paths (app-x.y.z) dedupe to one candidate by decoded bas
     assert.equal(out.length, 1);
     assert.equal(out[0].appId, 'zoom');
 });
+
+// ── baseline-scan zombie guard (addenda 3.1b/3.1d; banner divergence D2) ────────────
+
+test('baseline scans drop in-use entries whose Start is stale (zombie Stop==0 leaves)', () => {
+    const nowMs = 1_000_000_000_000;
+    const stale = nonPackaged('C:\\apps\\Zoom.exe', { lastStartMs: nowMs - MAX_BASELINE_START_AGE_MS - 1 });
+    assert.deepEqual(eligibleCandidates({ mic: [stale], webcam: [] }, { nowMs }), []);
+});
+
+test('baseline scans keep recent-Start entries; steady-state polls never filter by age', () => {
+    const nowMs = 1_000_000_000_000;
+    const recent = nonPackaged('C:\\apps\\Zoom.exe', { lastStartMs: nowMs - 60_000 });
+    assert.equal(eligibleCandidates({ mic: [recent], webcam: [] }, { nowMs }).length, 1);
+    const stale = nonPackaged('C:\\apps\\Zoom.exe', { lastStartMs: nowMs - MAX_BASELINE_START_AGE_MS - 1 });
+    assert.equal(eligibleCandidates({ mic: [stale], webcam: [] }).length, 1,
+        'no baseline arg = transition-observed acquisition: age never filters');
+});
+
+test('the baseline guard also applies to the webcam second signal', () => {
+    const nowMs = 1_000_000_000_000;
+    const snap = {
+        mic: [nonPackaged('C:\\apps\\Discord.exe', { lastStartMs: nowMs - 1000 })],
+        webcam: [nonPackaged('C:\\apps\\Discord.exe', { lastStartMs: nowMs - MAX_BASELINE_START_AGE_MS - 1 })],
+    };
+    assert.deepEqual(eligibleCandidates(snap, { nowMs }), [], 'a zombie webcam leaf must not satisfy the second signal');
+});
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -595,20 +627,34 @@ export interface EligibleCandidate {
     category: MeetingAppCategory;
 }
 
+// Baseline-scan zombie guard threshold (addenda 3.1b/3.1d; banner divergence D2): crashed
+// apps can leave LastUsedTimeStop == 0 forever, and orphaned `<app>_old` leaves survive
+// reboots and reinstalls. Real meetings worth prompting for are far shorter than 8 h;
+// zombie leaves observed in the wild are days-to-months old.
+export const MAX_BASELINE_START_AGE_MS = 8 * 60 * 60 * 1000;
+
 // Known apps currently holding the mic, with the second-signal rule applied:
 // an app with requiresSecondSignal is eligible only if the SAME app also has the
 // webcam in use. Deduped by appId (multiple install paths of the same app).
-export function eligibleCandidates(snapshot: UsageSnapshot): EligibleCandidate[] {
+//
+// `baseline` is passed ONLY for baseline scans (boot cold start, first poll after system
+// resume — Task 9): an in-use entry is then trusted only if its Start is recent. A genuinely
+// fresh acquisition observed by transition has Start ≈ now, so steady-state polling (no
+// `baseline` argument) is never age-filtered — filtering there would fake a mic release for
+// legitimately long meetings.
+export function eligibleCandidates(snapshot: UsageSnapshot, baseline?: { nowMs: number }): EligibleCandidate[] {
+    const trusted = (e: ConsentStoreEntry): boolean =>
+        !baseline || (e.lastStartMs !== undefined && baseline.nowMs - e.lastStartMs <= MAX_BASELINE_START_AGE_MS);
     const webcamApps = new Set<string>();
     for (const e of snapshot.webcam) {
-        if (!e.inUse) continue;
+        if (!e.inUse || !trusted(e)) continue;
         const c = classifyEntry(e);
         if (c.kind === 'known') webcamApps.add(c.appId);
     }
     const out: EligibleCandidate[] = [];
     const seen = new Set<string>();
     for (const e of snapshot.mic) {
-        if (!e.inUse) continue;
+        if (!e.inUse || !trusted(e)) continue;
         const c = classifyEntry(e);
         if (c.kind !== 'known' || seen.has(c.appId)) continue;
         if (c.requiresSecondSignal && !webcamApps.has(c.appId)) continue;
@@ -688,7 +734,7 @@ test('parseRegQueryOutput extracts packaged and NonPackaged entries with in-use 
     const zoom = entries.find((e) => !e.packaged);
     assert.equal(zoom.key, 'C:#Users#dan#AppData#Zoom#bin#Zoom.exe');
     assert.equal(zoom.exePath, 'C:\\Users\\dan\\AppData\\Zoom\\bin\\Zoom.exe');
-    assert.equal(zoom.inUse, true, 'LastUsedTimeStop == 0 means the mic is held');
+    assert.equal(zoom.inUse, true, 'Start != 0 && Stop == 0 means the mic is held');
     assert.equal(zoom.lastStopMs, undefined);
 });
 
@@ -713,6 +759,34 @@ test('consent-only subkey (Value/LastSetTime but NO LastUsedTime*) is skipped �
     ].join('\r\n');
     const entries = parseRegQueryOutput(consentOnly, MIC_ROOT);
     assert.equal(entries.length, 0, 'no usage values means never used: skip, do not report in-use');
+});
+
+test('Stop==0 without a nonzero Start is NOT in use (hardened rule, addenda 3.1b)', () => {
+    // Degenerate/zombie shapes: Start present-but-zero, and Stop-only with no Start.
+    const degenerate = [
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Weird.exe`,
+        '    LastUsedTimeStart    REG_QWORD    0x0',
+        '    LastUsedTimeStop    REG_QWORD    0x0',
+        '',
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Odd.exe`,
+        '    LastUsedTimeStop    REG_QWORD    0x0',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(degenerate, MIC_ROOT);
+    assert.equal(entries.length, 2);
+    assert.ok(entries.every((e) => e.inUse === false), 'Stop == 0 alone must never read as in use');
+});
+
+test('REG_DWORD timestamps coerce like REG_QWORD (addenda 3.1d: some systems write DWORD)', () => {
+    const dword = [
+        `${MIC_ROOT}\\NonPackaged\\C:#apps#Zoom.exe`,
+        '    LastUsedTimeStart    REG_DWORD    0x1dbf1b2',
+        '    LastUsedTimeStop    REG_DWORD    0x0',
+        '',
+    ].join('\r\n');
+    const entries = parseRegQueryOutput(dword, MIC_ROOT);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].inUse, true);
 });
 
 test('root-prefix matching requires the EXPANDED HKEY_CURRENT_USER form reg.exe echoes', () => {
@@ -742,9 +816,13 @@ Create `electron/services/meeting-detection/consentStoreParser.ts`:
 ```ts
 // Pure parser for `reg query <ConsentStore root> /s` output (research doc §3.1; output shape
 // verified against a live capture 2026-08-10 — reports/regdump-microphone.txt).
-// Detection rule: LastUsedTimeStop == 0  ⟺  that executable currently holds the capability.
-// FILETIME values are REG_QWORD hex strings; convert with BigInt arithmetic BEFORE narrowing
-// to Number — reading a QWORD as a JS number first would lose precision.
+// Detection rule (hardened, addenda 3.1b): LastUsedTimeStart != 0 && LastUsedTimeStop == 0
+// ⟺ that executable currently holds the capability — never `Stop == 0` alone, because
+// never-used/degenerate keys can otherwise read as active.
+// FILETIME values are REG_QWORD hex strings on the target box, but some systems write
+// REG_DWORD (addenda 3.1d — a strict 64-bit type check silently reads "never in use"):
+// accept both. Convert with BigInt arithmetic BEFORE narrowing to Number — reading a QWORD
+// as a JS number first would lose precision.
 //
 // ⚠ Root-prefix caution (verified live): reg.exe echoes the EXPANDED `HKEY_CURRENT_USER\...`
 // root in its output even when the query used the `HKCU\...` abbreviation. rootKeyPath MUST
@@ -789,7 +867,7 @@ export function parseRegQueryOutput(stdout: string, rootKeyPath: string): Consen
         const m = line.trim().match(/^(\S+)\s+(REG_\w+)\s+(.*)$/);
         if (!m) continue;
         const [, name, type, data] = m;
-        if (type === 'REG_QWORD') {
+        if (type === 'REG_QWORD' || type === 'REG_DWORD') {
             try { current.values[name] = BigInt(data.trim()); } catch { /* ignore malformed */ }
         }
     }
@@ -806,7 +884,8 @@ export function parseRegQueryOutput(stdout: string, rootKeyPath: string): Consen
         // (observed live for pre-consent MSTeams_8wekyb3d8bbwe, 2026-08-10). Never used →
         // skip — such keys must never parse as in-use and must never crash the parser.
         if (start === undefined && stop === undefined) continue;
-        const inUse = stop !== undefined && stop === 0n;
+        // Hardened in-use rule (addenda 3.1b): Start != 0 AND Stop == 0 — never Stop==0 alone.
+        const inUse = start !== undefined && start !== 0n && stop !== undefined && stop === 0n;
         entries.push({
             key,
             packaged: !isNonPackagedChild,
@@ -2000,6 +2079,8 @@ test('suspend during ENDING_GRACE finalizes immediately', () => {
 test('cooldowns survive sleep by absolute timestamp — wake after expiry allows prompting', () => {
     let r = toPrompting();
     r = run(r.state, timer(42000, 'prompt-timeout'));
+    // resume re-baselines `holding` (addenda 3.1b), so the still-present app is re-observed
+    // as a fresh acquisition; the cooldown expired by absolute time, so it prompts again.
     r = run(r.state, suspend(50000), resume(42000 + 10 * 60 * 1000 + 1));
     r = run(r.state, poll(42000 + 10 * 60 * 1000 + 2, [ZOOM]));
     assert.equal(r.state.phase, 'evaluating');
@@ -2080,6 +2161,11 @@ function onSuspend(ctx: Ctx): void {
 
 function onResume(ctx: Ctx): void {
     const { s } = ctx;
+    // Re-baseline held apps (addenda 3.1b: transition trust re-arms at system resume). Apps
+    // still holding the mic after wake are re-observed as fresh acquisitions on the next poll
+    // — eligible to prompt again (banner divergence D2). The host (Task 9) marks that next
+    // poll as a baseline scan, so the stale-Start zombie guard and cold-start copy apply.
+    s.holding = {};
     if (s.pendingWakeToast) {
         ctx.actions.push({ type: 'show-toast', toast: 'T9', appName: s.pendingWakeToast.appName });
         s.pendingWakeToast = null;
@@ -2440,6 +2526,7 @@ Append to `electron/services/__tests__/MeetingDetectionSupport.test.mjs`:
 const { WindowsConsentStorePoller, StubMicUsageProvider, createMicUsageProvider, MIC_ROOT, WEBCAM_ROOT } = await load('consentStorePoller.js');
 
 test('poller queries both mic and webcam roots and assembles a UsageSnapshot', async () => {
+    // Pins the 2-root HKCU-only contract — deliberate divergence D1 (see the plan banner).
     const calls = [];
     const fakeRegQuery = async (root) => {
         calls.push(root);
@@ -2500,6 +2587,10 @@ import { execFile } from 'child_process';
 import type { MicUsageProvider, UsageSnapshot } from './types';
 import { parseRegQueryOutput } from './consentStoreParser';
 
+// TWO HKCU roots by design — banner divergence D1 (the addenda's 3.1d four-key
+// {HKCU,HKLM}x{mic,webcam} read is deliberately not adopted: Phase 1 catalog apps are
+// user-session apps recording under HKCU, verified live in reports/validator-V1.md; adding
+// the HKLM roots later is a constants-level change behind RegQueryFn).
 const CONSENT_STORE = 'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore';
 export const MIC_ROOT = `${CONSENT_STORE}\\microphone`;
 export const WEBCAM_ROOT = `${CONSENT_STORE}\\webcam`;
@@ -2819,6 +2910,9 @@ export class MeetingDetector extends EventEmitter {
     private activeToast: { detectionId: string | null; close: () => void } | null = null;
     private lastCountdownSecondsLeft: number | null = null;
     private suspended = false;
+    // Set on system resume: the next poll is a baseline scan (stale-Start zombie guard +
+    // cold-start copy) because onResume re-baselined `holding` (banner divergence D2).
+    private resumeRebaselinePending = false;
 
     private constructor() {
         super();
@@ -2855,6 +2949,10 @@ export class MeetingDetector extends EventEmitter {
 
     private async scanAndDispatch(coldStart: boolean): Promise<void> {
         if (!this.state || this.suspended) return;
+        // Baseline scans — boot cold start and the first poll after resume — apply the
+        // stale-Start zombie guard (Task 2) and flag coldStart for the T4 "already" copy.
+        const baseline = coldStart || this.resumeRebaselinePending;
+        this.resumeRebaselinePending = false;
         const snap = await this.provider.scanOnce();
         // Q12 divergence (plan decision #3): unknown mic holders are debug-logged, never prompted.
         for (const e of snap.mic) {
@@ -2865,7 +2963,12 @@ export class MeetingDetector extends EventEmitter {
                 console.log('[MeetingDetector] unknown process holding the microphone:', c.exeName);
             }
         }
-        this.dispatch({ type: 'poll', nowMs: Date.now(), candidates: eligibleCandidates(snap), coldStart });
+        const nowMs = Date.now();
+        this.dispatch({
+            type: 'poll', nowMs,
+            candidates: eligibleCandidates(snap, baseline ? { nowMs } : undefined),
+            coldStart: baseline,
+        });
     }
 
     // ── core dispatch + effects ─────────────────────────────────────────────
@@ -3128,7 +3231,8 @@ export class MeetingDetector extends EventEmitter {
 
     public handleResume(): void {
         this.suspended = false;
-        this.dispatch({ type: 'system-resume', nowMs: Date.now() });
+        this.dispatch({ type: 'system-resume', nowMs: Date.now() }); // onResume re-baselines `holding`
+        this.resumeRebaselinePending = true; // next poll = baseline scan (zombie guard + coldStart copy)
         if (this.state?.config.enabled) this.startPolling();
     }
 
