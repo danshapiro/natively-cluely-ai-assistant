@@ -755,3 +755,65 @@ test('the freshness bound respects an injected pollIntervalMs', () => {
     r = run(r.state, timer(170000, 'grace-tick'));
     assert.equal(r.state.phase, 'idle', '25 s staleness is within 3 × 10 s — finalizes');
 });
+
+// ────── start-credit dwell (dwell measured from LastUsedTimeStart, not observation) ───────
+
+test('transition-observed acquisition credits the elapsed hold against the dwell', () => {
+    // dwellSec 12 explicit; the app provably acquired the mic 2.5 s before the observing
+    // poll (camsvc write + poll cadence) → arm 12000 - 2500 = 9500 ms, not the full 12000.
+    const { actions } = run(boot({ dwellSec: 12 }),
+        poll(10_000, [{ ...ZOOM, lastStartMs: 7_500 }]));
+    assert.deepEqual(find(actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 9_500 }]);
+});
+
+test('hold already ≥ dwellSec at observation clamps the dwell delay to 0 (timer still armed)', () => {
+    // lastStartMs = nowMs - dwellSec*1000 - 500 → elapsed exceeds the dwell → arm with 0
+    // (minimal behavior change: the firing path is unchanged, it just fires immediately).
+    const nowMs = 100_000;
+    const r = run(boot({ dwellSec: 12 }),
+        poll(nowMs, [{ ...ZOOM, lastStartMs: nowMs - 12_000 - 500 }]));
+    assert.deepEqual(find(r.actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 0 }]);
+    // The zero-delay timer flows through the normal dwell-fired path.
+    const fired = run(r.state, timer(nowMs, 'dwell'));
+    assert.equal(fired.state.phase, 'prompting');
+});
+
+test('coldStart candidates get NO start credit — full dwell even with an old lastStartMs', () => {
+    // Stale Start timestamps on baseline scans are exactly the zombie danger the baseline
+    // guard exists for; credit is transition-observed-only.
+    const nowMs = 100_000;
+    const { actions } = run(boot({ dwellSec: 12 }),
+        poll(nowMs, [{ ...ZOOM, lastStartMs: nowMs - 10_000 }], true));
+    assert.deepEqual(find(actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 12_000 }]);
+});
+
+test('untrustworthy elapsed holds fall back to the full dwell (future Start; >60 s on a fresh transition)', () => {
+    const nowMs = 1_000_000;
+    // Clock skew: Start in the future → negative elapsed → full dwell.
+    let r = run(boot({ dwellSec: 12 }), poll(nowMs, [{ ...ZOOM, lastStartMs: nowMs + 5_000 }]));
+    assert.deepEqual(find(r.actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 12_000 }]);
+    // A leaf we supposedly just saw transition cannot have been held 5 minutes (stale
+    // duplicate path / zombie Start) → full dwell, never an instant prompt.
+    r = run(boot({ dwellSec: 12 }), poll(nowMs, [{ ...ZOOM, lastStartMs: nowMs - 5 * 60_000 }]));
+    assert.deepEqual(find(r.actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 12_000 }]);
+    // Candidates without lastStartMs (all pre-existing fixtures) get no credit.
+    r = run(boot({ dwellSec: 12 }), poll(nowMs, [ZOOM]));
+    assert.deepEqual(find(r.actions, 'arm-timer'), [{ type: 'arm-timer', id: 'dwell', delayMs: 12_000 }]);
+});
+
+test('eligibleCandidates threads lastStartMs through to the candidate (start-credit plumbing)', async () => {
+    const { eligibleCandidates: elig } = await load('appCatalog.js');
+    const nowMs = 1_000_000;
+    const zoomEntry = {
+        key: 'C:#apps#Zoom.exe', rawChildKey: 'NonPackaged\\C:#apps#Zoom.exe', hive: 'HKCU',
+        packaged: false, exePath: 'C:\\apps\\Zoom.exe', inUse: true, lastStartMs: nowMs - 2_500,
+    };
+    const out = elig({ mic: [zoomEntry], webcam: [] });
+    assert.equal(out.length, 1);
+    assert.equal(out[0].lastStartMs, nowMs - 2_500);
+    // Entries without a Start yield candidates without the field (deep-equal compatible).
+    const bare = { ...zoomEntry };
+    delete bare.lastStartMs;
+    assert.deepEqual(elig({ mic: [bare], webcam: [] }),
+        [{ appId: 'zoom', appName: 'Zoom', category: 'meeting' }]);
+});

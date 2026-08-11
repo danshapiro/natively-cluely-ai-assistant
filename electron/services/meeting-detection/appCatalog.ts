@@ -153,6 +153,10 @@ export interface EligibleCandidate {
     appId: string;
     appName: string;
     category: MeetingAppCategory;
+    /** LastUsedTimeStart (epoch ms) of the mic entry that made this app eligible — feeds
+     * the core's start-credit dwell (the OS-recorded hold start predates our observation
+     * by camsvc-write + poll latency). Omitted when the entry carries no Start. */
+    lastStartMs?: number;
 }
 
 // Baseline-scan zombie guard threshold (addenda 3.1b/3.1d; banner divergence D2): crashed
@@ -191,7 +195,13 @@ export function eligibleCandidates(
         if (c.kind !== 'known' || seen.has(c.appId)) continue;
         if (c.requiresSecondSignal && !webcamApps.has(c.appId)) continue;
         seen.add(c.appId);
-        out.push({ appId: c.appId, appName: c.appName, category: c.category });
+        const cand: EligibleCandidate = { appId: c.appId, appName: c.appName, category: c.category };
+        // Start-credit dwell plumbing: carry the OS-recorded acquisition time. Field is set
+        // only when present so candidate shapes without it stay deep-equal to before. The
+        // dedupe takes the FIRST kept entry's Start — always safe: a stale duplicate path's
+        // old Start exceeds the core's 60 s credit-trust bound and falls back to full dwell.
+        if (e.lastStartMs !== undefined) cand.lastStartMs = e.lastStartMs;
+        out.push(cand);
     }
     return out;
 }

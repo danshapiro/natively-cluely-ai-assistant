@@ -282,7 +282,7 @@ Rows in order:
      0–600, default 120.
    - Slider `Dismissal cooldown` — minutes an app's prompts stay muted after a dismissal.
      1–120, default 10.
-   - Slider `Detection dwell` — seconds an app must hold the microphone before a prompt fires.
+   - Slider `Detection dwell` — seconds an app must hold the microphone before a prompt fires, measured from the OS-recorded acquisition time (LastUsedTimeStart), not from when Iago first observes it.
      3–60, default 12.
 
 ## 4. ASCII wireframes

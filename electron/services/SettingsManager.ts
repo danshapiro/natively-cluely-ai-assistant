@@ -144,6 +144,9 @@ export interface AppSettings {
     // Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 4 (Chromium's
     // transient enumerate-and-close mic acquisitions last <2 s; churn quarantine + deny list guard the
     // rest — a longer dwell only delays the prompt vs. competitors that fire near-instantly). Clamp 3–60.
+    // Measured from the OS-recorded acquisition time (ConsentStore LastUsedTimeStart), not from when
+    // Iago first observes it — the elapsed hold is credited against the dwell (cold-start/baseline
+    // detections excepted: stale Start timestamps get no credit).
     meetingDetectionDwellSec?: number;
 }
 

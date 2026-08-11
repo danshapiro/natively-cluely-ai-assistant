@@ -40,9 +40,19 @@ export interface Candidate {
     appId: string;
     appName: string;
     category: MeetingAppCategory;
+    /** LastUsedTimeStart (epoch ms) of the mic entry behind this candidate — feeds the
+     * start-credit dwell. Optional: absent means no credit (full dwell). */
+    lastStartMs?: number;
 }
 
 export type TimerId = 'dwell' | 'prompt-timeout' | 'countdown-tick' | 'grace-tick';
+
+// Start-credit dwell trust bound: for a TRANSITION-OBSERVED acquisition the leaf just went
+// not-in-use → in-use between polls, so nowMs - lastStartMs should be ≈ camsvc write
+// latency + one poll interval (a few seconds). An elapsed hold beyond this bound on a
+// "fresh" transition means the Start timestamp is not what it claims (stale duplicate
+// path, clock weirdness) — fall back to the full dwell rather than credit it.
+export const MAX_DWELL_CREDIT_ELAPSED_MS = 60_000;
 
 // Scan health for a poll event (compliance fix R7): 'ok' (default) = trustworthy results
 // (possibly empty); 'failed' = the reg scan errored, results are UNUSABLE; 'denied' = the
@@ -377,7 +387,25 @@ function onPoll(ctx: Ctx, candidates: Candidate[], coldStart: boolean): void {
         if (!s.candidate && (s.phase === 'idle' || s.phase === 'prompting')) {
             s.candidate = { detectionId: `${c.appId}-${ctx.nowMs}`, ...c, coldStart };
             if (s.phase === 'idle') s.phase = 'evaluating';
-            ctx.actions.push({ type: 'arm-timer', id: 'dwell', delayMs: s.config.dwellSec * 1000 });
+            // Start-credit dwell: the requirement is "app has held the mic ≥ dwellSec", and
+            // the ConsentStore's LastUsedTimeStart proves how long it has ALREADY held it —
+            // arming the full dwell at observation time would stack the detection pipeline
+            // latency (camsvc write ~1.5 s + poll cadence) on top. Credit the elapsed hold
+            // for TRANSITION-OBSERVED acquisitions only:
+            // - coldStart/baseline candidates get NO credit (full dwell) — stale Start
+            //   timestamps are exactly the zombie danger the baseline guard exists for;
+            // - negative elapsed (clock skew) or elapsed beyond the trust bound (a leaf we
+            //   supposedly just saw transition cannot have been held for minutes) falls
+            //   back to the full dwell.
+            const dwellMs = s.config.dwellSec * 1000;
+            let delayMs = dwellMs;
+            if (!coldStart && c.lastStartMs !== undefined) {
+                const elapsed = ctx.nowMs - c.lastStartMs;
+                if (elapsed >= 0 && elapsed <= MAX_DWELL_CREDIT_ELAPSED_MS) {
+                    delayMs = Math.max(0, dwellMs - elapsed);
+                }
+            }
+            ctx.actions.push({ type: 'arm-timer', id: 'dwell', delayMs });
         }
     }
 
