@@ -81,7 +81,7 @@ Modified files:
 |---|---|
 | `electron/db/DatabaseManager.ts:63` | Widen `source` union with `'auto-detected'`. |
 | `electron/SessionTracker.ts:61-65` | Widen `source` union; add `detectedApp?: string` to `currentMeetingMetadata`. |
-| `electron/MeetingPersistence.ts:180` | Widen local `source` union. |
+| `electron/MeetingPersistence.ts:149, 180` | Widen `processAndSaveMeeting` metadata param + local `source` unions. |
 | `electron/services/SettingsManager.ts` | 9 `AppSettings` fields + exported pure `resolveMeetingDetectionSettings()` + `getMeetingDetectionSettings()`. |
 | `electron/main.ts` | AppState field + constructor wiring for `MeetingPromptWindowHelper`; init-block detector wiring (~`:8274`); powerMonitor suspend hook; tray items in `updateTrayMenu()`. |
 | `electron/ipcHandlers.ts` | New "Meeting Detection Handlers" banner block (7 invoke channels). |
@@ -101,7 +101,7 @@ Modified files:
 - Create: `electron/services/meeting-detection/types.ts`
 - Modify: `electron/db/DatabaseManager.ts:63`
 - Modify: `electron/SessionTracker.ts:61-65`
-- Modify: `electron/MeetingPersistence.ts:179-186`
+- Modify: `electron/MeetingPersistence.ts:149, 179-186`
 
 **Interfaces:**
 - Consumes: nothing (first task).
@@ -236,7 +236,19 @@ In `electron/SessionTracker.ts` lines 61–65, the `currentMeetingMetadata` fiel
     } | null = null;
 ```
 
-In `electron/MeetingPersistence.ts` line 180, change:
+`electron/MeetingPersistence.ts` has TWO narrow-union sites; widen BOTH (miss either and Step 4 fails):
+
+At line 149, the `processAndSaveMeeting` `metadata` parameter receives `this.session.getMeetingMetadata()`'s snapshot (passed at `:135`), so once `SessionTracker`'s field is widened above, leaving this parameter narrow fails the Step 4 gate with TS2345 at `:135`. Change:
+
+```ts
+        metadata?: { title?: string; calendarEventId?: string; source?: 'manual' | 'calendar' } | null,
+```
+to:
+```ts
+        metadata?: { title?: string; calendarEventId?: string; source?: 'manual' | 'calendar' | 'auto-detected' } | null,
+```
+
+At line 180, change:
 
 ```ts
         let source: 'manual' | 'calendar' = 'manual';
