@@ -156,6 +156,100 @@ hardening beyond §3.1:
     compat risk than `RegNotifyChangeKeyValue` for negligible gain; noted for
     completeness.
 
+### 3.1c Second-pass findings: edge cases, confirming signals, dead ends (added 2026-08-10)
+
+Deeper follow-up survey (primary sources: project source code, GitHub issues,
+Microsoft docs/KBs, the complete Microsoft-Windows-Audio ETW manifest).
+Confidence markers inline; dead ends listed so nobody re-investigates them.
+
+**Additional edge cases (design-relevant):**
+
+- **Debounce on START, not just write bursts — highest-value item.** Apps
+  open the capture device just to *enumerate* it and close immediately
+  without streaming: Chromium does it when merely opening youtube.com;
+  Telegram Desktop does it on every chat switch (litra-autotoggle#19,
+  tdesktop#28733). Require a minimum dwell (~1–2 s of continuous
+  `Stop == 0`) before declaring a meeting. (The plan's 12 s dwell already
+  covers this — keep it; don't shorten below ~2 s.)
+- **Track a SET of claimants, not a boolean.** Virtual cameras/mics (OBS
+  Virtual Camera, NVIDIA Broadcast) produce overlapping open/close pairs;
+  a boolean state machine wedged permanently in litra-autotoggle#107.
+- **Detector-is-blind self-check.** If "Let desktop apps access your
+  microphone" is OFF (or GPO force-denied), usage recording likely stops
+  entirely while desktop apps may still capture (verified for the location
+  capability when its toggle was flipped; microphone analogue MEDIUM
+  confidence). At startup read `ConsentStore\microphone\NonPackaged\Value`
+  (`Allow`/`Deny`) and surface "cannot detect" instead of "no meeting" on
+  `Deny`.
+- **Win11 24H2/25H2: a second store exists.** `camsvc` now maintains
+  `C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db`
+  (SQLite + WAL) logging camera/mic/location/**screen-capture** access —
+  surfaced by a Microsoft-acknowledged 500 GB WAL-growth bug (KB5095093).
+  Richer than the registry (and a potential screen-share signal) but
+  undocumented, ACL-protected, and live-written — do NOT read it live;
+  registry remains the interface. Also: never implement detection by
+  re-REQUESTING a capability in a loop — that access pattern is what
+  produced the WAL pathology.
+- **New Teams process split — watch item.** `ms-teams_modulehost.exe` now
+  runs alongside `ms-teams.exe` (perf redistribution). If capture moves into
+  the module host, ConsentStore attribution may shift and break an exe/PFN
+  allowlist. Version-pin per-app assumptions and re-test on Teams updates.
+- **Zoom: `CptHost.exe` is still current** in the 6.x SDK lineage
+  (`aomhost64.exe` coexists, doesn't replace it — Zoom SDK FAQ).
+- **Browser sandbox caveat**: some sandboxed browser modes (Brave Tor,
+  certain Firefox configs) may not appear in ConsentStore at all
+  (Den-Sec/busylight README; MEDIUM).
+
+**WNF refinements (if event-driven via the private API is ever chosen):**
+the WNF state name is returned at runtime by
+`CapabilityUsage.GetWNFStateNameForChanges()` — never hardcoded; the WNF
+payload carries no data (re-read the registry in the callback); subscribe
+with the current changestamp to suppress a spurious immediate callback; the
+one real advantage over `RegNotifyChangeKeyValue` is that the subscription
+is persistent (no one-shot re-arm race). Cost: three undocumented ntdll
+imports. `RegNotifyChangeKeyValue` remains the sane default.
+
+**Confirming signals worth knowing about (never primary):**
+
+- **Bluetooth A2DP→HFP profile switch**: Windows flips a BT headset to
+  hands-free profile only on ACTUAL stream activation — inherently immune
+  to the enumerate-and-close false positive. BT-only, and some users run
+  tools that disable HFP (win-bt-stereo-vs-handsfree, SoundGuard).
+- **Discord without OAuth**: the local IPC pipe (`\\?\pipe\discord-ipc-0..9`,
+  TCP fallback 6463-6472) auto-grants scope `rpc.local` to native
+  connections — yields `SPEAKING_START/STOP` (user speaking) but NOT
+  voice-channel membership. Enrichment only.
+- **USB HID Telephony (usage page 0x0B)**: Teams-certified mics/headsets
+  (incl. Yeti X) carry off-hook/mute usages; off-hook is a host→device
+  OUTPUT report and cannot be sniffed passively, but the collection is
+  user-mode openable (not on Windows' exclusive TLC list) — input/feature
+  reports are device-specific. Needs per-device testing; not a proven
+  technique.
+- **PowerToys Video Conference Mute is NOT a reference**: deprecated v0.88
+  (Jan 2025); its camera path was a DirectShow proxy filter requiring
+  per-app opt-in, its mic path was endpoint-global `IAudioEndpointVolume`
+  mute, and it never read ConsentStore. One reusable detail: it selected the
+  default device with role `eCommunications` (not `eConsole`) — correct for
+  call detection. The Win11 tray "call controls" (Win+Alt+K) require per-app
+  opt-in and are NOT a universal in-call oracle.
+
+**Dead ends (checked, do not re-investigate):**
+
+- **ETW/Event Log**: the complete Microsoft-Windows-Audio manifest has NO
+  capture-session lifecycle events carrying a client PID (only Verbose
+  glitch telemetry), and zero events mapped to any Event Log channel.
+- **Chrome DevTools Protocol** for per-tab detection: requires owning
+  browser launch (`--remote-debugging-port` can't attach to a running
+  instance); no prior art.
+- **ADeltaX blog**: no CapabilityAccessManager writeup exists; SnitchCapLib
+  source is the only artifact.
+- **Slack huddles**: no Windows-specific signal in the OSS record — generic
+  mic-in-use is the only detector (macOS-only project exists).
+- Unresolved (nobody has sourced these; need local instrumentation if they
+  matter): exact Start/Stop write timing across sleep/hibernate/fast-startup;
+  RDP mic-redirection attribution; whether Settings "clear recent activity"
+  deletes ConsentStore keys; Webex and Meet-PWA specifics.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
