@@ -141,7 +141,9 @@ export interface AppSettings {
     meetingDetectionMinSessionSec?: number;
     // Advanced — per-app cooldown after any dismissal, in minutes. Default: 10. Clamp 1–120.
     meetingDetectionCooldownMin?: number;
-    // Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 12. Clamp 3–60.
+    // Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 4 (Chromium's
+    // transient enumerate-and-close mic acquisitions last <2 s; churn quarantine + deny list guard the
+    // rest — a longer dwell only delays the prompt vs. competitors that fire near-instantly). Clamp 3–60.
     meetingDetectionDwellSec?: number;
 }
 

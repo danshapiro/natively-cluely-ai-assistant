@@ -12,7 +12,7 @@ const { resolveMeetingDetectionSettings } = await load('settingsResolver.js');
 test('resolver applies every default on an empty settings object', () => {
     assert.deepEqual(resolveMeetingDetectionSettings({}), {
         enabled: true, mode: 'ask', countdownSec: 10, promptSurface: 'window', ignoredApps: [],
-        endGraceSec: 25, minSessionSec: 120, cooldownMin: 10, dwellSec: 12,
+        endGraceSec: 25, minSessionSec: 120, cooldownMin: 10, dwellSec: 4,
     });
 });
 

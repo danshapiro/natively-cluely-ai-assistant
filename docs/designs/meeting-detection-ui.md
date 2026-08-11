@@ -516,7 +516,7 @@ meetingDetectionEndGraceSec?: number;
 meetingDetectionMinSessionSec?: number;
 /** Advanced — per-app cooldown after any dismissal, in minutes. Default: 10. Clamp 1–120. */
 meetingDetectionCooldownMin?: number;
-/** Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 12. Clamp 3–60. */
+/** Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 4. Clamp 3–60. */
 meetingDetectionDwellSec?: number;
 ```
 

@@ -43,6 +43,6 @@ export function resolveMeetingDetectionSettings(
         endGraceSec: clampInt(s.meetingDetectionEndGraceSec, 5, 120, 25),
         minSessionSec: clampInt(s.meetingDetectionMinSessionSec, 0, 600, 120),
         cooldownMin: clampInt(s.meetingDetectionCooldownMin, 1, 120, 10),
-        dwellSec: clampInt(s.meetingDetectionDwellSec, 3, 60, 12),
+        dwellSec: clampInt(s.meetingDetectionDwellSec, 3, 60, 4),
     };
 }
