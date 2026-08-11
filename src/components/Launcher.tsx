@@ -13,6 +13,7 @@ import { useShortcuts } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { isMac } from '../utils/platformUtils';
 import WindowControls from './WindowControls';
+import LauncherDetectBanner from './meeting/LauncherDetectBanner';
 
 interface Meeting {
     id: string;
@@ -830,6 +831,8 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
                                                 )}
                                             </AnimatePresence>
                                         </div>
+
+                                        <LauncherDetectBanner />
 
                                         {/* Unified CTA pill — same jelly shape, morphs between idle and active-meeting state */}
                                         <motion.button
