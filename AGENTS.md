@@ -21,6 +21,10 @@ main          = local working branch, also containing my customizations
 - I intentionally make my own changes directly on `main`.
 - I intentionally do **not** keep a separate clean local `main` or other long-lived branches.
 
+## Working with Dan
+
+- When presenting any decision, review verdict, or open question, ALWAYS include a concrete recommendation with reasoning — never present options without saying which one to pick and why.
+
 ## First actions in this repo
 
 Before making changes:
@@ -164,12 +168,21 @@ checkout, that copy step can silently fail (e.g. a leftover Iago/Electron
 process still has the old DLL loaded), leaving a stale/wrong-arch binary in
 `build/Release/` that shadows the fresh one forever — `npm install` never
 detects or fixes this because `prebuild-install` itself still reports success.
-**`npm run dist` re-triggers this too** (electron-builder's native-deps rebuild
-step), so re-check/re-fix `build/Release/` after every `dist` before running
-`test:fixture-smoke` — especially if the installed Iago.exe was running during
-the build. The packaged installer itself is unaffected (electron-builder
-packages its own correctly-rebuilt copies into `app.asar.unpacked`); only the
-build checkout's `node_modules` used by `npm start`/fixture-smoke gets broken.
+**`npm run dist` breaks this deterministically** (observed 2026-08-09):
+electron-builder packages x64 first, then ia32 (`build.win.target`), and its
+per-arch "installing native dependencies" step leaves the LAST arch's binaries
+— 32-bit `PE32 ... Intel 80386` — in `build/Release/` after every single dist.
+The packaged installer itself is unaffected (electron-builder packages its own
+correctly-rebuilt copies into `app.asar.unpacked`); only the build checkout's
+`node_modules` used by `npm start`/fixture-smoke gets broken.
+
+**Automated guard:** `scripts/fix-native-prebuilts.js` byte-compares
+`build/Release/` against the Electron-ABI prebuilt in `bin/win32-x64-<abi>/`
+and re-copies on mismatch, failing loudly if the file is locked. It runs
+automatically via the `postdist` / `postdist:signed` / `pretest:fixture-smoke`
+npm hooks, so `npm run dist` self-repairs and `test:fixture-smoke` never runs
+against a poisoned checkout. It can also be run manually:
+`node scripts/fix-native-prebuilts.js`.
 
 **Symptom:** `npm run test:fixture-smoke` fails; dev console log shows
 `[DatabaseManager] Failed to initialize database: ... not a valid Win32
