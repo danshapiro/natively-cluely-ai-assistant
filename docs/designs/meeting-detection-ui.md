@@ -192,7 +192,10 @@ Frameless `BrowserWindow`, 348 x 192 px, always-on-top,
 `overlayWindow`, created per the `ModelSelectorWindowHelper` pattern.
 One instance exists at a time; destroyed on resolve. Both variants
 share a shell: status dot (pulsing amber for ask, red for countdown),
-category title, close "x" at right, title row doubles as drag strip.
+category title, close "x" at right. Phase 1 limitation: the window is
+fixed top-center and NOT draggable — `-webkit-app-region: drag` does not
+work under `focusable: false` on Windows 11
+(https://github.com/electron/electron/issues/42282).
 
 Ask variant copy:
 - Title: "Meeting detected" / "Call detected" / "Huddle detected"
@@ -262,7 +265,7 @@ Rows in order:
    after a countdown".
 3. Select "Countdown length": 5 s / 10 s / 15 s / 30 s (default 10 s;
    enabled only in auto mode).
-4. Select "Prompt surface": "Notification (recommended)" / "Floating
+4. Select "Prompt surface": "Notification" / "Floating
    window" — the v1/v2 switch; hint beneath: "Use the floating window
    if prompts never appear during presentations."
 5. "Ignored apps": one row per entry, "{App} · ignored on {date}" with
@@ -271,6 +274,16 @@ Rows in order:
    · {outcome label}"; labels: Recorded, Declined, Expired, Cancelled,
    Muted (cooldown), Ignored, Suppressed (recording), Kept recording,
    Ended. Footer link: "Clear history".
+
+7. **Advanced** (collapsed group beneath the rows above; every detector tunable is exposed):
+   - Slider `End grace` — seconds before an auto-detected recording stops after the app releases
+     the mic. 5–120, default 25.
+   - Slider `Minimum session` — seconds a recording must be old before auto-end may engage.
+     0–600, default 120.
+   - Slider `Dismissal cooldown` — minutes an app's prompts stay muted after a dismissal.
+     1–120, default 10.
+   - Slider `Detection dwell` — seconds an app must hold the microphone before a prompt fires.
+     3–60, default 12.
 
 ## 4. ASCII wireframes
 
@@ -344,7 +357,7 @@ Rows in order:
 |   ( ) Start automatically - record w/ countdown  |
 |       Countdown length          [ 10 s        v] |
 |                                                  |
-| Prompt surface  [ Notification (recommended)  v] |
+| Prompt surface  [ Notification           v] |
 | Use the floating window if prompts never appear  |
 | during presentations.                            |
 |                                                  |
@@ -471,6 +484,17 @@ electronAPI wrappers (naming per existing precedent):
 `onMeetingDetectionTick`, `onMeetingDetectionGrace`,
 `onMeetingDetectionResolved`, `onMeetingDetectionChanged`.
 
+**Implementation additions (2026-08-10):** `MeetingPromptPayload.coldStart?: boolean` (T4 copy);
+`MeetingDetectionSnapshot.session?: { detectionId; appId; appName; kept }` (overlay badge);
+`RecentDetection.appId` (per-app actions); `DetectionOutcome` gains `'start-failed'` (the
+optimistic auto-start was rolled back because `AppState.startMeeting` failed or never
+confirmed — host↔core start contract); the respond payload is
+`{ detectionId?: string; appId?: string; action: PromptAction }` — cooldown-scoped actions
+(`undo-cooldown`, `ignore-always`) target an app id. Settings IPC:
+`'meeting-detection:get-settings'` / `'meeting-detection:set-setting'` (invoke) and
+`'meeting-detection:settings-changed'` (broadcast), with wrappers
+`getMeetingDetectionSettings` / `setMeetingDetectionSetting` / `onMeetingDetectionSettingsChanged`.
+
 ### 6.3 New `AppSettings` fields (SettingsManager.ts)
 
 ```ts
@@ -480,10 +504,20 @@ meetingDetectionEnabled?: boolean;
 meetingDetectionMode?: 'off' | 'ask' | 'auto';
 /** Countdown length in seconds for auto mode. Default: 10. */
 meetingDetectionCountdownSec?: 5 | 10 | 15 | 30;
-/** Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'toast'. */
+/** Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'window' —
+ *  the § 7 pre-ship gate was exercised pre-ship: the runtime AUMID (`com.iago.assistant.${mode}`)
+ *  never matches the installer appId, so Windows toast display is unproven (plan decision #4). */
 meetingDetectionPromptSurface?: 'toast' | 'window';
 /** App ids permanently suppressed via "Ignore this app always". Default: []. Capped at 50; remove oldest on overflow. */
 meetingDetectionIgnoredApps?: string[];
+/** Advanced — ENDING_GRACE length in seconds after the app releases the mic. Default: 25. Clamp 5–120. */
+meetingDetectionEndGraceSec?: number;
+/** Advanced — minimum session age in seconds before auto-end may engage. Default: 120. Clamp 0–600. */
+meetingDetectionMinSessionSec?: number;
+/** Advanced — per-app cooldown after any dismissal, in minutes. Default: 10. Clamp 1–120. */
+meetingDetectionCooldownMin?: number;
+/** Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 12. Clamp 3–60. */
+meetingDetectionDwellSec?: number;
 ```
 
 ### 6.4 Meeting provenance

@@ -1,6 +1,8 @@
 import { app } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import { resolveMeetingDetectionSettings } from './meeting-detection/settingsResolver';
+import type { MeetingDetectionResolvedSettings } from './meeting-detection/types';
 
 export interface AppSettings {
     // Only boot-critical or non-encrypted settings should live here.
@@ -117,6 +119,30 @@ export interface AppSettings {
     // Hand-edited flag, no settings UI: when true, each meeting's per-channel
     // STT audio is recorded to <os.tmpdir()>/iago-recordings/ for local evals.
     debugRecordMeetings?: boolean;
+
+    // ────── Meeting detection (docs/designs/meeting-detection-ui.md §6.3 + §3.7 Advanced) ──────
+    // Master switch for microphone-based meeting detection. Default: true.
+    // Tray "Pause detection" flips this without touching mode or durations.
+    meetingDetectionEnabled?: boolean;
+    // Behaviour on detection: 'off' | 'ask' (prompt) | 'auto' (countdown then record). Default: 'ask'.
+    meetingDetectionMode?: 'off' | 'ask' | 'auto';
+    // Countdown length in seconds for auto mode. Default: 10.
+    meetingDetectionCountdownSec?: 5 | 10 | 15 | 30;
+    // Prompt surface: native toast (v1) or frameless floating window (v2). Default: 'window'
+    // (toast display unproven under the dynamic AUMID — plan decision #4).
+    meetingDetectionPromptSurface?: 'toast' | 'window';
+    // App ids permanently suppressed via "Ignore this app always". Default: [].
+    // Capped at 50; remove oldest on overflow.
+    meetingDetectionIgnoredApps?: string[];
+    // Advanced — ENDING_GRACE length in seconds after the app releases the mic. Default: 25. Clamp 5–120.
+    meetingDetectionEndGraceSec?: number;
+    // Advanced — minimum session age in seconds before auto-end may engage (mic blips must not
+    // end a young meeting). Default: 120. Clamp 0–600.
+    meetingDetectionMinSessionSec?: number;
+    // Advanced — per-app cooldown after any dismissal, in minutes. Default: 10. Clamp 1–120.
+    meetingDetectionCooldownMin?: number;
+    // Advanced — detection dwell (debounce) in seconds before a prompt fires. Default: 12. Clamp 3–60.
+    meetingDetectionDwellSec?: number;
 }
 
 export interface TriggerCriterion {
@@ -258,6 +284,11 @@ export class SettingsManager {
             autoDetectDeveloperDocs: s.browserAutoDetectDeveloperDocs === true, // default false
             experimentalFullPageCapture: s.browserExperimentalFullPageCapture === true, // default false (experimental)
         };
+    }
+
+    // ────── Meeting detection — resolved settings (single default source) ──────
+    public getMeetingDetectionSettings(): MeetingDetectionResolvedSettings {
+        return resolveMeetingDetectionSettings(this.settings);
     }
 
     private loadSettings(): void {
