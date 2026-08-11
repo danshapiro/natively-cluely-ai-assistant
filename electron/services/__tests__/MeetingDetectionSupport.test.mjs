@@ -50,3 +50,40 @@ test('resolver caps ignoredApps at 50, dropping the oldest', () => {
     assert.equal(r.ignoredApps.length, 50);
     assert.equal(r.ignoredApps[0], 'app10');
 });
+
+const { WindowsConsentStorePoller, StubMicUsageProvider, createMicUsageProvider, MIC_ROOT, WEBCAM_ROOT } = await load('consentStorePoller.js');
+
+test('poller queries both mic and webcam roots and assembles a UsageSnapshot', async () => {
+    // Pins the 2-root HKCU-only contract — deliberate divergence D1 (see the plan banner).
+    const calls = [];
+    const fakeRegQuery = async (root) => {
+        calls.push(root);
+        if (root === MIC_ROOT) {
+            return [
+                `${MIC_ROOT}\\NonPackaged\\C:#apps#Zoom.exe`,
+                '    LastUsedTimeStart    REG_QWORD    0x1dbf1b2a3c4d5e0',
+                '    LastUsedTimeStop    REG_QWORD    0x0',
+            ].join('\r\n');
+        }
+        return ''; // webcam: empty / missing key
+    };
+    const poller = new WindowsConsentStorePoller(fakeRegQuery);
+    const snap = await poller.scanOnce();
+    assert.deepEqual(calls.sort(), [MIC_ROOT, WEBCAM_ROOT].sort());
+    assert.equal(snap.mic.length, 1);
+    assert.equal(snap.mic[0].exePath, 'C:\\apps\\Zoom.exe');
+    assert.equal(snap.mic[0].inUse, true);
+    assert.deepEqual(snap.webcam, []);
+});
+
+test('poller survives reg query failures with an empty snapshot', async () => {
+    const poller = new WindowsConsentStorePoller(async () => { throw new Error('boom'); });
+    assert.deepEqual(await poller.scanOnce(), { mic: [], webcam: [] });
+});
+
+test('stub provider returns no detections; factory selects it off-Windows', async () => {
+    assert.deepEqual(await new StubMicUsageProvider().scanOnce(), { mic: [], webcam: [] });
+    assert.ok(createMicUsageProvider('darwin') instanceof StubMicUsageProvider);
+    assert.ok(createMicUsageProvider('linux') instanceof StubMicUsageProvider);
+    assert.ok(createMicUsageProvider('win32') instanceof WindowsConsentStorePoller);
+});
