@@ -50,7 +50,9 @@ export type DetectorEvent =
     | { type: 'config-changed'; nowMs: number; config: DetectorConfig }
     // Seam (plan decision + spec): 15-min silence timeout is OMITTED from Phase 1 — the audio
     // pipeline will emit this event in a later phase. Fully handled + tested here.
-    | { type: 'silence-timeout'; nowMs: number };
+    | { type: 'silence-timeout'; nowMs: number }
+    | { type: 'system-suspend'; nowMs: number }
+    | { type: 'system-resume'; nowMs: number };
 
 export type DetectorAction =
     | { type: 'arm-timer'; id: TimerId; delayMs: number }
@@ -462,11 +464,37 @@ function onConfigChanged(ctx: Ctx, config: DetectorConfig): void {
     if (!config.enabled || config.mode === 'off') {
         if (s.prompt) resolvePrompt(ctx, s.phase === 'countdown' ? 'cancelled' : 'expired', false);
         dropCandidate(ctx);
-        // Freezing must never kill a recording: session freeze semantics land in Task 6.
+        if (s.session) {
+            s.session.disarmed = true; // freeze: keep recording, stop auto-end
+            if (s.phase === 'ending-grace') cancelGrace(ctx, true);
+        }
         return;
     }
     if (s.prompt && config.ignoredApps.includes(s.prompt.appId)) resolvePrompt(ctx, 'expired', false);
     if (s.candidate && config.ignoredApps.includes(s.candidate.appId)) dropCandidate(ctx);
+}
+
+function onSuspend(ctx: Ctx): void {
+    const { s } = ctx;
+    dropCandidate(ctx);
+    if (s.phase === 'prompting' && s.prompt) resolvePrompt(ctx, 'expired', false);
+    if (s.phase === 'countdown' && s.prompt) resolvePrompt(ctx, 'cancelled', false);
+    if (s.session && (s.phase === 'recording-auto' || s.phase === 'ending-grace')) {
+        finalizeSession(ctx, 'sleep');
+    }
+}
+
+function onResume(ctx: Ctx): void {
+    const { s } = ctx;
+    // Re-baseline held apps (addenda 3.1b: transition trust re-arms at system resume). Apps
+    // still holding the mic after wake are re-observed as fresh acquisitions on the next poll
+    // — eligible to prompt again (banner divergence D2). The host (Task 9) marks that next
+    // poll as a baseline scan, so the stale-Start zombie guard and cold-start copy apply.
+    s.holding = {};
+    if (s.pendingWakeToast) {
+        ctx.actions.push({ type: 'show-toast', toast: 'T9', appName: s.pendingWakeToast.appName });
+        s.pendingWakeToast = null;
+    }
 }
 
 export function reduceDetector(
@@ -494,6 +522,28 @@ export function reduceDetector(
             // stop ends a kept session).
             if (ctx.s.phase === 'recording-auto' && ctx.s.session) enterGrace(ctx, 'silence');
             break;
+        case 'system-suspend': onSuspend(ctx); break;
+        case 'system-resume': onResume(ctx); break;
     }
     return { state: ctx.s, actions: ctx.actions };
+}
+
+export function buildSnapshot(s: DetectorState): MeetingDetectionSnapshot {
+    const snap: MeetingDetectionSnapshot = {
+        detectorState: s.phase,
+        cooldowns: Object.entries(s.cooldowns).map(([appId, c]) => ({
+            appId, appName: c.appName, until: c.untilMs,
+        })),
+    };
+    if (s.prompt) {
+        const { deadlineMs: _deadline, ...payload } = s.prompt;
+        snap.activePrompt = payload;
+    }
+    if (s.session) {
+        snap.session = {
+            detectionId: s.session.detectionId, appId: s.session.appId,
+            appName: s.session.appName, kept: s.session.kept,
+        };
+    }
+    return snap;
 }

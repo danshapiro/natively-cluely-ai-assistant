@@ -486,3 +486,102 @@ test('detections of OTHER apps during an auto session are suppressed-recording',
     r = run(r.state, poll(20000, [ZOOM, SLACK]));
     assert.deepEqual(find(r.actions, 'record-outcome').map((a) => [a.appId, a.outcome]), [['slack', 'suppressed-recording']]);
 });
+
+const { buildSnapshot } = await load('meetingDetectorCore.js');
+const suspend = (nowMs) => ({ type: 'system-suspend', nowMs });
+const resume = (nowMs) => ({ type: 'system-resume', nowMs });
+
+// ────── system sleep (§2c.5, §7) ────────────────────────────────────────────────────────────────
+
+test('suspend during an auto session ends it immediately and queues T9 for wake', () => {
+    let r = toRecording();
+    r = run(r.state, suspend(200000));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['sleep']);
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+    assert.equal(find(r.actions, 'show-toast').length, 0, 'no UI during suspend');
+    r = run(r.state, resume(260000));
+    assert.deepEqual(find(r.actions, 'show-toast').map((a) => a.toast), ['T9']);
+    // T9 fires once
+    r = run(r.state, resume(270000));
+    assert.equal(find(r.actions, 'show-toast').length, 0);
+});
+
+test('suspend during a countdown cancels it without a cooldown (§7)', () => {
+    let r = toCountdown();
+    r = run(r.state, suspend(15000));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['cancelled']);
+    assert.equal(r.state.cooldowns['zoom'], undefined);
+});
+
+test('suspend during a prompt retracts it without a cooldown', () => {
+    let r = toPrompting();
+    r = run(r.state, suspend(20000));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['expired']);
+    assert.equal(r.state.cooldowns['zoom'], undefined);
+});
+
+test('suspend during ENDING_GRACE finalizes immediately', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, suspend(150000));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['sleep']);
+});
+
+test('cooldowns survive sleep by absolute timestamp — wake after expiry allows prompting', () => {
+    let r = toPrompting();
+    r = run(r.state, timer(42000, 'prompt-timeout'));
+    // resume re-baselines `holding` (addenda 3.1b), so the still-present app is re-observed
+    // as a fresh acquisition; the cooldown expired by absolute time, so it prompts again.
+    r = run(r.state, suspend(50000), resume(42000 + 10 * 60 * 1000 + 1));
+    r = run(r.state, poll(42000 + 10 * 60 * 1000 + 2, [ZOOM]));
+    assert.equal(r.state.phase, 'evaluating');
+});
+
+// ────── freeze semantics (master toggle / mode off mid-session) ──────────────────────────
+
+test('disabling detection mid-session keeps recording but disarms auto-end', () => {
+    let r = toRecording();
+    r = run(r.state, { type: 'config-changed', nowMs: 20000, config: { ...CFG, enabled: false } });
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(r.state.session.disarmed, true);
+    r = run(r.state, poll(15000 + 130_000, []));
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+});
+
+test('disabling detection during ENDING_GRACE cancels grace silently and keeps recording', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, { type: 'config-changed', nowMs: 150000, config: { ...CFG, enabled: false } });
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.deepEqual(find(r.actions, 'grace-cancelled').map((a) => a.silent), [true]);
+});
+
+// ────── snapshot builder ────────────────────────────────────────────────────────────────────────
+
+test('buildSnapshot exposes state, prompt, cooldowns, and session', () => {
+    let r = toPrompting();
+    let snap = buildSnapshot(r.state);
+    assert.equal(snap.detectorState, 'prompting');
+    assert.equal(snap.activePrompt.appName, 'Zoom');
+    assert.deepEqual(snap.cooldowns, []);
+    assert.equal(snap.session, undefined);
+
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    snap = buildSnapshot(r.state);
+    assert.equal(snap.detectorState, 'recording-auto');
+    assert.equal(snap.activePrompt, undefined);
+    assert.deepEqual(snap.session, {
+        detectionId: r.state.session.detectionId, appId: 'zoom', appName: 'Zoom', kept: false,
+    });
+});
+
+test('buildSnapshot lists cooldowns with absolute until timestamps', () => {
+    let r = toPrompting();
+    r = run(r.state, timer(42000, 'prompt-timeout'));
+    const snap = buildSnapshot(r.state);
+    assert.deepEqual(snap.cooldowns, [{ appId: 'zoom', appName: 'Zoom', until: 42000 + 600000 }]);
+});
