@@ -47,7 +47,10 @@ export type DetectorEvent =
     // startMeeting rejected in the host (e.g. code 'mic-permission-denied') — rolls the
     // optimistic own session back (see OPTIMISTIC START above).
     | { type: 'start-failed'; nowMs: number; reason?: string }
-    | { type: 'config-changed'; nowMs: number; config: DetectorConfig };
+    | { type: 'config-changed'; nowMs: number; config: DetectorConfig }
+    // Seam (plan decision + spec): 15-min silence timeout is OMITTED from Phase 1 — the audio
+    // pipeline will emit this event in a later phase. Fully handled + tested here.
+    | { type: 'silence-timeout'; nowMs: number };
 
 export type DetectorAction =
     | { type: 'arm-timer'; id: TimerId; delayMs: number }
@@ -57,7 +60,12 @@ export type DetectorAction =
     | { type: 'countdown-tick'; detectionId: string; secondsLeft: number }
     | { type: 'start-recording'; detectionId: string; appId: string; appName: string }
     | { type: 'record-outcome'; at: number; appId: string; appName: string; outcome: DetectionOutcome }
-    | { type: 'ignore-app'; appId: string };
+    | { type: 'ignore-app'; appId: string }
+    | { type: 'end-recording'; detectionId: string; reason: 'grace-timeout' | 'end-now' | 'sleep' | 'silence' }
+    | { type: 'grace-started'; detectionId: string; appName: string; secondsLeft: number; kind: 'mic-released' | 'silence' }
+    | { type: 'grace-tick'; detectionId: string; secondsLeft: number }
+    | { type: 'grace-cancelled'; detectionId: string; silent: boolean }
+    | { type: 'show-toast'; toast: 'T8' | 'T9'; appName: string; durationMs?: number };
 
 interface HoldingApp {
     appName: string;
@@ -172,6 +180,65 @@ function startRecordingFromPrompt(ctx: Ctx): void {
     ctx.s.ownRecording = true;
 }
 
+function enterGrace(ctx: Ctx, kind: 'mic-released' | 'silence'): void {
+    const { s } = ctx;
+    if (!s.session || s.phase !== 'recording-auto') return;
+    s.phase = 'ending-grace';
+    s.graceKind = kind;
+    s.graceDeadlineMs = ctx.nowMs + s.config.endGraceSec * 1000;
+    ctx.actions.push({
+        type: 'grace-started', detectionId: s.session.detectionId,
+        appName: s.session.appName, secondsLeft: s.config.endGraceSec, kind,
+    });
+    ctx.actions.push({ type: 'arm-timer', id: 'grace-tick', delayMs: 1000 });
+}
+
+function cancelGrace(ctx: Ctx, silent: boolean): void {
+    const { s } = ctx;
+    if (s.phase !== 'ending-grace' || !s.session) return;
+    s.phase = 'recording-auto';
+    s.graceDeadlineMs = null;
+    s.graceKind = null;
+    ctx.actions.push({ type: 'cancel-timer', id: 'grace-tick' });
+    ctx.actions.push({ type: 'grace-cancelled', detectionId: s.session.detectionId, silent });
+}
+
+/** Finalize the auto session. reason 'external-stop' means endMeeting already ran (overlay Stop). */
+function finalizeSession(ctx: Ctx, reason: 'grace-timeout' | 'end-now' | 'sleep' | 'silence' | 'external-stop'): void {
+    const { s } = ctx;
+    const sess = s.session;
+    if (!sess) return;
+    ctx.actions.push({ type: 'cancel-timer', id: 'grace-tick' });
+    if (reason !== 'external-stop') {
+        ctx.actions.push({ type: 'end-recording', detectionId: sess.detectionId, reason });
+    }
+    outcome(ctx, sess.appId, sess.appName, 'ended');
+    if (reason === 'sleep') {
+        // No UI possible during suspend; T9 is queued for wake (§2c.5) — emitted in Task 6.
+        s.pendingWakeToast = { appName: sess.appName };
+    } else {
+        ctx.actions.push({ type: 'show-toast', toast: 'T8', appName: sess.appName, durationMs: ctx.nowMs - sess.startedAtMs });
+    }
+    s.session = null;
+    s.phase = 'idle';
+    s.graceDeadlineMs = null;
+    s.graceKind = null;
+    s.ownRecording = false;
+    s.recordingActive = false;
+}
+
+function onGraceTick(ctx: Ctx): void {
+    const { s } = ctx;
+    if (s.phase !== 'ending-grace' || !s.session || s.graceDeadlineMs === null) return;
+    const secondsLeft = Math.max(0, Math.ceil((s.graceDeadlineMs - ctx.nowMs) / 1000));
+    if (secondsLeft <= 0) {
+        finalizeSession(ctx, 'grace-timeout');
+        return;
+    }
+    ctx.actions.push({ type: 'grace-tick', detectionId: s.session.detectionId, secondsLeft });
+    ctx.actions.push({ type: 'arm-timer', id: 'grace-tick', delayMs: 1000 });
+}
+
 function detectionSuppressed(ctx: Ctx, appId: string, appName: string): boolean {
     const { s } = ctx;
     if (s.recordingActive) { outcome(ctx, appId, appName, 'suppressed-recording'); return true; }
@@ -201,14 +268,23 @@ function onPoll(ctx: Ctx, candidates: Candidate[], coldStart: boolean): void {
             // Not a dismissal — no cooldown.
             resolvePrompt(ctx, 'expired', false);
         }
-        // Session-app release (ENDING_GRACE entry) is added in Task 5.
+        // Session-app release: ENDING_GRACE entry is deliberately NOT handled here on the
+        // release transition — see the state-based check after the acquisition loop. A
+        // transition-only check would fire exactly once; released at age < minSessionSec it
+        // would be suppressed and never re-evaluated (the app is gone from `holding`),
+        // leaving the recording running unattended forever. §2c.6's blip rule must DELAY
+        // auto-end, never disable it.
     }
 
     // Acquisitions.
     for (const c of candidates) {
         if (s.holding[c.appId]) continue;
         s.holding[c.appId] = { appName: c.appName, category: c.category, firstSeenMs: ctx.nowMs, coldStart };
-        if (s.session && s.session.appId === c.appId) continue; // own session app (flap handling: Task 5)
+        if (s.session && s.session.appId === c.appId) {
+            // §2c.7 flap protection: same app re-acquiring during grace cancels it silently.
+            if (s.phase === 'ending-grace' && s.graceKind === 'mic-released') cancelGrace(ctx, true);
+            continue;
+        }
         if (detectionSuppressed(ctx, c.appId, c.appName)) continue;
         // One candidate at a time. A new acquisition may become candidate while another app's
         // prompt is live (§5 replace rule fires when its dwell elapses).
@@ -217,6 +293,20 @@ function onPoll(ctx: Ctx, candidates: Candidate[], coldStart: boolean): void {
             if (s.phase === 'idle') s.phase = 'evaluating';
             ctx.actions.push({ type: 'arm-timer', id: 'dwell', delayMs: s.config.dwellSec * 1000 });
         }
+    }
+
+    // §2c mic-released auto-end — STATE-based, re-evaluated every poll: the session app is
+    // not currently holding the mic AND the session has reached the minimum age. Covers both
+    // the release-transition poll (age >= min) and a permanent release during the §2c.6 blip
+    // window (grace then enters on the first poll at/after minSessionSec). Kept/disarmed
+    // sessions (§2c.2) are exempt; the `recording-auto` phase guard makes this a no-op while
+    // ENDING_GRACE is live (no duplicate grace-started, deadline never reset) — same-app
+    // re-acquire is handled above in the acquisition loop (§2c.7 flap cancel) and puts the
+    // app back in `present`, so it never re-enters grace on the same poll.
+    if (s.session && s.phase === 'recording-auto' && !s.session.disarmed
+        && !present.has(s.session.appId)
+        && ctx.nowMs - s.session.startedAtMs >= s.config.minSessionSec * 1000) {
+        enterGrace(ctx, 'mic-released');
     }
 }
 
@@ -304,8 +394,18 @@ function onUserResponse(ctx: Ctx, action: PromptAction, detectionId?: string, ap
         case 'undo-cooldown':
             if (appId) delete s.cooldowns[appId];
             return;
+        case 'keep-recording':
+            if (s.phase !== 'ending-grace' || !s.session) return;
+            outcome(ctx, s.session.appId, s.session.appName, 'kept-recording');
+            s.session.kept = true;
+            s.session.disarmed = true;
+            cancelGrace(ctx, false);
+            return;
+        case 'end-now':
+            if (s.phase !== 'ending-grace' || !s.session) return;
+            finalizeSession(ctx, 'end-now');
+            return;
         default:
-            // 'keep-recording' / 'end-now' are ENDING_GRACE actions — branches added in Task 5.
             return;
     }
 }
@@ -334,7 +434,14 @@ function onRecordingChanged(ctx: Ctx, active: boolean): void {
     if (!active && s.ownRecording && !s.session) {
         s.ownRecording = false; // our own finalize completed
     }
-    // External stop of an in-flight (confirmed) own session is handled in Task 5.
+    if (!active && s.ownRecording && s.session) {
+        // The user stopped OUR auto session from the overlay/IPC: endMeeting already ran.
+        // Only reachable for a CONFIRMED session: while the optimistic start is unconfirmed
+        // (startMeeting still draining a previous teardown, main.ts:5810-5817, or about to
+        // throw mic-permission-denied, main.ts:5835-5848 — validator V6), active:false is
+        // swallowed by the guard at the top of onRecordingChanged and MUST NOT finalize.
+        finalizeSession(ctx, 'external-stop');
+    }
 }
 
 function onStartFailed(ctx: Ctx): void {
@@ -376,12 +483,17 @@ export function reduceDetector(
             if (event.timerId === 'dwell') onDwellFired(ctx);
             else if (event.timerId === 'prompt-timeout') { if (ctx.s.phase === 'prompting') resolvePrompt(ctx, 'expired', true); }
             else if (event.timerId === 'countdown-tick') onCountdownTick(ctx);
-            // 'grace-tick' handled from Task 5.
+            else if (event.timerId === 'grace-tick') onGraceTick(ctx);
             break;
         case 'user-response': onUserResponse(ctx, event.action, event.detectionId, event.appId); break;
         case 'recording-changed': onRecordingChanged(ctx, event.active); break;
         case 'start-failed': onStartFailed(ctx); break;
         case 'config-changed': onConfigChanged(ctx, event.config); break;
+        case 'silence-timeout':
+            // Applies even to kept/disarmed sessions (§2c.2: only silence timeout or explicit
+            // stop ends a kept session).
+            if (ctx.s.phase === 'recording-auto' && ctx.s.session) enterGrace(ctx, 'silence');
+            break;
     }
     return { state: ctx.s, actions: ctx.actions };
 }

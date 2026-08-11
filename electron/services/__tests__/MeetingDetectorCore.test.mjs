@@ -334,3 +334,155 @@ test('ignoring an app from settings retracts its live prompt', () => {
     r = run(r.state, { type: 'config-changed', nowMs: 20000, config: { ...CFG, ignoredApps: ['zoom'] } });
     assert.equal(r.state.prompt, null);
 });
+
+// ────── §2c auto session lifecycle ────────────────────────────────────────────────────────────────────────────
+
+// Recording started via prompt at t=15000 (session.startedAtMs === 15000).
+const toRecording = () => {
+    let r = toPrompting();
+    return run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+};
+
+test('mic release before the minimum session age is ignored (§2c.6 blips)', () => {
+    let r = toRecording();
+    r = run(r.state, poll(15000 + 60_000, []));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+});
+
+test('permanent release during the blip window still auto-ends at the minimum age (§2c.6)', () => {
+    // Fresheyes r2 regression: the app releases at 60 s and NEVER re-acquires. The blip rule
+    // may only DELAY auto-end — a transition-only release check fires exactly once (age < min
+    // → suppressed) and never again, leaving the recording running unattended forever.
+    let r = toRecording();
+    r = run(r.state, poll(15000 + 60_000, []), poll(15000 + 90_000, []));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+    r = run(r.state, poll(15000 + 120_000, []));
+    assert.equal(r.state.phase, 'ending-grace');
+    assert.deepEqual(find(r.actions, 'grace-started').map((a) => a.kind), ['mic-released']);
+    // Idempotent while grace is live: later polls add no duplicate grace-started and never
+    // reset the deadline.
+    const deadline = r.state.graceDeadlineMs;
+    r = run(r.state, poll(15000 + 123_000, []));
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+    assert.equal(r.state.graceDeadlineMs, deadline);
+});
+
+test('mic release after the minimum session age enters ENDING_GRACE with ticking', () => {
+    let r = toRecording();
+    const t = 15000 + 130_000;
+    r = run(r.state, poll(t, []));
+    assert.equal(r.state.phase, 'ending-grace');
+    const started = find(r.actions, 'grace-started');
+    assert.deepEqual(started, [{
+        type: 'grace-started', detectionId: r.state.session.detectionId,
+        appName: 'Zoom', secondsLeft: 25, kind: 'mic-released',
+    }]);
+    assert.ok(find(r.actions, 'arm-timer').some((a) => a.id === 'grace-tick' && a.delayMs === 1000));
+});
+
+test('grace respects the configured endGraceSec and minSessionSec', () => {
+    let r = run(boot({ endGraceSec: 60, minSessionSec: 30, mode: 'ask' }), poll(0, [ZOOM]), timer(12000, 'dwell'));
+    r = run(r.state, respond(15000, 'start', { detectionId: r.state.prompt.detectionId }));
+    r = run(r.state, poll(15000 + 31_000, []));
+    assert.equal(find(r.actions, 'grace-started')[0].secondsLeft, 60);
+});
+
+test('grace timeout finalizes: end-recording, outcome ended, T8 toast with duration', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []), timer(145000 + 25_000, 'grace-tick'));
+    assert.equal(r.state.phase, 'idle');
+    assert.equal(r.state.session, null);
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['grace-timeout']);
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+    const toast = find(r.actions, 'show-toast');
+    assert.equal(toast.length, 1);
+    assert.equal(toast[0].toast, 'T8');
+    assert.equal(toast[0].durationMs, 145000 + 25_000 - 15000);
+});
+
+test('End now finalizes immediately', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, respond(150000, 'end-now'));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'end-recording').map((a) => a.reason), ['end-now']);
+});
+
+test('Keep recording disarms auto-end for the session (§2c.2)', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, respond(150000, 'keep-recording'));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(r.state.session.kept, true);
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['kept-recording']);
+    assert.deepEqual(find(r.actions, 'grace-cancelled').map((a) => a.silent), [false]);
+    // later mic releases are ignored
+    r = run(r.state, poll(300000, []), poll(400000, [ZOOM]), poll(500000, []));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+});
+
+test('flap protection: same app re-acquiring the mic cancels grace silently (§2c.7)', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    assert.equal(r.state.phase, 'ending-grace');
+    r = run(r.state, poll(148000, [ZOOM]));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.deepEqual(find(r.actions, 'grace-cancelled').map((a) => a.silent), [true]);
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+});
+
+test('grace ticks report seconds left', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, timer(145000 + 10_000, 'grace-tick'));
+    assert.deepEqual(find(r.actions, 'grace-tick').map((a) => a.secondsLeft), [15]);
+});
+
+test('silence-timeout seam enters grace with kind silence, even for kept sessions', () => {
+    let r = toRecording();
+    r = run(r.state, poll(145000, []));
+    r = run(r.state, respond(150000, 'keep-recording'));
+    r = run(r.state, { type: 'silence-timeout', nowMs: 200000 });
+    assert.equal(r.state.phase, 'ending-grace');
+    assert.deepEqual(find(r.actions, 'grace-started').map((a) => a.kind), ['silence']);
+});
+
+test('external stop of the CONFIRMED auto session (overlay Stop) finalizes without an end-recording action', () => {
+    let r = toRecording();
+    r = run(r.state, recording(20000, true)); // startMeeting completed → session confirmed
+    r = run(r.state, recording(200000, false));
+    assert.equal(r.state.phase, 'idle');
+    assert.equal(r.state.session, null);
+    assert.equal(find(r.actions, 'end-recording').length, 0, 'endMeeting already ran; do not call it again');
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+    assert.deepEqual(find(r.actions, 'show-toast').map((a) => a.toast), ['T8']);
+});
+
+test('no external-stop finalize while the own session is UNCONFIRMED (startMeeting drain window)', () => {
+    // A10/V6: realistic trigger — auto-end → same app re-acquires → auto-start dispatched
+    // while the previous teardown drains (up to ~30 s); polls read isMeetingActive() === false.
+    let r = toRecording();
+    r = run(r.state, recording(18000, false), recording(21000, false));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.ok(r.state.session, 'no spurious external-stop during the drain');
+    assert.equal(find(r.actions, 'end-recording').length, 0);
+    assert.equal(find(r.actions, 'record-outcome').length, 0);
+    assert.equal(find(r.actions, 'show-toast').length, 0, 'no spurious T8');
+    // Teardown resolves → recording actually starts → confirmation…
+    r = run(r.state, recording(30000, true));
+    assert.equal(r.state.session.confirmed, true);
+    // …after which a REAL external stop follows the normal path.
+    r = run(r.state, recording(200000, false));
+    assert.equal(r.state.phase, 'idle');
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => a.outcome), ['ended']);
+    assert.deepEqual(find(r.actions, 'show-toast').map((a) => a.toast), ['T8']);
+});
+
+test('detections of OTHER apps during an auto session are suppressed-recording', () => {
+    let r = toRecording();
+    r = run(r.state, poll(20000, [ZOOM, SLACK]));
+    assert.deepEqual(find(r.actions, 'record-outcome').map((a) => [a.appId, a.outcome]), [['slack', 'suppressed-recording']]);
+});
