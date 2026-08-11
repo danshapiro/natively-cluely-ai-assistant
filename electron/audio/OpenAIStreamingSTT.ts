@@ -507,12 +507,17 @@ export class OpenAIStreamingSTT extends EventEmitter {
         }
         if (this.connectDeferralInFlight) return;
         this.connectDeferralInFlight = true;
+        const deferralArmedAt = Date.now();
         console.log(`[OpenAIStreaming] Deferring first connect up to ${STT_GATEWAY_COVERAGE_WAIT_MS}ms for OneCLI gateway coverage...`);
         const proceed = (settled: boolean) => {
             this.connectDeferralInFlight = false;
             this.firstConnectGateDone = true;
             if (!this.isActive || !this.shouldReconnect) return; // stopped during the deferral
-            console.log(`[OpenAIStreaming] Gateway coverage ${settled ? 'settled' : 'still pending after bounded wait'} — connecting (${this.gatewayTransport ? 'gateway' : 'direct'})`);
+            // settled=false covers both "waited the full bound and it never resolved"
+            // and "resolved/rejected false immediately" (no wait actually elapsed) —
+            // report the real elapsed ms rather than implying a wait always happened.
+            const status = settled ? 'settled' : `still unresolved after ${Date.now() - deferralArmedAt}ms deferral`;
+            console.log(`[OpenAIStreaming] Gateway coverage ${status} — connecting (${this.gatewayTransport ? 'gateway' : 'direct'})`);
             this._connectWs();
         };
         this.gatewayCoverageWait(STT_GATEWAY_COVERAGE_WAIT_MS).then(proceed, () => proceed(false));
