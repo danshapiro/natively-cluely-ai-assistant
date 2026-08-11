@@ -37,6 +37,10 @@ export interface MeetingPromptPayload {
 export interface MeetingDetectionSnapshot {
     detectorState: 'idle' | 'evaluating' | 'prompting'
         | 'countdown' | 'recording-auto' | 'ending-grace';
+    // Orthogonal to detectorState (compliance fix R7; addenda 3.1c/3.1e three-outcome rule):
+    // 'cannot-detect' = scans are failing or the Windows mic privacy toggle denies usage
+    // recording — "no meeting detected" claims are currently untrustworthy.
+    detectionHealth: 'ok' | 'cannot-detect';
     activePrompt?: MeetingPromptPayload;
     cooldowns: Array<{ appId: string; appName: string; until: number }>;
     // Extension over design §6.2: the overlay provenance badge (§3.5) needs the live
@@ -68,18 +72,65 @@ export interface MeetingDetectionResolvedSettings {
 
 // ── ConsentStore adapter seam ────────────────────────────────────────────────────────────────
 
+export type ConsentHive = 'HKCU' | 'HKLM';
+
 export interface ConsentStoreEntry {
-    key: string;          // raw registry child key: PackageFamilyName or '#'-encoded exe path
-    exePath?: string;     // decoded absolute path (NonPackaged only)
+    key: string;          // normalized child key: PackageFamilyName or '#'-encoded exe path
+                          // (container prefixes NonPackaged\ / Executables\ stripped)
+    rawChildKey: string;  // child key path relative to the capability root, exactly as reg.exe printed it
+    hive: ConsentHive;    // which registry hive the leaf came from (addenda 3.1d: read both; diagnostics need it)
+    exePath?: string;     // decoded absolute path or bare exe name (NonPackaged only)
     packaged: boolean;    // true = PFN child key (MSIX), false = NonPackaged
-    inUse: boolean;       // LastUsedTimeStop === 0  ⇝ currently holds the capability
+    inUse: boolean;       // Start != 0 && Stop == 0  ⇝ currently holds the capability
     lastStartMs?: number; // FILETIME → epoch ms
     lastStopMs?: number;  // FILETIME → epoch ms (undefined while in use)
 }
 
+// Compliance fix R7 (addenda 3.1c/3.1e three-outcome rule): a scan has THREE outcomes —
+// success (possibly empty), failure (results unusable), and blindness (privacy toggle denies
+// usage recording). Failure/blindness must never read as "no apps hold the mic".
 export interface UsageSnapshot {
     mic: ConsentStoreEntry[];
     webcam: ConsentStoreEntry[];
+    /** The reg scan itself failed (subprocess/exec error). mic/webcam are UNUSABLE, not empty. */
+    scanFailed?: boolean;
+    scanError?: string;
+    /** Global microphone consent Value=Deny (root or NonPackaged): camsvc likely records no
+     * usage — detection is blind even though the scan succeeded. */
+    consentDenied?: boolean;
+}
+
+// ── Diagnostics (compliance fix R8; addenda 3.1d "diagnostic surface is a product
+// requirement"). On-demand only — never logged or persisted (app-name privacy). ────────────
+
+export interface MeetingDetectionDiagnosticLeaf {
+    capability: 'microphone' | 'webcam';
+    hive: ConsentHive;
+    keyPath: string;      // full raw registry key path
+    claimant: string;     // decoded exe path (NonPackaged) or PFN (packaged)
+    packaged: boolean;
+    classification: 'known' | 'denied' | 'unknown';
+    appId?: string;
+    appName?: string;
+    category?: MeetingAppCategory;
+    inUse: boolean;
+    lastStartMs?: number;
+    lastStartIso?: string;
+    lastStopMs?: number;
+    lastStopIso?: string;
+    /** Why this leaf cannot/does not produce a prompt right now (in-use leaves only). */
+    suppressReason?: 'denied' | 'unknown' | 'quarantined' | 'cooldown' | 'ignored'
+        | 'liveness-dropped' | 'second-signal-missing';
+}
+
+export interface MeetingDetectionDiagnostics {
+    at: number;
+    detectionHealth: 'ok' | 'cannot-detect';
+    scanFailed?: boolean;
+    lastScanError?: string;
+    consentDenied?: boolean;
+    quarantined: Array<{ claimant: string; untilMs: number }>;
+    leaves: MeetingDetectionDiagnosticLeaf[];
 }
 
 // Phase 1: 3 s polling via `reg query` (consentStorePoller.ts). A future native
@@ -89,4 +140,6 @@ export interface UsageSnapshot {
 // detector core or service.
 export interface MicUsageProvider {
     scanOnce(): Promise<UsageSnapshot>;
+    /** R8 diagnostics: like scanOnce but returns EVERY leaf, including consent-only keys. */
+    scanAllLeaves?(): Promise<UsageSnapshot>;
 }

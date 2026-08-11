@@ -29,7 +29,12 @@ import type {
     MeetingDetectionSnapshot, MeetingPromptPayload, PromptAction,
 } from './types';
 
-export type DetectorConfig = MeetingDetectionResolvedSettings;
+export type DetectorConfig = MeetingDetectionResolvedSettings & {
+    /** Host poll cadence (ms), injected by MeetingDetector — feeds the scan-freshness gate
+     * on mic-released grace finalization (review round 3, P1). Optional so pure tests can
+     * omit it; the fallback matches the host's POLL_INTERVAL_MS. */
+    pollIntervalMs?: number;
+};
 
 export interface Candidate {
     appId: string;
@@ -39,8 +44,14 @@ export interface Candidate {
 
 export type TimerId = 'dwell' | 'prompt-timeout' | 'countdown-tick' | 'grace-tick';
 
+// Scan health for a poll event (compliance fix R7): 'ok' (default) = trustworthy results
+// (possibly empty); 'failed' = the reg scan errored, results are UNUSABLE; 'denied' = the
+// Windows mic privacy toggle denies usage recording — detection is blind. failed/denied
+// polls must never be read as "every app released the mic".
+export type ScanHealth = 'ok' | 'failed' | 'denied';
+
 export type DetectorEvent =
-    | { type: 'poll'; nowMs: number; candidates: Candidate[]; coldStart?: boolean }
+    | { type: 'poll'; nowMs: number; candidates: Candidate[]; coldStart?: boolean; scanHealth?: ScanHealth }
     | { type: 'timer-fired'; nowMs: number; timerId: TimerId }
     | { type: 'user-response'; nowMs: number; action: PromptAction; detectionId?: string; appId?: string }
     | { type: 'recording-changed'; nowMs: number; active: boolean }
@@ -67,7 +78,10 @@ export type DetectorAction =
     | { type: 'grace-started'; detectionId: string; appName: string; secondsLeft: number; kind: 'mic-released' | 'silence' }
     | { type: 'grace-tick'; detectionId: string; secondsLeft: number }
     | { type: 'grace-cancelled'; detectionId: string; silent: boolean }
-    | { type: 'show-toast'; toast: 'T8' | 'T9'; appName: string; durationMs?: number };
+    | { type: 'show-toast'; toast: 'T8' | 'T9'; appName: string; durationMs?: number }
+    // R7: detection health flipped — the host surfaces it (tray "unavailable" line, settings
+    // hint) and emits 'scan-failed'/'scan-recovered'.
+    | { type: 'detection-health-changed'; health: 'ok' | 'cannot-detect'; reason?: 'scan-failed' | 'consent-denied' };
 
 interface HoldingApp {
     appName: string;
@@ -76,9 +90,28 @@ interface HoldingApp {
     coldStart: boolean;
 }
 
+// Consecutive failed scans before detection health flips to cannot-detect (R7). One or two
+// failures are transient (subprocess hiccup); a sustained run means the mechanism is broken
+// (camsvc stopped, reg.exe unavailable — addenda 3.1e failure-mode catalog).
+export const SCAN_FAILURE_THRESHOLD = 3;
+
+// Scan-freshness gate (review round 3, P1): mic-released grace finalization requires a
+// healthy poll within this many poll intervals. Belt-and-braces against any timeout/grace
+// numerology — no matter how long a scan wedges (latch held, no poll of ANY health reaching
+// the core), grace-timeout can never end a recording on stale information.
+export const POLL_STALENESS_FACTOR = 3;
+// Fallback when the host omits pollIntervalMs (pure tests); matches MeetingDetector's
+// POLL_INTERVAL_MS.
+const FALLBACK_POLL_INTERVAL_MS = 1500;
+
 export interface DetectorState {
     config: DetectorConfig;
     phase: MeetingDetectionSnapshot['detectorState'];
+    /** R7 three-outcome rule: 'cannot-detect' = scans failing or privacy toggle Deny. */
+    detectionHealth: 'ok' | 'cannot-detect';
+    consecutiveScanFailures: number;
+    /** nowMs of the last HEALTHY poll — feeds the mic-released grace freshness gate. */
+    lastGoodPollMs: number | null;
     /** Known+eligible apps currently holding the mic, keyed by appId. */
     holding: Record<string, HoldingApp>;
     candidate: { detectionId: string; appId: string; appName: string; category: MeetingAppCategory; coldStart: boolean } | null;
@@ -105,6 +138,9 @@ export function createInitialState(config: DetectorConfig): DetectorState {
     return {
         config,
         phase: 'idle',
+        detectionHealth: 'ok',
+        consecutiveScanFailures: 0,
+        lastGoodPollMs: null,
         holding: {},
         candidate: null,
         prompt: null,
@@ -229,16 +265,64 @@ function finalizeSession(ctx: Ctx, reason: 'grace-timeout' | 'end-now' | 'sleep'
     s.recordingActive = false;
 }
 
+// Scan-freshness check for the P1 gate (review round 3): true when no healthy poll has been
+// seen within POLL_STALENESS_FACTOR poll intervals — the scan pipeline is wedged/latched and
+// "the mic is still released" is stale information.
+function pollsAreStale(s: DetectorState, nowMs: number): boolean {
+    const interval = s.config.pollIntervalMs ?? FALLBACK_POLL_INTERVAL_MS;
+    return s.lastGoodPollMs === null || nowMs - s.lastGoodPollMs > POLL_STALENESS_FACTOR * interval;
+}
+
 function onGraceTick(ctx: Ctx): void {
     const { s } = ctx;
     if (s.phase !== 'ending-grace' || !s.session || s.graceDeadlineMs === null) return;
     const secondsLeft = Math.max(0, Math.ceil((s.graceDeadlineMs - ctx.nowMs) / 1000));
     if (secondsLeft <= 0) {
+        // P1 gate (review round 3): mic-released finalization depends on scan truth — grace
+        // timers are independent setTimeouts, so they fire even while a wedged scan holds
+        // the host's scanInFlight latch and NO poll of any health reaches the core. With
+        // stale polls, do NOT finalize: keep the session alive, keep ticking, and let the
+        // pending scan outcome decide — a scanFailed poll suspends grace (F1), a good poll
+        // with the mic still free lets the NEXT timer fire finalize, a re-acquire
+        // flap-cancels. Silence-kind grace keeps existing semantics (ungated): it is not
+        // derived from scan truth.
+        if (s.graceKind === 'mic-released' && pollsAreStale(s, ctx.nowMs)) {
+            ctx.actions.push({ type: 'arm-timer', id: 'grace-tick', delayMs: 1000 });
+            return;
+        }
         finalizeSession(ctx, 'grace-timeout');
         return;
     }
     ctx.actions.push({ type: 'grace-tick', detectionId: s.session.detectionId, secondsLeft });
     ctx.actions.push({ type: 'arm-timer', id: 'grace-tick', delayMs: 1000 });
+}
+
+// R7 — a failed/blind scan carries NO release information. LOAD-BEARING RULE: while a
+// session is active, a failed scan must NEVER be interpreted as mic-released. An in-flight
+// mic-released grace is SUSPENDED (cancelled silently) rather than allowed to finalize on
+// stale information — if the release is real, the state-based auto-end check re-enters
+// grace on the next successful poll.
+function onScanUnavailable(ctx: Ctx, health: 'failed' | 'denied'): void {
+    const { s } = ctx;
+    if (health === 'failed') s.consecutiveScanFailures += 1;
+    if (s.phase === 'ending-grace' && s.graceKind === 'mic-released') cancelGrace(ctx, true);
+    const blind = health === 'denied' || s.consecutiveScanFailures >= SCAN_FAILURE_THRESHOLD;
+    if (blind && s.detectionHealth === 'ok') {
+        s.detectionHealth = 'cannot-detect';
+        ctx.actions.push({
+            type: 'detection-health-changed', health: 'cannot-detect',
+            reason: health === 'denied' ? 'consent-denied' : 'scan-failed',
+        });
+    }
+}
+
+function onScanRecovered(ctx: Ctx): void {
+    const { s } = ctx;
+    s.consecutiveScanFailures = 0;
+    if (s.detectionHealth === 'cannot-detect') {
+        s.detectionHealth = 'ok';
+        ctx.actions.push({ type: 'detection-health-changed', health: 'ok' });
+    }
 }
 
 function detectionSuppressed(ctx: Ctx, appId: string, appName: string): boolean {
@@ -506,7 +590,19 @@ export function reduceDetector(
     }
     const ctx: Ctx = { s: clone(state), actions: [], nowMs: event.nowMs };
     switch (event.type) {
-        case 'poll': onPoll(ctx, event.candidates, event.coldStart === true); break;
+        case 'poll': {
+            const health = event.scanHealth ?? 'ok';
+            if (health !== 'ok') {
+                // R7: failed/blind scans carry NO information — never process releases or
+                // acquisitions from them.
+                onScanUnavailable(ctx, health);
+            } else {
+                ctx.s.lastGoodPollMs = event.nowMs; // feeds the mic-released grace freshness gate
+                onScanRecovered(ctx);
+                onPoll(ctx, event.candidates, event.coldStart === true);
+            }
+            break;
+        }
         case 'timer-fired':
             if (event.timerId === 'dwell') onDwellFired(ctx);
             else if (event.timerId === 'prompt-timeout') { if (ctx.s.phase === 'prompting') resolvePrompt(ctx, 'expired', true); }
@@ -531,6 +627,7 @@ export function reduceDetector(
 export function buildSnapshot(s: DetectorState): MeetingDetectionSnapshot {
     const snap: MeetingDetectionSnapshot = {
         detectorState: s.phase,
+        detectionHealth: s.detectionHealth,
         cooldowns: Object.entries(s.cooldowns).map(([appId, c]) => ({
             appId, appName: c.appName, until: c.untilMs,
         })),
