@@ -1723,6 +1723,25 @@ test('mic release before the minimum session age is ignored (§2c.6 blips)', () 
     assert.equal(find(r.actions, 'grace-started').length, 0);
 });
 
+test('permanent release during the blip window still auto-ends at the minimum age (§2c.6)', () => {
+    // Fresheyes r2 regression: the app releases at 60 s and NEVER re-acquires. The blip rule
+    // may only DELAY auto-end — a transition-only release check fires exactly once (age < min
+    // → suppressed) and never again, leaving the recording running unattended forever.
+    let r = toRecording();
+    r = run(r.state, poll(15000 + 60_000, []), poll(15000 + 90_000, []));
+    assert.equal(r.state.phase, 'recording-auto');
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+    r = run(r.state, poll(15000 + 120_000, []));
+    assert.equal(r.state.phase, 'ending-grace');
+    assert.deepEqual(find(r.actions, 'grace-started').map((a) => a.kind), ['mic-released']);
+    // Idempotent while grace is live: later polls add no duplicate grace-started and never
+    // reset the deadline.
+    const deadline = r.state.graceDeadlineMs;
+    r = run(r.state, poll(15000 + 123_000, []));
+    assert.equal(find(r.actions, 'grace-started').length, 0);
+    assert.equal(r.state.graceDeadlineMs, deadline);
+});
+
 test('mic release after the minimum session age enters ENDING_GRACE with ticking', () => {
     let r = toRecording();
     const t = 15000 + 130_000;
@@ -1942,14 +1961,30 @@ function onGraceTick(ctx: Ctx): void {
 3c. In `onPoll`, replace the release-loop comment `// Session-app release (ENDING_GRACE entry) is added in Task 5.` with:
 
 ```ts
-        if (s.session && s.session.appId === id && s.phase === 'recording-auto') {
-            // §2c: mic released. Minimum-session rule (§2c.6) and kept/disarmed sessions
-            // (§2c.2) suppress auto-end.
-            const ageMs = ctx.nowMs - s.session.startedAtMs;
-            if (!s.session.disarmed && ageMs >= s.config.minSessionSec * 1000) {
-                enterGrace(ctx, 'mic-released');
-            }
-        }
+        // Session-app release: ENDING_GRACE entry is deliberately NOT handled here on the
+        // release transition — see the state-based check after the acquisition loop. A
+        // transition-only check would fire exactly once; released at age < minSessionSec it
+        // would be suppressed and never re-evaluated (the app is gone from `holding`),
+        // leaving the recording running unattended forever. §2c.6's blip rule must DELAY
+        // auto-end, never disable it.
+```
+
+and append at the END of `onPoll`, after the acquisitions loop:
+
+```ts
+    // §2c mic-released auto-end — STATE-based, re-evaluated every poll: the session app is
+    // not currently holding the mic AND the session has reached the minimum age. Covers both
+    // the release-transition poll (age >= min) and a permanent release during the §2c.6 blip
+    // window (grace then enters on the first poll at/after minSessionSec). Kept/disarmed
+    // sessions (§2c.2) are exempt; the `recording-auto` phase guard makes this a no-op while
+    // ENDING_GRACE is live (no duplicate grace-started, deadline never reset) — same-app
+    // re-acquire is handled above in the acquisition loop (§2c.7 flap cancel) and puts the
+    // app back in `present`, so it never re-enters grace on the same poll.
+    if (s.session && s.phase === 'recording-auto' && !s.session.disarmed
+        && !present.has(s.session.appId)
+        && ctx.nowMs - s.session.startedAtMs >= s.config.minSessionSec * 1000) {
+        enterGrace(ctx, 'mic-released');
+    }
 ```
 
 and replace the acquisition-loop line `if (s.session && s.session.appId === c.appId) continue; // own session app (flap handling: Task 5)` with:
@@ -3051,7 +3086,18 @@ export class MeetingDetector extends EventEmitter {
             }
             case 'start-recording': {
                 if (host.isRecordingActive()) {
+                    // §2f strict no-op: a manual/calendar recording won the race. Reachable
+                    // because dispatch() only pull-syncs on poll/timer-fired — a user-response
+                    // 'start' can arrive while state.recordingActive is stale (≤3 s window).
+                    // Dropping the start is NOT enough: the core just armed an optimistic
+                    // (unconfirmed) session, and the next poll's awaitingConfirm sync would
+                    // CONFIRM it against the user's recording — grace could then endMeeting()
+                    // a recording we never started. Feed back the same rollback as a
+                    // startMeeting rejection. queueMicrotask: applyAction runs inside
+                    // applyReduction's action loop — never dispatch re-entrantly — and the
+                    // microtask drains before any timer/poll can observe the stale session.
                     console.warn('[MeetingDetector] start suppressed — a recording is already active.');
+                    queueMicrotask(() => this.handleStartFailed('recording-already-active'));
                     return;
                 }
                 this.emit('start-meeting-requested', { detectedApp: a.appName });
@@ -3262,7 +3308,13 @@ Run: `npx tsc -p electron/tsconfig.json --noEmit` → exit 0.
       // startMeeting has NO re-entrancy guard (main.ts:5897) — the strict no-op rule for
       // detection during an active recording is enforced here AND in the detector core.
       if (appState.getIsMeetingActive()) {
+        // Roll the core's optimistic session back exactly like the .catch below — otherwise
+        // the next poll's awaitingConfirm sync confirms the user's manual/calendar recording
+        // as detector-owned, and grace may later endMeeting() it (§2f violation).
+        // queueMicrotask: this listener fires synchronously from inside the detector's own
+        // action loop — never dispatch back into it re-entrantly.
         console.warn('[Main] meeting-detection start ignored — a recording is already active.');
+        queueMicrotask(() => detector.handleStartFailed('recording-already-active'));
         return;
       }
       console.log('[Main] Start meeting requested by meeting detection:', info?.detectedApp);
@@ -3566,7 +3618,7 @@ git commit -m "feat(meeting-detection): IPC channels, preload wrappers, renderer
 - Create: `src/windows/MeetingPromptWindow.tsx`
 - Create: `src/components/meeting/MeetingPromptCard.tsx`
 - Modify: `src/App.tsx:27-34` (route) and the dispatch chain (~`:444-514`)
-- Modify: `electron/main.ts` (AppState field ~`:565`/constructor ~`:698`/content-protection ~`:707`; detector wiring block from Task 9)
+- Modify: `electron/main.ts` (AppState field ~`:565`/constructor ~`:698`/boot content-protection ~`:707`/runtime content-protection propagation in `setUndetectable()` `:7242-7245`; detector wiring block from Task 9)
 
 **Interfaces:**
 - Consumes: `meeting-detection:prompt`/`tick`/`resolved` broadcasts, `getMeetingDetectionState`, `respondToMeetingDetection`, `getMeetingDetectionSettings` (Task 10); detector events `'show-prompt-window'`/`'close-prompt-window'` (Task 9).
@@ -3713,6 +3765,7 @@ In `electron/main.ts`:
 - Next to `public modelSelectorWindowHelper: ...` (~`:565`) add: `public meetingPromptWindowHelper: MeetingPromptWindowHelper;` and add the import-style used by sibling helpers (`import { MeetingPromptWindowHelper } from './MeetingPromptWindowHelper';` with the other helper imports at the top).
 - In the AppState constructor next to `new ModelSelectorWindowHelper()` (~`:698`): `this.meetingPromptWindowHelper = new MeetingPromptWindowHelper();`
 - In the constructor's content-protection propagation block (~`:707`), mirror the `modelSelectorWindowHelper` call: `this.meetingPromptWindowHelper.setContentProtection(<same argument the sibling helpers receive>);`
+- In `setUndetectable()`'s RUNTIME propagation block (main.ts:7241-7245 — `this.isUndetectable = state` followed by the four sibling `setContentProtection(state)` calls on `windowHelper`/`settingsWindowHelper`/`modelSelectorWindowHelper`/`cropperWindowHelper`), append: `this.meetingPromptWindowHelper.setContentProtection(state)`. BOTH sites are required for G5 stealth parity: the constructor block only covers boot — without the runtime site, a mid-session stealth toggle leaves a live prompt window capturable, and (because the helper caches the flag for windows it creates later) every FUTURE prompt window too. Do NOT add the helper to the win32 `syncActivationPolicy` block just below (`:7247-7251`) — the prompt window is `focusable: false` and never activates.
 - In the Task 9 detector wiring block, after the `detector.on('open-requested', ...)` subscription, add:
 
 ```ts
