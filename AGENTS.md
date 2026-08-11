@@ -1,6 +1,6 @@
-# AGENTS.md — Natively personal downstream
+# AGENTS.md — Iago
 
-This repo is a **personal customized fork** of [Natively](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant), maintained as a simple personal-downstream workflow. This is *not* a normal collaborative Git flow — do not "improve" it into a more complex one.
+Iago is an **independent app**. It originated as a fork of Natively, but it has permanently diverged: we **never** sync, rebase, or exchange PRs with the original Natively repository, and no `upstream` remote should exist. This is a simple personal single-branch workflow — do not "improve" it into a more complex one.
 
 ## Environment (important)
 
@@ -13,13 +13,13 @@ This repo is a **personal customized fork** of [Natively](https://github.com/Nat
 ## Repository model
 
 ```text
-upstream/main = official Natively repository (source of truth)
-origin/main   = my GitHub fork (danshapiro/natively-cluely-ai-assistant), backup + my customizations
-main          = local working branch, also containing my customizations
+origin/main = my GitHub repo (danshapiro/natively-cluely-ai-assistant), backup of my work
+main        = local working branch (source of truth)
 ```
 
 - I intentionally make my own changes directly on `main`.
 - I intentionally do **not** keep a separate clean local `main` or other long-lived branches.
+- There is intentionally **no** `upstream` remote. Never add one, never fetch from or push to the original Natively repository.
 
 ## Working with Dan
 
@@ -37,10 +37,7 @@ Before making changes:
    git status --short
    git log --oneline --decorate -5
    ```
-3. Confirm remotes are shaped: `origin` = my fork, `upstream` = official Natively. If `upstream` is missing:
-   ```bash
-   git remote add upstream https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant.git
-   ```
+3. Confirm the only remote is `origin` (my GitHub repo). If an `upstream` remote exists, remove it: `git remote remove upstream`.
 
 Do **not** change remotes, reset branches, rebase, force-push, or delete anything without following the rules below.
 
@@ -59,61 +56,13 @@ git commit -m "Describe the local change"
 - **Do not push unless asked.**
 - When asked to push the customized build to the fork: `git push origin main`.
 
-## Updating from upstream
-
-Use **rebase, not merge**. Before rebasing the working tree must be clean (`git status --short`). If there are uncommitted changes, **stop and ask** whether to commit, discard, or stash — do not choose for the user.
-
-```bash
-# safety backup before rebasing
-git branch "backup/main-before-rebase-$(date +%Y%m%d-%H%M)"
-
-git fetch upstream
-git switch main
-git rebase upstream/main
-```
-
-After a successful rebase, reinstall/rebuild/run on Windows (see below).
-
-Only when asked to update the fork afterward:
-
-```bash
-git push --force-with-lease origin main
-```
-
-**Never use plain `--force`.**
-
-### Rebase conflicts
-
-```bash
-git status                       # see conflicted files
-# resolve carefully, preserving my local customizations unless told otherwise
-git add <resolved-files>
-git rebase --continue
-```
-
-If the rebase is going badly: `git rebase --abort` (only works while a rebase is in progress). After a *completed* bad rebase, recover via the backup branch or `git reflog`. Do not run destructive recovery commands without explicit approval of the exact command.
-
 ## Useful checks
 
 ```bash
-git log --oneline upstream/main..main        # my local commits not in upstream
-git diff upstream/main...main                # my diff vs upstream
 git log --oneline --graph --decorate --all   # commit graph
 git status --ignored --short                  # ignored files
 git check-ignore -v .env                      # confirm .env is ignored
 ```
-
-## Upstream pull requests
-
-Most local commits are for the personal customized build. To contribute a change upstream, **do not** open a PR from customized `main`. Instead, branch from `upstream/main` and cherry-pick only the relevant commits:
-
-```bash
-git fetch upstream
-git switch -c upstream-pr/<short-description> upstream/main
-git cherry-pick <relevant-commit-or-commits>
-```
-
-Use a temporary clean branch, test, prepare the PR from it. Do not keep it long-term unless asked.
 
 ## Shortest path: build, run, install on Windows (what worked)
 
