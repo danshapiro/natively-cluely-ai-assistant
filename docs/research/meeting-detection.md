@@ -462,6 +462,50 @@ forums (nothing beyond GitHub issues), Granola/Krisp/Otter/tl;dv/Fathom KBs
 recovered: they used tray-icon detection and found it inadequate; replies
 unretrieved — needs a browser if ever needed).
 
+### 3.1f Fifth-pass findings: local 25H2 verification + walled sources (added 2026-08-10)
+
+Local empirical checks (Windows 11 25H2 build 26200) plus browser-based
+retrieval of sources that block plain HTTP.
+
+- **`NonPackaged\Executables\` alternate key shape CONFIRMED locally** for
+  the `location` capability (bare exe names: chrome.exe, msedgewebview2.exe,
+  dllhost.exe...) — NOT yet under microphone/webcam. Handle both shapes
+  (three lines); watch for migration to mic.
+- **CAM SQLite db absent on this 25H2 machine** — the store is not
+  universal; the registry remains the only dependable interface. camsvc
+  running; Teams WS API port 8124 closed (opt-in, not enabled).
+- **Dynamic PFN resolution verified** (`Get-AppxPackage -Name MSTeams` →
+  `MSTeams_8wekyb3d8bbwe`) while NO ConsentStore mic leaf exists for it —
+  package installed, usage never recorded; the new-Teams attribution spike
+  stands.
+- **camsvc is load-bearing beyond privacy** (Reddit, multiple threads):
+  disabling it breaks the microphone itself, Wi-Fi discovery, and the
+  Microsoft Store; KB5095093's WAL cleanup triggers asynchronously ~a day
+  after install; manual WAL deleters sometimes killed Wi-Fi. Never advise
+  disabling; detect-and-report (three-outcome rule).
+- **Phantom-indicator claimant class**: svchost-hosted voice-activation
+  (Cortana wake-word) holds a permanent mic session invisible in per-app
+  Settings; OEM audio (MSI SoundTune, Nahimic) keeps the indicator lit
+  24/7. Extends the exclusion-list class beyond Voicemeeter/Winpepper to
+  OS/OEM services.
+- **MuteDeck full inventory** (help center crawled): desktop = UI scraping
+  (Zoom needs controls-visible AND misdetects with multiple installed Zoom
+  versions — restart after updates; Webex English-only "Cisco actively
+  works against third-party integrations"); web = DOM extension over
+  localhost:3491 (blocked by Chrome Enterprise runtime_blocked_hosts —
+  companies block extensions on Meet specifically — and Brave Shields);
+  Discord is their ONE API-paired integration; single-active-call limit.
+- **Binary archaeology thin**: audiosrv.dll strings yield only "PhoneCall";
+  no cheap shortcut to the WNF_AUDC_CAPTURE struct — real reversing
+  required if that spike is pursued.
+- **AutoHotkey thread t=76726 replies: permanently unretrievable**
+  (Cloudflare Turnstile defeats even headed Chrome; site forbids archiving;
+  RSS 403). OP used tray-icon detection and found it inadequate. Closed.
+
+A consolidated by-topic reference of ALL five passes now lives in the
+mutastic repo at `docs/meeting-detection-notes.md` (mutastic implements
+independently; that doc is the shared knowledge base).
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
