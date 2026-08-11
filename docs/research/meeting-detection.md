@@ -250,6 +250,126 @@ imports. `RegNotifyChangeKeyValue` remains the sane default.
   RDP mic-redirection attribution; whether Settings "clear recent activity"
   deletes ConsentStore keys; Webex and Meet-PWA specifics.
 
+### 3.1d Third-pass findings: bug-report archaeology (added 2026-08-10)
+
+Deep read of production implementations' issue trackers (Nudge, HASS.Agent,
+hass-workstation-service, home-assistant-win-companion, otter, typewhisper,
+whisper-sync, omi fork, meetily, WindowsEdgeLight, AutoKeyLight, MicAlert).
+These are failures that shipped past an architecture pass and surfaced later.
+
+**Mechanism corrections/hardening:**
+
+- **`IMFSensorActivityMonitor` — a SUPPORTED, event-driven, per-process,
+  per-DEVICE alternative exists** (Media Foundation, `mfidl.h`, Win10 1703+,
+  desktop apps; sample in microsoft/Windows-Camera). Push-based callbacks
+  with an explicit per-process `GetStreamingState()` — no registry, no
+  zombie keys, and it identifies WHICH device (ConsentStore structurally
+  cannot). Camera-verified; **mic coverage unverified — spike it**. At
+  minimum it's the right camera path and a cross-check for the mic path.
+  This corrects earlier passes' "no supported push API" conclusion.
+- **Read FOUR keys**: {HKCU,HKLM} × {microphone,webcam}. Services and some
+  packaged apps record ONLY under HKLM (named defect in Nudge #119, fixed
+  #124). `KEY_READ` already includes `KEY_NOTIFY`; HKLM read needs no
+  elevation.
+- **Accept both REG_QWORD and REG_DWORD** for the timestamps — a strict
+  64-bit type check silently reads "never in use" on some systems (hit
+  independently by MicAlert and WindowsEdgeLight). Coerce.
+- **Zombie leaves are worse than stale zeros**: HASS.Agent #350 — an
+  orphaned `<app>_old` key with Stop==0 survived reboots, uninstall, agent
+  reinstall; user did a full Windows factory reset; real cause found 16
+  months later. Diagnostic signature: state tracks new claimants but never
+  returns to off. Also: NonPackaged keys are exe PATHS, so versioned
+  installers (Discord, Slack) accumulate one potential zombie per version.
+- **Track per-leaf state, act only on OBSERVED transitions, seed baseline
+  at startup** (convergent design in whisper-sync/meetily/omi-fork). Makes
+  zombies inert without identifying them; an already-running meeting at
+  startup is the accepted blind spot.
+- **Asymmetric staleness guard** (Nudge #124): for NonPackaged entries the
+  key name IS the exe path — cheap "is that process running" check; for
+  packaged PFN entries trust unconditionally (no cheap PFN→process
+  resolution; guarding would false-negative every Store app incl. Teams).
+- **Permanent legitimate claimants exist**: Voicemeeter/Creative audio
+  services hold the mic 24/7 and the OS agrees (hass-workstation-service
+  #32, open since 2021). Ship a user-editable claimant exclusion list.
+  Note: this population overlaps virtual-soundcard users, for whom WASAPI
+  enumeration ALSO fails (otter #3: Teams captures from SteelSeries Sonar's
+  virtual device, default-endpoint session enumeration returned nothing) —
+  same users, opposite failure modes.
+- **Polling undercounts sessions**: the registry stores only the most
+  recent Start, so two sessions inside one poll interval collapse and a
+  short session (3s Meet join-leave) can vanish entirely. And **sample
+  transitions, not levels** — typewhisper #351 read "OPEN" in 98% of
+  samples and wrongly concluded "never released"; counting Start
+  transitions showed the truth. Strongest argument for RegNotify in the
+  corpus; even so, Nudge ships a 4s rescan backstop behind its watcher —
+  keep one.
+- **ConsentStore can disagree with the taskbar mic indicator** (two
+  independent post-Win10-update reports: sensor True, icon absent). It is
+  USUALLY the indicator's source, not ALWAYS — don't treat the indicator
+  as an oracle for self-checks.
+- **Windows may write ConsentStore asynchronously after the device
+  transition** (hypothesized, unmeasured) — an unfixable latency floor no
+  poll rate beats. Instrument per-boundary (app→registry→poll→consumer→UI)
+  and test on/off transitions separately (off can be slower); test matrix:
+  packaged + NonPackaged + two simultaneous claimants.
+
+**Policy hardening (the mechanism was right and the policy still failed):**
+
+- **Teams helper `MicrosoftOfficeHub` holds the mic with a mere CHAT window
+  open** (Nudge #128, post-rewrite regression). Consequences: never treat
+  "comms app in foreground" as evidence; never match bare app-name title
+  keywords (require call/meeting-specific tokens); require the comms app to
+  OWN the mic leaf.
+- **Filter Windows Hello / OS-internal webcam claimants** (`hello`,
+  `windows.internal`, `cloudexperiencehost` package patterns) or every
+  lock-screen sign-in reads as camera-on — undercuts any "camera always
+  means meeting" rule.
+- **Strip Chromium/Edge tab-count title prefixes** (`(2) `, `(99+) `)
+  before title matching — silently emptied Nudge's Windows title parsing.
+- **Two-signal AND + five-state machine** (idle→candidate→active→ending→
+  ended) is the convergent shape; "app running" ≠ "in a meeting"
+  (Teams/Zoom idle in background all day). Prompt-first default confirmed.
+- **Browser-hosted meetings stay unsolved by mic-claimant alone**:
+  whisper-sync excludes browsers from its default watch list and defers
+  Meet entirely; omi-fork's live test confirmed a real Meet tab produced
+  candidate-but-not-capturing. Decide explicitly: separate mechanism or
+  documented exclusion.
+
+**Recorder-side (directly Iago-relevant):**
+
+- **Never build the capture session on the trigger path**: a fresh WASAPI
+  capture session costs ~0.15s at the device but apps measured 3.4-3.7s of
+  SILENTLY DROPPED SPEECH end-to-end (typewhisper #329). Pre-warm on
+  session end/device change; open async and buffer from first frame; use
+  idle-timeout release (not release-per-use); don't show "recording" until
+  capture is live. Corollary: your own idle session churn drives the OS mic
+  indicator and other detectors — **exclude own exe** and mind churn.
+- **Teardown must be allSettled**: omi-fork's Critical audit finding — a
+  partial teardown failure left a HOT MIC open.
+- **Diagnostic surface is a product requirement**: a user-invoked "why do
+  you think the mic is in use?" listing every leaf with Stop==0 across both
+  hives (hive/path/claimant/start-time) + documented remediation. Every
+  project lacking this burned user-days (one factory reset). Keep it
+  on-demand output, not logging, to respect app-name privacy constraints.
+
+**Cheap complementary signal:** `SHQueryUserNotificationState` (shell32,
+one call): `QUNS_PRESENTATION_MODE`/`QUNS_BUSY`/fullscreen — the nearest
+available proxy for the screen-share bit, which has NO public query API
+(the Windows.Graphics.Capture yellow border is shell-drawn, unqueryable —
+now confirmed from two directions). "Mic-in-use + presenting" covers most
+busy-light semantics without Graph/Entra.
+
+**Novel technique for our own testing:** ConsentStore's Start/Stop for a
+target exe is a zero-instrumentation probe of another process's capture
+timing (typewhisper validated it against recorded WAV length to ~0.4s) —
+useful for validating our detector without touching the app under test.
+
+**Still uncleared** (no data anywhere; needs local instrumentation if it
+matters): multi-user/fast-user-switching, sleep/resume write timing,
+AV/EDR interference with registry watchers, Windows N; MuteDeck's
+"troubleshooting meeting detection" KB exists but its article URLs
+resisted discovery — worth one more attempt with working search.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
