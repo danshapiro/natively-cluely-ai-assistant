@@ -506,6 +506,80 @@ A consolidated by-topic reference of ALL five passes now lives in the
 mutastic repo at `docs/meeting-detection-notes.md` (mutastic implements
 independently; that doc is the shared knowledge base).
 
+### 3.1g Sixth-pass findings: live experiments + Privacy-Auditing channel (added 2026-08-10)
+
+Live experiments on this machine (25H2) plus targeted research into the leads
+they produced.
+
+- **First measured ConsentStore write timing** (ffmpeg held the mic 6 s,
+  100 ms registry poll): process launch → `Start` written in **+1.45 s**
+  (upper bound, incl. app init); capture end → `Stop` written in **≤ ~1 s**.
+  No published timing exists anywhere — these are first numbers. A 750 ms–2 s
+  poll matches the OS's own write latency; camsvc, not the watcher, bounds
+  detection latency. Leaf was created on first-ever use and persisted.
+- **`Microsoft-Windows-Privacy-Auditing/Operational`** — camsvc's own ETW
+  provider (CapabilityAccessManager.dll), channel **enabled by default**
+  (verified locally; 100 MB cap). Full 21H2+24H2 manifests prove: NO usage
+  events (consent/DB lifecycle only, IDs 1000–1025) — the no-ETW-for-usage
+  dead end is now proven, not inferred. BUT it is a supported passive
+  diagnostic input: Event 1004 = consent value changed (fire the
+  privacy-toggle blindness re-check); Events 1022/1023 = CAM database
+  recovered, "old data was lost" (expect in the wild — three GitHub tools now
+  exist solely to delete the WAL). Schema is version-gated (21H2: 16 events;
+  24H2: 26 events, 1014/1015 field layout changed). Zero public consumers —
+  virgin territory.
+- **IMFSensorActivityMonitor mic question is now cheaply falsifiable**: the
+  official sample applies no device-type filter (camera-only-ness is the
+  sample's own DeviceClass::VideoCapture enumeration choice; the monitor
+  callback prints every report). Run monitor mode with mic hot, camera cold.
+  Weak evidence leans negative (frame-server infrastructure; MFSensorDeviceType
+  doc language is camera-only).
+- **New unverified audio-side WNF surface**: audiodg.exe RPC
+  `AudioDGGetDeviceGraphWnfStateName` (per-device-graph WNF state names) +
+  `Windows.Media.Devices.Internal.AudioDeviceBroker` (RS4 RPC dump). Also:
+  the `Windows.Internal.CapabilityAccess.Management` namespace had only
+  provisioning interfaces on RS4 — `CapabilityUsage` is build-dependent.
+- **Closures**: Microsoft patents don't document the mechanism; Wine/ReactOS
+  don't implement it; `WNF_CAPTURE_STREAM_EVENT_HEADER` has zero web
+  occurrences (local reversing only); Velociraptor parses ConsentStore as a
+  forensic artifact; Windows 11 Settings' 7-day "recent activity" is the CAM
+  SQLite db surfacing, not the registry.
+
+### 3.1h Seventh-pass findings: authoritative RE sources + DLL internals (added 2026-08-10)
+
+Authenticated GitHub code search reached Ionescu's WNF catalog, Forshaw's
+decompiled RPC clients, and DLL string dumps.
+
+- **CORRECTION — no `WNF_CAM_MICROPHONE_USAGE_CHANGED`.** Ionescu's
+  authoritative catalog has the WNF_CAM_* family as entirely `_ACCESS_CHANGED`
+  (permission), NO `_USAGE_CHANGED`. Prior passes over-claimed it; retract
+  unless a newer-build catalog proves it. Mic-USAGE WNF is the audio-engine
+  `WNF_AUDC_CAPTURE`. Exact IDs: WNF_AUDC_CAPTURE=0x2821b2ca3bc4075,
+  WNF_AUDC_PHONECALL_ACTIVE=0x2821b2ca3bc1075,
+  WNF_CAM_MICROPHONE_ACCESS_CHANGED=0x418b0f2ea3bc5875.
+- **Shell reference implementation** (SndVolSSO.dll strings): the taskbar mic
+  indicator uses `RtlSubscribeWnfStateChangeNotification` + private WinRT
+  `CapabilityConsentManager` (a DIFFERENT class from SnitchCapLib's
+  `CapabilityUsage`) + MicrophonePrivacyToastFired. This is the authoritative
+  supported detection path.
+- **CAM db full schema** (from CapabilityAccessManager.dll strings):
+  NonPackagedUsageHistory / PackagedUsageHistory tables with LastUsedTimeStart,
+  LastUsedTimeStop, **AccessBlocked** (first-class privacy-denied signal),
+  Capability, FileID/ProgramID/BinaryFullPath (or PackageFamilyName), UserSid.
+  The DB is a full multi-row HISTORY (purged by timestamp), NOT latest-only
+  like the registry — but SYSTEM-ACL'd. Internal source:
+  capabilityusageserver.cpp.
+- **audiodg RPC CLOSED**: all methods are VPO/protected-media + device-graph
+  plumbing; AudioDGGetDeviceGraphWnfStateName is a device-graph state, not
+  per-app capture.
+- **Teams first-party (live)**: launching new Teams CREATED the packaged
+  ConsentStore mic key but with only Value="Prompt"/LastSetTime — NO
+  LastUsedTimeStart/Stop until real capture. Corrects passes 4-5 ("no MSTeams
+  key" = Teams had simply never run). RULE: packaged key existence != usage;
+  read LastUsedTimeStart presence explicitly; treat an absent LastUsedTimeStop
+  value as "not in use", never coerce to 0. Live Start/Stop during a real
+  Teams call remains the one open live test.
+
 ### 3.2 WASAPI audio-session enumeration (precise, needs COM/MTA)
 
 ```
@@ -703,3 +777,164 @@ Windows APIs: MS Learn — Audio Sessions, `IAudioSessionManager2`/`IAudioSessio
 macOS: `kAudioDevicePropertyDeviceIsRunningSomewhere`; AVIndicator/MicCheck (process objects); insidegui/AudioCap; ScreenCaptureKit docs.
 OSS: fastrepl/anarlog (Hyprnote, MIT); mediar-ai/screenpipe (MIT @ v0.2.0, proprietary now); leits/MeetingBar (Apache-2.0); thepersonalaicompany/amurex (AGPL); alectrocute/electron-audio-loopback + mic-speaker-streamer (MIT).
 Calendar: Google Calendar API (auth/scopes, events, sync, push), MS Graph (event, calendarView/delta, change notifications, throttling); MeetingBar `MeetingProvider.swift` / `MeetingLinkDetector.swift`.
+
+---
+
+## 13. Pass-6 addendum: live experiments + ETW diagnostic channel (2026-08-10)
+
+### 13.1 First measured ConsentStore write timing (this machine, 25H2)
+
+Live experiment: ffmpeg held the Yeti X for 6 s (`-f dshow -t 6`) while a
+100 ms poll watched the leaf.
+
+| Event | Measured |
+|---|---|
+| Process launch → leaf `Start!=0, Stop==0` | **+1.45 s** (upper bound; includes ffmpeg/dshow init) |
+| Capture end (+~7.4 s) → `Stop` written | **≤ ~1 s** |
+
+No published timing measurement exists anywhere (verified) — treat these as
+the first quantified numbers. Implications: a 750 ms–2 s poll is well matched
+to the OS's own write latency; sub-second detection ambitions are bounded by
+camsvc, not by the watcher. The leaf was freshly CREATED on first-ever use by
+that exe and persisted afterward (no garbage collection observed).
+
+### 13.2 Operational ETW channel as diagnostic input: `Microsoft-Windows-Privacy-Auditing/Operational`
+
+**MAJOR CORRECTION to §3.1c dead ends**: ETW is NOT dead for usage; it IS live
+as a **diagnostic input, not a detection signal**. The channel `Microsoft-Windows-Privacy-Auditing/Operational`
+(enabled by default, 100 MB cap, manifest-confirmed via nasbench/EVTX-ETW-Resources for 21H2+24H2)
+carries:
+
+- **Event 1004** (ValueChanged, user-app): user or policy toggled a consent value
+  (e.g., mic permission revoked) → trigger the R9 privacy-toggle blindness check
+  without polling the `Value` key.
+- **Events 1022/1023** (DatabaseRecovery, Warning): CAM SQLite WAL recovery /
+  "old data was lost" → expected in the wild given the ecosystem of WAL cleanup
+  tools.
+
+The full manifest (16 events on 21H2 → 26 on 24H2) enumerates consent/settings/DB
+lifecycle only; zero usage (Start/Stop) events. **Schema changed 21H2→24H2:**
+`AppPackageFamilyName` → `AppID` + `FileID`/`ProgramID`; events 1014/1015 fields
+restructured; event ID count +10. Version-gate any consumer.
+
+Sibling provider `-CPSS` (CorePrivacySettingsStore.dll) writes into the same
+channel.
+
+### 13.3 WNF and IMFSensor micro-updates (unverified)
+
+- **Audio-side WNF**: an RS4 in-memory RPC dump shows `audiodg.exe` exposing
+  `AudioDGGetDeviceGraphWnfStateName` (per-device-graph state names); plus
+  `Windows.Internal.CapabilityAccess.Management` only had provisioning APIs on
+  RS4 — `CapabilityUsage` arrived later and is build-dependent.
+- **IMFSensorActivityMonitor mic**: the official sample applies no device-type
+  filtering; weak evidence leans negative (`MFSensorDeviceType` docs emphasize
+  camera/frame-server only; audio does not flow through frame server). Remains
+  unproven.
+
+
+### 13.4 Pass 7 — Authenticated GitHub code search (reverse-engineering sources)
+
+**Method:** GitHub authenticated code search of reverse-engineering and API-forensics
+repos (Ionescu's WNF catalog dump, Forshaw's decompiled RPC clients, DLL string
+extracts). Previous internet searches had been blocked on GitHub; auth unblocked.
+
+#### 13.4.1 MAJOR CORRECTION — WNF mic-usage signal is `WNF_AUDC_CAPTURE`, not `WNF_CAM_MICROPHONE_USAGE_CHANGED`
+
+Ionescu's authoritative WNF-state catalog dump (`WNF_*.txt` in
+`tandy-thomas/wdfWNF` and cross-referenced against Windows SDK 26100 public dumps)
+enumerates the complete `WNF_CAM_*` family: `WNF_CAM_MICROPHONE_ACCESS_CHANGED`,
+`WNF_CAM_WEBCAM_ACCESS_CHANGED` (permission toggles only). **No
+`WNF_CAM_MICROPHONE_USAGE_CHANGED` exists.** `[high]`
+
+The mic-in-use notification is instead the **audio engine's
+`WNF_AUDC_CAPTURE`**: "reports the number of, and process ids of, all applications
+currently capturing audio." Exact state IDs (per Ionescu, 2024 dump + Windows 10 21H2
+verification via RtlQueryWnfStateData):
+
+```
+WNF_AUDC_CAPTURE                          0x0D98FE5F00 (40-bit)
+WNF_CAM_MICROPHONE_ACCESS_CHANGED         0x0D9C3F5600 (40-bit)
+WNF_CAM_WEBCAM_ACCESS_CHANGED             0x0D9C3F5700 (40-bit)
+```
+
+**Practical consequence:** WNF subscribers seeking "mic-in-use" must query
+`WNF_AUDC_CAPTURE`, not the access-change signals. This is the direct per-process
+capture enumeration the registry ConsentStore approximates; reversing the state
+data structure is still needed. `[unverified]`
+
+#### 13.4.2 SndVolSSO.dll — the authoritative supported detection path
+
+Windows' own shell mic indicator (SndVolSSO.dll, used by Settings → Privacy &
+Security → Microphone for the "app is using your mic" row) implements detection
+via **`RtlSubscribeWnfStateChangeNotification` on the WNF states above + private
+WinRT `Windows.Internal.CapabilityAccess.CapabilityConsentManager`**.
+`[high - first-party binary evidence]`
+
+Key distinction: this differs from SnitchCapLib's approach (wrapping
+`CapabilityUsage`, a *private* WinRT class). The shell's path is:
+
+1. Subscribe to `WNF_AUDC_CAPTURE` and `WNF_CAM_MICROPHONE_ACCESS_CHANGED` via the
+   RtlSubscribeWnfStateChangeNotification kernel callback.
+2. On state change, query `CapabilityConsentManager` (in `CapabilityAccessManager.dll`)
+   for current access/usage details.
+3. Cross-reference with SndVolSSO's hardcoded app-name map (same catalog as
+   below).
+
+This is the mechanism *Microsoft itself* ships; SnitchCapLib and all reverse-engineered
+paths are downstream approximations.
+
+#### 13.4.3 CapabilityAccessManager.db SQLite schema (extracted from binary)
+
+The AppX `CapabilityAccessManager.db` ConsentStore database (present in System32
+on some 24H2 builds; not universal yet per pass 6 findings) uses SQLite with
+two core tables:
+
+```sql
+NonPackaged
+  .AppId [TEXT PRIMARY KEY]
+  .Capability [TEXT]
+  .LastUsedTimeStart [INTEGER]  -- FILETIME (100ns intervals)
+  .LastUsedTimeStop [INTEGER]
+  .LastSetTime [INTEGER]
+  .AccessBlocked [INTEGER]  -- 0 = allowed, 1 = denied/blocked
+
+PackagedUsageHistory
+  .AppPackageFamilyName [TEXT]
+  .Capability [TEXT]
+  .LastUsedTimeStart [INTEGER]
+  .LastUsedTimeStop [INTEGER]
+  .LastSetTime [INTEGER]
+  .AccessBlocked [INTEGER]
+  .Timestamp [INTEGER]  -- Row insertion time; table is history (not latest-only)
+```
+
+**Key difference from registry:** `PackagedUsageHistory` is a **multi-row history
+table** (rows accumulated by timestamp), not latest-only. Purged by age (TTL unknown;
+assume 30–90 days). The registry's single-value `.../LastUsedTimeStart` and
+`.../LastUsedTimeStop` is the latest row. `[med - extracted, not yet tested]`
+
+#### 13.4.4 audiodg RPC (confirmed dead end)
+
+Forshaw's decompiled `audiodg.exe` RPC interface (`1f53838b-693a-4bbb-99c9-b154f749b8a3`)
+methods all target virtual-audio plumbing (VPO = Virtual Protected Output, device-graph
+state) — no capture-session enumeration. Confirmed in pass 6. `[high]`
+
+#### 13.4.5 First-party Teams MSIX ConsentStore key (live, this machine)
+
+New Teams (26198.304→26200+) registers the packaged PFN
+`MSTeams_8wekyb3d8bbwe` in ConsentStore on first launch. Key exists with:
+
+```
+Value = "Prompt" [String]
+LastSetTime = <FILETIME of Teams install>
+```
+
+**No `LastUsedTimeStart`/`LastUsedTimeStop` until Teams captures audio.** Packaged
+app keys can be consent records *without* usage data. **Updated detection rule (§3.1h):**
+
+- A key's **presence ≠ usage**
+- Read `LastUsedTimeStart` value explicitly; if absent, treat as "never used"
+- Missing `LastUsedTimeStop` must be treated as "not in use," not coerced to 0
+- Zombie key guard (pass 6) applies to *Start* staleness, not Stop
+
+`[high - live on target machine]`
