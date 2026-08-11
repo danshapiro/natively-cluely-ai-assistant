@@ -83,12 +83,24 @@ export const DENY_LIST_EXES: string[] = [
 //   'Claude_pzs8sxrjxfjjc'                  (Value=Deny)
 export const DENY_LIST_PFN_SUBSTRINGS: string[] = [
     'openai.chatgpt', 'claude_',
+    // Windows Hello face sign-in (Microsoft.BioEnrollment) — observed live under webcam
+    // (addenda 3.1e); every lock-screen sign-in would otherwise read as camera-in-use and
+    // could satisfy Discord's second signal (compliance fix R4).
+    'microsoft.bioenrollment',
 ];
 
 export type Classification =
     | { kind: 'known'; appId: string; appName: string; category: MeetingAppCategory; requiresSecondSignal: boolean }
     | { kind: 'denied' }
     | { kind: 'unknown'; exeName?: string };
+
+// Compliance fix R2 (addenda 3.1e: resolve the Teams PFN DYNAMICALLY via Get-AppxPackage,
+// never hardcode — SEM.WebCamMonitor's approach). The catalog stays pure: the adapter
+// (MeetingDetector) resolves the PFN at startup and injects it here; the exact match is
+// tried FIRST, the existing substring match remains the fallback.
+export interface CatalogConfig {
+    teamsPfn?: string; // exact PackageFamilyName, e.g. 'MSTeams_8wekyb3d8bbwe'
+}
 
 export function decodeNonPackagedKey(key: string): string {
     // NonPackaged child keys are the absolute exe path with every '\' replaced by '#'
@@ -101,10 +113,18 @@ function basenameLower(p: string): string {
     return (parts[parts.length - 1] || '').toLowerCase();
 }
 
-export function classifyEntry(entry: ConsentStoreEntry): Classification {
+export function classifyEntry(entry: ConsentStoreEntry, config?: CatalogConfig): Classification {
     if (entry.packaged) {
         const pfn = entry.key.toLowerCase();
         if (DENY_LIST_PFN_SUBSTRINGS.some((s) => pfn.includes(s))) return { kind: 'denied' };
+        // R2: exact match against the runtime-resolved Teams PFN wins before any substring.
+        if (config?.teamsPfn && pfn === config.teamsPfn.toLowerCase()) {
+            const teams = MEETING_APPS.find((a) => a.appId === 'teams')!;
+            return {
+                kind: 'known', appId: teams.appId, appName: teams.appName,
+                category: teams.category, requiresSecondSignal: teams.requiresSecondSignal === true,
+            };
+        }
         for (const app of MEETING_APPS) {
             if ((app.pfnSubstrings || []).some((s) => pfn.includes(s))) {
                 return {
@@ -150,20 +170,24 @@ export const MAX_BASELINE_START_AGE_MS = 8 * 60 * 60 * 1000;
 // fresh acquisition observed by transition has Start ≈ now, so steady-state polling (no
 // `baseline` argument) is never age-filtered — filtering there would fake a mic release for
 // legitimately long meetings.
-export function eligibleCandidates(snapshot: UsageSnapshot, baseline?: { nowMs: number }): EligibleCandidate[] {
+export function eligibleCandidates(
+    snapshot: UsageSnapshot,
+    baseline?: { nowMs: number },
+    config?: CatalogConfig,
+): EligibleCandidate[] {
     const trusted = (e: ConsentStoreEntry): boolean =>
         !baseline || (e.lastStartMs !== undefined && baseline.nowMs - e.lastStartMs <= MAX_BASELINE_START_AGE_MS);
     const webcamApps = new Set<string>();
     for (const e of snapshot.webcam) {
         if (!e.inUse || !trusted(e)) continue;
-        const c = classifyEntry(e);
+        const c = classifyEntry(e, config);
         if (c.kind === 'known') webcamApps.add(c.appId);
     }
     const out: EligibleCandidate[] = [];
     const seen = new Set<string>();
     for (const e of snapshot.mic) {
         if (!e.inUse || !trusted(e)) continue;
-        const c = classifyEntry(e);
+        const c = classifyEntry(e, config);
         if (c.kind !== 'known' || seen.has(c.appId)) continue;
         if (c.requiresSecondSignal && !webcamApps.has(c.appId)) continue;
         seen.add(c.appId);
