@@ -6151,6 +6151,20 @@ export class AppState {
           systemSttOwnedByInit = this.googleSTT;
           userSttOwnedByInit = this.googleSTT_User;
           ragManagerOwnedByInit = this.ragManager;
+        } else if (metadata?.source === 'auto-detected' || metadata?.source === 'calendar') {
+          await this.reconfigureAudio(
+            this._lastRequestedInputDeviceId ?? 'auto',
+            this._lastRequestedOutputDeviceId ?? 'auto',
+          );
+          if (!isCurrentMeeting()) {
+            abortStaleAudioInit();
+            return;
+          }
+          systemCaptureOwnedByInit = this.systemAudioCapture;
+          microphoneCaptureOwnedByInit = this.microphoneCapture;
+          systemSttOwnedByInit = this.googleSTT;
+          userSttOwnedByInit = this.googleSTT_User;
+          ragManagerOwnedByInit = this.ragManager;
         }
 
         // LAZY INIT: Ensure pipeline is ready (if not reconfigured above)

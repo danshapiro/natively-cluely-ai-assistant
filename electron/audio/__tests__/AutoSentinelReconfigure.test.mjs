@@ -608,3 +608,81 @@ test('Issue 2 (CRITICAL): discoveryOpenCandidates closes+replaces a stale probe 
     'BUG: discoveryOpenCandidates must not silently skip re-opening a candidate just because a (possibly stale/leaked) probe entry already exists for it',
   );
 });
+
+test('auto-detected and calendar starts without audio metadata reconfigure from remembered devices before lazy setup', () => {
+  const slice = extractMethodBody(src, 'public async startMeeting(');
+  assert.ok(slice, 'startMeeting method not found');
+
+  const explicitIdx = slice.indexOf('if (metadata?.audio) {');
+  assert.ok(explicitIdx >= 0, 'explicit metadata.audio branch not found');
+
+  const fallbackHeader =
+    /}\s*else if \((metadata\?\.source === 'auto-detected' \|\| metadata\?\.source === 'calendar')\) \{/;
+  const fallbackMatch = fallbackHeader.exec(slice);
+  assert.ok(fallbackMatch, 'missing source-gated fallback for auto-detected/calendar starts without metadata.audio');
+  assert.ok(explicitIdx < fallbackMatch.index, 'explicit metadata.audio branch must remain first and authoritative');
+
+  const fallbackIdx = fallbackMatch.index;
+  const setupIdx = slice.indexOf('await this.setupSystemAudioPipeline();', fallbackIdx);
+  assert.ok(setupIdx > fallbackIdx, 'fallback reconfiguration must run before setupSystemAudioPipeline()');
+  const fallbackSlice = slice.slice(fallbackIdx, setupIdx);
+  assert.match(
+    fallbackSlice,
+    /await this\.reconfigureAudio\(\s*this\._lastRequestedInputDeviceId \?\? 'auto',\s*this\._lastRequestedOutputDeviceId \?\? 'auto',?\s*\);/,
+    "fallback must use remembered input/output device ids with an exact per-side 'auto' fallback",
+  );
+
+  const qualifies = Function('metadata', `return ${fallbackMatch[1]};`);
+  assert.equal(qualifies({ source: 'auto-detected' }), true, 'auto-detected starts must qualify');
+  assert.equal(qualifies({ source: 'calendar' }), true, 'calendar starts must qualify');
+  assert.equal(qualifies({ source: 'manual' }), false, 'manual starts must not qualify');
+  assert.equal(qualifies({}), false, 'empty metadata must not qualify');
+  assert.equal(qualifies(undefined), false, 'missing metadata/source must not qualify');
+});
+
+test('explicit startMeeting audio remains authoritative and seeds proven state before reconfiguration', () => {
+  const slice = extractMethodBody(src, 'public async startMeeting(');
+  assert.ok(slice, 'startMeeting method not found');
+
+  const explicitIdx = slice.indexOf('if (metadata?.audio) {');
+  const fallbackIdx = slice.search(/}\s*else if \(metadata\?\.source === 'auto-detected'/);
+  assert.ok(explicitIdx >= 0, 'explicit metadata.audio branch not found');
+  assert.ok(fallbackIdx > explicitIdx, 'explicit metadata.audio branch must precede the source-gated fallback');
+
+  const explicitSlice = slice.slice(explicitIdx, fallbackIdx);
+  const inputProvenIdx = explicitSlice.indexOf('this.provenState.mic = metadata.audio.inputProven');
+  const outputProvenIdx = explicitSlice.indexOf('this.provenState.speaker = metadata.audio.outputProven');
+  const reconfigureIdx = explicitSlice.indexOf(
+    'await this.reconfigureAudio(metadata.audio.inputDeviceId, metadata.audio.outputDeviceId);',
+  );
+  assert.ok(inputProvenIdx >= 0, 'explicit inputProven seeding must remain');
+  assert.ok(outputProvenIdx >= 0, 'explicit outputProven seeding must remain');
+  assert.ok(reconfigureIdx > inputProvenIdx, 'input proven-state seeding must happen before explicit reconfiguration');
+  assert.ok(reconfigureIdx > outputProvenIdx, 'output proven-state seeding must happen before explicit reconfiguration');
+});
+
+test('auto-start fallback retains cancellation safety and refreshes audio/STT/RAG ownership', () => {
+  const slice = extractMethodBody(src, 'public async startMeeting(');
+  assert.ok(slice, 'startMeeting method not found');
+
+  const fallbackIdx = slice.search(/}\s*else if \(metadata\?\.source === 'auto-detected'/);
+  const setupIdx = slice.indexOf('await this.setupSystemAudioPipeline();', fallbackIdx);
+  assert.ok(fallbackIdx >= 0, 'source-gated fallback not found');
+  assert.ok(setupIdx > fallbackIdx, 'setupSystemAudioPipeline must follow the fallback');
+  const fallbackSlice = slice.slice(fallbackIdx, setupIdx);
+
+  assert.match(
+    fallbackSlice,
+    /if \(!isCurrentMeeting\(\)\) \{\s*abortStaleAudioInit\(\);\s*return;\s*\}/,
+    'fallback must abort stale initialization after awaiting reconfigureAudio',
+  );
+  for (const assignment of [
+    'systemCaptureOwnedByInit = this.systemAudioCapture;',
+    'microphoneCaptureOwnedByInit = this.microphoneCapture;',
+    'systemSttOwnedByInit = this.googleSTT;',
+    'userSttOwnedByInit = this.googleSTT_User;',
+    'ragManagerOwnedByInit = this.ragManager;',
+  ]) {
+    assert.ok(fallbackSlice.includes(assignment), `fallback must refresh ownership: ${assignment}`);
+  }
+});
