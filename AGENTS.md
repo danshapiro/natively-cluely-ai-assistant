@@ -24,6 +24,7 @@ main        = local working branch (source of truth)
 ## Working with Dan
 
 - When presenting any decision, review verdict, or open question, ALWAYS include a concrete recommendation with reasoning — never present options without saying which one to pick and why.
+- For any real decision or choice question, explain the context, meaningful alternatives, and pros/cons of each, then recommend one with reasoning. Do not ask for confirmation on obvious correctness decisions with no material tradeoff; exercise engineering judgment and proceed. Reserve questions for genuine ambiguity, consequential tradeoffs, or irreversible choices.
 
 ## First actions in this repo
 
@@ -105,6 +106,15 @@ npm run dist
 release\Iago-Setup-<ver>.exe /S   # reinstall
 ```
 After `npm run dist` (or instead of it, for audio/STT/mode pipeline changes), run `npm run test:fixture-smoke` in the Windows checkout to verify the audio→STT→mode pipeline end-to-end (~2-4 min; see tools/audio-fixtures/README.md "Smoke test").
+
+### Package-build integrity guard
+
+- One build owns one checkout; use a unique checkout or cross-process lock.
+- Pin HEAD and hash key tracked inputs before and after packaging; abort on change.
+- A successful `npm run dist` does not prove the package is valid.
+- `npm run test:fixture-smoke` tests the development checkout, not the packaged app.
+- Before installation, verify ASAR integrity, intended packaged code, native architecture, and unpacked startup/logging.
+- Exiting before the first persistent log indicates packaging/bootstrap failure, not normal app logic.
 
 ### Known pitfall: stale native binary shadows the Electron-ABI prebuilt
 
