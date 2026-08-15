@@ -1,9 +1,15 @@
 /**
- * WindowBoundsStore -- durable persistence for the LAUNCHER window's bounds.
+ * WindowBoundsStore -- durable persistence for window placement.
  *
- * Scope note: the overlay window is deliberately EXCLUDED from persistence.
- * Its centered placement per meeting is intentional product behavior
- * (see WindowHelper.ts overlay constructor comment and resetOverlayPosition()).
+ * Persists:
+ *  - LAUNCHER window: full bounds (x/y/width/height) + isMaximized.
+ *  - OVERLAY window: position only (x/y). The overlay's width is fixed
+ *    (OVERLAY_DEFAULT_WIDTH) and its height is content-driven, so only the
+ *    user's dragged placement is meaningful to remember. Persistence for the
+ *    overlay is intentional product behavior (changed 2026-08-15 at user
+ *    request: the overlay should reappear where the user last put it --
+ *    across meetings, restarts, and reinstalls -- instead of re-centering
+ *    every meeting).
  */
 
 import { app } from 'electron';
@@ -62,13 +68,21 @@ export function isBoundsUsable(bounds: RectangleLike, workAreas: RectangleLike[]
     });
 }
 
+/** Overlay remembers position only: fixed width, content-driven height. */
+export interface PersistedOverlayState {
+    x: number;
+    y: number;
+}
+
 export class WindowBoundsStore {
     private static instance: WindowBoundsStore | undefined;
     private static readonly SAVE_DEBOUNCE_MS = 500;
 
     private configPath: string;
-    private state: PersistedLauncherState | null = null;
-    private pending: PersistedLauncherState | null = null;
+    private launcherState: PersistedLauncherState | null = null;
+    private overlayState: PersistedOverlayState | null = null;
+    private pendingLauncher: PersistedLauncherState | null = null;
+    private pendingOverlay: PersistedOverlayState | null = null;
     private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
     private constructor() {
@@ -87,15 +101,33 @@ export class WindowBoundsStore {
 
     /** Last-known launcher state (validated on load), or null if none. */
     public getLauncherState(): PersistedLauncherState | null {
-        return this.state;
+        return this.launcherState;
+    }
+
+    /** Last-known overlay position (validated on load), or null if none. */
+    public getOverlayState(): PersistedOverlayState | null {
+        return this.overlayState;
     }
 
     /**
-     * Debounced save. Called from move/resize listeners which fire at drag
-     * frequency -- collapses bursts into one disk write, last value wins.
+     * Debounced launcher save. Called from move/resize listeners which fire
+     * at drag frequency -- collapses bursts into one disk write, last wins.
      */
     public scheduleSave(state: PersistedLauncherState): void {
-        this.pending = { ...state };
+        this.pendingLauncher = { ...state };
+        this.armTimer();
+    }
+
+    /**
+     * Debounced overlay-position save. Called from the overlay's move
+     * listener (fires at drag frequency) -- collapses bursts, last wins.
+     */
+    public scheduleOverlaySave(pos: PersistedOverlayState): void {
+        this.pendingOverlay = { x: Math.round(pos.x), y: Math.round(pos.y) };
+        this.armTimer();
+    }
+
+    private armTimer(): void {
         if (this.saveTimer) {
             clearTimeout(this.saveTimer);
         }
@@ -111,14 +143,26 @@ export class WindowBoundsStore {
             clearTimeout(this.saveTimer);
             this.saveTimer = null;
         }
-        if (!this.pending) {
+        if (!this.pendingLauncher && !this.pendingOverlay) {
             return;
         }
-        this.state = this.pending;
-        this.pending = null;
+        if (this.pendingLauncher) {
+            this.launcherState = this.pendingLauncher;
+            this.pendingLauncher = null;
+        }
+        if (this.pendingOverlay) {
+            this.overlayState = this.pendingOverlay;
+            this.pendingOverlay = null;
+        }
         try {
+            const payload: {
+                launcher?: PersistedLauncherState;
+                overlay?: PersistedOverlayState;
+            } = {};
+            if (this.launcherState) payload.launcher = this.launcherState;
+            if (this.overlayState) payload.overlay = this.overlayState;
             const tmpPath = this.configPath + '.tmp';
-            fs.writeFileSync(tmpPath, JSON.stringify({ launcher: this.state }, null, 2));
+            fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2));
             fs.renameSync(tmpPath, this.configPath);
         } catch (error) {
             console.error('[WindowBoundsStore] Failed to save window bounds:', error);
@@ -130,8 +174,13 @@ export class WindowBoundsStore {
             if (!fs.existsSync(this.configPath)) {
                 return;
             }
-            const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as {
+            // Tolerate a UTF-8 BOM: a BOM'd file (hand edit, cloud-drive sync
+            // artifact) otherwise makes JSON.parse throw, silently disabling
+            // restore for the whole session.
+            const text = fs.readFileSync(this.configPath, 'utf8').replace(/^\uFEFF/, '');
+            const raw = JSON.parse(text) as {
                 launcher?: Partial<PersistedLauncherState>;
+                overlay?: Partial<PersistedOverlayState>;
             } | null;
             const l = raw?.launcher;
             if (
@@ -141,7 +190,7 @@ export class WindowBoundsStore {
                 typeof l.width === 'number' && Number.isFinite(l.width) && l.width >= 1 &&
                 typeof l.height === 'number' && Number.isFinite(l.height) && l.height >= 1
             ) {
-                this.state = {
+                this.launcherState = {
                     x: Math.round(l.x),
                     y: Math.round(l.y),
                     width: Math.round(l.width),
@@ -149,9 +198,18 @@ export class WindowBoundsStore {
                     isMaximized: l.isMaximized === true,
                 };
             }
+            const o = raw?.overlay;
+            if (
+                o &&
+                typeof o.x === 'number' && Number.isFinite(o.x) &&
+                typeof o.y === 'number' && Number.isFinite(o.y)
+            ) {
+                this.overlayState = { x: Math.round(o.x), y: Math.round(o.y) };
+            }
         } catch (error) {
             console.error('[WindowBoundsStore] Failed to load window bounds:', error);
-            this.state = null;
+            this.launcherState = null;
+            this.overlayState = null;
         }
     }
 }

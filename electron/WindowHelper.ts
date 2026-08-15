@@ -304,6 +304,15 @@ export class WindowHelper {
     const height = restore ? restore.height : defaultHeight;
     const x = restore ? restore.x : defaultX;
     const y = restore ? restore.y : defaultY;
+    console.log(
+      `[WindowHelper] Launcher startup placement: ${
+        restore
+          ? `restored saved bounds (${x},${y} ${width}x${height})`
+          : savedState
+            ? `saved bounds unusable on current displays; using default (${x},${y} ${width}x${height})`
+            : `no saved bounds; using default (${x},${y} ${width}x${height})`
+      }`,
+    );
 
     // --- 1. Create Launcher Window ---
     const isMac = process.platform === 'darwin';
@@ -428,25 +437,46 @@ export class WindowHelper {
     // }
 
     // --- 2. Create Overlay Window (Hidden initially) ---
-    // Always start centered on the primary display so the OS (macOS NSUserDefaults /
-    // Windows DWM) cannot restore the previous session's cached window position.
-    // The in-memory `overlayBounds` is already null here, so `switchToOverlay()`
-    // will also fall back to centered logic — but providing explicit x/y in the
-    // constructor is the only reliable guard against OS-level position persistence.
-    // NOTE: this is intentional and DIFFERENT from the launcher, which persists
-    // its bounds via WindowBoundsStore. Do not extend persistence to the overlay.
+    // The overlay PERSISTS its position via WindowBoundsStore (product decision
+    // changed 2026-08-15 at user request: the overlay must reappear where the
+    // user last put it -- across meetings, restarts, and reinstalls -- instead
+    // of re-centering every meeting). Only x/y are remembered: the width is
+    // fixed (OVERLAY_DEFAULT_WIDTH) and the height is content-driven.
+    // First run / off-screen-disconnected-monitor saved position still falls
+    // back to the explicit centered default below; providing x/y explicitly in
+    // the constructor remains the guard against OS-level position persistence
+    // (macOS NSUserDefaults / Windows DWM) fighting our own.
     const overlayDefaultX = Math.floor(
       workArea.x + (workArea.width - WindowHelper.OVERLAY_DEFAULT_WIDTH) / 2,
     );
     const overlayDefaultY = Math.floor(
       workArea.y + workArea.height * WindowHelper.OVERLAY_DEFAULT_TOP_RATIO,
     );
+    const savedOverlayState = WindowBoundsStore.getInstance().getOverlayState();
+    const overlayRestore =
+      savedOverlayState !== null &&
+      isBoundsUsable(
+        {
+          x: savedOverlayState.x,
+          y: savedOverlayState.y,
+          width: WindowHelper.OVERLAY_DEFAULT_WIDTH,
+          height: WindowHelper.OVERLAY_MIN_HEIGHT,
+        },
+        currentWorkAreas,
+      )
+        ? savedOverlayState
+        : null;
+    if (overlayRestore) {
+      console.log(
+        `[WindowHelper] Overlay startup placement: restored saved position (${overlayRestore.x},${overlayRestore.y})`,
+      );
+    }
 
     const overlaySettings: Electron.BrowserWindowConstructorOptions = {
       width: WindowHelper.OVERLAY_DEFAULT_WIDTH,
       height: 1,
-      x: overlayDefaultX,
-      y: overlayDefaultY,
+      x: overlayRestore ? overlayRestore.x : overlayDefaultX,
+      y: overlayRestore ? overlayRestore.y : overlayDefaultY,
       minWidth: 300,
       minHeight: 1,
       webPreferences: {
@@ -589,6 +619,20 @@ export class WindowHelper {
     });
   }
 
+  /**
+   * Persist the overlay's current position (x/y only -- width is fixed,
+   * height is content-driven). Same arming gate as the launcher: constructor /
+   * startup placement must never overwrite the user's saved position.
+   */
+  private persistOverlayPosition(): void {
+    if (!this.windowBoundsPersistenceArmed) return;
+    const win = this.overlayWindow;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) return;
+    const bounds = win.getBounds();
+    WindowBoundsStore.getInstance().scheduleOverlaySave({ x: bounds.x, y: bounds.y });
+  }
+
   private setupWindowListeners(): void {
     if (!this.launcherWindow) return;
 
@@ -662,6 +706,7 @@ export class WindowHelper {
       this.overlayWindow.on('move', () => {
         if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
           this.overlayBounds = this.overlayWindow.getBounds();
+          this.persistOverlayPosition();
         }
       });
 
@@ -726,11 +771,15 @@ export class WindowHelper {
     return this.currentWindowMode;
   }
 
-  // Clears the remembered overlay position so the next switchToOverlay() call
-  // opens at the default centered position (called on new meeting start).
+  // Clears the SESSION-local remembered overlay position (called on new
+  // meeting start). The next switchToOverlay() then consults the durable
+  // persisted position (WindowBoundsStore) next, and only falls back to the
+  // centered default when the user has never placed the overlay.
   public resetOverlayPosition(): void {
     this.overlayBounds = null;
-    console.log('[WindowHelper] Overlay position reset to default for next meeting.');
+    console.log(
+      '[WindowHelper] Overlay session position cleared; next meeting uses persisted position (or centered default if none).',
+    );
   }
 
   public getLastOverlayBounds(): Electron.Rectangle | null {
@@ -924,10 +973,27 @@ export class WindowHelper {
     // Show Overlay FIRST
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
       const currentBounds = this.overlayWindow.getBounds();
-      const savedBounds = this.overlayBounds
+      // Placement precedence: in-memory bounds from THIS session's
+      // interactions first, then the durable persisted position
+      // (WindowBoundsStore -- survives restarts/reinstalls), then the
+      // centered-top default.
+      const persistedOverlay = this.overlayBounds
+        ? null
+        : WindowBoundsStore.getInstance().getOverlayState();
+      const effectiveBounds: Electron.Rectangle | null = this.overlayBounds
+        ? this.overlayBounds
+        : persistedOverlay
+          ? {
+              x: persistedOverlay.x,
+              y: persistedOverlay.y,
+              width: WindowHelper.OVERLAY_DEFAULT_WIDTH,
+              height: currentBounds.height,
+            }
+          : null;
+      const savedBounds = effectiveBounds
         ? {
-            ...this.overlayBounds,
-            height: Math.max(this.overlayBounds.height, WindowHelper.OVERLAY_MIN_HEIGHT),
+            ...effectiveBounds,
+            height: Math.max(effectiveBounds.height, WindowHelper.OVERLAY_MIN_HEIGHT),
           }
         : null;
       const workArea = this.getDisplayWorkArea(savedBounds ?? currentBounds);
@@ -1017,6 +1083,10 @@ export class WindowHelper {
       !!this.launcherWindow &&
       !this.launcherWindow.isDestroyed() &&
       this.launcherWindow.isVisible() &&
+      // A MINIMIZED launcher still reports isVisible()=true at the OS level, so
+      // without this check the dedupe below could early-return and leave it
+      // parked in the taskbar on a show request.
+      !this.launcherWindow.isMinimized() &&
       this.isWindowVisible;
     const overlayAlreadyHidden =
       !this.overlayWindow ||
@@ -1039,6 +1109,13 @@ export class WindowHelper {
 
     // Show Launcher FIRST
     if (this.launcherWindow && !this.launcherWindow.isDestroyed()) {
+      // Un-minimize before any show/focus: a minimized launcher's getBounds()
+      // returns the off-screen parked placeholder rect (Windows parks minimized
+      // windows far off-screen), which would poison the off-screen guard in
+      // centerAndShowWindow() and any future code that reads bounds here.
+      if (this.launcherWindow.isMinimized()) {
+        this.launcherWindow.restore();
+      }
       if (process.platform === 'win32' && this.contentProtection) {
         // Opacity Shield: Show at 0 opacity first
         this.launcherWindow.setOpacity(0);

@@ -93,6 +93,50 @@ test('flush() writes pending state immediately', () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).launcher, STATE);
 });
 
+test('UTF-8 BOM-prefixed JSON still loads (editor / cloud-sync artifact)', () => {
+  const env = makeEnv();
+  // U+FEFF-prefixed JSON: JSON.parse throws on a BOM, which previously made
+  // restore silently fall back to default placement for the whole session.
+  fs.writeFileSync(
+    path.join(env.userData, 'window-bounds.json'),
+    '\uFEFF' + JSON.stringify({ launcher: STATE }),
+  );
+  const store = freshStore(env);
+  assert.deepEqual(store.getLauncherState(), STATE);
+});
+
+test('overlay position survives a cold restart', () => {
+  const env = makeEnv();
+  const store = freshStore(env);
+  assert.equal(store.getOverlayState(), null);
+  store.scheduleOverlaySave({ x: 420.6, y: 77.2 });
+  store.flush();
+  const restarted = freshStore(env);
+  assert.deepEqual(restarted.getOverlayState(), { x: 421, y: 77 }); // rounded int DIPs
+});
+
+test('overlay save preserves existing launcher state in the same file', () => {
+  const env = makeEnv();
+  const store = freshStore(env);
+  store.scheduleSave(STATE);
+  store.scheduleOverlaySave({ x: 10, y: 20 });
+  store.flush();
+  const restarted = freshStore(env);
+  assert.deepEqual(restarted.getLauncherState(), STATE);
+  assert.deepEqual(restarted.getOverlayState(), { x: 10, y: 20 });
+});
+
+test('well-formed JSON with invalid overlay fields ignores overlay but keeps launcher', () => {
+  const env = makeEnv();
+  fs.writeFileSync(
+    path.join(env.userData, 'window-bounds.json'),
+    JSON.stringify({ launcher: STATE, overlay: { x: 'nope', y: 12 } }),
+  );
+  const store = freshStore(env);
+  assert.deepEqual(store.getLauncherState(), STATE);
+  assert.equal(store.getOverlayState(), null);
+});
+
 test('corrupt JSON on disk is ignored without throwing', () => {
   const env = makeEnv();
   fs.writeFileSync(path.join(env.userData, 'window-bounds.json'), '{not json!!!');

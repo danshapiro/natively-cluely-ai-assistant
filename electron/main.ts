@@ -5948,10 +5948,11 @@ export class AppState {
       // dialog itself when it first attempts to access screen content.
     }
 
-    // Reset overlay position BEFORE the switch so the new meeting starts in
-    // a predictable centered position regardless of where the previous
-    // session left it. (Moved up from below so setWindowMode('overlay') reads
-    // the reset bounds.)
+    // Reset the overlay's SESSION-local position BEFORE the switch so the new
+    // meeting reopens at the user's persisted overlay position (durably saved
+    // to WindowBoundsStore on every drag), falling back to the centered
+    // default only when no position has ever been saved. (Moved up from below
+    // so setWindowMode('overlay') reads the reset bounds.)
     this.windowHelper.resetOverlayPosition();
 
     // ─── WINDOW SWAP BEFORE STATE BROADCAST ───────────────────────────────
