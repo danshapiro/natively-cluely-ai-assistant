@@ -3571,6 +3571,8 @@ For each failure:
 - rewrite/delete obsolete profile tests only when they assert removed product behavior,
 - never skip tests or dilute meaningful coverage.
 
+Obsolete retrieval-surface suites (execution amendment, Task 3 verified at e9f983e): these suites pin the removed caller-supplied-list retrieval API and fail loudly with `retriever.retrieve is not a function` — delete them or migrate them onto `retrieveForMode` where the behavior still matters: `ModeContextRetriever.test`, `ModeHybridRetriever.test`, `ModeHybridChunkCache`, `ModeBatchEmbedding`, `ModeTokenizerApostrophe`, `ModeAdaptiveThreshold`, `ModeRetrievalIsolation`, `ModeBleeding`, `ModeReferenceFormats`, `ModeLongSession`, `ModePersonaScenarios`, `ModePinnedInstructions`, `CustomModes`, and `tests/utils/scenarioRunner.mjs` plus its 8 consumer suites. (`ModeBleedingMatrix`, `WhatToAnswerSnapshotWiring`, and `suggestionPromptAssembly` are already owned by Tasks 4/8.) Any other suite still failing at the start of this task must be individually dispositioned in this step's notes, not silently left red.
+
 - [ ] **Step 4: Commit final cleanup (must land BEFORE packaging — Fresh Eyes R1-5)**
 
 The Windows mirror verifies exactly the fetched HEAD, so the final cleanup — the README update plus any Step 3 verification fixes — must be committed before packaging; packaging an earlier commit would verify the branch one commit stale.
