@@ -2155,12 +2155,7 @@ npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeSettingsRendererRefreshContract.test.mjs
 ```
 
-Windows half (environment split — after Step 3 lands and Task 6's commit is mirrored per the L8 fetch block): `npm install`, `npm run build`, then:
-
-```powershell
-npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
-npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
-```
+Windows half: the two specs are AUTHORED in this step (`tests/e2e/basic-smoke.spec.ts`, `tests/e2e/modes-settings-workflow.spec.ts`) but executed post-commit in Step 7 (the Windows mirror fetches committed refs, so a pre-commit Windows run is impossible — Fresh Eyes R3-1; the WSL unit RED above supplies the red-phase evidence).
 
 Expected: WSL unit RED pre-implementation (old labels/APIs persist). The Windows specs are authored in this task's RED step and executed after the task commit on the mirrored checkout, fixing forward if the first Windows run fails (the mirror fetches committed refs, so a pre-commit Windows RED is not possible; the WSL unit RED supplies the red-phase evidence). Profile-absent assertions remain Task 7, after the local port audit.
 
@@ -2353,23 +2348,14 @@ Only the Playwright Electron project should set this variable. The modes workflo
 
 - [ ] **Step 4: Run test to verify it passes**
 
-WSL half:
+WSL:
 
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeSettingsRendererRefreshContract.test.mjs
 ```
 
-Windows half (environment split: renderer builds and app launches are Windows-only). Mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block: `git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification; git checkout --detach FETCH_HEAD`; `git log -1 --format=%H` must equal this task's commit), then:
-
-```powershell
-npm install
-npm run build
-npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
-npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
-```
-
-Expected: PASS in both halves.
+Expected: PASS. The Windows E2E half was authored in Step 2 and runs post-commit in Step 7 (the mirror fetches committed refs, so Windows verification cannot execute before the commit — Fresh Eyes R3-1).
 
 - [ ] **Step 5: Refactor and verify**
 
@@ -2396,6 +2382,20 @@ Expected: Modes UI no longer uses old labels, the old 1200-character User Prompt
 git add electron/db/DatabaseManager.ts electron/appIdentity.ts electron/ipcHandlers.ts electron/ipc/modesIpc.ts electron/IntelligenceEngine.ts electron/IntelligenceManager.ts electron/preload.ts src/components/settings/ModesSettings.tsx src/components/settings/AIProvidersSettings.tsx src/types/electron.d.ts tests/e2e/basic-smoke.spec.ts tests/e2e/modes-settings-workflow.spec.ts playwright.config.ts electron/services/__tests__/ModeSettingsRendererRefreshContract.test.mjs electron/services/__tests__/ModesPresetIpc.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 git commit -m "feat: update modes UI for prompts and documents"
 ```
+
+- [ ] **Step 7: Windows verification (post-commit)**
+
+Mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block: `git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification; git checkout --detach FETCH_HEAD`; `git log -1 --format=%H` must equal the commit just created), then:
+
+```powershell
+npm install
+npm run build
+npm run build:electron   # mandatory: npm run build cleans dist-electron, and the app entry is dist-electron/electron/main.js (Fresh Eyes R3-2)
+npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
+npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
+```
+
+Expected: PASS on Windows. Any failure is fixed forward in a new commit and that commit re-mirrored and re-verified before the task review.
 
 ### Task 7: Remove Profile Intelligence Surface And Product Code
 
@@ -2591,9 +2591,9 @@ ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__t
 (cd iago-browser && npm ci && npm test)
 ```
 
-Windows half (environment split): mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block), `npm install`, `npm run build`, then `npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app` — the new Profile-absent assertions must PASS there.
+Windows E2E runs post-commit in Step 7 (the mirror fetches committed refs — Fresh Eyes R3-1).
 
-Expected: PASS in both halves.
+Expected: PASS (WSL half).
 
 - [ ] **Step 5: Refactor and verify**
 
@@ -2611,7 +2611,7 @@ if [ -d premium ] && find premium -type f | grep -q .; then
 fi
 rg -n "benchmarks/profile-intelligence|profile-intelligence|Reference files|verify-humanized-answers|verify-spoken-quality|verify-current-answer-quality" package.json package-lock.json scripts src/components/settings
 if [ -d benchmarks ]; then rg -n "benchmarks/profile-intelligence|profile-intelligence" benchmarks; fi
-npm ls @tavily/core
+npm ls @tavily/core || true
 ```
 
 Expected: no public product-surface, package, lockfile, visible premium entry point, legacy-table creation, legacy-accessor references, or persisted Tavily credential property. Task 8 owns answer-pipeline runtime symbols and the premium gitlink/content decision, and has its own greps before final Task 11 global verification. `DROP TABLE IF EXISTS ...` cleanup references may remain only in the final DatabaseManager cleanup migration and its migration tests. `npm ls @tavily/core` should show it is absent. If `Tavily` remains only in unrelated credential settings, remove it unless another non-profile feature genuinely uses it.
@@ -2623,6 +2623,19 @@ git status --short
 git add src/components/ProfileIntelligenceSettings.tsx src/App.tsx src/components/Launcher.tsx src/components/SettingsPopup.tsx src/components/SettingsOverlay.tsx src/components/AboutSection.tsx src/components/settings/HelpSettings.tsx src/components/settings/IntelligenceSettings.tsx src/components/settings/PhoneMirrorSettings.tsx src/components/settings/AIProvidersSettings.tsx src/components/IagoInterface.tsx src/components/IagoInterfaceCard.tsx src/premium/index.tsx electron/main.ts electron/db/DatabaseManager.ts electron/premium/featureGate.ts electron/LLMHelper.ts electron/services/dynamic-actions/DynamicActionDetector.ts electron/ipcHandlers.ts electron/preload.ts electron/services/SettingsManager.ts electron/services/CredentialsManager.ts electron/services/PhoneMirrorService.ts electron/services/browser-context/BrowserMetadataClassifierService.ts electron/services/browser-context/policy.ts electron/services/browser-context/sanitize.ts electron/services/browser-context/types.ts iago-browser/src/capture/registry/registry.default.json iago-browser/src/capture/types.ts iago-browser/src/capture/extractors/index.ts iago-browser/src/capture/smart-capture.ts iago-browser/src/content-script.ts iago-browser/src/__tests__/registry.test.mjs iago-browser/src/__tests__/smart-capture.test.mjs iago-browser/src/__tests__/browser-context-parity.test.mjs electron/intelligence/intelligenceFlags.ts src/types/electron.d.ts package.json package-lock.json tests/e2e/basic-smoke.spec.ts electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs electron/services/__tests__/CredentialStorage.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs electron/services/__tests__/PhoneMirrorBrowserContextV2.test.mjs electron/services/__tests__/BrowserContextTypeParity.test.mjs
 git commit -m "refactor: remove profile intelligence surface"
 ```
+
+- [ ] **Step 7: Windows verification (post-commit)**
+
+Mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block; `git log -1 --format=%H` must equal the commit just created), then:
+
+```powershell
+npm install
+npm run build
+npm run build:electron   # mandatory: npm run build cleans dist-electron (Fresh Eyes R3-2)
+npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
+```
+
+Expected: PASS on Windows, including the Profile-absent assertions authored in this task. Fix forward in a new commit and re-verify before the task review.
 
 ### Task 8: Remove Profile Grounding From Live And Manual Answers
 
@@ -2658,8 +2671,8 @@ git commit -m "refactor: remove profile intelligence surface"
 - Delete or stop importing: profile-specific LLM modules listed in File Structure
 - Modify: `electron/tsconfig.json`
 - Modify: `electron/premium/featureGate.ts`
-- Modify: `.gitmodules`
-- Delete: `premium` gitlink if direct inspection proves the premium submodule contains only removed profile/knowledge/search code
+- Modify: `scripts/build-electron.js` — it currently turns every file under `premium/electron` into an independent build entry point (build-electron.js:33-36), and `dist-electron` is packaged wholesale, so a checkout with the orphaned premium files would still ship the removed modules (Fresh Eyes R3-3). Remove premium/electron knowledge/profile/search files from the entry enumeration; any kept licensing entry stays. Make the bundler FAIL loudly if a removed premium knowledge entry file exists on disk, so the orphaned primary-checkout files can never silently ship again.
+- Unmodified: `.gitmodules` and the `premium` gitlink (deliberately kept — load-bearing L5; see the premium paragraph below)
 - Test: `electron/llm/__tests__/WhatToAnswerContract.test.mjs`
 - Test: `electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs`
 - Test: `electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs`
@@ -2942,6 +2955,8 @@ git status --short
 ```
 
 Explicit-path `git add` also stages deletions, so the removed profile modules/tests above are included. The `git status --short` line is a verification gate: before committing, confirm every Task 8 change — deletions of the profile LLM modules, the telemetry rewrite, and the `tests/fixtures/modes/**` content replacement — appears staged; an unstaged Task 8 change makes the focused commit incomplete. `.gitmodules` and the `premium` gitlink are deliberately NOT in this commit (load-bearing L5: kept licensing, pinned SHA unverifiable).
+
+```bash
 git commit -m "refactor: remove profile grounding from answer pipeline"
 ```
 
@@ -2985,6 +3000,7 @@ Expected result from the temporary port helper:
 - The helper mutates the selected DB atomically after the backup. Add a fixture that throws between link creation and legacy table drop; expected: the transaction rolls back link/table changes, the backup remains, and a rerun produces exactly one link per non-empty source.
 - The fixture executes the script entrypoint with the exact Electron Node command after `npm run build:electron`; it must not pass only by importing TypeScript internals from the test runner. Expected: the entrypoint can load the shared schema helper from compiled `dist-electron` output and does not throw `ERR_UNKNOWN_FILE_EXTENSION`.
 - The temporary helper records which legacy tables were dropped from the selected local DB. Product `DatabaseManager` schema/accessor removal is owned by Task 7 so this pre-deletion port task does not break the still-present profile UI/runtime code.
+- Guard-condition fixtures (Fresh Eyes R3-5): (i) `IAGO_DB_PATH` set without `--fixture` → fails fast; (ii) production mode on linux (no `IAGO_DB_PATH`, no `--fixture`) → fails "Windows only"; (iii) production mode with the injected process checker reporting a running Iago → fails; (iv) `--fixture` with an `IAGO_DB_PATH` under `/mnt/` → fails (path guard applies in both modes).
 
 The test may live only while writing and running the port script. It is removed after the local port succeeds because the shipped product must not retain profile compatibility code.
 
@@ -3016,7 +3032,12 @@ const candidates = [
 ].filter(Boolean);
 ```
 
-Safety guards (load-bearing L2): when `IAGO_DB_PATH` is unset (production mode), the script must (a) fail on non-`win32` platforms with "the production port runs on Windows only"; (b) refuse any selected path under `/mnt/`, `/media/`, or a UNC/9P share — never open the live DB across the WSL↔Windows boundary; (c) verify no Iago process is running (`tasklist /FI "IMAGENAME eq Iago.exe"` on win32) and fail closed if any is. The fixture suite always sets `IAGO_DB_PATH` to a temp path and therefore skips these guards.
+Safety guards (load-bearing L2; Fresh Eyes R3-5 — an environment variable alone must never select the mode):
+
+- Mode selection is explicit: fixture mode requires BOTH `IAGO_DB_PATH` set AND the `--fixture` argv flag; production mode requires `IAGO_DB_PATH` unset AND no `--fixture`. A set `IAGO_DB_PATH` without `--fixture` fails fast, so a stale exported override can never silently skip the production safeguards.
+- Guard (b) — refuse any resolved path under `/mnt/`, `/media/`, or a UNC/9P share — applies ALWAYS (both modes): the live DB must never be opened across the WSL↔Windows boundary.
+- Guard (a): production mode fails on non-`win32` with "the production port runs on Windows only". Fixture mode may run on any host, temp dirs only.
+- Guard (c): in production mode, verify no Iago process is running via an injectable process checker (default on win32: `tasklist /FI "IMAGENAME eq Iago.exe"`), and fail closed if any is found.
 
 2. Require the selected DB to exist. Before mutating, require either at least one legacy profile/company/knowledge table, or a verifiable completed-prior-run state: legacy tables absent plus deterministic `legacy-profile-port` links/source metadata, a sibling `.before-modes-profile-unification...bak` backup or pending sanitized audit, and no remaining legacy tables. If the completed-prior-run state is present, do not mutate just to recreate history; emit a sanitized `alreadyPorted: true` or `alreadyCleaned: true` summary that the conductor can commit, and verify the legacy tables remain absent. If neither legacy tables nor a verifiable completed-prior-run state exists, fail with a clear "nothing to inspect" error rather than guessing.
 3. Inventory only counts and content lengths first, including `user_profile.structured_json`, `user_profile.compact_persona`, `user_profile.intro_short`, `user_profile.intro_interview`, `resume_nodes`, `knowledge_documents`, `company_dossiers`, `negotiation_scripts`, and `knowledge_nodes` when present. Do not print real profile, resume, JD, notes, persona, intro, or company-research content. The plan-time read-only inventory of `/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db` found profile tables present but empty, so zero-data must be treated as a successful no-op:
@@ -3120,9 +3141,11 @@ $env:ELECTRON_RUN_AS_NODE='1'
 # re-verify: iago.db-wal now absent or 0 bytes
 ```
 
-3. Run the port on Windows from that checkout (the script's production-mode guards assert win32, no running Iago process, and no `/mnt/`/UNC path):
+3. Run the port on Windows from that checkout. First prove production mode is actually selected (Fresh Eyes R3-5: a stale `IAGO_DB_PATH` would silently flip the script to fixture mode):
 
 ```powershell
+Remove-Item Env:IAGO_DB_PATH -ErrorAction SilentlyContinue
+if (Test-Path Env:IAGO_DB_PATH) { throw 'stale IAGO_DB_PATH still set' }
 $env:ELECTRON_RUN_AS_NODE='1'
 .\node_modules\electron\dist\electron.exe .\scripts\one-time-port-profile-to-mode.mjs | Tee-Object (Join-Path $env:TEMP 'iago-profile-port-summary.json')
 ```
@@ -3583,9 +3606,23 @@ git checkout --detach FETCH_HEAD
 git log -1 --format=%H   # must equal the final worktree HEAD being verified
 npm ci                   # sync node_modules to the final lockfile (post-cutover dependency set)
 npm run build            # renderer bundle + tsc (Windows-only per the environment split)
+npm run build:electron   # mandatory after npm run build: it cleans dist-electron, and the app entry is dist-electron/electron/main.js (Fresh Eyes R3-2)
 npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 npm run dist             # postdist hook re-copies Electron-ABI native prebuilts (AGENTS.md pitfall guard)
+
+# Package-build integrity guard (AGENTS.md; Fresh Eyes R3-4) — verify BEFORE installing:
+git status --porcelain   # MUST print nothing: packaging inputs did not change mid-build
+git log -1 --format=%H   # MUST still equal the pinned final commit
+# ASAR integrity + intended packaged code: list the archive and confirm the removed modules are absent
+npx asar list release\win-unpacked\resources\app.asar | Select-String "KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|ProfileIntelligence|profileAnswerBackend|profileEvidenceValidator|ProfileOutputValidator|profileGroundingV2|ProfileTreeService|tavily"
+#   expected: no matches (licensing paths under premium may appear and are fine)
+# Native architecture of the packaged prebuilts must be x64, not the ia32 shadow (run from WSL, read-only):
+#   file /mnt/c/Users/dan/AppData/Local/Temp/iago-build/release/win-unpacked/resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node
+#   expect: PE32+ executable (DLL) ... x86-64
+# Unpacked startup/logging (quit any running Iago first — the single-instance lock would otherwise just focus it):
+& (Join-Path (Get-Location) 'release\win-unpacked\Iago.exe') --enable-logging 2>&1 | Select-Object -First 20
+#   expect: the process reaches and prints its first persistent log line; exiting earlier means packaging/bootstrap failure (AGENTS.md), not normal app logic
 ```
 
 Then reinstall from `release\Iago-Setup-<ver>.exe /S` per AGENTS.md, launch the installed app, and record the installed build's commit/version evidence if the app exposes it; otherwise record the exact commit used to build the installer plus the installer artifact path. Then run the mandatory fixture smoke at the same final commit:
