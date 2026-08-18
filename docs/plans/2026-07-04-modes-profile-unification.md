@@ -129,7 +129,7 @@ Modify:
 - `electron/db/DatabaseManager.ts`
   - Add schema migration for `modes.user_prompt`, then schema migrations for `documents`, `mode_documents`, `mode_document_chunks`, `mode_document_index_state`, and backfill old `mode_reference_files` into documents as unpinned links.
   - Add document CRUD/link methods used by `ModeDocumentStore`, with pinned-document budget enforcement at the DB write boundary for every method that can persist `pinned = 1`.
-  - Drop runtime dependence on `profile_custom_notes`, `profile_persona`, `user_profile`, `resume_nodes`, `knowledge_documents`, and `company_dossiers` after the one-time port.
+  - Drop runtime dependence on `profile_custom_notes`, `profile_persona`, `user_profile`, `resume_nodes`, `knowledge_documents`, `company_dossiers`, `negotiation_scripts`, and `knowledge_nodes` after the one-time port.
 - `electron/services/modes/ModeSettings.ts`
   - Rename `customContext` to `userPrompt`.
   - Normalize transcript policy and trigger settings without profile/negotiation assumptions.
@@ -225,8 +225,8 @@ Modify:
   - Remove Tavily credential storage unless another concrete non-profile feature is kept and documented.
 - `electron/intelligence/intelligenceFlags.ts`
   - Remove profile/candidate-voice rollout flags such as `profileTreeV2`.
-- `electron/premium/featureGate.ts`, `electron/tsconfig.json`, `.gitmodules`
-  - Remove premium knowledge/profile feature gating, premium Electron compile inclusion, and the premium submodule declaration for the removed modules. The premium repo is known to also contain non-profile code (`premium/electron/services/LicenseManager`, `licenseVerifyPolicy`, and a renderer Modes settings component at `premium/src/ModesSettings.tsx`), so the conditional resolves to: "does not contain only profile/knowledge/search code" — read the initialized checkout and remove only `KnowledgeOrchestrator`, `KnowledgeDatabaseManager`, `NegotiationConversationTracker`, `ProfileContextBuilder`, `TavilySearchProvider`, `DocumentChunker`, `ProfileVisualizer.tsx`, and `NegotiationCoachingCard.tsx`; resolve the premium `ModesSettings.tsx` shadow in `src/premium/index.tsx` as part of the Modes UI rewrite. A `premium`/`electron` compile-time coupling remains only for licensing. Note the git index also carries an unrelated `iago-api` gitlink with no `.gitmodules` mapping; it is out of scope and must not be touched.
+- `electron/premium/featureGate.ts`, `electron/tsconfig.json` (`.gitmodules` and the `premium` gitlink are DELIBERATELY unmodified — see below)
+  - Remove the tracked import/compile surface for premium profile/knowledge/search: knowledge/profile feature gating in `featureGate.ts`, the premium knowledge compile inclusion in `electron/tsconfig.json`, and the premium table attachment in `electron/main.ts`; stop `src/premium/index.tsx` re-exporting `ProfileVisualizer.tsx`/`NegotiationCoachingCard.tsx`/the premium `ModesSettings.tsx` (the shadow resolves in Task 6's UI rewrite). Contents established by prior on-disk inventory: the submodule also carries non-profile licensing (`premium/electron/services/LicenseManager`, `licenseVerifyPolicy`). Load-bearing L5 (validated 2026-08-18) then proved the pinned commit unreachable forever (org deleted), so the executable disposition is: keep the gitlink + `.gitmodules` + licensing path untouched; the orphaned on-disk files in the primary checkout (`/home/dan/code/iago/premium`: 7 `electron/knowledge/*.ts` + 2 `src/*.tsx`) cannot be edited verifiably and are documented for Dan to delete manually in the primary checkout — a main-checkout decision, not a worktree action. A `premium`/`electron` compile-time coupling remains only for licensing. Note the git index also carries an unrelated `iago-api` gitlink with no `.gitmodules` mapping; it is out of scope and must not be touched.
 - `package.json`
   - Remove profile benchmark scripts and Tavily dependency when no non-profile Tavily feature remains; add `verify:modes-live`.
 - `package-lock.json`
@@ -270,6 +270,8 @@ No user decision is required. The important choices are constrained by prior use
 ## Execution Order
 
 Run Tasks 1 through 6 first, but Task 6 must only convert the Modes settings workflow and document UI; it must not remove Profile Intelligence entry points, profile modal wiring, or Profile-absent smoke assertions. Then execute Task 9 before Tasks 7 and 8, even though the port task is documented later in the file: the one-time local port must happen while the legacy profile schema, profile-reading code, and old profile UI are still available for pre-deletion visibility checks. After Task 9 commits the sanitized audit and removes the temporary script/test, run Task 7 to delete Profile Intelligence product/UI surfaces, Task 8 to delete answer-runtime grounding, then Tasks 10 and 11 for live verification and final cleanup.
+
+Environment split (binding per AGENTS.md and the User Request; Fresh Eyes R2-1): WSL runs `node`/`ELECTRON_RUN_AS_NODE` test suites, `npm run typecheck:electron`, and `npm run build:electron` (test-harness compilation) only. Everything that builds, launches, packages, or installs the app as the app — `npm run build` (renderer bundle), Playwright `electron-app` specs, `npm run dist`, install/reinstall, `test:fixture-smoke`, and every access to Dan's real userData DB — runs on Windows only, in the `%TEMP%\iago-build` checkout mirrored to the task's commit via the L8 fetch block (`git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification && git checkout --detach FETCH_HEAD`, then `npm install`/`npm ci`). WSL-side Playwright launches of the real app are not used anywhere in this plan.
 
 ## Plan-Time Recovery Evidence
 
@@ -797,8 +799,7 @@ Run:
 
 ```bash
 npm run build:electron
-ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModePresetServiceRegression.test.mjs electron/services/__tests__/ModesManager.test.mjs
-ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeDataSafetyMigration.test.mjs
+ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModePresetServiceRegression.test.mjs electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 ```
 
 Expected: PASS.
@@ -1622,21 +1623,10 @@ await assert.doesNotReject(() => makeLLMHelperWithProviderScopes({
 ));
 ```
 
-Add a provider-scope rename regression that covers every Electron compile-time user of the scope contract in the same task:
+Acceptance gate for the provider-scope rename, covering every Electron compile-time user of the scope contract in the same task (review-time grep, not a shipped test — repository rules prohibit source-shape containment tests; the shipped coverage is the `generateMeetingSummary` rejection test above):
 
-```js
-for (const file of [
-  'electron/llm/ProviderRouter.ts',
-  'electron/LLMHelper.ts',
-  'electron/MeetingPersistence.ts',
-  'electron/services/SettingsManager.ts',
-  'electron/ipcHandlers.ts',
-  'electron/preload.ts',
-  'src/types/electron.d.ts',
-]) {
-  const source = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(source, /\breference_files\b|\bprofile_history\b/, `${file} must use documents/prior_assistant_responses`);
-}
+```bash
+rg -n "\breference_files\b|\bprofile_history\b" electron/llm/ProviderRouter.ts electron/LLMHelper.ts electron/MeetingPersistence.ts electron/services/SettingsManager.ts electron/ipcHandlers.ts electron/preload.ts src/types/electron.d.ts   # expected: no matches (use documents/prior_assistant_responses)
 ```
 
 Add manual answer grounding regression for an active custom/Looking for Work mode:
@@ -2082,7 +2072,7 @@ rg -n "modes:.*reference|ReferenceFile|referenceFile|modesGetReference|modesUplo
 rg -n "referenceFiles|referenceFilesIncluded|referenceFileCount" electron/services/modes/ModePresetService.ts electron/services/__tests__/ModesPresetIpc.test.mjs electron/ipcHandlers.ts electron/ipc/modesIpc.ts electron/preload.ts src/types/electron.d.ts
 ```
 
-Expected: only the explicitly marked temporary bridge aliases may match in `electron/ipcHandlers.ts`, `electron/ipc/modesIpc.ts`, `electron/preload.ts`, or `src/types/electron.d.ts`, and no mode export/import payload references to `referenceFiles`, `referenceFilesIncluded`, or `referenceFileCount` remain. Renderer callers in `src/components/settings/ModesSettings.tsx` may still mention old reference-file UI names until Task 6 converts the visible settings workflow. Migration tests may still mention old `mode_reference_files`. Run `npm run build` before committing if any temporary alias type shape changes the renderer compile surface.
+Expected: only the explicitly marked temporary bridge aliases may match in `electron/ipcHandlers.ts`, `electron/ipc/modesIpc.ts`, `electron/preload.ts`, or `src/types/electron.d.ts`, and no mode export/import payload references to `referenceFiles`, `referenceFilesIncluded`, or `referenceFileCount` remain. Renderer callers in `src/components/settings/ModesSettings.tsx` may still mention old reference-file UI names until Task 6 converts the visible settings workflow. Migration tests may still mention old `mode_reference_files`. Run `npx tsc --noEmit` (renderer typecheck) before committing if any temporary alias type shape changes the renderer compile surface; the full renderer build stays Windows-only per the environment split.
 
 - [ ] **Step 6: Commit**
 
@@ -2093,7 +2083,7 @@ git commit -m "feat: add mode document and duplicate APIs"
 
 ### Task 6: Update Modes Settings UI
 
-**Current-fact note (2026-08-18, load-bearing L7 verified):** Playwright `_electron.launch` runs a headful Electron app in this WSL session with zero extra flags (WSLg present; DOM readable via `firstWindow()`; clean close). The electron-app project introduced here needs no Windows fallback and no sandbox/GPU/runtime-dir workarounds on this machine. It must point the app at an isolated userData dir (the `IAGO_E2E_USER_DATA` override below) — the probe deliberately never launched the real app against Dan's real userData. If a headless environment ever lacks `DISPLAY`, defer that spec to the Windows side rather than weakening the assertions.
+**Current-fact note (2026-08-18, load-bearing L7 verified):** Playwright `_electron.launch` runs a headful Electron app on this machine with zero extra flags (validated in WSL via WSLg; DOM readable via `firstWindow()`; clean close), so the electron-app project needs no sandbox/GPU/runtime-dir workarounds on EITHER side of the WSL/Windows split. Per the binding environment rule its specs run on Windows (see the Execution Order environment split); the WSL validation above only retires the technical risk. The specs must point the app at an isolated userData dir (the `IAGO_E2E_USER_DATA` override below) — the probe deliberately never launched the real app against Dan's real userData. On a display-less Windows session, use the installed-app/manual smoke instead and record that reason rather than weakening the assertions.
 
 
 **Files:**
@@ -2148,29 +2138,31 @@ assert.equal(tableExists(db, 'mode_documents'), true);
 
 Source-level assertions are allowed only as coverage backstops, not as the sole proof of these workflows:
 
-```js
-assert.ok(source.includes('modesDuplicate'), 'duplicate mode API should be wired');
-assert.ok(source.includes('modesSetDocumentPinned'), 'pin toggle should be wired');
-assert.ok(!source.includes('Real-time Prompt'));
-assert.ok(!source.includes('Reference Documents'));
-for (const file of ['electron/ipcHandlers.ts', 'electron/ipc/modesIpc.ts', 'electron/preload.ts', 'src/types/electron.d.ts', 'src/components/settings/ModesSettings.tsx']) {
-  const publicSource = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(publicSource, /\bcustomContext\b|\bcustom_context\b/, `${file} must expose userPrompt, not customContext`);
-}
+Acceptance greps for the renderer surface (review-time gates, not shipped tests — repository rules prohibit source-shape containment tests; the shipped behavior coverage is `ModeSettingsRendererRefreshContract.test.mjs` plus the Playwright workflow spec):
+
+```bash
+rg -n "Real-time Prompt|Reference Documents" src/components/settings/ModesSettings.tsx                                                                                 # expected: no matches after the rewrite
+rg -n "modesDuplicate|modesSetDocumentPinned" src/components/settings/ModesSettings.tsx                                                                                  # expected: wired
+rg -n "\bcustomContext\b|\bcustom_context\b" electron/ipcHandlers.ts electron/ipc/modesIpc.ts electron/preload.ts src/types/electron.d.ts src/components/settings/ModesSettings.tsx   # expected: no matches (userPrompt, not customContext)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run:
+WSL half:
 
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeSettingsRendererRefreshContract.test.mjs
+```
+
+Windows half (environment split — after Step 3 lands and Task 6's commit is mirrored per the L8 fetch block): `npm install`, `npm run build`, then:
+
+```powershell
 npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 ```
 
-Expected: FAIL because UI still uses old labels/APIs and the new Modes workflow is not wired yet. Profile-absent assertions remain Task 7, after the local port audit.
+Expected: WSL unit RED pre-implementation (old labels/APIs persist). The Windows specs are authored in this task's RED step and executed after the task commit on the mirrored checkout, fixing forward if the first Windows run fails (the mirror fetches committed refs, so a pre-commit Windows RED is not possible; the WSL unit RED supplies the red-phase evidence). Profile-absent assertions remain Task 7, after the local port audit.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -2361,17 +2353,23 @@ Only the Playwright Electron project should set this variable. The modes workflo
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run:
+WSL half:
 
 ```bash
-npm run build
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeSettingsRendererRefreshContract.test.mjs
+```
+
+Windows half (environment split: renderer builds and app launches are Windows-only). Mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block: `git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification; git checkout --detach FETCH_HEAD`; `git log -1 --format=%H` must equal this task's commit), then:
+
+```powershell
+npm install
+npm run build
 npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 ```
 
-Expected: PASS.
+Expected: PASS in both halves.
 
 - [ ] **Step 5: Refactor and verify**
 
@@ -2453,104 +2451,42 @@ Do not start this task until Task 9 has run and committed its sanitized local-po
 
 - [ ] **Step 1: Identify or write the failing test**
 
-Create `ModesNoProfileSurface.test.mjs`:
+Create `ModesNoProfileSurface.test.mjs` as a BEHAVIORAL surface test (repository rules prohibit containment-only source assertions as shipped tests; Fresh Eyes R2-2): drive the app's IPC registration with a mocked `ipcMain` (capture `handle`/`on` channel names around the ipcHandlers registration entrypoint) and the compiled preload with a mocked `contextBridge` (capture `exposeInMainWorld` keys), then assert no registered channel or bridge key matches profile/tavily/negotiation/JD patterns — and that the expected `modes:*` channels ARE present, so a degenerate empty registration fails rather than vacuously passing:
 
 ```js
-const forbidden = [
-  'Profile Intelligence',
-  'Profile Intel',
-  'profile:upload-resume',
-  'profile:get-status',
-  'profile:set-mode',
-  'profile:upload-jd',
-  'profile:research-company',
-  'profile:generate-negotiation',
-  'profileDelete',
-  'profileSelectFile',
-  'profileDeleteJD',
-  'profileGetNegotiationState',
-  'profileResetNegotiation',
-  'profileSaveNotes',
-  'profileSavePersona',
-  'profileGetStatus',
-  'profileUploadResume',
-  'profileUploadJD',
-  'ProfileIntelligenceSettings',
-  'isProfileOpen',
-  'onOpenProfile',
-  'seenProfileOnboarding',
-  'profileTreeV2',
-  'IAGO_PROFILE_TREE_V2',
-  'profileTreeV2Enabled',
-  'Stronger candidate voice',
-  'intelligence-negotiation-coaching',
-  'onIntelligenceNegotiationCoaching',
-  'NegotiationCoaching',
-  'isNegotiationCoaching',
-  'profile_history',
-  'trial:wipe-profile-data',
-  'wipeTrialProfileData',
-  'custom profiles',
-  'profile context',
-  'Profile Mode',
-  'ProfileVisualizer',
-  'setTavilyApiKey',
-  'set-tavily-api-key',
-  'hasTavilyKey',
-  'tavilyApiKey',
-  'getTavilyApiKey',
-  'TavilySearchProvider',
-  '@tavily/core',
-  'NEGOTIATION_TRIGGERS',
-  'MODE_TRIGGERS.negotiation',
-  'Reference files',
-  'Custom Context',
-  'Company Intelligence',
-  'Negotiation Script',
-  'salary script',
-  'JD PDF',
-  'job descriptions',
-  'autoDetectJobDescriptions',
-  'browserAutoDetectJobDescriptions',
-  'job_description',
-  'JD/dev-docs',
-  'Iago knows your resume and this company',
-  'benchmarks/profile-intelligence',
-  'profile-intelligence',
-];
-
-for (const [label, source] of Object.entries(sources)) {
-  for (const token of forbidden) {
-    assert.ok(!source.includes(token), `${label} still exposes ${token}`);
+test('no profile/tavily/negotiation IPC channels or preload bridge keys remain', async () => {
+  const channels = await captureRegisteredIpcChannels(); // mocked ipcMain.handle/on around the ipcHandlers registration entrypoint
+  const bridgeKeys = await capturePreloadBridgeKeys();   // mocked contextBridge.exposeInMainWorld around the compiled preload
+  for (const name of [...channels, ...bridgeKeys]) {
+    assert.doesNotMatch(name, /profile|tavily|negotiation|job.?description|company.?research/i, `surface still exposes ${name}`);
   }
-}
+  assert.ok(channels.some(c => c.startsWith('modes:')), 'modes IPC channels must be registered');
+});
 ```
 
-Keep this Task 7 test focused on public product surface, preload/IPC/package scripts, renderer profile UI, premium entry points, Tavily/company-research wiring, and dynamic-action negotiation packs. Do not fail Task 7 on answer-pipeline/runtime symbols such as `ProfileTreeService`, `profile_tree`, `decideProfileIntelligence`, `profileContextPolicy`, `candidateProfile`, `manualProfileIntelligence`, `ProfileOutputValidator`, `profileEvidenceValidator`, `ProfileIntelligenceRouter`, `KnowledgeOrchestrator`, or `KnowledgeDatabaseManager`; those are verified and removed in Task 8, then checked globally again in Task 11.
+If the monolithic registration entrypoint cannot be driven under a mocked ipcMain, report that as a task finding and fix the registration seam instead of weakening this test into a source scan.
 
-Do not assert that the substring `profile` is absent globally because unrelated technical uses such as image optimizer profiles are valid.
-
-Also add targeted catch-all checks for profile-shaped API names on the surfaces that must be profile-free:
+The copy/label/dependency absence below runs as review-time acceptance greps (Task 11 re-runs the global forms), not as a shipped test:
 
 ```bash
+rg -n "Profile Intelligence|Profile Intel|profile:upload-resume|profile:get-status|profile:set-mode|profile:upload-jd|profile:research-company|profile:generate-negotiation|trial:wipe-profile-data|wipeTrialProfileData|profileTreeV2|IAGO_PROFILE_TREE_V2|profileTreeV2Enabled|seenProfileOnboarding|Stronger candidate voice|intelligence-negotiation-coaching|onIntelligenceNegotiationCoaching|NegotiationCoaching|isNegotiationCoaching|profile_history|ProfileVisualizer|setTavilyApiKey|set-tavily-api-key|hasTavilyKey|tavilyApiKey|getTavilyApiKey|TavilySearchProvider|@tavily/core|NEGOTIATION_TRIGGERS|MODE_TRIGGERS\.negotiation|Reference files|Custom Context|Company Intelligence|Negotiation Script|salary script|JD PDF|job descriptions|autoDetectJobDescriptions|browserAutoDetectJobDescriptions|job_description|JD/dev-docs|Iago knows your resume and this company|benchmarks/profile-intelligence|profile-intelligence|custom profiles|profile context|Profile Mode" electron/preload.ts src/types/electron.d.ts src/components src/App.tsx electron/services/SettingsManager.ts electron/intelligence/intelligenceFlags.ts package.json
 rg -n "profile[A-Z]" electron/preload.ts src/types/electron.d.ts src/components src/App.tsx
 ```
 
-Expected: no matches, unless the match is an explicitly documented unrelated non-product term reviewed in the test.
+Expected: no matches, unless a match is an explicitly documented unrelated non-product term reviewed at the gate. Keep this Task 7 sweep focused on public product surface, preload/IPC/package scripts, renderer profile UI, premium entry points, Tavily/company-research wiring, and dynamic-action negotiation packs. Do not fail Task 7 on answer-pipeline/runtime symbols such as `ProfileTreeService`, `profile_tree`, `decideProfileIntelligence`, `profileContextPolicy`, `candidateProfile`, `manualProfileIntelligence`, `ProfileOutputValidator`, `profileEvidenceValidator`, `ProfileIntelligenceRouter`, `KnowledgeOrchestrator`, or `KnowledgeDatabaseManager`; those are verified and removed in Task 8, then checked globally again in Task 11. Do not assert that the substring `profile` is absent globally because unrelated technical uses such as image optimizer profiles are valid.
 
-Add a credential-storage regression for the Tavily removal. Seed both safeStorage/keyring-style and app-managed fallback credential blobs containing `tavilyApiKey`, load them through `CredentialsManager`, trigger a save of an unrelated credential, then decrypt/read the saved blob and assert the Tavily property is gone:
+Add a credential-storage regression for the Tavily removal. Seed both safeStorage/keyring-style and app-managed fallback credential blobs containing `tavilyApiKey`, load them through `CredentialsManager`, and assert BOTH persisted backends have already been rewritten without the Tavily property — immediately after `load()`, with no intervening setter (an implementation that only drops the key in memory and waits for a future save must fail this test; Fresh Eyes R2-3):
 
 ```js
 test('removed Tavily credential is purged from persisted credentials on load', async () => {
-  seedEncryptedCredentials({ openaiApiKey: 'keep-openai', tavilyApiKey: 'delete-tavily' });
+  seedEncryptedCredentialsBothBackends({ openaiApiKey: 'keep-openai', tavilyApiKey: 'delete-tavily' });
   const manager = new CredentialsManager(testPaths);
   await manager.load();
   assert.equal(manager.getTavilyApiKey, undefined);
-
-  manager.setOpenAiApiKey('keep-openai-updated');
-  const saved = readPersistedCredentialObject(testPaths);
-  assert.equal(saved.openaiApiKey, 'keep-openai-updated');
-  assert.equal(Object.prototype.hasOwnProperty.call(saved, 'tavilyApiKey'), false);
+  for (const persisted of readPersistedCredentialObjectsBothBackends(testPaths)) {
+    assert.equal(Object.prototype.hasOwnProperty.call(persisted, 'tavilyApiKey'), false);
+    assert.equal(persisted.openaiApiKey, 'keep-openai');
+  }
 });
 ```
 
@@ -2591,11 +2527,10 @@ Run:
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs electron/services/__tests__/CredentialStorage.test.mjs electron/services/__tests__/PhoneMirrorBrowserContextV2.test.mjs electron/services/__tests__/BrowserContextTypeParity.test.mjs
-npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 (cd iago-browser && npm ci && npm test)
 ```
 
-Expected: FAIL because profile IPC/UI remains.
+Expected: FAIL because profile IPC/UI remains. (The basic-smoke Profile-absent Playwright assertions are authored in this task but run in the Windows half of Step 4 per the environment split.)
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -2607,7 +2542,7 @@ Remove:
 - company research and negotiation generation handlers,
 - `seenProfileOnboarding` from App startup sync, SettingsManager, onboarding IPC, preload, renderer types, and onboarding tests,
 - `profileTreeV2` from intelligence flag types, registry, env key, setting key, tests, `ipcHandlers.ts` perspective guard, and renderer Intelligence settings,
-- fresh-install creation and runtime accessors for `user_profile`, `resume_nodes`, `profile_custom_notes`, `profile_persona`, `knowledge_documents`, and `company_dossiers` after Task 9's committed audit exists,
+- fresh-install creation and runtime accessors for `user_profile`, `resume_nodes`, `profile_custom_notes`, `profile_persona`, `knowledge_documents`, `company_dossiers`, `negotiation_scripts`, and `knowledge_nodes` after Task 9's committed audit exists,
 - a schema cleanup migration that drops those legacy tables without reading or porting content. This is cleanup, not compatibility: the one-time local port already copied useful material and the migration must not recreate or transform Profile Intelligence data.
 - `DatabaseManager.getCustomNotes`, `saveCustomNotes`, `getPersona`, and `savePersona`, plus their `electron/main.ts` startup restore calls, after Task 9 has ported non-empty notes/persona material into ordinary mode documents. Do not leave `LLMHelper.customNotes` or `LLMHelper.personaPrompt` as hidden global answer context; remove `setCustomNotes`, `setPersonaPrompt`, and the suggestion/manual-chat injection blocks that emit `<user_context>` or `USER-PROVIDED PERSONA CONTEXT`.
 - built-in negotiation trigger packs from `DynamicActionDetector.ts`: delete `NEGOTIATION_TRIGGERS`, remove `MODE_TRIGGERS.negotiation`, and update any factory preset code that consumed negotiation triggers. D&D/custom jump-ins must be saved `dynamicActions`, not a hidden negotiation flow.
@@ -2653,11 +2588,12 @@ Run:
 ```bash
 npm run build:electron
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/SkillsIpcWiring.test.mjs electron/services/__tests__/CredentialStorage.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs electron/services/__tests__/PhoneMirrorBrowserContextV2.test.mjs electron/services/__tests__/BrowserContextTypeParity.test.mjs
-npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 (cd iago-browser && npm ci && npm test)
 ```
 
-Expected: PASS.
+Windows half (environment split): mirror this task's commit into `%TEMP%\iago-build` (L8 fetch block), `npm install`, `npm run build`, then `npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app` — the new Profile-absent assertions must PASS there.
+
+Expected: PASS in both halves.
 
 - [ ] **Step 5: Refactor and verify**
 
@@ -2668,7 +2604,7 @@ rg -ni "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|prof
 rg -ni "job descriptions|autoDetectJobDescriptions|browserAutoDetectJobDescriptions|JD/dev-docs|\\bjob_description\\b|jobDescription|resumes and job descriptions" electron src iago-browser/src package.json package-lock.json
 rg -ni "company research|generateNegotiation|negotiation script|intelligence-negotiation-coaching|onIntelligenceNegotiationCoaching|NegotiationCoaching|isNegotiationCoaching|NEGOTIATION_TRIGGERS|MODE_TRIGGERS\\.negotiation|TavilySearchProvider|setTavilyApiKey|tavilyApiKey|@tavily/core" electron src package.json package-lock.json
 rg -ni "profileTreeV2|IAGO_PROFILE_TREE_V2|profileTreeV2Enabled|trial:wipe-profile-data|wipeTrialProfileData|custom profiles|profile context|Profile Mode|ProfileVisualizer|resume and this company" electron/preload.ts electron/ipcHandlers.ts electron/main.ts electron/services/SettingsManager.ts electron/intelligence/intelligenceFlags.ts electron/db/DatabaseManager.ts src package.json package-lock.json
-rg -n "CREATE TABLE IF NOT EXISTS (user_profile|resume_nodes|profile_custom_notes|profile_persona|knowledge_documents|company_dossiers)|getCustomNotes|saveCustomNotes|getPersona|savePersona|setCustomNotes|setPersonaPrompt|customNotes|personaPrompt|USER-PROVIDED PERSONA CONTEXT" electron/db electron/main.ts electron/LLMHelper.ts electron/services electron/ipcHandlers.ts
+rg -n "CREATE TABLE IF NOT EXISTS (user_profile|resume_nodes|profile_custom_notes|profile_persona|knowledge_documents|company_dossiers|negotiation_scripts|knowledge_nodes)|getCustomNotes|saveCustomNotes|getPersona|savePersona|setCustomNotes|setPersonaPrompt|customNotes|personaPrompt|USER-PROVIDED PERSONA CONTEXT" electron/db electron/main.ts electron/LLMHelper.ts electron/services electron/ipcHandlers.ts
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/CredentialStorage.test.mjs
 if [ -d premium ] && find premium -type f | grep -q .; then
   rg -n "Profile Intelligence|profile:|profile[A-Z]|profileUpload|profileGet|profileSet|profileResearch|profileGenerate|company research|TavilySearchProvider|@tavily/core|ProfileVisualizer|NegotiationCoachingCard" premium
@@ -2782,47 +2718,22 @@ for (const answerType of [
 
 If any of those routes remain useful, the test should prove they are neutral mode/document/project-page answers. They must not require or infer resume/profile metadata, `custom_context`, `reference_files`, JD, or profile policies.
 
-Add observability regressions so profile terminology cannot survive in runtime telemetry/trace fields after product deletion:
+Acceptance greps so profile terminology cannot survive in runtime telemetry/trace modules after product deletion (review-time gates, not shipped tests — repository rules prohibit source-shape containment tests):
 
-```js
-for (const file of [
-  'electron/llm/index.ts',
-  'electron/llm/piTelemetry.ts',
-  'electron/services/telemetry/PiLatencyTracer.ts',
-  'electron/intelligence/IntelligenceTrace.ts',
-  'electron/intelligence/IntelligenceAttribution.ts',
-  'electron/intelligence/IntelligenceMetrics.ts',
-]) {
-  if (!fs.existsSync(file)) continue;
-  const source = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(source, /Profile Intelligence|piTelemetry|pi_|profilePolicy|profile_tree|structured_resume|structured_jd|custom_context|ai_persona/i);
-}
+```bash
+rg -ni "Profile Intelligence|piTelemetry|\bpi_[a-zA-Z0-9_]+|profilePolicy|profile_tree|structured_resume|structured_jd|custom_context|ai_persona" electron/llm/index.ts electron/llm/piTelemetry.ts electron/services/telemetry electron/intelligence/IntelligenceTrace.ts electron/intelligence/IntelligenceAttribution.ts electron/intelligence/IntelligenceMetrics.ts   # expected: no matches (piTelemetry.ts matching its own name is a failure — neutralize or delete it)
 ```
 
-Add prompt-text regression:
+Acceptance grep for prompt text (same rationale — prose containment is a gate, not a shipped test):
 
-```js
-for (const promptFile of ['electron/llm/prompts.ts', 'electron/llm/tinyPrompts.ts']) {
-  const promptSource = fs.readFileSync(promptFile, 'utf8');
-  assert.doesNotMatch(promptSource, /Profile Intelligence|candidate_profile|candidate_experience|salary_intelligence|negotiation|profile_history/);
-  assert.doesNotMatch(promptSource, /resume|job description|\\bJD\\b|candidate profile/i);
-  assert.match(promptSource, /mode documents|Documents|user prompt/i);
-}
+```bash
+rg -ni "Profile Intelligence|candidate_profile|candidate_experience|salary_intelligence|negotiation|profile_history|resume|job description|\bJD\b|candidate profile" electron/llm/prompts.ts electron/llm/tinyPrompts.ts   # expected: no matches; mode documents/Documents/user prompt wording is present
 ```
 
-Add live follow-up and memory regressions so profile/JD/negotiation primitives cannot survive outside the main answer planner:
+Acceptance greps so profile/JD/negotiation primitives cannot survive outside the main answer planner:
 
-```js
-for (const file of [
-  'electron/llm/transcriptQuestionExtractor.ts',
-  'electron/llm/SessionMemory.ts',
-  'electron/llm/liveSessionMemory.ts',
-  'electron/llm/sessionFollowupResolver.ts',
-  'electron/llm/FollowUpResolver.ts',
-]) {
-  const source = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(source, /profile_detail|jd_alignment|jd_topic|\\bcomp\\b|salary|ctc|toCandidateFraming|negotiation|candidate profile/i);
-}
+```bash
+rg -ni "profile_detail|jd_alignment|jd_topic|\bcomp\b|salary|ctc|toCandidateFraming|negotiation|candidate profile" electron/llm/transcriptQuestionExtractor.ts electron/llm/SessionMemory.ts electron/llm/liveSessionMemory.ts electron/llm/sessionFollowupResolver.ts electron/llm/FollowUpResolver.ts   # expected: no matches
 ```
 
 Add manual IPC pipeline regression for `gemini-chat-stream`:
@@ -3009,10 +2920,11 @@ rg -n "Profile Intelligence|candidate_experience|candidate_profile|candidate pro
 if git ls-files -s premium | rg -q '^160000'; then
   # Load-bearing L5 (validated 2026-08-18): the pinned premium remote's org no
   # longer exists; the gitlink cannot be initialized from any credential path,
-  # and no local cache or pinned commit object exists. Premium evidence is the
-  # tracked import surface above plus the on-disk inventory in the primary
-  # checkout (9 files: 7 electron/knowledge/*.ts + 2 src/*.tsx), with the
-  # "pinned SHA unverifiable" caveat recorded in the run notes.
+  # and no local cache or pinned commit object exists. The on-disk grep output
+  # below is the removed-module MANIFEST — matches against the orphaned files
+  # are EXPECTED (their content cannot be edited verifiably; deleting them is a
+  # main-checkout decision for Dan, recorded in the run notes). The binding
+  # zero-match gate is the tracked import surface above.
   rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|candidateProfile|profileContextPolicy" /home/dan/code/iago/premium
 fi
 npm run typecheck:electron
@@ -3056,6 +2968,7 @@ Create a temporary fixture test that builds a small legacy DB with:
 - `resume_nodes` rows with `text_content`/metadata when that legacy table exists
 - `knowledge_documents` rows for both `doc_type = 'resume'` and `doc_type = 'jd'` when that table exists, using `raw_text` plus structured summaries where useful
 - `company_dossiers` rows when that legacy table exists; these are backed up and counted for audit, then dropped as company-research data, not ported into modes unless they contain explicit user-supplied target-role text that should become `Target role.md`
+- `negotiation_scripts` and `knowledge_nodes` rows when those premium-created legacy tables exist; both are generated/derived artifacts (generated negotiation scripts; knowledge-graph nodes derived from the resume/JD texts that are themselves ported), so they are backed up and counted for audit only, never ported, and dropped with the clean break
 
 Expected result from the temporary port helper:
 
@@ -3106,7 +3019,7 @@ const candidates = [
 Safety guards (load-bearing L2): when `IAGO_DB_PATH` is unset (production mode), the script must (a) fail on non-`win32` platforms with "the production port runs on Windows only"; (b) refuse any selected path under `/mnt/`, `/media/`, or a UNC/9P share — never open the live DB across the WSL↔Windows boundary; (c) verify no Iago process is running (`tasklist /FI "IMAGENAME eq Iago.exe"` on win32) and fail closed if any is. The fixture suite always sets `IAGO_DB_PATH` to a temp path and therefore skips these guards.
 
 2. Require the selected DB to exist. Before mutating, require either at least one legacy profile/company/knowledge table, or a verifiable completed-prior-run state: legacy tables absent plus deterministic `legacy-profile-port` links/source metadata, a sibling `.before-modes-profile-unification...bak` backup or pending sanitized audit, and no remaining legacy tables. If the completed-prior-run state is present, do not mutate just to recreate history; emit a sanitized `alreadyPorted: true` or `alreadyCleaned: true` summary that the conductor can commit, and verify the legacy tables remain absent. If neither legacy tables nor a verifiable completed-prior-run state exists, fail with a clear "nothing to inspect" error rather than guessing.
-3. Inventory only counts and content lengths first, including `user_profile.structured_json`, `user_profile.compact_persona`, `user_profile.intro_short`, `user_profile.intro_interview`, `resume_nodes`, `knowledge_documents`, and `company_dossiers` when present. Do not print real profile, resume, JD, notes, persona, intro, or company-research content. The plan-time read-only inventory of `/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db` found profile tables present but empty, so zero-data must be treated as a successful no-op:
+3. Inventory only counts and content lengths first, including `user_profile.structured_json`, `user_profile.compact_persona`, `user_profile.intro_short`, `user_profile.intro_interview`, `resume_nodes`, `knowledge_documents`, `company_dossiers`, `negotiation_scripts`, and `knowledge_nodes` when present. Do not print real profile, resume, JD, notes, persona, intro, or company-research content. The plan-time read-only inventory of `/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db` found profile tables present but empty, so zero-data must be treated as a successful no-op:
 
 ```json
 {
@@ -3148,7 +3061,7 @@ This readable archive copy is not a substitute for the pinned `Answer voice.md` 
 8. If `knowledge_documents` exists, inventory and port the latest non-empty rows for `doc_type IN ('resume', 'jd')`. Use `raw_text` as the primary document body, append readable structured summaries when present, and name them `Resume.md` and `Target role.md`. If both `user_profile.structured_json`/intro columns and a resume `knowledge_documents` row exist, dedupe by content hash and prefer the more complete text. Include all `knowledge_documents` row counts by `doc_type` in the audit.
 9. If `resume_nodes` exists and contains non-empty `text_content`, convert the rows into a readable unpinned document named `Resume.md` or `Profile material.md`, preserving source counts in the audit but not raw content.
 10. Convert JD/role data from any legacy non-`knowledge_documents` source into a document named `Target role.md` if available.
-11. If `company_dossiers` exists, inventory counts/content lengths and preserve it only in the backup/audit. Do not port company-research dossiers as mode documents unless a row clearly represents user-supplied target-role/JD text; otherwise it is removed with the legacy company-research system.
+11. If `company_dossiers` exists, inventory counts/content lengths and preserve it only in the backup/audit. Do not port company-research dossiers as mode documents unless a row clearly represents user-supplied target-role/JD text; otherwise it is removed with the legacy company-research system. Apply the same backup/audit-only rule to `negotiation_scripts` and `knowledge_nodes`: record counts/content lengths in the audit (`negotiationScriptCounts`, `knowledgeNodeCounts`), do not port (generated/derived artifacts), and drop them in the same transaction.
 12. Convert custom notes into a pinned document candidate named `Personal notes.md`.
 13. Convert `profile_persona.content`, `user_profile.compact_persona`, `user_profile.intro_short`, and `user_profile.intro_interview` into a pinned document candidate named `Answer voice.md`. Do not skip this source link because equivalent text was also included in `Profile material.md`; dedupe bytes at the `documents` row, not at the visible source-link/pinning layer. Record per-column non-empty lengths in the audit without raw content.
 14. Before mutating the selected DB, build the full list of source-document candidates and compute the pinned budget outcome. The port must never truncate, summarize, or discard legacy material to satisfy pin limits. If a desired pinned candidate exceeds `PINNED_DOCUMENT_MAX_CHARS`, or if the desired pinned set exceeds `PINNED_DOCUMENT_TOTAL_MAX_CHARS`, link the full content as an unpinned document, pin only the candidates that fit in deterministic priority order (`Answer voice.md`, `Personal notes.md`, then other short pinned candidates), and record `pinnedBudgetExceeded: true`, `overflowPinnedAsUnpinned`, and per-source lengths in the audit. If no desired pinned candidate fits, proceed with all preserved as unpinned plus the audit flag; do not fail after backup solely because data is too large to pin.
@@ -3162,9 +3075,11 @@ DROP TABLE IF EXISTS profile_custom_notes;
 DROP TABLE IF EXISTS profile_persona;
 DROP TABLE IF EXISTS knowledge_documents;
 DROP TABLE IF EXISTS company_dossiers;
+DROP TABLE IF EXISTS negotiation_scripts;
+DROP TABLE IF EXISTS knowledge_nodes;
 ```
 
-17. Print a JSON summary with `dbPath`, backup path, resolved mode id/name/kind, linked document count, pinned count, unpinned count, per-source counts, `userProfileColumnLengths`, `knowledgeDocumentCounts`, `companyDossierCounts`, dropped legacy table names, `nothingToPort`, `alreadyPorted`, `alreadyCleaned`, `allNonEmptySourcesPreserved`, `pinnedBudgetExceeded`, and `overflowPinnedAsUnpinned`. Later verification must read this exact `dbPath` and `modeId`; do not hard-code the Windows Roaming DB or a case-sensitive display name after the script resolves a different candidate.
+17. Print a JSON summary with `dbPath`, backup path, resolved mode id/name/kind, linked document count, pinned count, unpinned count, per-source counts, `userProfileColumnLengths`, `knowledgeDocumentCounts`, `companyDossierCounts`, `negotiationScriptCounts`, `knowledgeNodeCounts`, dropped legacy table names, `nothingToPort`, `alreadyPorted`, `alreadyCleaned`, `allNonEmptySourcesPreserved`, `pinnedBudgetExceeded`, and `overflowPinnedAsUnpinned`. Later verification must read this exact `dbPath` and `modeId`; do not hard-code the Windows Roaming DB or a case-sensitive display name after the script resolves a different candidate.
 
 Do not keep the script after successful local migration.
 
@@ -3234,7 +3149,7 @@ If the inventory finds no non-empty legacy material, expected output is:
   "nothingToPort": true,
   "documentsLinked": 0,
   "backupPath": "...before-modes-profile-unification...",
-  "droppedLegacyTables": ["user_profile", "resume_nodes", "profile_custom_notes", "profile_persona", "knowledge_documents", "company_dossiers"]
+  "droppedLegacyTables": ["user_profile", "resume_nodes", "profile_custom_notes", "profile_persona", "knowledge_documents", "company_dossiers", "negotiation_scripts", "knowledge_nodes"]
 }
 ```
 
@@ -3245,7 +3160,7 @@ If a previous run already committed the DB cleanup but the final audit artifact 
   "success": true,
   "alreadyPorted": true,
   "alreadyCleaned": true,
-  "droppedLegacyTables": ["user_profile", "resume_nodes", "profile_custom_notes", "profile_persona", "knowledge_documents", "company_dossiers"]
+  "droppedLegacyTables": ["user_profile", "resume_nodes", "profile_custom_notes", "profile_persona", "knowledge_documents", "company_dossiers", "negotiation_scripts", "knowledge_nodes"]
 }
 ```
 
@@ -3254,7 +3169,7 @@ Verify DB rows directly — on Windows through the same runtime (sqlite3 CLI is 
 ```powershell
 $summary = Get-Content (Join-Path $env:TEMP 'iago-profile-port-summary.json') -Raw | ConvertFrom-Json
 $env:ELECTRON_RUN_AS_NODE='1'; $env:PORT_DB=$summary.dbPath; $env:PORT_MODE=$summary.modeId
-.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); console.log(JSON.stringify(db.prepare("SELECT m.name, m.mode_kind, m.preset_id, md.display_name, md.pinned FROM modes m JOIN mode_documents md ON md.mode_id=m.id WHERE m.id=? ORDER BY md.pinned DESC, md.display_name").all(process.env.PORT_MODE))); console.log(JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'')").all())); db.close()'
+.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); console.log(JSON.stringify(db.prepare("SELECT m.name, m.mode_kind, m.preset_id, md.display_name, md.pinned FROM modes m JOIN mode_documents md ON md.mode_id=m.id WHERE m.id=? ORDER BY md.pinned DESC, md.display_name").all(process.env.PORT_MODE))); console.log(JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'',''negotiation_scripts'',''knowledge_nodes'')").all())); db.close()'
 ```
 
 Expected: `Personal notes.md` and `Answer voice.md` pinned when they fit the pinned budget; profile/resume and target role unpinned if source data exists. If oversized desired-pinned material was present, the full content appears as unpinned documents and the JSON summary reports `pinnedBudgetExceeded: true` plus `allNonEmptySourcesPreserved: true`. If `nothingToPort` is true, the verification query should return no rows and the JSON summary is the acceptance artifact.
@@ -3281,7 +3196,7 @@ Create a sanitized committed audit artifact before committing (the production su
 mkdir -p .trycycle-artifacts
 SUMMARY=/mnt/c/Users/dan/AppData/Local/Temp/iago-profile-port-summary.json
 test -f "$SUMMARY" || SUMMARY="$(node -e 'console.log(require("os").tmpdir()+"/iago-profile-port-summary.json")')"
-node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf8").trim().split(/\n/).pop(); const s=JSON.parse(text); const audit={success:Boolean(s.success), nothingToPort:Boolean(s.nothingToPort), alreadyPorted:Boolean(s.alreadyPorted), alreadyCleaned:Boolean(s.alreadyCleaned), dbPath:s.dbPath||"", backupPath:s.backupPath||null, modeId:s.modeId||null, modeName:s.modeName||null, modeKind:s.modeKind||null, documentsLinked:s.documentsLinked||0, pinnedDocuments:s.pinnedDocuments||0, unpinnedDocuments:s.unpinnedDocuments||0, sourceCounts:s.sourceCounts||{}, userProfileColumnLengths:s.userProfileColumnLengths||{}, knowledgeDocumentCounts:s.knowledgeDocumentCounts||{}, companyDossierCounts:s.companyDossierCounts||{}, droppedLegacyTables:s.droppedLegacyTables||[], allNonEmptySourcesPreserved:Boolean(s.allNonEmptySourcesPreserved), pinnedBudgetExceeded:Boolean(s.pinnedBudgetExceeded), overflowPinnedAsUnpinned:s.overflowPinnedAsUnpinned||[]}; fs.writeFileSync(".trycycle-artifacts/profile-port-summary.json", JSON.stringify(audit,null,2)+"\n")' "$SUMMARY"
+node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf8").trim().split(/\n/).pop(); const s=JSON.parse(text); const audit={success:Boolean(s.success), nothingToPort:Boolean(s.nothingToPort), alreadyPorted:Boolean(s.alreadyPorted), alreadyCleaned:Boolean(s.alreadyCleaned), dbPath:s.dbPath||"", backupPath:s.backupPath||null, modeId:s.modeId||null, modeName:s.modeName||null, modeKind:s.modeKind||null, documentsLinked:s.documentsLinked||0, pinnedDocuments:s.pinnedDocuments||0, unpinnedDocuments:s.unpinnedDocuments||0, sourceCounts:s.sourceCounts||{}, userProfileColumnLengths:s.userProfileColumnLengths||{}, knowledgeDocumentCounts:s.knowledgeDocumentCounts||{}, companyDossierCounts:s.companyDossierCounts||{}, negotiationScriptCounts:s.negotiationScriptCounts||{}, knowledgeNodeCounts:s.knowledgeNodeCounts||{}, droppedLegacyTables:s.droppedLegacyTables||[], allNonEmptySourcesPreserved:Boolean(s.allNonEmptySourcesPreserved), pinnedBudgetExceeded:Boolean(s.pinnedBudgetExceeded), overflowPinnedAsUnpinned:s.overflowPinnedAsUnpinned||[]}; fs.writeFileSync(".trycycle-artifacts/profile-port-summary.json", JSON.stringify(audit,null,2)+"\n")' "$SUMMARY"
 ```
 
 This file must contain counts, dropped table names, and paths only. It must not include real resume, JD, persona, or notes content.
@@ -3556,13 +3471,16 @@ rg -n "Profile Intelligence|Profile Intel|profile:|profile[A-Z]|profileUpload|pr
 if git ls-files -s premium | rg -q '^160000'; then
   # Load-bearing L5 (validated 2026-08-18): the pinned premium remote's org no
   # longer exists; the gitlink cannot be initialized from any credential path.
-  # Evidence = tracked import surface + on-disk inventory in the primary
-  # checkout; the pinned SHA is unverifiable (recorded caveat, not a gate fail).
+  # Evidence = tracked import surface (binding zero-match gate) + on-disk
+  # inventory in the primary checkout, whose grep output is recorded as the
+  # removed-module MANIFEST — matches against the orphaned on-disk files are
+  # EXPECTED (content cannot be edited verifiably; deletion is Dan's
+  # main-checkout decision). The pinned SHA is unverifiable (recorded caveat).
   rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|candidateProfile|profileContextPolicy" /home/dan/code/iago/premium
 fi
 ```
 
-Expected: no runtime/product-surface matches, including seeded/demo copy in `DatabaseManager.ts`. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If a `premium` gitlink remains, it cannot be initialized — the remote org no longer exists (load-bearing L5, validated 2026-08-18) — so acceptable final evidence is: the tracked import surface carries no premium profile/knowledge/search imports, and the on-disk inventory grep above against `/home/dan/code/iago/premium` passes; record the "pinned SHA unverifiable" caveat in the run notes. The unrelated `iago-api` gitlink (index entry with no `.gitmodules` mapping) is expected to remain and is out of scope for the grep gate. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
+Expected: no runtime/product-surface matches, including seeded/demo copy in `DatabaseManager.ts`. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If a `premium` gitlink remains, it cannot be initialized — the remote org no longer exists (load-bearing L5, validated 2026-08-18) — so final evidence is: the tracked import surface carries zero premium profile/knowledge/search imports (the binding gate), and the on-disk inventory grep output is recorded verbatim in the run notes as the removed-module MANIFEST (matches against the orphaned primary-checkout files are expected; that content cannot be edited verifiably, and deleting `/home/dan/code/iago/premium`'s orphan files is a main-checkout decision for Dan, not a worktree action). The unrelated `iago-api` gitlink (index entry with no `.gitmodules` mapping) is expected to remain and is out of scope for the grep gate. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
 
 Run old-name grep for mode primitives:
 
@@ -3596,7 +3514,6 @@ Run:
 ```bash
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron -e "const Database=require('better-sqlite3'); new Database(':memory:').close(); console.log('better-sqlite3 electron runtime ok')"
 npm run typecheck:electron
-npm run build
 npm run build:electron
 npm run test:modes
 npm run test:electron
@@ -3604,8 +3521,6 @@ npm run test:intelligence
 npm test
 (cd iago-browser && npm ci && npm test)
 npm run verify:modes-live
-npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
-npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 ```
 
 Expected: all PASS.
@@ -3650,11 +3565,9 @@ If there are no changes after verification, do not create an empty final cleanup
 
 - [ ] **Step 5: Package, reinstall, launch, and fixture-smoke from the final commit**
 
-Build:
+Record the final commit (compile verification happened in Step 2; the renderer build and app packaging are Windows-only per the environment split):
 
 ```bash
-npm run build
-npm run build:electron
 git rev-parse HEAD
 ```
 
@@ -3669,6 +3582,9 @@ git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification
 git checkout --detach FETCH_HEAD
 git log -1 --format=%H   # must equal the final worktree HEAD being verified
 npm ci                   # sync node_modules to the final lockfile (post-cutover dependency set)
+npm run build            # renderer bundle + tsc (Windows-only per the environment split)
+npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
+npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
 npm run dist             # postdist hook re-copies Electron-ABI native prebuilts (AGENTS.md pitfall guard)
 ```
 
@@ -3700,7 +3616,7 @@ Database checks — run on Windows, in the Windows checkout, via the same Electr
 ```powershell
 $audit = Get-Content \\wsl.localhost\Ubuntu\home\dan\code\iago\.worktrees\modes-profile-unification\.trycycle-artifacts\profile-port-summary.json -Raw | ConvertFrom-Json
 $env:ELECTRON_RUN_AS_NODE='1'; $env:PORT_DB=$audit.dbPath; $env:PORT_MODE=$audit.modeId
-.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); const q=s=>JSON.stringify(db.prepare(s).all()); console.log("documents="+q("SELECT COUNT(*) c FROM documents")); console.log("mode_documents="+q("SELECT COUNT(*) c FROM mode_documents")); if(process.env.PORT_MODE){console.log("mode="+q("SELECT id, name, mode_kind, preset_id FROM modes WHERE id="+JSON.stringify(process.env.PORT_MODE)))} console.log("dupHashes="+q("SELECT content_hash, COUNT(*) n FROM documents GROUP BY content_hash HAVING n>1")); console.log("legacyTables="+q("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'')")); db.close()'
+.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); const q=s=>JSON.stringify(db.prepare(s).all()); console.log("documents="+q("SELECT COUNT(*) c FROM documents")); console.log("mode_documents="+q("SELECT COUNT(*) c FROM mode_documents")); if(process.env.PORT_MODE){console.log("mode="+q("SELECT id, name, mode_kind, preset_id FROM modes WHERE id="+JSON.stringify(process.env.PORT_MODE)))} console.log("dupHashes="+q("SELECT content_hash, COUNT(*) n FROM documents GROUP BY content_hash HAVING n>1")); console.log("legacyTables="+q("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'',''negotiation_scripts'',''knowledge_nodes'')")); db.close()'
 ```
 
 Expected: document counts are nonzero after manual upload or non-empty local port; `dupHashes=[]`; `legacyTables=[]`; the mode row prints when a port mode id was recorded. If the local port reported `nothingToPort: true`, the manual upload/duplicate smoke supplies the nonzero document rows.
