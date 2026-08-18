@@ -1113,8 +1113,16 @@ export class DatabaseManager {
                     list.push(fileId);
                     filesByDocument.set(documentId, list);
                 }
+                // INSERT OR IGNORE (same idiom as the mode_documents link
+                // insert above): the backfill transaction commits before the
+                // user_version bump, so a post-commit crash retries this arm
+                // over already-migrated chunks — a plain INSERT would abort on
+                // UNIQUE(document_id, chunk_index) and wedge the migration
+                // runner. Within one run each (document_id, chunk_index) is
+                // still written exactly once (verified-compatible sets only),
+                // so conflict-ignoring only ever engages on genuine retries.
                 const insertChunk = this.db!.prepare(`
-                    INSERT INTO mode_document_chunks (document_id, chunk_index, text, embedding, embedding_space, created_at)
+                    INSERT OR IGNORE INTO mode_document_chunks (document_id, chunk_index, text, embedding, embedding_space, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                 `);
                 const upsertIndexState = this.db!.prepare(`

@@ -1085,6 +1085,46 @@ test('identical legacy chunk sets migrate exactly one verified chunk set per ded
   db.close();
 });
 
+test('v22 chunk backfill is retry-safe when user_version fails to advance', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db, dbPath } = migrateLegacyDocumentDb({
+    schemaVersion: 21,
+    modes: [{ id: 'mode_a' }],
+    referenceFiles: [
+      { id: 'rf_a', mode_id: 'mode_a', file_name: 'retry.md', content: 'retry-safe content' },
+    ],
+    referenceChunks: [
+      { file_id: 'rf_a', chunk_index: 0, text: 'retry chunk zero', embedding: Buffer.from([1, 2, 3, 4]), embedding_space: 'retry-space' },
+      { file_id: 'rf_a', chunk_index: 1, text: 'retry chunk one', embedding: Buffer.from([5, 6, 7, 8]), embedding_space: 'retry-space' },
+    ],
+    referenceIndexStates: [
+      { file_id: 'rf_a', status: 'ready', chunk_count: 2, indexed_at: 42, embedding_space: 'retry-space' },
+    ],
+    withChunkTable: true,
+    withIndexStateTable: true,
+  });
+
+  const snapshot = () => ({
+    documents: db.prepare('SELECT content_hash, content, byte_size, source_kind, original_name FROM documents ORDER BY id').all(),
+    links: db.prepare('SELECT id, mode_id, document_id, display_name, pinned, sort_order FROM mode_documents ORDER BY id').all(),
+    chunks: db.prepare('SELECT document_id, chunk_index, text, hex(embedding) AS embedding_hex, embedding_space, created_at FROM mode_document_chunks ORDER BY document_id, chunk_index').all(),
+    indexState: db.prepare('SELECT document_id, content_hash, indexed_at, chunk_count, status, embedding_space FROM mode_document_index_state ORDER BY document_id').all(),
+  });
+  const first = snapshot();
+  assert.equal(first.chunks.length, 2, 'first migration copied the verified chunk set');
+
+  // The v22 backfill transaction commits BEFORE the user_version pragma bump,
+  // so a crash in that window leaves user_version at 21 and the next startup
+  // re-enters the arm over already-migrated chunks. Plain INSERT would abort
+  // on UNIQUE(document_id, chunk_index) and wedge the migration runner forever.
+  db.pragma('user_version = 21');
+  newDM(db, dbPath).runMigrations();
+
+  assert.equal(db.pragma('user_version', { simple: true }), 22, 'retry completes and re-advances the version');
+  assert.deepEqual(snapshot(), first, 'retry re-encountering migrated chunks leaves identical rows');
+  db.close();
+});
+
 test('document migration preserves Task 1 prompt outcomes when the fixture starts at v20', (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
   const { db } = migrateLegacyDocumentDb({
