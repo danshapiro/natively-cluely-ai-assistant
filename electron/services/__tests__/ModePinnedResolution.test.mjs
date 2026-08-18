@@ -16,7 +16,6 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -62,22 +61,9 @@ describe('ModesManager.resolveMode (audit finding #6)', () => {
   });
 });
 
-describe('the prompt builders forward the pinned id to resolveMode (source guard)', () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '../ModesManager.ts'), 'utf8');
-
-  test('suffix / pinned-instructions / retrieval (sync + hybrid) all take + use pinnedModeId', () => {
-    assert.match(src, /getActiveModeSystemPromptSuffix\(pinnedModeId\?: string\)/);
-    assert.match(src, /getActiveModePinnedInstructions\(answerType\?: AnswerType, pinnedModeId\?: string\)/);
-    assert.match(src, /buildRetrievedActiveModeContextBlock\([^)]*pinnedModeId\?: string\)/);
-    assert.match(src, /buildRetrievedActiveModeContextBlockHybrid\([^)]*pinnedModeId\?: string\)/);
-    // Each must resolve via the pin, not a bare getActiveMode().
-    const suffix = src.slice(src.indexOf('getActiveModeSystemPromptSuffix(pinnedModeId'));
-    assert.match(suffix.slice(0, 200), /this\.resolveMode\(pinnedModeId\)/);
-  });
-
-  test('the hybrid lexical fallback forwards the same pinned id', () => {
-    // Inside buildRetrievedActiveModeContextBlockHybrid, the lexical fallback must
-    // pass pinnedModeId through so the fallback path pins the same mode.
-    assert.match(src, /buildRetrievedActiveModeContextBlock\(query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId\)/);
-  });
-});
+// Task 3: the former "prompt builders forward the pinned id" source-shape
+// guard asserted the exact positional signatures of the old dual sync/hybrid
+// retrieval API, which was replaced by the named options object
+// (`{ modeId, query, transcript, tokenBudget, topK }`). Per repo rules the
+// containment assertion was deleted rather than updated; the behavioral pin
+// coverage above (resolveMode call-through) is unchanged and still runs.

@@ -256,7 +256,7 @@ export class MeetingPersistence {
                                 .map(segment => `${segment.speaker || 'speaker'}: ${segment.text || ''}`)
                                 .join('\n')
                                 .slice(0, 4000);
-                            modeContextBlock = modesMgr.buildSummarySafeModeContextBlock(modeSnapshot.id, {
+                            modeContextBlock = await modesMgr.buildSummarySafeModeContextBlock(modeSnapshot.id, {
                                 query: 'meeting summary',
                                 transcript: transcriptHint,
                                 tokenBudget: 1200,

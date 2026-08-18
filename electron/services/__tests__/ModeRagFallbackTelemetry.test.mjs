@@ -73,15 +73,23 @@ function makeRetriever({ embeddingReady = false, throwOnEmbed = false } = {}) {
     getEmbedding: async () => { if (throwOnEmbed) throw new Error('synthetic embedding failure'); return [0, 0, 0]; },
     getEmbeddingForQuery: async () => { if (throwOnEmbed) throw new Error('synthetic query embedding failure'); return [0, 0, 0]; },
   };
-  return new ModeHybridRetriever(db, vectorStore, embeddingPipeline);
+  // Task 3: retrieval is store/retriever-driven — the retriever loads the
+  // mode's unpinned documents from the injected document store by modeId only.
+  const documentStore = { getUnpinnedDocumentsForRetrieval: () => DOCS };
+  return new ModeHybridRetriever(db, vectorStore, embeddingPipeline, documentStore);
 }
 
-const FILES = [
+const DOCS = [
   {
-    id: 'ref_1',
+    id: 'mdoc_1',
+    documentId: 'doc_1',
     modeId: 'mode_x',
-    fileName: 'doc.md',
+    displayName: 'doc.md',
     content: 'Sarah owns the launch checklist and must deliver it by Friday.',
+    contentHash: 'hash_doc_1',
+    byteSize: 58,
+    pinned: false,
+    sortOrder: 0,
     createdAt: '2026-05-15T00:00:00.000Z',
   },
 ];
@@ -89,10 +97,9 @@ const FILES = [
 describe('FIX-007: Lexical-fallback telemetry', () => {
   test("emits 'rag_lexical_fallback' with reason=embedding_unavailable when provider not ready", async () => {
     const retriever = makeRetriever({ embeddingReady: false });
-    await retriever.retrieve({
+    await retriever.retrieveForMode({
       query: 'who owns the launch checklist',
       modeId: 'mode_x',
-      files: FILES,
     });
     const events = fallbackEventsSinceOffset(logOffset);
     assert.equal(events.length, 1);
@@ -104,10 +111,9 @@ describe('FIX-007: Lexical-fallback telemetry', () => {
 
   test("emits 'rag_lexical_fallback' with reason=hybrid_threw when embedding pipeline throws", async () => {
     const retriever = makeRetriever({ embeddingReady: true, throwOnEmbed: true });
-    await retriever.retrieve({
+    await retriever.retrieveForMode({
       query: 'who owns the launch checklist',
       modeId: 'mode_x',
-      files: FILES,
     });
     const events = fallbackEventsSinceOffset(logOffset);
     assert.equal(events.length, 1);
@@ -117,10 +123,9 @@ describe('FIX-007: Lexical-fallback telemetry', () => {
 
   test('does not emit fallback telemetry on the happy path', async () => {
     const retriever = makeRetriever({ embeddingReady: true, throwOnEmbed: false });
-    await retriever.retrieve({
+    await retriever.retrieveForMode({
       query: 'who owns the launch checklist',
       modeId: 'mode_x',
-      files: FILES,
     });
     const events = fallbackEventsSinceOffset(logOffset);
     assert.equal(events.length, 0);
@@ -129,10 +134,9 @@ describe('FIX-007: Lexical-fallback telemetry', () => {
   test('throttle: 100 rapid fallback calls emit at most 1 event per (modeId, reason)', async () => {
     const retriever = makeRetriever({ embeddingReady: false });
     for (let i = 0; i < 100; i++) {
-      await retriever.retrieve({
+      await retriever.retrieveForMode({
         query: 'who owns the launch checklist',
         modeId: 'mode_x',
-        files: FILES,
       });
     }
     const events = fallbackEventsSinceOffset(logOffset);
@@ -159,7 +163,7 @@ describe('FIX-007: Lexical-fallback telemetry', () => {
   test('throttle keys on (modeId, reason): different modeIds emit independently', async () => {
     const retriever = makeRetriever({ embeddingReady: false });
     for (const id of ['mode_a', 'mode_b', 'mode_a', 'mode_b']) {
-      await retriever.retrieve({ query: 'who owns', modeId: id, files: FILES });
+      await retriever.retrieveForMode({ query: 'who owns', modeId: id });
     }
     const events = fallbackEventsSinceOffset(logOffset);
     assert.equal(events.length, 2, 'Throttle must allow one event per distinct modeId');
@@ -169,10 +173,9 @@ describe('FIX-007: Lexical-fallback telemetry', () => {
 
   test('telemetry payload carries no raw query / chunk / transcript content (redaction guard)', async () => {
     const retriever = makeRetriever({ embeddingReady: false });
-    await retriever.retrieve({
+    await retriever.retrieveForMode({
       query: 'secret-customer-Acme target $185k base salary BATNA',
       modeId: 'mode_x',
-      files: FILES,
     });
     const events = fallbackEventsSinceOffset(logOffset);
     assert.equal(events.length, 1);

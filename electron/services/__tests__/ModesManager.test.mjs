@@ -32,11 +32,19 @@ const modesPath = path.resolve(__dirname, '../../../dist-electron/electron/servi
 const promptsPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/prompts.js');
 const factoryPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/factoryModePresets.js');
 const modeSettingsPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeSettings.js');
+const docRepoPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeDocumentRepository.js');
+const docStorePath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeDocumentStore.js');
+const retrieverPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModeContextRetriever.js');
 
 const modesMod = await import(pathToFileURL(modesPath).href);
 const promptsMod = await import(pathToFileURL(promptsPath).href);
 const factoryMod = await import(pathToFileURL(factoryPath).href);
 const modeSettingsMod = await import(pathToFileURL(modeSettingsPath).href);
+const docRepoMod = await import(pathToFileURL(docRepoPath).href);
+const docStoreMod = await import(pathToFileURL(docStorePath).href);
+const retrieverMod = await import(pathToFileURL(retrieverPath).href);
+
+const Database = cjsRequire('better-sqlite3');
 
 const { ModesManager } = modesMod;
 
@@ -353,6 +361,56 @@ test('pinned instructions read the runtime snapshot userPrompt', () => {
     assert.match(pinned, /PINNED_USER_PROMPT_SENTINEL/);
   } finally {
     manager.getActiveRuntimeSnapshot = originalSnapshot;
+  }
+});
+
+test('buildRetrievedActiveModeContextBlock retrieves unpinned mode documents via named params (Task 3)', async () => {
+  // Real SQLite-backed document store: retrieval is store/retriever-driven
+  // off the shared document tables, keyed by modeId — never by caller lists.
+  const docDb = new Database(':memory:');
+  docDb.exec(`
+    CREATE TABLE modes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      template_type TEXT NOT NULL DEFAULT 'general',
+      custom_context TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO modes (id, name) VALUES ('mode_sales', 'Sales');
+  `);
+  const store = new docStoreMod.ModeDocumentStore(new docRepoMod.ModeDocumentRepository(docDb));
+  store.addDocument({
+    modeId: 'mode_sales',
+    displayName: 'sales-playbook.md',
+    content: 'Enterprise plan includes security review prerequisites and a pilot phase for every rollout.',
+  });
+  store.addDocument({
+    modeId: 'mode_sales',
+    displayName: 'pinned-playbook.md',
+    content: 'PINNED_FULL_ONLY_SENTINEL security review posture pinned in full.',
+    pinned: true,
+  });
+
+  installDb(makeDb({ modes: [modeRow({ id: 'mode_sales', template_type: 'sales', is_active: 1 })] }));
+  const manager = ModesManager.getInstance();
+  const previousRetriever = manager.modeContextRetriever;
+  manager.modeContextRetriever = new retrieverMod.ModeContextRetriever({ documentStore: store });
+
+  try {
+    const context = await manager.buildRetrievedActiveModeContextBlock({
+      modeId: 'mode_sales',
+      query: 'security review',
+      transcript: 'customer asks about pilot',
+      tokenBudget: 1800,
+    });
+    assert.match(context, /sales-playbook\.md/, 'retrieved context cites the unpinned document');
+    assert.match(context, /security review/, 'retrieved context includes the document content');
+    assert.doesNotMatch(context, /PINNED_FULL_ONLY_SENTINEL/, 'pinned documents never enter retrieved context');
+    assert.doesNotMatch(context, /pinned-playbook\.md/, 'pinned documents never enter retrieved context');
+  } finally {
+    manager.modeContextRetriever = previousRetriever;
+    docDb.close();
   }
 });
 

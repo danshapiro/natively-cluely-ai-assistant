@@ -14,31 +14,18 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
 describe('Phase 4 — Hybrid RAG default in WhatToAnswerLLM', () => {
-  test('ModesManager exposes async buildRetrievedActiveModeContextBlockHybrid', () => {
-    const src = read('electron/services/ModesManager.ts');
-    assert.match(src, /async buildRetrievedActiveModeContextBlockHybrid\(/, 'must declare async hybrid method');
-    assert.match(src, /retrieveHybrid\(/, 'hybrid method must call into ModeContextRetriever.retrieveHybrid');
-    // Falls back to sync lexical when hybrid yields nothing.
-    assert.match(src, /buildRetrievedActiveModeContextBlock\(/, 'hybrid path must call lexical fallback if empty');
-  });
+  // Task 3 note: the old dual sync/hybrid method pairing and its
+  // source-containment guards were removed with the retrieval cutover; the
+  // single mode-scoped entry point now lives on ModesManager and its
+  // behavior is covered by ModeUploadIndexing / ModeRagFallbackTelemetry /
+  // ModeDocumentRetrievalIsolation / WtaHybridRetrievalBudget.
 
-  test('Hybrid wrapper emits rag_query / rag_hit / rag_lexical_fallback / rag_miss telemetry', () => {
+  test('Retrieved block emits rag_query / rag_hit / rag_lexical_fallback / rag_miss telemetry', () => {
     const src = read('electron/services/ModesManager.ts');
     assert.match(src, /name:\s*['"]rag_query['"]/, 'must emit rag_query');
     assert.match(src, /['"]rag_hit['"]/, 'must distinguish hybrid hits');
     assert.match(src, /['"]rag_lexical_fallback['"]/, 'must record lexical fallback');
     assert.match(src, /['"]rag_miss['"]/, 'must record empty result');
-  });
-
-  test('WhatToAnswerLLM prefers async hybrid when method exists, falls back to sync', () => {
-    const src = read('electron/llm/WhatToAnswerLLM.ts');
-    // Type slot for the new method (so callers can detect it).
-    assert.match(src, /buildRetrievedActiveModeContextBlockHybrid\?:/, 'type alias must declare optional hybrid method');
-    // Runtime branch: prefer hybrid, await it.
-    assert.match(src, /typeof this\.modesManager\.buildRetrievedActiveModeContextBlockHybrid\s*===\s*['"]function['"]/);
-    assert.match(src, /await this\.modesManager\.buildRetrievedActiveModeContextBlockHybrid\(/);
-    // Lexical fallback path remains.
-    assert.match(src, /this\.modesManager\.buildRetrievedActiveModeContextBlock\(/);
   });
 });
 

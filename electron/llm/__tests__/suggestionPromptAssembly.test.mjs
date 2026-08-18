@@ -104,7 +104,7 @@ test('WhatToAnswerLLM sends mode context only through user content at runtime', 
   };
   const modesManager = {
     getActiveModeSystemPromptSuffix: () => trustedSuffix,
-    buildRetrievedActiveModeContextBlock: () => untrustedContext,
+    buildRetrievedActiveModeContextBlock: async () => untrustedContext,
     buildActiveModeContextBlock: () => {
       rawFallbackCalled = true;
       return 'RAW_CONTEXT_SHOULD_NOT_BE_USED';

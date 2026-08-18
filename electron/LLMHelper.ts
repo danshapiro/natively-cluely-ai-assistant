@@ -1486,6 +1486,23 @@ CRITICAL RULES:
   }
 
   /**
+   * Task 3: mode-context retrieval is an async document lookup (was sync
+   * lexical). Cap it so a cold/hung embedder can't stall the manual-answer or
+   * suggestion paths; on timeout the turn proceeds without retrieved context
+   * (the same contract the WhatToAnswerLLM budget race uses).
+   */
+  private static readonly MODE_RETRIEVAL_BUDGET_MS = 1500;
+  private raceModeRetrieval(promise: Promise<string>, ms: number = LLMHelper.MODE_RETRIEVAL_BUDGET_MS): Promise<string> {
+    return Promise.race([
+      promise,
+      new Promise<string>(resolve => {
+        const timer = setTimeout(() => resolve(''), ms);
+        (timer as NodeJS.Timeout & { unref?: () => void }).unref?.();
+      }),
+    ]);
+  }
+
+  /**
    * Stable cache key for OpenAI's prompt-prefix caching. Hashing the system
    * prompt ties the key to the actual cached prefix bytes: mode/language/
    * custom-notes changes flip the key automatically, identical prefixes route
@@ -1533,11 +1550,12 @@ CRITICAL RULES:
       const { ModesManager } = require('./services/ModesManager');
       const modesMgr = ModesManager.getInstance();
       activeModePrompt = modesMgr.getActiveModeSystemPromptSuffix() ?? '';
-      // Gate the mode's customContext with a non-negotiation answer type so
-      // sensitive (salary/pricing) chunks are dropped on this generic suggestion
-      // path too — mirrors the _streamChatInner mode-injection site. This path
-      // has no negotiation-answer concept, so sensitive context never belongs here.
-      modeContextBlock = modesMgr.buildRetrievedActiveModeContextBlock(lastQuestion, context, 1800, 'general_meeting_answer') || '';
+      // Task 3: mode retrieval is mode-scoped over unpinned documents only;
+      // the mode's user-authored prompt is pinned separately by callers that
+      // want it, so there is nothing left to gate here.
+      modeContextBlock = await this.raceModeRetrieval(
+        modesMgr.buildRetrievedActiveModeContextBlock({ query: lastQuestion, transcript: context, tokenBudget: 1800 }),
+      ) || '';
     } catch (_modeErr: any) {
       console.warn('[LLMHelper] ModesManager load failed in generateSuggestion (non-fatal):', _modeErr?.message);
     }
@@ -3792,17 +3810,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         const { ModesManager } = require('./services/ModesManager');
         const modesMgr = ModesManager.getInstance();
         const modePromptSuffix = modesMgr.getActiveModeSystemPromptSuffix();
-        // D1/R1: scope the mode's customContext by the REAL answer type when the
-        // caller supplied one (modeAnswerType), so sensitive chunks (salary/
-        // pricing) are correctly gated — included ONLY for a negotiation answer,
-        // excluded everywhere else. Falls back to 'general_meeting_answer' (the
-        // prior hardcoded value) when no route was passed, so legacy callers are
-        // unchanged. Previously this was ALWAYS hardcoded, which both blocked
-        // sensitive context from legitimate negotiation turns AND mis-scoped
-        // every other answer type.
-        // PI v3 (W2): customContext is PINNED below (always-on), so retrieval is
-        // scoped to reference files only — the same text never ships twice.
-        const modeContextBlock = modesMgr.buildRetrievedActiveModeContextBlock(message, context, 1800, modeAnswerType(routeOptions), true);
+        // Task 3: mode retrieval is mode-scoped over unpinned documents (named
+        // options object). The mode's user-authored prompt is pinned below via
+        // getActiveModePinnedInstructions (sensitivity-scoped there), so the
+        // retrieved block is documents only — no duplicate customContext and no
+        // answerType/excludeCustomContext parameters remain.
+        const modeContextBlock = await this.raceModeRetrieval(
+          modesMgr.buildRetrievedActiveModeContextBlock({ query: message, transcript: context, tokenBudget: 1800 }),
+        );
         // The mode's user-authored "Real-time prompt", deterministic — applies on
         // every answer instead of only when retrieval happened to score it.
         // Sensitivity-scoped by answer type inside the accessor.

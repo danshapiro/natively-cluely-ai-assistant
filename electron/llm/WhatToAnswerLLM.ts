@@ -61,12 +61,10 @@ type ModesManagerType = {
         // (older builds / stubs) reads the active mode exactly as before.
         getActiveModeSystemPromptSuffix: (pinnedModeId?: string) => string;
         buildActiveModeContextBlock: () => string;
-        buildRetrievedActiveModeContextBlock: (query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string) => string;
-        // Phase 4: optional async hybrid retrieval (FTS + vector). Backwards
-        // compatible — older builds without this method still work via the
-        // sync lexical fallback. `answerType` (Phase 3) scopes the mode's
-        // customContext so sensitive chunks can't leak into the wrong answer.
-        buildRetrievedActiveModeContextBlockHybrid?: (query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string) => Promise<string>;
+        // Task 3: single mode-scoped retrieval entry point (named options
+        // object; hybrid retrieval with lexical fallback inside). `modeId`
+        // pins retrieval to the mode the answer was planned from.
+        buildRetrievedActiveModeContextBlock: (params: { modeId?: string; query: string; transcript?: string; tokenBudget?: number; topK?: number }) => Promise<string>;
         // PI v3 (W2): the always-pinned "Real-time prompt". Optional for older
         // module shapes (tests/stubs) — absence simply skips pinning.
         getActiveModePinnedInstructions?: (answerType?: AnswerType, pinnedModeId?: string) => string;
@@ -251,36 +249,46 @@ ANSWER SHAPE: ${intentResult.answerShape}
                             );
                             modeContextBlock = value;
                             if (timedOut) {
-                                console.warn(`[WhatToAnswerLLM] prefetched mode retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — using lexical fallback`);
+                                console.warn(`[WhatToAnswerLLM] prefetched mode retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — answering without mode context`);
                             }
-                        } else if (typeof modesManager.buildRetrievedActiveModeContextBlockHybrid === 'function') {
-                            // Cap the hybrid (embedding) retrieval so a cold/slow
-                            // embedder can't stall first-token for up to 30s. On
-                            // timeout we fall through to the synchronous lexical
-                            // retriever below, which needs no embedding round-trip.
-                            // pinnedModeId (#6): retrieve from the SAME mode the
+                        } else if (typeof modesManager.buildRetrievedActiveModeContextBlock === 'function') {
+                            // Cap the retrieval so a cold/slow embedder can't
+                            // stall first-token for up to the embedder's own
+                            // 30s timeout. On timeout this turn answers without
+                            // retrieved context (Task 3: the retriever already
+                            // falls back to lexical internally when the provider
+                            // is unavailable; a timeout here means it is HUNG,
+                            // not merely down).
+                            // modeId pin (#6): retrieve from the SAME mode the
                             // answer was planned from, not a mid-request switch.
                             const { value, timedOut } = await raceWithBudget(
-                                modesManager.buildRetrievedActiveModeContextBlockHybrid(
-                                    cleanedTranscript, cleanedTranscript, 1800, answerPlan?.answerType, true, requestSnapshot?.modeUniqueId,
-                                ),
+                                modesManager.buildRetrievedActiveModeContextBlock({
+                                    modeId: requestSnapshot?.modeUniqueId,
+                                    query: cleanedTranscript,
+                                    transcript: cleanedTranscript,
+                                    tokenBudget: 1800,
+                                }),
                                 HYBRID_RETRIEVAL_BUDGET_MS,
                                 '',
                             );
                             modeContextBlock = value;
                             if (timedOut) {
-                                console.warn(`[WhatToAnswerLLM] hybrid retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — using lexical fallback`);
+                                console.warn(`[WhatToAnswerLLM] mode retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — answering without mode context`);
                             }
-                        }
-                        if (!modeContextBlock) {
-                            // excludeCustomContext (PI v3 W2): the mode's
-                            // customContext is PINNED below — keep retrieval to
-                            // reference files only so the text never ships twice.
-                            modeContextBlock = modesManager.buildRetrievedActiveModeContextBlock(cleanedTranscript, cleanedTranscript, 1800, answerPlan?.answerType, true, requestSnapshot?.modeUniqueId);
                         }
                     } else if (await this.llmHelper.canUseLocalFallback(false)) {
                         console.warn('[ScopeFallback] reference_files denied for cloud; routing to Ollama');
-                        modeContextBlock = modesManager.buildRetrievedActiveModeContextBlock(cleanedTranscript, cleanedTranscript, 1800, answerPlan?.answerType, true, requestSnapshot?.modeUniqueId);
+                        const { value } = await raceWithBudget(
+                            modesManager.buildRetrievedActiveModeContextBlock({
+                                modeId: requestSnapshot?.modeUniqueId,
+                                query: cleanedTranscript,
+                                transcript: cleanedTranscript,
+                                tokenBudget: 1800,
+                            }),
+                            HYBRID_RETRIEVAL_BUDGET_MS,
+                            '',
+                        );
+                        modeContextBlock = value;
                     } else {
                         console.warn('[ScopeFallback] reference_files denied; Ollama unavailable, omitting from context');
                     }

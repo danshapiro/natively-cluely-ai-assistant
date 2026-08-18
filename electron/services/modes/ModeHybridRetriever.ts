@@ -1,16 +1,27 @@
 // electron/services/modes/ModeHybridRetriever.ts
-// Hybrid retrieval for mode reference files combining FTS/BM25 + vector semantic search.
+// Hybrid retrieval for unpinned mode documents combining FTS/BM25 + vector semantic search.
 // Falls back to lexical-only if embedding provider is unavailable (graceful degradation).
-// Supports incremental index updates via file-hash tracking.
+// Supports incremental index updates via content-hash tracking.
+//
+// Task 3 (modes/documents unification): the retrieval entry point is
+// store/retriever-driven — `retrieveForMode({ modeId, ... })` loads the
+// mode's unpinned documents from the injected ModeDocumentStore. Callers can
+// never pass document lists, so retrieval isolation cannot depend on caller
+// discipline. Chunk/index state is keyed by the shared `document_id` whose
+// identity is the full SHA-256 content hash (Task 2) — never the legacy
+// 10k-prefix hash and never a per-mode file id.
 
-import { ModeReferenceFile } from '../ModesManager';
-import { VectorStore, ScoredChunk } from '../../rag/VectorStore';
+import type { ModeDocument } from './ModeDocumentTypes';
+import { sha256Text } from './ModeDocumentTypes';
+import { ensureModeDocumentSchema } from './ModeDocumentSchema';
+import type { ModeDocumentStore } from './ModeDocumentStore';
+import { VectorStore } from '../../rag/VectorStore';
 import { EmbeddingPipeline } from '../../rag/EmbeddingPipeline';
 import Database from 'better-sqlite3';
 
 export interface ModeRetrievedChunk {
-    sourceId: string;
-    fileName: string;
+    documentId: string;
+    displayName: string;
     text: string;
     chunkIndex: number;
     score: number;
@@ -24,21 +35,23 @@ export interface ModeRetrievedContext {
     formattedContext: string;
     usedFallback: boolean;
     usedHybrid: boolean;
+    /** Number of unpinned documents the requesting mode exposed to retrieval. */
+    documentCount: number;
 }
 
-// Index state for tracking which files have been embedded
-export interface ModeReferenceIndexState {
-    fileId: string;
-    fileHash: string;
+// Index state for tracking which documents have been embedded
+export interface ModeDocumentIndexState {
+    documentId: string;
+    contentHash: string;
     indexedAt: number;
     chunkCount: number;
     /** PI v3 (W3): upload-time index lifecycle. 'ready' = chunk vectors persisted. */
-    status: ModeReferenceIndexStatus;
+    status: ModeDocumentIndexStatus;
     /** Composite embedding-space key the stored vectors were produced in. */
     embeddingSpace: string | null;
 }
 
-export type ModeReferenceIndexStatus = 'pending' | 'indexing' | 'ready' | 'failed' | 'lexical_only';
+export type ModeDocumentIndexStatus = 'pending' | 'indexing' | 'ready' | 'failed' | 'lexical_only';
 
 const DEFAULT_TOKEN_BUDGET = 1800;
 const DEFAULT_TOP_K = 6;
@@ -80,26 +93,18 @@ function wordsOf(text: string): string[] {
         .filter(word => word.length > 2);
 }
 
-// Content-aware hash using cityhash-style simple hash
-// Uses polynomial rolling hash for speed and reasonable distribution
-function hashContent(content: string): string {
-    // Use a polynomial hash similar to what compilers do for string hashing
-    // This gives different hashes for similar-but-different content
-    let hash = 0;
-    const str = content.slice(0, 10000); // Only hash first 10k chars for speed
-    for (let i = 0; i < str.length; i++) {
-        // 31 * hash + char - same as Java's String.hashCode
-        hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
-    }
-    // Include length to differentiate short vs long content with same prefix
-    hash = ((hash << 5) - hash + content.length) | 0;
-    // Use unsigned to avoid sign issues
-    return (hash >>> 0).toString(16).padStart(8, '0');
+/**
+ * Full-content identity for cache freshness + index-state comparison. Always
+ * the document's SHA-256 `content_hash` assigned by the repository; computed
+ * here only as a fallback for doc-shaped test fixtures.
+ */
+function documentContentHash(doc: ModeDocument, content: string): string {
+    return doc.contentHash || sha256Text(content);
 }
 
 interface ChunkCandidate {
-    sourceId: string;
-    fileName: string;
+    documentId: string;
+    displayName: string;
     text: string;
     chunkIndex: number;
     ftsScore: number;
@@ -110,80 +115,57 @@ export class ModeHybridRetriever {
     private embeddingPipeline: EmbeddingPipeline;
     private vectorStore: VectorStore;
     private db: Database.Database;
-    // Per-file chunk cache keyed by file id. Chunking a reference file is pure and
-    // deterministic for a given content, but getModeFileChunks() re-ran chunkText()
+    private documentStore: Pick<ModeDocumentStore, 'getUnpinnedDocumentsForRetrieval'>;
+    // Per-document chunk cache keyed by document id. Chunking a document is pure and
+    // deterministic for a given content, but getModeDocumentChunks() re-ran chunkText()
     // on every query (audit finding #8). Cache the chunk text keyed by content hash
-    // so repeated questions against the same unchanged file skip the re-chunk; a
-    // changed file (hash mismatch) re-chunks and refreshes the entry. Invalidated
-    // on removeFileIndex/removeFile. Bounded only by the number of reference files,
+    // so repeated questions against the same unchanged document skip the re-chunk; a
+    // changed document (hash mismatch) re-chunks and refreshes the entry. Invalidated
+    // on removeDocumentIndex. Bounded only by the number of mode documents,
     // which is already a small, user-curated set.
     private chunkCache = new Map<string, { hash: string; chunks: string[] }>();
 
-    constructor(db: Database.Database, vectorStore: VectorStore, embeddingPipeline: EmbeddingPipeline) {
+    constructor(
+        db: Database.Database,
+        vectorStore: VectorStore,
+        embeddingPipeline: EmbeddingPipeline,
+        documentStore: Pick<ModeDocumentStore, 'getUnpinnedDocumentsForRetrieval'>,
+    ) {
         this.db = db;
         this.vectorStore = vectorStore;
         this.embeddingPipeline = embeddingPipeline;
-        this.ensureIndexTable();
+        this.documentStore = documentStore;
+        this.ensureIndexTables();
     }
 
     /**
-     * Ensure the mode_reference_index_state table exists
+     * Ensure the document chunk/index tables exist. The DDL lives in the
+     * shared ModeDocumentSchema initializer (Task 2) so the retriever, the
+     * repository, migrations, and one-time ports all see identical tables.
      */
-    private ensureIndexTable(): void {
+    private ensureIndexTables(): void {
         try {
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS mode_reference_index_state (
-                    file_id TEXT PRIMARY KEY,
-                    file_hash TEXT NOT NULL,
-                    indexed_at INTEGER NOT NULL,
-                    chunk_count INTEGER NOT NULL DEFAULT 0
-                );
-            `);
-            // PI v3 (W3): persisted chunk text + vectors so the hot path embeds
-            // ONLY the query. embedding BLOB is a Float32Array buffer;
-            // embedding_space is the composite `${name}:${model}:${dims}` key —
-            // vectors are only comparable within the same space (the v1→v2
-            // migration trap), so retrieval must check it before cosine.
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS mode_reference_chunks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    file_id TEXT NOT NULL,
-                    chunk_index INTEGER NOT NULL,
-                    text TEXT NOT NULL,
-                    embedding BLOB,
-                    embedding_space TEXT,
-                    created_at INTEGER NOT NULL,
-                    UNIQUE(file_id, chunk_index)
-                );
-                CREATE INDEX IF NOT EXISTS idx_mode_ref_chunks_file ON mode_reference_chunks(file_id);
-            `);
-            // Older installs created index_state without the lifecycle columns.
-            for (const col of [
-                "ALTER TABLE mode_reference_index_state ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
-                'ALTER TABLE mode_reference_index_state ADD COLUMN embedding_space TEXT',
-            ]) {
-                try { this.db.exec(col); } catch { /* column exists */ }
-            }
+            ensureModeDocumentSchema(this.db);
         } catch (e) {
-            console.warn('[ModeHybridRetriever] Failed to create index state table:', e);
+            console.warn('[ModeHybridRetriever] Failed to ensure document index tables:', e);
         }
     }
 
     /**
-     * Check if a file needs re-indexing by comparing its content hash
+     * Check if a document needs re-indexing by comparing its content hash
      */
-    private getIndexState(fileId: string): ModeReferenceIndexState | null {
+    private getIndexState(documentId: string): ModeDocumentIndexState | null {
         try {
             const row = this.db.prepare(
-                'SELECT file_id, file_hash, indexed_at, chunk_count, status, embedding_space FROM mode_reference_index_state WHERE file_id = ?'
-            ).get(fileId) as any;
+                'SELECT document_id, content_hash, indexed_at, chunk_count, status, embedding_space FROM mode_document_index_state WHERE document_id = ?'
+            ).get(documentId) as any;
             if (!row) return null;
             return {
-                fileId: row.file_id,
-                fileHash: row.file_hash,
+                documentId: row.document_id,
+                contentHash: row.content_hash,
                 indexedAt: row.indexed_at,
                 chunkCount: row.chunk_count,
-                status: (row.status as ModeReferenceIndexStatus) || 'pending',
+                status: (row.status as ModeDocumentIndexStatus) || 'pending',
                 embeddingSpace: row.embedding_space ?? null,
             };
         } catch (e) {
@@ -192,25 +174,25 @@ export class ModeHybridRetriever {
     }
 
     /**
-     * Update the index state for a file after embedding its chunks
+     * Update the index state for a document after embedding its chunks
      */
-    private updateIndexState(fileId: string, contentHash: string, chunkCount: number, status: ModeReferenceIndexStatus = 'ready', embeddingSpace: string | null = null): void {
+    private updateIndexState(documentId: string, contentHash: string, chunkCount: number, status: ModeDocumentIndexStatus = 'ready', embeddingSpace: string | null = null): void {
         try {
             this.db.prepare(`
-                INSERT OR REPLACE INTO mode_reference_index_state (file_id, file_hash, indexed_at, chunk_count, status, embedding_space)
+                INSERT OR REPLACE INTO mode_document_index_state (document_id, content_hash, indexed_at, chunk_count, status, embedding_space)
                 VALUES (?, ?, ?, ?, ?, ?)
-            `).run(fileId, contentHash, Date.now(), chunkCount, status, embeddingSpace);
+            `).run(documentId, contentHash, Date.now(), chunkCount, status, embeddingSpace);
         } catch (e) {
             console.warn('[ModeHybridRetriever] Failed to update index state:', e);
         }
     }
 
     /**
-     * Remove index state for a deleted file
+     * Remove index state for a deleted document
      */
-    private removeIndexState(fileId: string): void {
+    private removeIndexState(documentId: string): void {
         try {
-            this.db.prepare('DELETE FROM mode_reference_index_state WHERE file_id = ?').run(fileId);
+            this.db.prepare('DELETE FROM mode_document_index_state WHERE document_id = ?').run(documentId);
         } catch (e) {
             console.warn('[ModeHybridRetriever] Failed to remove index state:', e);
         }
@@ -218,9 +200,9 @@ export class ModeHybridRetriever {
 
     // ── PI v3 (W3): upload-time indexing ──────────────────────────────────
 
-    /** Public view of a file's index status (for the Modes Manager UI badge). */
-    public getFileIndexStatus(fileId: string): { status: ModeReferenceIndexStatus; chunkCount: number } {
-        const state = this.getIndexState(fileId);
+    /** Public view of a document's index status (for the Modes Manager UI badge). */
+    public getDocumentIndexStatus(documentId: string): { status: ModeDocumentIndexStatus; chunkCount: number } {
+        const state = this.getIndexState(documentId);
         if (!state) return { status: 'pending', chunkCount: 0 };
         // A space mismatch means the stored vectors are unusable with the
         // current provider — report as pending so the UI shows re-indexing.
@@ -232,34 +214,34 @@ export class ModeHybridRetriever {
     }
 
     /**
-     * Chunk + embed + persist one reference file's vectors. Called at UPLOAD
+     * Chunk + embed + persist one mode document's vectors. Called at UPLOAD
      * time (fire-and-forget from the IPC handler) and at mode ACTIVATION
      * (prewarm), so the per-question hot path only ever embeds the query.
      *
      * Idempotent: re-indexes only when the content hash or the embedding space
-     * changed. Serialized per file via an in-flight map (a double upload or
+     * changed. Serialized per document via an in-flight map (a double upload or
      * upload+activate race embeds once). Never throws — a failure records
      * status 'failed' (embedding outage → 'lexical_only') and retrieval
-     * degrades to lexical for that file.
+     * degrades to lexical for that document.
      */
     private inflightIndex = new Map<string, Promise<void>>();
 
-    public async indexFile(file: ModeReferenceFile): Promise<void> {
-        const existing = this.inflightIndex.get(file.id);
+    public async indexDocument(doc: ModeDocument): Promise<void> {
+        const existing = this.inflightIndex.get(doc.documentId);
         if (existing) return existing;
-        const job = this.indexFileInner(file).finally(() => this.inflightIndex.delete(file.id));
-        this.inflightIndex.set(file.id, job);
+        const job = this.indexDocumentInner(doc).finally(() => this.inflightIndex.delete(doc.documentId));
+        this.inflightIndex.set(doc.documentId, job);
         return job;
     }
 
-    private async indexFileInner(file: ModeReferenceFile): Promise<void> {
-        const content = (file.content || '').trim();
+    private async indexDocumentInner(doc: ModeDocument): Promise<void> {
+        const content = (doc.content || '').trim();
         if (!content) return;
-        const contentHash = hashContent(content);
+        const contentHash = documentContentHash(doc, content);
         const activeSpace = this.embeddingPipeline.getActiveSpaceKey?.() ?? null;
 
-        const state = this.getIndexState(file.id);
-        if (state && state.status === 'ready' && state.fileHash === contentHash && state.embeddingSpace === activeSpace) {
+        const state = this.getIndexState(doc.documentId);
+        if (state && state.status === 'ready' && state.contentHash === contentHash && state.embeddingSpace === activeSpace) {
             return; // up to date
         }
 
@@ -269,41 +251,41 @@ export class ModeHybridRetriever {
         if (!this.isEmbeddingAvailable() || !activeSpace) {
             // No embedder: persist chunk TEXT (lexical retrieval still wins a
             // re-chunk per query) and mark lexical_only so prewarm retries later.
-            this.persistChunks(file.id, chunks, null, null);
-            this.updateIndexState(file.id, contentHash, chunks.length, 'lexical_only', null);
+            this.persistChunks(doc.documentId, chunks, null, null);
+            this.updateIndexState(doc.documentId, contentHash, chunks.length, 'lexical_only', null);
             return;
         }
 
-        this.updateIndexState(file.id, contentHash, chunks.length, 'indexing', activeSpace);
+        this.updateIndexState(doc.documentId, contentHash, chunks.length, 'indexing', activeSpace);
         try {
             const embeddings = await this.embeddingPipeline.getEmbeddings(chunks);
             if (!Array.isArray(embeddings) || embeddings.length !== chunks.length) {
                 throw new Error(`batch embed returned ${embeddings?.length ?? 'none'} vectors for ${chunks.length} chunks`);
             }
-            this.persistChunks(file.id, chunks, embeddings, activeSpace);
-            this.updateIndexState(file.id, contentHash, chunks.length, 'ready', activeSpace);
+            this.persistChunks(doc.documentId, chunks, embeddings, activeSpace);
+            this.updateIndexState(doc.documentId, contentHash, chunks.length, 'ready', activeSpace);
         } catch (e) {
-            console.warn(`[ModeHybridRetriever] indexFile failed for ${file.fileName}:`, e instanceof Error ? e.message : e);
+            console.warn(`[ModeHybridRetriever] indexDocument failed for ${doc.displayName}:`, e instanceof Error ? e.message : e);
             // Keep the chunk text for lexical retrieval; mark failed for retry.
-            this.persistChunks(file.id, chunks, null, null);
-            this.updateIndexState(file.id, contentHash, chunks.length, 'failed', null);
+            this.persistChunks(doc.documentId, chunks, null, null);
+            this.updateIndexState(doc.documentId, contentHash, chunks.length, 'failed', null);
         }
     }
 
-    private persistChunks(fileId: string, chunks: string[], embeddings: number[][] | null, space: string | null): void {
+    private persistChunks(documentId: string, chunks: string[], embeddings: number[][] | null, space: string | null): void {
         try {
-            const del = this.db.prepare('DELETE FROM mode_reference_chunks WHERE file_id = ?');
+            const del = this.db.prepare('DELETE FROM mode_document_chunks WHERE document_id = ?');
             const ins = this.db.prepare(`
-                INSERT INTO mode_reference_chunks (file_id, chunk_index, text, embedding, embedding_space, created_at)
+                INSERT INTO mode_document_chunks (document_id, chunk_index, text, embedding, embedding_space, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
             `);
             const txn = this.db.transaction(() => {
-                del.run(fileId);
+                del.run(documentId);
                 const now = Date.now();
                 for (let i = 0; i < chunks.length; i++) {
                     const vec = embeddings?.[i];
                     const blob = vec ? Buffer.from(new Float32Array(vec).buffer) : null;
-                    ins.run(fileId, i, chunks[i], blob, vec ? space : null, now);
+                    ins.run(documentId, i, chunks[i], blob, vec ? space : null, now);
                 }
             });
             txn();
@@ -312,36 +294,36 @@ export class ModeHybridRetriever {
         }
     }
 
-    /** Remove a deleted file's chunks + index state. */
-    public removeFileIndex(fileId: string): void {
+    /** Remove a deleted document's chunks + index state. */
+    public removeDocumentIndex(documentId: string): void {
         try {
-            this.db.prepare('DELETE FROM mode_reference_chunks WHERE file_id = ?').run(fileId);
+            this.db.prepare('DELETE FROM mode_document_chunks WHERE document_id = ?').run(documentId);
         } catch (e) {
-            console.warn('[ModeHybridRetriever] removeFileIndex failed:', e);
+            console.warn('[ModeHybridRetriever] removeDocumentIndex failed:', e);
         }
-        this.removeIndexState(fileId);
-        this.chunkCache.delete(fileId);
+        this.removeIndexState(documentId);
+        this.chunkCache.delete(documentId);
     }
 
     /**
-     * Load persisted chunk vectors for a set of files, keyed by
-     * `${fileId}:${chunkIndex}`. Only vectors produced in `space` are returned
+     * Load persisted chunk vectors for a set of documents, keyed by
+     * `${documentId}:${chunkIndex}`. Only vectors produced in `space` are returned
      * — a space mismatch is treated as un-indexed (degrade to lexical), never
      * compared cross-space.
      */
-    private loadPersistedEmbeddings(fileIds: string[], space: string): Map<string, number[]> {
+    private loadPersistedEmbeddings(documentIds: string[], space: string): Map<string, number[]> {
         const out = new Map<string, number[]>();
-        if (fileIds.length === 0) return out;
+        if (documentIds.length === 0) return out;
         try {
-            const placeholders = fileIds.map(() => '?').join(',');
+            const placeholders = documentIds.map(() => '?').join(',');
             const rows = this.db.prepare(`
-                SELECT file_id, chunk_index, embedding FROM mode_reference_chunks
-                WHERE file_id IN (${placeholders}) AND embedding IS NOT NULL AND embedding_space = ?
-            `).all(...fileIds, space) as any[];
+                SELECT document_id, chunk_index, embedding FROM mode_document_chunks
+                WHERE document_id IN (${placeholders}) AND embedding IS NOT NULL AND embedding_space = ?
+            `).all(...documentIds, space) as any[];
             for (const row of rows) {
                 const buf: Buffer = row.embedding;
                 const vec = Array.from(new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4));
-                out.set(`${row.file_id}:${row.chunk_index}`, vec);
+                out.set(`${row.document_id}:${row.chunk_index}`, vec);
             }
         } catch (e) {
             console.warn('[ModeHybridRetriever] loadPersistedEmbeddings failed:', e);
@@ -350,32 +332,32 @@ export class ModeHybridRetriever {
     }
 
     /**
-     * Parse mode reference files from JSON-serialized storage in mode_reference_files table
+     * Chunk every unpinned mode document into scoreable candidates.
      */
-    private getModeFileChunks(files: ModeReferenceFile[]): ChunkCandidate[] {
+    private getModeDocumentChunks(documents: ModeDocument[]): ChunkCandidate[] {
         const candidates: ChunkCandidate[] = [];
 
-        for (const file of files) {
-            if (!file.content.trim()) continue;
+        for (const doc of documents) {
+            if (!doc.content.trim()) continue;
 
-            const content = file.content.trim();
-            const contentHash = hashContent(content);
+            const content = doc.content.trim();
+            const contentHash = documentContentHash(doc, content);
 
             // Reuse cached chunks when the content is unchanged; otherwise re-chunk
             // and refresh the cache (audit finding #8 — was re-chunking every query).
             let chunks: string[];
-            const cached = this.chunkCache.get(file.id);
+            const cached = this.chunkCache.get(doc.documentId);
             if (cached && cached.hash === contentHash) {
                 chunks = cached.chunks;
             } else {
                 chunks = this.chunkText(content);
-                this.chunkCache.set(file.id, { hash: contentHash, chunks });
+                this.chunkCache.set(doc.documentId, { hash: contentHash, chunks });
             }
 
             for (let i = 0; i < chunks.length; i++) {
                 candidates.push({
-                    sourceId: file.id,
-                    fileName: file.fileName || 'unknown',
+                    documentId: doc.documentId,
+                    displayName: doc.displayName || 'unknown',
                     text: chunks[i],
                     chunkIndex: i,
                     ftsScore: 0,  // Computed later per query
@@ -566,47 +548,49 @@ export class ModeHybridRetriever {
     }
 
     /**
-     * Main retrieval entry point - hybrid FTS + vector search
+     * Main retrieval entry point — mode-scoped hybrid FTS + vector search.
+     *
+     * The ONLY public retrieval method. The mode's unpinned documents are
+     * loaded through the injected document store by `modeId`; callers can
+     * never supply a document list, so retrieval isolation is structural.
      */
-    async retrieve(params: {
-        query: string;
+    public async retrieveForMode(params: {
         modeId: string;
-        files: ModeReferenceFile[];
+        query: string;
+        transcript?: string;
         tokenBudget?: number;
         topK?: number;
-        /**
-         * When false (default), the retriever assumes the caller has NOT
-         * accumulated transcript context yet (typed query, start of session).
-         * In that case the minimum-combined-score floor is scaled down by
-         * `min(1, querySize / 5)` to compensate for the mechanically lower
-         * theoretical max score on short bare queries. Pass `true` once a
-         * meaningful transcript is in the query string so that the full
-         * 0.15 floor applies. See FINDING-001 in
-         * docs/testing/MODES_PROFILE_INTELLIGENCE_BUGFIX_LOG.md.
-         */
-        hasTranscript?: boolean;
     }): Promise<ModeRetrievedContext> {
         const {
-            query,
-            files,
+            modeId,
             tokenBudget = DEFAULT_TOKEN_BUDGET,
             topK = DEFAULT_TOP_K,
-            hasTranscript = false
         } = params;
+        const documents = this.documentStore.getUnpinnedDocumentsForRetrieval(modeId);
 
-        // If no files, return empty
-        if (files.length === 0) {
+        // If no documents, return empty
+        if (documents.length === 0) {
             return {
                 chunks: [],
                 formattedContext: '',
                 usedFallback: false,
-                usedHybrid: false
+                usedHybrid: false,
+                documentCount: 0,
             };
         }
 
-        // Get query words for FTS scoring
-        const queryText = query.trim();
+        const queryText = `${params.query}\n${params.transcript ?? ''}`.trim();
         const queryWords = new Set(wordsOf(queryText));
+        /**
+         * When false (no transcript), the retriever assumes the caller has NOT
+         * accumulated transcript context yet (typed query, start of session).
+         * In that case the minimum-combined-score floor is scaled down by
+         * `min(1, querySize / 5)` to compensate for the mechanically lower
+         * theoretical max score on short bare queries. Once a meaningful
+         * transcript is in the query string the full 0.15 floor applies. See
+         * FINDING-001 in docs/testing/MODES_PROFILE_INTELLIGENCE_BUGFIX_LOG.md.
+         */
+        const hasTranscript = !!params.transcript && params.transcript.trim().length > 0;
 
         // Zero-token query short-circuit: if the user input collapses to no
         // searchable tokens after stripping <=2-char words / possessives /
@@ -617,23 +601,25 @@ export class ModeHybridRetriever {
                 chunks: [],
                 formattedContext: '',
                 usedFallback: true,
-                usedHybrid: false
+                usedHybrid: false,
+                documentCount: documents.length,
             };
         }
 
-        // Get chunks from all files
-        const allCandidates = this.getModeFileChunks(files);
+        // Get chunks from all unpinned documents
+        const allCandidates = this.getModeDocumentChunks(documents);
 
         if (allCandidates.length === 0) {
             return {
                 chunks: [],
                 formattedContext: '',
                 usedFallback: false,
-                usedHybrid: false
+                usedHybrid: false,
+                documentCount: documents.length,
             };
         }
 
-        // Adaptive threshold — see comment on `hasTranscript` parameter above.
+        // Adaptive threshold — see comment above.
         const adaptiveThreshold = hasTranscript
             ? MIN_COMBINED_SCORE
             : MIN_COMBINED_SCORE * Math.min(1, queryWords.size / 5);
@@ -643,14 +629,14 @@ export class ModeHybridRetriever {
         // Try hybrid retrieval first, fall back to lexical-only
         if (this.isEmbeddingAvailable()) {
             try {
-                candidates = await this.performHybridRetrieval(allCandidates, queryWords, queryText, adaptiveThreshold, files);
+                candidates = await this.performHybridRetrieval(allCandidates, queryWords, queryText, adaptiveThreshold, documents);
             } catch (error) {
                 console.warn('[ModeHybridRetriever] Hybrid retrieval failed, falling back to lexical:', error);
                 this.emitFallbackTelemetry({
                     reason: 'hybrid_threw',
                     candidateCount: allCandidates.length,
                     queryTokenCount: queryWords.size,
-                    modeId: params.modeId,
+                    modeId,
                     errorClass: error instanceof Error ? error.constructor.name : typeof error,
                 });
                 candidates = this.performLexicalRetrieval(allCandidates, queryWords, adaptiveThreshold);
@@ -661,7 +647,7 @@ export class ModeHybridRetriever {
                 reason: 'embedding_unavailable',
                 candidateCount: allCandidates.length,
                 queryTokenCount: queryWords.size,
-                modeId: params.modeId,
+                modeId,
             });
             candidates = this.performLexicalRetrieval(allCandidates, queryWords, adaptiveThreshold);
         }
@@ -673,19 +659,19 @@ export class ModeHybridRetriever {
             return scoreB - scoreA;
         });
 
-        // Deduplicate: keep highest-scoring chunk per file
+        // Deduplicate: keep highest-scoring chunk per document
         const deduped = this.deduplicateChunks(candidates);
 
         // Enforce token budget
-        const selected = this.enforceTokenBudget(deduped, tokenBudget);
+        const selected = this.enforceTokenBudget(deduped, tokenBudget, topK);
 
         // Format output with citations
         const formattedContext = this.formatContext(selected);
 
         return {
             chunks: selected.map(c => ({
-                sourceId: c.sourceId,
-                fileName: c.fileName,
+                documentId: c.documentId,
+                displayName: c.displayName,
                 text: c.text,
                 chunkIndex: c.chunkIndex,
                 score: this.combinedScore(c.ftsScore, c.vectorScore, FTS_WEIGHT),
@@ -695,7 +681,8 @@ export class ModeHybridRetriever {
             })),
             formattedContext,
             usedFallback: !this.isEmbeddingAvailable(),
-            usedHybrid: this.isEmbeddingAvailable()
+            usedHybrid: this.isEmbeddingAvailable(),
+            documentCount: documents.length,
         };
     }
 
@@ -707,10 +694,10 @@ export class ModeHybridRetriever {
         queryWords: Set<string>,
         queryText: string,
         minScore: number = MIN_COMBINED_SCORE,
-        files: ModeReferenceFile[] = []
+        documents: ModeDocument[] = []
     ): Promise<ChunkCandidate[]> {
         // Embed query — the ONLY embedding round-trip on the hot path (PI v3,
-        // W3). Chunk vectors are persisted at UPLOAD time (indexFile) and
+        // W3). Chunk vectors are persisted at UPLOAD time (indexDocument) and
         // loaded from SQLite below; the per-question cost is one query embed
         // + a cosine loop, instead of the old re-embed-every-chunk JIT path
         // that burned the latency budget on every turn.
@@ -722,20 +709,20 @@ export class ModeHybridRetriever {
         }
 
         const activeSpace = this.embeddingPipeline.getActiveSpaceKey?.() ?? null;
-        const fileIds = [...new Set(candidates.map(c => c.sourceId))];
+        const documentIds = [...new Set(candidates.map(c => c.documentId))];
         // Space identity gate: vectors are only comparable within the same
         // composite space — a provider/model/dims change makes stored vectors
         // unusable (NEVER cross-compare; cosine across spaces is semantically
         // random). Mismatched/missing vectors fall through to the ephemeral
         // embed below and re-indexing is scheduled in the background.
-        const persisted = activeSpace ? this.loadPersistedEmbeddings(fileIds, activeSpace) : new Map<string, number[]>();
+        const persisted = activeSpace ? this.loadPersistedEmbeddings(documentIds, activeSpace) : new Map<string, number[]>();
 
         // Chunks WITHOUT a usable persisted vector (cold DB, brand-new upload,
         // provider/space change) keep the pre-W3 behavior: batch-embed them
         // ephemerally for THIS query so semantic matching never regresses.
         // Once upload-time indexing lands (kicked below), this list is empty
         // and the hot path is one query embed + a cosine loop.
-        const missing = candidates.filter(c => !persisted.has(`${c.sourceId}:${c.chunkIndex}`));
+        const missing = candidates.filter(c => !persisted.has(`${c.documentId}:${c.chunkIndex}`));
         const ephemeral = new Map<string, number[]>();
         if (missing.length > 0) {
             const missingTexts = missing.map(c => c.text);
@@ -749,7 +736,7 @@ export class ModeHybridRetriever {
                     vecs = await Promise.all(missingTexts.map(text => this.embeddingPipeline.getEmbedding(text)));
                 }
                 if (Array.isArray(vecs) && vecs.length === missingTexts.length) {
-                    missing.forEach((c, i) => { if (vecs[i]) ephemeral.set(`${c.sourceId}:${c.chunkIndex}`, vecs[i]); });
+                    missing.forEach((c, i) => { if (vecs[i]) ephemeral.set(`${c.documentId}:${c.chunkIndex}`, vecs[i]); });
                 } else {
                     console.warn(`[ModeHybridRetriever] Batch embed returned ${vecs?.length ?? 'undefined'} vectors for ${missingTexts.length} chunks; vector path will be partially lexical-only.`);
                 }
@@ -763,10 +750,10 @@ export class ModeHybridRetriever {
             // Schedule (fire-and-forget) persistence so the NEXT question is a
             // pure index lookup. Never awaited — no added hot-path latency.
             if (activeSpace) {
-                const missingFileIds = new Set(missing.map(c => c.sourceId));
-                for (const file of files) {
-                    if (missingFileIds.has(file.id) && file.content?.trim()) {
-                        this.indexFile(file).catch(() => { /* logged inside */ });
+                const missingDocumentIds = new Set(missing.map(c => c.documentId));
+                for (const doc of documents) {
+                    if (missingDocumentIds.has(doc.documentId) && doc.content?.trim()) {
+                        this.indexDocument(doc).catch(() => { /* logged inside */ });
                     }
                 }
             }
@@ -775,14 +762,14 @@ export class ModeHybridRetriever {
         // Compute combined scores from persisted or ephemeral vectors.
         const scored: ChunkCandidate[] = [];
         for (const candidate of candidates) {
-            const key = `${candidate.sourceId}:${candidate.chunkIndex}`;
+            const key = `${candidate.documentId}:${candidate.chunkIndex}`;
             const ftsScore = this.computeFtsScore(candidate.text, queryWords);
             const vec = persisted.get(key) ?? ephemeral.get(key);
             const vectorScore = vec ? this.computeVectorScore(queryEmbedding, vec) : 0;
             scored.push({ ...candidate, ftsScore, vectorScore });
         }
 
-        // Filter by minimum combined score (adaptive — see retrieve()).
+        // Filter by minimum combined score (adaptive — see retrieveForMode()).
         return scored.filter(c => {
             const combined = this.combinedScore(c.ftsScore, c.vectorScore, FTS_WEIGHT);
             return combined >= minScore;
@@ -807,32 +794,32 @@ export class ModeHybridRetriever {
     }
 
     /**
-     * Deduplicate chunks from the same file, keeping highest-scoring
+     * Deduplicate chunks from the same document, keeping highest-scoring
      */
     private deduplicateChunks(candidates: ChunkCandidate[]): ChunkCandidate[] {
-        const bestByFile = new Map<string, ChunkCandidate>();
+        const bestByDocument = new Map<string, ChunkCandidate>();
 
         for (const candidate of candidates) {
-            const existing = bestByFile.get(candidate.sourceId);
+            const existing = bestByDocument.get(candidate.documentId);
             const currentScore = this.combinedScore(candidate.ftsScore, candidate.vectorScore, FTS_WEIGHT);
 
             if (!existing) {
-                bestByFile.set(candidate.sourceId, candidate);
+                bestByDocument.set(candidate.documentId, candidate);
             } else {
                 const existingScore = this.combinedScore(existing.ftsScore, existing.vectorScore, FTS_WEIGHT);
                 if (currentScore > existingScore) {
-                    bestByFile.set(candidate.sourceId, candidate);
+                    bestByDocument.set(candidate.documentId, candidate);
                 }
             }
         }
 
-        return Array.from(bestByFile.values());
+        return Array.from(bestByDocument.values());
     }
 
     /**
      * Enforce token budget by selecting highest-scoring chunks that fit
      */
-    private enforceTokenBudget(candidates: ChunkCandidate[], budget: number): ChunkCandidate[] {
+    private enforceTokenBudget(candidates: ChunkCandidate[], budget: number, topK: number): ChunkCandidate[] {
         const sorted = [...candidates].sort((a, b) => {
             const scoreA = this.combinedScore(a.ftsScore, a.vectorScore, FTS_WEIGHT);
             const scoreB = this.combinedScore(b.ftsScore, b.vectorScore, FTS_WEIGHT);
@@ -854,7 +841,7 @@ export class ModeHybridRetriever {
             totalTokens += tokens;
 
             // Stop if we've reached topK
-            if (selected.length >= DEFAULT_TOP_K) break;
+            if (selected.length >= topK) break;
         }
 
         return selected;
@@ -872,8 +859,8 @@ export class ModeHybridRetriever {
         for (const chunk of chunks) {
             const combinedScore = this.combinedScore(chunk.ftsScore, chunk.vectorScore, FTS_WEIGHT);
             const citation = {
-                sourceId: chunk.sourceId,
-                fileName: chunk.fileName,
+                documentId: chunk.documentId,
+                displayName: chunk.displayName,
                 chunkIndex: chunk.chunkIndex,
                 score: combinedScore,
                 ftsScore: chunk.ftsScore,
@@ -889,58 +876,5 @@ export class ModeHybridRetriever {
 
         lines.push('</active_mode_retrieved_context>');
         return lines.join('\n');
-    }
-
-    /**
-     * Check if file has changed and needs re-indexing
-     */
-    needsReindexing(file: ModeReferenceFile): boolean {
-        const state = this.getIndexState(file.id);
-        if (!state) return true;  // Never indexed
-
-        const currentHash = hashContent(file.content);
-        return state.fileHash !== currentHash;
-    }
-
-    /**
-     * Mark a file as indexed (called after embedding)
-     */
-    markIndexed(file: ModeReferenceFile): void {
-        const contentHash = hashContent(file.content);
-        const chunks = this.chunkText(file.content);
-        this.updateIndexState(file.id, contentHash, chunks.length);
-    }
-
-    /**
-     * Remove index state when file is deleted
-     */
-    removeFile(fileId: string): void {
-        this.removeIndexState(fileId);
-        this.chunkCache.delete(fileId);
-    }
-
-    /**
-     * Get index stats for all mode reference files
-     */
-    getIndexStats(): Map<string, ModeReferenceIndexState> {
-        const stats = new Map<string, ModeReferenceIndexState>();
-        try {
-            const rows = this.db.prepare(
-                'SELECT file_id, file_hash, indexed_at, chunk_count, status, embedding_space FROM mode_reference_index_state'
-            ).all() as any[];
-            for (const row of rows) {
-                stats.set(row.file_id, {
-                    fileId: row.file_id,
-                    fileHash: row.file_hash,
-                    indexedAt: row.indexed_at,
-                    chunkCount: row.chunk_count,
-                    status: (row.status as ModeReferenceIndexStatus) || 'pending',
-                    embeddingSpace: row.embedding_space ?? null,
-                });
-            }
-        } catch (e) {
-            console.warn('[ModeHybridRetriever] Failed to get index stats:', e);
-        }
-        return stats;
     }
 }

@@ -19,6 +19,11 @@ const { DatabaseManager } = await import(pathToFileURL(dmModulePath).href);
 const { ModePresetService } = await import(pathToFileURL(presetServicePath).href);
 const { classifyLegacyModeRow } = await import(pathToFileURL(modeKindPath).href);
 
+// Task 3: runtime retrieval over the migrated document tables.
+const docRepoMod = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeDocumentRepository.js')).href);
+const docStoreMod = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeDocumentStore.js')).href);
+const retrieverMod = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/ModeContextRetriever.js')).href);
+
 const artifactDir = process.env.TRY_ARTIFACT_DIR
   ? path.resolve(process.env.TRY_ARTIFACT_DIR, 'db')
   : null;
@@ -1122,6 +1127,58 @@ test('v22 chunk backfill is retry-safe when user_version fails to advance', (t) 
 
   assert.equal(db.pragma('user_version', { simple: true }), 22, 'retry completes and re-advances the version');
   assert.deepEqual(snapshot(), first, 'retry re-encountering migrated chunks leaves identical rows');
+  db.close();
+});
+
+test('migrated legacy reference data serves runtime retrieval from the new document tables (Task 3)', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyDocumentDb({
+    schemaVersion: 21,
+    modes: [{ id: 'mode_a' }, { id: 'mode_b' }],
+    referenceFiles: [
+      { id: 'rf_a1', mode_id: 'mode_a', file_name: 'shared.md', content: 'shared security review checklist content' },
+      { id: 'rf_b1', mode_id: 'mode_b', file_name: 'shared-copy.md', content: 'shared security review checklist content' },
+      { id: 'rf_b2', mode_id: 'mode_b', file_name: 'beta.md', content: 'BETA_MIGRATED_SENTINEL hiring forecast details' },
+    ],
+    referenceChunks: [
+      { file_id: 'rf_a1', chunk_index: 0, text: 'shared security review checklist content', embedding_space: 'task3-space' },
+      { file_id: 'rf_b1', chunk_index: 0, text: 'shared security review checklist content', embedding_space: 'task3-space' },
+      { file_id: 'rf_b2', chunk_index: 0, text: 'BETA_MIGRATED_SENTINEL hiring forecast details', embedding_space: 'task3-space' },
+    ],
+    referenceIndexStates: [
+      { file_id: 'rf_a1', status: 'ready', chunk_count: 1, indexed_at: 42, embedding_space: 'task3-space' },
+      { file_id: 'rf_b1', status: 'ready', chunk_count: 1, indexed_at: 43, embedding_space: 'task3-space' },
+      { file_id: 'rf_b2', status: 'ready', chunk_count: 1, indexed_at: 44, embedding_space: 'task3-space' },
+    ],
+    withChunkTable: true,
+    withIndexStateTable: true,
+  });
+
+  // All runtime retrieval/indexing state is copied to the new document tables...
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents').get().n, 2,
+    'same-content legacy files dedupe onto shared document rows');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents').get().n, 3,
+    'each legacy file becomes one link (two links share one document)');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_document_chunks').get().n > 0, true,
+    'legacy chunks land in mode_document_chunks');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_document_index_state').get().n, 2,
+    'legacy index state lands in mode_document_index_state');
+
+  // ...and the production retrieval surface (Task 3) answers from those
+  // migrated tables alone, scoped by modeId.
+  const { ModeDocumentRepository } = docRepoMod;
+  const { ModeDocumentStore } = docStoreMod;
+  const { ModeContextRetriever } = retrieverMod;
+  const store = new ModeDocumentStore(new ModeDocumentRepository(db));
+  const retriever = new ModeContextRetriever({ documentStore: store });
+
+  const beta = await retriever.retrieveForMode({ modeId: 'mode_b', query: 'hiring forecast' });
+  assert.match(beta.formattedContext, /BETA_MIGRATED_SENTINEL/, 'mode_b retrieves its migrated document');
+  assert.match(beta.formattedContext, /beta\.md/, 'citations use displayName');
+
+  const shared = await retriever.retrieveForMode({ modeId: 'mode_a', query: 'security review checklist' });
+  assert.match(shared.formattedContext, /shared security review checklist/, 'mode_a retrieves the deduped shared document');
+  assert.doesNotMatch(shared.formattedContext, /BETA_MIGRATED_SENTINEL/, 'mode_a never sees mode_b-only documents');
   db.close();
 });
 

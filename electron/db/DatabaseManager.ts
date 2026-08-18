@@ -7,6 +7,7 @@ import * as sqliteVec from 'sqlite-vec';
 import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
 import { ensureModeDocumentSchema } from '../services/modes/ModeDocumentSchema';
 import { ModeDocumentRepository } from '../services/modes/ModeDocumentRepository';
+import { ModeDocumentStore } from '../services/modes/ModeDocumentStore';
 import type { ActionItem, DecisionItem, FollowUpDraft, MeetingSummaryGenerationMeta, MeetingSummaryModeMeta, MeetingSummarySectionV3, NoteBlock, PersonMention, QuestionItem, RiskItem, SourceQualityMeta, SpeakerLabelMap, SummaryStatus, TimelineItem } from '../services/meeting/types';
 
 // =====================================================================
@@ -1746,6 +1747,27 @@ export class DatabaseManager {
     /** Path to the SQLite database file on disk. Used by worker threads. */
     public getDbPath(): string {
         return this.dbPath;
+    }
+
+    /**
+     * Composition root for the shared mode-document store (Task 3): lazily
+     * binds the production DB handle to the deduped document
+     * repository/store. The DB handle is assigned exactly once in init() and
+     * never reopened, so the memoized store stays valid for the process
+     * lifetime. Returns null while the DB is unavailable so retrieval callers
+     * degrade gracefully instead of throwing.
+     */
+    private modeDocumentStore: ModeDocumentStore | null = null;
+    public getModeDocumentStore(): ModeDocumentStore | null {
+        if (this.modeDocumentStore) return this.modeDocumentStore;
+        if (!this.db) return null;
+        try {
+            this.modeDocumentStore = new ModeDocumentStore(new ModeDocumentRepository(this.db));
+        } catch (e) {
+            console.error('[DatabaseManager] Failed to initialize mode document store:', e);
+            return null;
+        }
+        return this.modeDocumentStore;
     }
 
     /**

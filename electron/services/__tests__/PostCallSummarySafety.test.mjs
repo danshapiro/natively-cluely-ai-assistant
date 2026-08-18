@@ -27,14 +27,6 @@ test('MeetingPersistence summary uses buildSummarySafeModeContextBlock with scop
   assert.match(src, /includeReferenceSnippets: referenceSnippetsAllowed/);
 });
 
-test('ModesManager exposes buildSummarySafeModeContextBlock and gates raw bodies', () => {
-  const src = read('electron/services/ModesManager.ts');
-
-  assert.match(src, /public buildSummarySafeModeContextBlock\(/);
-  assert.match(src, /includeReferenceSnippets\?: boolean/);
-  assert.match(src, /this\.modeContextRetriever\.retrieve\(mode, this\.getReferenceFiles\(mode\.id\), \{[\s\S]+query:[\s\S]+transcript:[\s\S]+tokenBudget:[\s\S]+\}\);/);
-});
-
 test('buildSummarySafeModeContextBlock returns customContext only when references denied', async () => {
   // Drive the compiled module directly so we exercise the real code path,
   // but stub the DB-backed lookups so the test doesn't require Electron's app.
@@ -66,7 +58,9 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
 
   try {
     // With references denied, the canary must NOT appear and customContext MUST appear.
-    const denied = mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
+    // Task 3: buildSummarySafeModeContextBlock is async (document retrieval is
+    // store/retriever-driven); legacy reference-file stubs no longer feed it.
+    const denied = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'meeting summary',
       transcript: 'short transcript',
       includeReferenceSnippets: false,
@@ -76,7 +70,7 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
 
     // With references allowed, retrieval still uses the retriever (snippets only).
     // For an irrelevant query, retrieval should not produce the full raw body.
-    const allowedIrrelevant = mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
+    const allowedIrrelevant = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'no overlap query xyz',
       transcript: 'no overlap transcript abc',
       includeReferenceSnippets: true,
@@ -124,7 +118,7 @@ test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) fr
   mgr.getReferenceFiles = () => [];
 
   try {
-    const summary = mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
+    const summary = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'meeting summary',
       transcript: 'short transcript',
       includeReferenceSnippets: false,

@@ -1017,8 +1017,8 @@ export class IntelligenceEngine extends EventEmitter {
             // PROMISE is handed to WhatToAnswerLLM, which still applies its own
             // budget race + the reference_files scope/route gates — a forbidden
             // layer simply discards the prefetched result, so the leak surface
-            // is unchanged. answerType is irrelevant to retrieval since W2
-            // (customContext is pinned, not retrieved — reference files only).
+            // is unchanged. Retrieval is document-scoped since Task 3 (custom
+            // context is pinned, not retrieved — mode documents only).
             // .catch() inline: the promise floats unawaited through the
             // follow-up/grounding blocks below — a rejection there would be an
             // unhandled rejection. The neutral fallback mirrors the classifier's
@@ -1036,12 +1036,15 @@ export class IntelligenceEngine extends EventEmitter {
                     try {
                         const { ModesManager } = require('./services/ModesManager') as typeof import('./services/ModesManager');
                         const mm = ModesManager.getInstance();
-                        if (typeof mm.buildRetrievedActiveModeContextBlockHybrid === 'function') {
-                            // pinnedModeId (#6): parallel-prefetch reads the SAME mode captured
+                        if (typeof mm.buildRetrievedActiveModeContextBlock === 'function') {
+                            // modeId pin (#6): parallel-prefetch reads the SAME mode captured
                             // at t0, so a mid-request mode switch can't mismatch retrieval.
-                            return await mm.buildRetrievedActiveModeContextBlockHybrid(
-                                preparedRetrievalTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo?.id,
-                            );
+                            return await mm.buildRetrievedActiveModeContextBlock({
+                                modeId: snapshotModeInfo?.id,
+                                query: preparedRetrievalTranscript,
+                                transcript: preparedTranscript,
+                                tokenBudget: 1800,
+                            });
                         }
                         return '';
                     } catch { return ''; }

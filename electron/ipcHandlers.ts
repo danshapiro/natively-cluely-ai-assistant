@@ -6445,13 +6445,13 @@ export function initializeIpcHandlers(appState: AppState): void {
         /* non-fatal */
       }
       // PI v3 (W3) — PREWARM on activation, fire-and-forget: index any
-      // not-yet-ready reference files (so the first question's retrieval is a
+      // not-yet-ready unpinned documents (so the first question's retrieval is a
       // pure index lookup) and warm the static prompt cache. Never blocks the
       // mode switch.
       if (activeMode) {
         void (async () => {
           try {
-            await ModesManager.getInstance().prewarmModeReferenceIndex(activeMode.id);
+            await ModesManager.getInstance().prewarmModeDocumentIndex(activeMode.id);
             BrowserWindow.getAllWindows().forEach((win) => {
               if (!win.isDestroyed()) win.webContents.send('mode-file-index-status', { modeId: activeMode.id });
             });

@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { DatabaseManager } from '../db/DatabaseManager';
 import { ModeContextRetriever, scopeModePromptTextForAnswer } from './ModeContextRetriever';
+import type { ModeRetrievedContext } from './modes/ModeHybridRetriever';
 import type { AnswerType } from '../llm/AnswerPlanner';
 import type { ActiveModeInfo } from '../llm/modeProfiles';
 
@@ -145,7 +146,10 @@ function rowToSection(row: any): ModeNoteSection {
 
 export class ModesManager {
     private static instance: ModesManager;
-    private readonly modeContextRetriever = new ModeContextRetriever();
+    // Task 3: retrieval is store/retriever-driven. Not `readonly` so tests can
+    // inject a temporary SQLite-backed retriever (precedent: this suite already
+    // overrides getActiveMode/getReferenceFiles on the singleton instance).
+    private modeContextRetriever: ModeContextRetriever = new ModeContextRetriever();
     private presetService: ModePresetService | null = null;
     private _activeRuntimeSnapshotCache: ModeRuntimeSnapshot | null = null;
     private _activeRuntimeSnapshotCacheValid = false;
@@ -397,15 +401,15 @@ export class ModesManager {
     }
 
     public deleteMode(id: string): void {
-        // PI v3 (W3): mode_reference_files rows go via FK CASCADE, but the
-        // persisted chunk vectors (mode_reference_chunks / index_state) have no
-        // FK on purpose (the table is owned by the retriever) — drop them
-        // explicitly BEFORE the cascade removes the file rows we enumerate.
+        // Task 3: remove the mode's document links BEFORE the mode row goes away
+        // so unlinked shared documents (bytes + chunk/index rows) are pruned.
+        // Documents still linked from other modes survive untouched.
         try {
-            for (const file of this.getReferenceFiles(id)) {
-                this.modeContextRetriever.removeReferenceFileIndex(file.id);
+            const store = this.modeContextRetriever.getDocumentStore();
+            for (const doc of store?.getModeDocuments(id) ?? []) {
+                store?.removeDocument(doc.id);
             }
-        } catch { /* non-fatal — orphans are disk bloat, not correctness */ }
+        } catch { /* non-fatal — orphaned bytes are disk bloat, not correctness */ }
         DatabaseManager.getInstance().deleteMode(id);
         this.invalidateActiveModeCache();
     }
@@ -440,38 +444,57 @@ export class ModesManager {
 
     public deleteReferenceFile(id: string): void {
         DatabaseManager.getInstance().deleteReferenceFile(id);
-        // PI v3 (W3): drop the persisted chunk vectors + index state too.
-        try { this.modeContextRetriever.removeReferenceFileIndex(id); } catch { /* non-fatal */ }
+        // Task 3: retrieval now reads the shared document tables. If this
+        // legacy file was migrated by v22, its document link is `mdoc_${id}`
+        // — remove it so the deleted content also leaves retrieval, and let
+        // the repository prune unlinked bytes/chunks. Legacy-only files (added
+        // after the migration, before Task 5's IPC conversion) have no link;
+        // this is a no-op for them.
+        try { this.modeContextRetriever.getDocumentStore()?.removeDocument(`mdoc_${id}`); } catch { /* non-fatal */ }
     }
 
-    // ── PI v3 (W3): upload-time reference-file indexing ───────────
-    // Chunk + embed + persist a file's vectors so the per-question hot path
+    // ── PI v3 (W3) / Task 3: upload-time document indexing ───────────────
+    // Chunk + embed + persist a document's vectors so the per-question hot path
     // embeds ONLY the live query. Fire-and-forget from upload/activation; the
-    // retriever degrades to lexical for any file that isn't 'ready' yet.
+    // retriever degrades to lexical for any document that isn't 'ready' yet.
 
-    /** Index one reference file (idempotent — re-embeds only on content/space change). */
+    /**
+     * Legacy IPC-compat wrapper (Task 5 converts the public document APIs):
+     * index the migrated document behind a legacy reference-file id. Files
+     * uploaded before the v22 migration are linked as `mdoc_${file.id}`;
+     * files added after it have no document link (their upload path is
+     * converted in Task 5), so this is a no-op for them.
+     */
     public async indexReferenceFile(file: ModeReferenceFile): Promise<void> {
-        await this.modeContextRetriever.indexReferenceFile(file);
+        const store = this.modeContextRetriever.getDocumentStore();
+        const link = store?.getModeDocuments(file.modeId).find(doc => doc.id === `mdoc_${file.id}`);
+        if (!link) return;
+        await this.modeContextRetriever.indexDocument(link);
     }
 
-    /** Kick indexing for every not-yet-ready file of a mode (mode activation prewarm). */
-    public async prewarmModeReferenceIndex(modeId: string): Promise<void> {
-        const files = this.getReferenceFiles(modeId);
-        for (const file of files) {
-            const { status } = this.modeContextRetriever.getReferenceFileIndexStatus(file.id);
+    /** Kick indexing for every not-yet-ready unpinned document of a mode (mode activation prewarm). */
+    public async prewarmModeDocumentIndex(modeId: string): Promise<void> {
+        const store = this.modeContextRetriever.getDocumentStore();
+        if (!store) return;
+        for (const doc of store.getUnpinnedDocumentsForRetrieval(modeId)) {
+            const { status } = this.modeContextRetriever.getDocumentIndexStatus(doc.documentId);
             if (status !== 'ready') {
-                await this.modeContextRetriever.indexReferenceFile(file).catch(() => { /* logged inside */ });
+                await this.modeContextRetriever.indexDocument(doc).catch(() => { /* logged inside */ });
             }
         }
     }
 
-    /** Per-file index status for the Modes Manager UI badges. */
+    /** Per-file index status for the Modes Manager UI badges (legacy IPC-compat wrapper until Task 5). */
     public getReferenceFileIndexStatuses(modeId: string): Array<{ fileId: string; fileName: string; status: string; chunkCount: number }> {
-        return this.getReferenceFiles(modeId).map(file => ({
-            fileId: file.id,
-            fileName: file.fileName,
-            ...this.modeContextRetriever.getReferenceFileIndexStatus(file.id),
-        }));
+        const store = this.modeContextRetriever.getDocumentStore();
+        const documents = store?.getModeDocuments(modeId) ?? [];
+        return this.getReferenceFiles(modeId).map(file => {
+            const link = documents.find(doc => doc.id === `mdoc_${file.id}`);
+            const status = link
+                ? this.modeContextRetriever.getDocumentIndexStatus(link.documentId)
+                : { status: 'pending', chunkCount: 0 };
+            return { fileId: file.id, fileName: file.fileName, ...status };
+        });
     }
 
     // ── Note Sections ─────────────────────────────────────────────
@@ -669,91 +692,77 @@ export class ModesManager {
     }
 
     /**
-     * Builds a context block to inject before the user message for the active mode.
-     * Includes custom context text and reference file contents.
+     * Task 3 — mode-scoped retrieved context block. Retrieves ONLY the
+     * requesting mode's unpinned documents from the shared document tables via
+     * the injected document store (hybrid FTS+vector inside the retriever,
+     * with lexical fallback). Callers pass a named options object; the old
+     * positional `answerType`/`excludeCustomContext` parameters are gone
+     * because custom-context retrieval no longer exists (the mode user prompt
+     * is pinned separately by getActiveModePinnedInstructions).
      *
-     * Limits: each file is capped at MAX_FILE_CHARS to prevent context window overflow.
-     * Total block is capped at MAX_TOTAL_CHARS across all files.
+     * `params.modeId` pins retrieval to the mode the answer was planned from
+     * (audit finding #6); omitted → the live active mode.
      */
-    private static readonly MAX_FILE_CHARS = 12_000;
-    private static readonly MAX_TOTAL_CHARS = 40_000;
-
-    public buildRetrievedActiveModeContextBlock(query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string): string {
-        const mode = this.resolveMode(pinnedModeId);
+    public async buildRetrievedActiveModeContextBlock(params: {
+        modeId?: string;
+        query: string;
+        transcript?: string;
+        tokenBudget?: number;
+        topK?: number;
+    }): Promise<string> {
+        // pinnedModeId (audit finding #6): retrieve from the SAME mode the
+        // answer was planned from, not a mid-request switch.
+        const mode = this.resolveMode(params.modeId);
         if (!mode) return '';
-
-        const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
-            query,
-            transcript,
-            tokenBudget,
-            answerType,
-            excludeCustomContext,
-        });
-
-        return result.formattedContext;
-    }
-
-    /**
-     * Phase 4 — async hybrid retrieval (FTS + vector + dedupe + lexical fallback).
-     * Callers in async paths (WhatToAnswerLLM, LLMHelper paths) should prefer
-     * this. If hybrid throws (DB missing, embedding provider unavailable),
-     * we fall back to the existing sync lexical path so the answer flow
-     * never breaks. Telemetry distinguishes hybrid hits from lexical fallback.
-     */
-    public async buildRetrievedActiveModeContextBlockHybrid(query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string): Promise<string> {
-        const mode = this.resolveMode(pinnedModeId);
-        if (!mode) return '';
-        const files = this.getReferenceFiles(mode.id);
 
         // Telemetry: rag_query / rag_hit / rag_miss / rag_lexical_fallback.
-        let usedHybrid = false;
-        let usedFallback = false;
-        let chunkCount = 0;
         try {
             const { telemetryService } = require('./telemetry/TelemetryService');
             telemetryService.track({
                 name: 'rag_query',
                 modeId: mode.id,
-                properties: { modeTemplateType: mode.templateType, fileCount: files.length, hasTranscript: Boolean(transcript) },
+                properties: { modeTemplateType: mode.templateType, hasTranscript: Boolean(params.transcript) },
             });
         } catch { /* non-fatal */ }
 
+        let result: ModeRetrievedContext;
         try {
-            const result = await this.modeContextRetriever.retrieveHybrid(mode, files, {
-                query,
-                transcript,
-                tokenBudget,
-                answerType,
+            // Task 3: mode-scoped retrieval over unpinned documents only.
+            result = await this.modeContextRetriever.retrieveForMode({
+                modeId: mode.id,
+                query: params.query,
+                transcript: params.transcript,
+                tokenBudget: params.tokenBudget,
+                topK: params.topK,
             });
-            usedHybrid = result.usedHybrid;
-            usedFallback = result.usedFallback;
-            chunkCount = result.chunks?.length ?? 0;
-            if (result.formattedContext) {
-                try {
-                    const { telemetryService } = require('./telemetry/TelemetryService');
-                    telemetryService.track({
-                        name: usedHybrid ? 'rag_hit' : 'rag_lexical_fallback',
-                        modeId: mode.id,
-                        properties: { chunkCount, modeTemplateType: mode.templateType },
-                    });
-                } catch { /* non-fatal */ }
-                return result.formattedContext;
-            }
-            // Empty hybrid result — fall through to lexical so we still try.
         } catch (err) {
-            console.warn('[ModesManager] hybrid retrieval failed, falling back to lexical:', (err as Error)?.message);
+            console.warn('[ModesManager] mode retrieval failed:', (err as Error)?.message);
+            try {
+                const { telemetryService } = require('./telemetry/TelemetryService');
+                telemetryService.track({
+                    name: 'rag_miss',
+                    modeId: mode.id,
+                    properties: { modeTemplateType: mode.templateType },
+                });
+            } catch { /* non-fatal */ }
+            return '';
         }
 
-        const lexical = this.buildRetrievedActiveModeContextBlock(query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId);
         try {
             const { telemetryService } = require('./telemetry/TelemetryService');
             telemetryService.track({
-                name: lexical ? 'rag_lexical_fallback' : 'rag_miss',
+                name: result.formattedContext
+                    ? (result.usedHybrid ? 'rag_hit' : 'rag_lexical_fallback')
+                    : 'rag_miss',
                 modeId: mode.id,
-                properties: { modeTemplateType: mode.templateType, fileCount: files.length },
+                properties: {
+                    modeTemplateType: mode.templateType,
+                    chunkCount: result.chunks?.length ?? 0,
+                    documentCount: result.documentCount ?? 0,
+                },
             });
         } catch { /* non-fatal */ }
-        return lexical;
+        return result.formattedContext || '';
     }
 
     /**
@@ -769,10 +778,10 @@ export class ModesManager {
      * `options.includeReferenceSnippets = false` to honor the
      * `reference_files` provider data scope without losing the mode user prompt.
      */
-    public buildSummarySafeModeContextBlock(
+    public async buildSummarySafeModeContextBlock(
         modeId: string,
         options?: { query?: string; transcript?: string; tokenBudget?: number; includeReferenceSnippets?: boolean }
-    ): string {
+    ): Promise<string> {
         const mode = this.getModes().find(m => m.id === modeId);
         if (!mode) return '';
 
@@ -788,7 +797,8 @@ export class ModesManager {
         const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
         if (includeReferenceSnippets) {
             try {
-                const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
+                const result = await this.modeContextRetriever.retrieveForMode({
+                    modeId: mode.id,
                     query: options?.query ?? '',
                     transcript: options?.transcript ?? '',
                     tokenBudget: options?.tokenBudget ?? 1200,
@@ -803,6 +813,16 @@ export class ModesManager {
 
         return parts.length > 0 ? '\n' + parts.join('\n\n') + '\n' : '';
     }
+
+    /**
+     * Builds a context block to inject before the user message for the active mode.
+     * Includes custom context text and reference file contents.
+     *
+     * Limits: each file is capped at MAX_FILE_CHARS to prevent context window overflow.
+     * Total block is capped at MAX_TOTAL_CHARS across all files.
+     */
+    private static readonly MAX_FILE_CHARS = 12_000;
+    private static readonly MAX_TOTAL_CHARS = 40_000;
 
     public buildActiveModeContextBlock(): string {
         const mode = this.getActiveMode();
