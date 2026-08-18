@@ -827,7 +827,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/db/DatabaseManager.ts electron/services/modes/ModeKind.ts electron/services/modes/ModeSettings.ts electron/services/modes/ModeRuntimeAdapter.ts electron/services/modes/ModePresetService.ts electron/services/modes/factoryModePresets.ts electron/services/ModesManager.ts electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModePresetServiceRegression.test.mjs electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
+git add electron/db/DatabaseManager.ts electron/services/modes/ModeKind.ts electron/services/modes/ModeSettings.ts electron/services/modes/ModeRuntimeAdapter.ts electron/services/modes/ModePresetService.ts electron/services/modes/factoryModePresets.ts electron/services/ModesManager.ts electron/FixtureRun.ts electron/services/__tests__/ModeRuntimeAdapter.test.mjs electron/services/__tests__/ModePresetServiceRegression.test.mjs electron/services/__tests__/ModesManager.test.mjs electron/services/__tests__/ModeDataSafetyMigration.test.mjs
 git commit -m "refactor: make user prompt the saved mode primitive"
 ```
 
@@ -1245,21 +1245,12 @@ const injected = await retriever.retrieveForMode({
 assert.doesNotMatch(injected.formattedContext, /RECRUITING_ONLY_SENTINEL/);
 ```
 
-Add a source-contract check for the public retriever surface:
+Acceptance grep gate (review-time, NOT a shipped test — repository rules prohibit source-shape containment assertions as tests; the shipped behavioral coverage is the runtime prototype assertion below plus the retrieval isolation tests):
 
-```js
-const modeContextSource = fs.readFileSync('electron/services/ModeContextRetriever.ts', 'utf8');
-const hybridSource = fs.readFileSync('electron/services/modes/ModeHybridRetriever.ts', 'utf8');
-assert.doesNotMatch(modeContextSource, /^\s*(?:public\s+)?(?:async\s+)?retrieve(?:Hybrid)?\s*\([^)]*(?:files|documents)\s*:/m);
-assert.doesNotMatch(hybridSource, /^\s*(?:public\s+)?(?:async\s+)?retrieve\s*\(\s*params\s*:\s*\{[\s\S]*?(?:files|documents)\s*:/m);
-for (const [label, source] of [['ModeContextRetriever', modeContextSource], ['ModeHybridRetriever', hybridSource]]) {
-  const signature = source.match(/\bretrieveForMode\s*\(\s*params\s*:\s*\{([\s\S]*?)\}\s*\)/);
-  assert.ok(signature, `${label} must expose retrieveForMode(params: {...})`);
-  assert.doesNotMatch(signature[1], /\b(files|documents)\s*:/, `${label}.retrieveForMode must not accept caller-supplied document lists`);
-  assert.match(signature[1], /\bmodeId\s*:/, `${label}.retrieveForMode must be mode scoped`);
-}
-assert.doesNotMatch(modeContextSource, /\bModeReferenceFile\b/);
-assert.doesNotMatch(hybridSource, /\bModeReferenceFile\b/);
+```bash
+rg -n "^\s*(public\s+)?(async\s+)?retrieve(Hybrid)?\s*\([^)]*(files|documents)\s*:" electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts   # expected: no matches (no caller-supplied document lists)
+rg -n "retrieveForMode\s*\(\s*params\s*:\s*\{" electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts                                                            # expected: present in both
+rg -n "\bModeReferenceFile\b" electron/services/ModeContextRetriever.ts electron/services/modes/ModeHybridRetriever.ts                                                                            # expected: no matches
 ```
 
 Also add a runtime prototype assertion so the compiled external surface exposes only mode-scoped retrieval:
@@ -2646,14 +2637,14 @@ rg -n "from ['\\\"].*(Profile|profile|manualProfile|KnowledgeOrchestrator|Knowle
 
 Move reusable generic helpers to neutral modules before deletion. Delete or rewrite tests that assert removed product behavior; do not skip them. Do not delete `manualProfileIntelligence.ts`, `ProfileTreeService.ts`, profile validators, or profile-router modules in Task 7 while `IntelligenceEngine.ts`, `WhatToAnswerLLM.ts`, `LLMHelper.ts`, `ContextRouter.ts`, or `ipcHandlers.ts` still import them; those answer-pipeline deletions are Task 8.
 
-Remove Tavily with the package manager so the lockfile is updated, not by editing `package.json` alone:
+Remove Tavily so the lockfile is updated, but do not mutate the shared node_modules tree (load-bearing L6: the worktree's `node_modules` symlinks into the main checkout; a plain `npm uninstall` would delete the package from the main checkout mid-run while main still imports it):
 
 ```bash
-npm uninstall @tavily/core
-npm ls @tavily/core
+npm uninstall @tavily/core --package-lock-only
+npm ls @tavily/core || true
 ```
 
-Expected: `npm ls` exits non-zero or prints `(empty)` because no installed dependency requires Tavily.
+Expected: `package.json` and `package-lock.json` no longer reference `@tavily/core`; `npm ls` reports `(empty)` or marks the copy `extraneous`. The physical copy remains in the shared tree until the Windows checkout's next `npm ci`/`npm install` — intentional; absence from the product is proven by the source grep gates, not by node_modules state.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -2942,16 +2933,12 @@ In `prompts.ts` and `tinyPrompts.ts`:
 - Use generic terms: mode, user prompt, pinned documents, retrieved documents, transcript, screen context.
 - Keep general source-faithfulness rules for uploaded documents, but do not preserve profile-specific product primitives or "speak from the resume as memory" instructions.
 
-Before removing the premium gitlink or `.gitmodules`, inspect the exact submodule contents. The current worktree may have an uninitialized `premium` gitlink, so an empty `premium/` directory is not evidence that the submodule contains only removable code:
+Premium handling — the decision is already resolved (load-bearing L5, validated 2026-08-18), so do NOT attempt `git submodule update --init premium` and do NOT stop on initialization failure: the pinned remote's org is deleted, the pinned commit `58799a004f7b329886663ee5292964d02b1b135c` is unreachable from every credential path, and no local module cache or commit object exists. Prior inspection already established the content class: the on-disk inventory in the primary checkout (`/home/dan/code/iago/premium`, 9 files: 7 `electron/knowledge/*.ts` + 2 `src/*.tsx`) plus tracked references show licensing code (`LicenseManager`, `licenseVerifyPolicy`) and a premium Modes settings component, i.e. NOT "only profile/knowledge/search modules". Therefore:
 
-```bash
-git submodule status -- premium
-git submodule update --init premium
-test -n "$(find premium -type f -print -quit)"
-rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|LicenseManager" premium
-```
-
-If direct inspection proves `premium` contains only removed profile/knowledge/search modules, run `git rm premium` and update `.gitmodules`; removing `.gitmodules` alone leaves a tracked gitlink. If inspection finds unrelated non-profile code such as licensing that must stay, keep the submodule, remove only profile/knowledge/search imports and modules, and update `electron/tsconfig.json`/`featureGate.ts` to compile only the kept neutral portions. If the submodule cannot be initialized or inspected, stop and report that the premium decision is blocked; do not silently skip premium verification or remove the gitlink based on an empty checkout.
+- Keep the `premium` gitlink and the `.gitmodules` declaration untouched. The licensing code has no other recoverable home and the pinned content cannot be re-fetched; record the "pinned SHA unverifiable (org deleted)" caveat in this task's commit body.
+- Remove only the tracked import/compile surface for premium profile/knowledge/search: the `electron/tsconfig.json` knowledge/premium compile inclusion, the `electron/premium/featureGate.ts` profile/knowledge flags, the `electron/main.ts` premium table attachment (~:1307-1312), and any `src/premium/index.tsx` knowledge/profile re-exports.
+- Resolve the premium Modes-settings shadow: `src/premium/index.tsx` stops re-exporting `premium/src/ModesSettings.tsx`; the Modes UI rewritten in Task 6 is the only settings UI. Licensing gating stays.
+- Verify with the tracked-import and on-disk-inventory grep gates in this task's Step 5 verification block below.
 
 In `AnswerPlanner.ts`:
 
@@ -3037,7 +3024,12 @@ Expected: no live/manual answer pipeline references to profile/JD/negotiation, n
 - [ ] **Step 6: Commit**
 
 ```bash
-git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/transcriptQuestionExtractor.ts electron/llm/SessionMemory.ts electron/llm/liveSessionMemory.ts electron/llm/sessionFollowupResolver.ts electron/llm/FollowUpResolver.ts electron/llm/index.ts electron/llm/piTelemetry.ts electron/llm/gracefulRetry.ts electron/services/telemetry/PiLatencyTracer.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/intelligence/IntelligenceTrace.ts electron/intelligence/IntelligenceAttribution.ts electron/intelligence/IntelligenceMetrics.ts electron/tsconfig.json electron/premium/featureGate.ts .gitmodules premium electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs electron/llm/__tests__/FollowUpResolver.test.mjs electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs electron/intelligence/__tests__/ContextRouter.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs electron/intelligence/__tests__/ContextFusionEngine.test.mjs electron/intelligence/__tests__/IntelligenceTrace.test.mjs electron/intelligence/__tests__/IntelligenceAttribution2026_06_15.test.mjs electron/intelligence/__tests__/IntelligenceMetrics.test.mjs
+git add electron/ipcHandlers.ts electron/IntelligenceEngine.ts electron/LLMHelper.ts electron/main.ts electron/llm/WhatToAnswerLLM.ts electron/llm/AnswerPlanner.ts electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/llm/transcriptQuestionExtractor.ts electron/llm/SessionMemory.ts electron/llm/liveSessionMemory.ts electron/llm/sessionFollowupResolver.ts electron/llm/FollowUpResolver.ts electron/llm/index.ts electron/llm/piTelemetry.ts electron/llm/gracefulRetry.ts electron/llm/ProfileIntelligenceRouter.ts electron/llm/manualProfileIntelligence.ts electron/llm/profileAnswerBackend.ts electron/llm/profileEvidenceValidator.ts electron/llm/ProfileOutputValidator.ts electron/llm/profileGroundingV2.ts electron/services/telemetry/PiLatencyTracer.ts electron/services/telemetry/TelemetryService.ts electron/intelligence/ContextFusionEngine.ts electron/intelligence/LiveMomentRouter.ts electron/intelligence/ContextRouter.ts electron/intelligence/PromptAssemblerV2.ts electron/intelligence/ProfileTreeService.ts electron/intelligence/IntelligenceTrace.ts electron/intelligence/IntelligenceAttribution.ts electron/intelligence/IntelligenceMetrics.ts electron/tsconfig.json electron/premium/featureGate.ts electron/llm/__tests__/WhatToAnswerContract.test.mjs electron/llm/__tests__/WhatToAnswerRequestSnapshot.test.mjs electron/llm/__tests__/ManualModeDocumentGrounding.test.mjs electron/llm/__tests__/SessionMemory2026_06_07c.test.mjs electron/llm/__tests__/LiveSessionMemory2026_06_07c.test.mjs electron/llm/__tests__/FollowUpResolver.test.mjs electron/llm/__tests__/RefinementFollowUp2026_06_15.test.mjs electron/services/__tests__/WhatToAnswerSnapshotWiring.test.mjs electron/services/__tests__/ModeBleedingMatrix.test.mjs electron/intelligence/__tests__/ContextRouter.test.mjs electron/intelligence/__tests__/PromptAssemblerV2.test.mjs electron/intelligence/__tests__/ContextFusionEngine.test.mjs electron/intelligence/__tests__/IntelligenceTrace.test.mjs electron/intelligence/__tests__/IntelligenceAttribution2026_06_15.test.mjs electron/intelligence/__tests__/IntelligenceMetrics.test.mjs
+git add -A tests/fixtures/modes
+git status --short
+```
+
+Explicit-path `git add` also stages deletions, so the removed profile modules/tests above are included. The `git status --short` line is a verification gate: before committing, confirm every Task 8 change — deletions of the profile LLM modules, the telemetry rewrite, and the `tests/fixtures/modes/**` content replacement — appears staged; an unstaged Task 8 change makes the focused commit incomplete. `.gitmodules` and the `premium` gitlink are deliberately NOT in this commit (load-bearing L5: kept licensing, pinned SHA unverifiable).
 git commit -m "refactor: remove profile grounding from answer pipeline"
 ```
 
@@ -3198,7 +3190,11 @@ if (!(Test-Path $buildDir)) { git clone --branch modes-profile-unification "\\ws
 Set-Location $buildDir
 git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification
 git checkout --detach FETCH_HEAD
-git log -1 --format=%H   # must equal the worktree HEAD that contains the port script
+git log -1 --format=%H   # must equal the worktree commit that contains the port tooling (Task 9's first commit)
+npm install              # a fresh/reset cache has no node_modules; fetches Electron-ABI native prebuilts
+npm run build:electron   # required: the port script loads the compiled ModeDocumentSchema helper from dist-electron
+# If better-sqlite3/keytar later fail with "not a valid Win32 application" (stale ia32 binaries shadowing the
+# prebuilt — the AGENTS.md pitfall), run: node scripts/fix-native-prebuilts.js
 ```
 
 2. Quit Iago completely (tray → Quit, or `Stop-Process -Name Iago -Force`), then verify: `Get-Process Iago -ErrorAction SilentlyContinue` returns nothing, and `%APPDATA%\Iago\iago.db-wal` is absent or 0 bytes. If the WAL is still non-empty after the app is fully quit, checkpoint it same-host with the repo runtime before touching anything:
@@ -3290,13 +3286,21 @@ node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf
 
 This file must contain counts, dropped table names, and paths only. It must not include real resume, JD, persona, or notes content.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Commit (two commits — tooling must be commit-reachable for the Windows mirror)**
 
-No separate commit for temporary script. Commit only the final product state after the temporary files are removed:
+First commit the temporary tooling (the Windows mirror in Step 5 fetches committed refs; Fresh Eyes R1-3):
 
 ```bash
 git status --short
-git add .trycycle-artifacts/profile-port-summary.json
+git add scripts/one-time-port-profile-to-mode.mjs electron/services/__tests__/ModeProfilePortLocal.test.mjs
+git commit -m "chore: add temporary one-time profile port tooling"
+```
+
+Note on ordering: Step 5's production port consumes THAT commit via the Windows mirror, so the real sequence is Steps 1-4 (fixture suite green) → this tooling commit → Step 5 (Windows run, verify, delete temp files) → audit artifact → the second commit:
+
+```bash
+git status --short
+git add -A scripts/one-time-port-profile-to-mode.mjs electron/services/__tests__/ModeProfilePortLocal.test.mjs .trycycle-artifacts/profile-port-summary.json
 git commit -m "chore: port local profile data into mode documents"
 ```
 
@@ -3352,13 +3356,10 @@ test('large generated mode fixture contains pinned, retrieved, and recent transc
 });
 ```
 
-Add a source regression for transcript preparation:
+Acceptance grep (review-time, not a shipped test — repository rules prohibit source-shape assertions as tests; the shipped behavior guard is the fixture/live coverage below):
 
-```js
-for (const file of ['electron/IntelligenceEngine.ts', 'electron/utils/preparedTranscriptContext.ts']) {
-  const source = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(source, /prepareTranscriptForWhatToAnswer\([^)]*,\s*12\s*\)/, `${file} must not collapse saved transcript windows to 12 turns`);
-}
+```bash
+rg -n "prepareTranscriptForWhatToAnswer\([^)]*,\s*12\s*\)" electron/IntelligenceEngine.ts electron/utils/preparedTranscriptContext.ts   # expected: no matches (no 12-turn collapse of saved transcript windows)
 ```
 
 Add a Codex CLI default-model regression that goes through the same `LLMHelper` -> `CodexCliService` observer path used by the live script:
@@ -3632,7 +3633,22 @@ For each failure:
 - rewrite/delete obsolete profile tests only when they assert removed product behavior,
 - never skip tests or dilute meaningful coverage.
 
-- [ ] **Step 4: Package, reinstall, and launch the app from the final commit**
+- [ ] **Step 4: Commit final cleanup (must land BEFORE packaging — Fresh Eyes R1-5)**
+
+The Windows mirror verifies exactly the fetched HEAD, so the final cleanup — the README update plus any Step 3 verification fixes — must be committed before packaging; packaging an earlier commit would verify the branch one commit stale.
+
+```bash
+git status --short
+git check-ignore artifacts/modes-live-pipeline/example.jsonl
+git add README.md
+# Add only intentional files shown by git status, not generated artifacts or unrelated agent changes.
+git status --short
+git commit -m "chore: complete modes profile unification cleanup"
+```
+
+If there are no changes after verification, do not create an empty final cleanup commit.
+
+- [ ] **Step 5: Package, reinstall, launch, and fixture-smoke from the final commit**
 
 Build:
 
@@ -3644,29 +3660,27 @@ git rev-parse HEAD
 
 This installed-app verification is required, not optional. Do not finish with only `npm run build` or an Electron dev launch.
 
-If showing UI, start from WSL bound to `0.0.0.0` and open Windows Chrome only for web UI. For Electron install/build, do not accept a build from `%TEMP%\iago-build` while it tracks `main`; that would verify the wrong code. Build/package from this implementation worktree, or mirror the exact final worktree commit into the Windows temp checkout before packaging:
-
-```bash
-git rev-parse HEAD
-```
-
-If the Windows temp checkout must be used for installer tooling, check out the exact commit from this worktree before building. Fetch from the MAIN checkout's UNC path (a real git dir); the worktree's own UNC path is unresolvable by Windows git because its `.git` is a gitfile pointing at a Linux path (load-bearing L8), and `origin` never has this local-only branch:
+If showing UI, start from WSL bound to `0.0.0.0` and open Windows Chrome only for web UI. For Electron install/build, do not accept a build from `%TEMP%\iago-build` while it tracks `main`; that would verify the wrong code. Mirror the exact final worktree commit (the Step 4 cleanup commit, or plain HEAD when there was nothing to commit) into the Windows temp checkout before packaging. Fetch from the MAIN checkout's UNC path (a real git dir); the worktree's own UNC path is unresolvable by Windows git because its `.git` is a gitfile pointing at a Linux path (load-bearing L8), and `origin` never has this local-only branch:
 
 ```powershell
 $buildDir = Join-Path $env:TEMP 'iago-build'
 Set-Location $buildDir
 git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification
 git checkout --detach FETCH_HEAD
-git log -1 --format=%H   # must equal the worktree HEAD being verified
+git log -1 --format=%H   # must equal the final worktree HEAD being verified
+npm ci                   # sync node_modules to the final lockfile (post-cutover dependency set)
+npm run dist             # postdist hook re-copies Electron-ABI native prebuilts (AGENTS.md pitfall guard)
 ```
 
-Then run the existing package/reinstall commands from that detached commit. Rebuild/reinstall is approved by prior user instruction when needed.
+Then reinstall from `release\Iago-Setup-<ver>.exe /S` per AGENTS.md, launch the installed app, and record the installed build's commit/version evidence if the app exposes it; otherwise record the exact commit used to build the installer plus the installer artifact path. Then run the mandatory fixture smoke at the same final commit:
 
-Use the repo's actual installer path, such as `npm run dist`/`npm run app:build` or the existing Windows packaging/reinstall script if that is how this app is normally installed on Dan's machine. If the packaging command is platform-specific, inspect the repo scripts and choose the command that creates the locally installed app for this machine; do not substitute an unrelated dev server smoke. After install/reinstall, launch the installed app and record the installed build's commit/version evidence if the app exposes it, otherwise record the exact commit used to build the installer plus the installer artifact path.
+```powershell
+npm run test:fixture-smoke
+```
 
 Do not deploy or mutate live hosts.
 
-- [ ] **Step 5: Final acceptance checks**
+- [ ] **Step 6: Final acceptance checks**
 
 Manual app smoke:
 
@@ -3681,33 +3695,15 @@ Manual app smoke:
 - Confirm duplicate has same linked documents and pin states.
 - Start a test session or use the live verification script to confirm recent transcript behavior.
 
-Database checks:
+Database checks — run on Windows, in the Windows checkout, via the same Electron-node runtime (load-bearing L2 + Fresh Eyes R1-6: the audit's `dbPath` is Windows-native; all live-DB access stays same-host — a WSL `sqlite3` either addresses the wrong filename or reintroduces the cross-host WAL access this plan forbids):
 
-```bash
-export IAGO_DB_PATH="$(node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(".trycycle-artifacts/profile-port-summary.json","utf8")); console.log(s.dbPath || "")')"
-export IAGO_PORT_MODE_ID="$(node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(".trycycle-artifacts/profile-port-summary.json","utf8")); console.log(s.modeId || "")')"
-test -n "$IAGO_DB_PATH"
-sqlite3 "$IAGO_DB_PATH" "SELECT COUNT(*) FROM documents;"
-sqlite3 "$IAGO_DB_PATH" "SELECT COUNT(*) FROM mode_documents;"
-if [ -n "$IAGO_PORT_MODE_ID" ]; then sqlite3 "$IAGO_DB_PATH" "SELECT id, name, mode_kind, preset_id FROM modes WHERE id='$IAGO_PORT_MODE_ID';"; fi
-sqlite3 "$IAGO_DB_PATH" "SELECT d.content_hash, COUNT(*) FROM documents d GROUP BY d.content_hash HAVING COUNT(*) > 1;"
-sqlite3 "$IAGO_DB_PATH" "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('user_profile','resume_nodes','profile_custom_notes','profile_persona','knowledge_documents','company_dossiers');"
+```powershell
+$audit = Get-Content \\wsl.localhost\Ubuntu\home\dan\code\iago\.worktrees\modes-profile-unification\.trycycle-artifacts\profile-port-summary.json -Raw | ConvertFrom-Json
+$env:ELECTRON_RUN_AS_NODE='1'; $env:PORT_DB=$audit.dbPath; $env:PORT_MODE=$audit.modeId
+.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); const q=s=>JSON.stringify(db.prepare(s).all()); console.log("documents="+q("SELECT COUNT(*) c FROM documents")); console.log("mode_documents="+q("SELECT COUNT(*) c FROM mode_documents")); if(process.env.PORT_MODE){console.log("mode="+q("SELECT id, name, mode_kind, preset_id FROM modes WHERE id="+JSON.stringify(process.env.PORT_MODE)))} console.log("dupHashes="+q("SELECT content_hash, COUNT(*) n FROM documents GROUP BY content_hash HAVING n>1")); console.log("legacyTables="+q("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'')")); db.close()'
 ```
 
-Expected: document counts are nonzero after manual upload or non-empty local port; duplicate hash query returns no rows; legacy table query returns no rows. If the local port reported `nothingToPort: true`, the manual upload/duplicate smoke supplies the nonzero document rows.
-
-- [ ] **Step 6: Commit final cleanup**
-
-```bash
-git status --short
-git check-ignore artifacts/modes-live-pipeline/example.jsonl
-git add README.md
-# Add only intentional files shown by git status, not generated artifacts or unrelated agent changes.
-git status --short
-git commit -m "chore: complete modes profile unification cleanup"
-```
-
-If there are no changes after verification, do not create an empty final cleanup commit.
+Expected: document counts are nonzero after manual upload or non-empty local port; `dupHashes=[]`; `legacyTables=[]`; the mode row prints when a port mode id was recorded. If the local port reported `nothingToPort: true`, the manual upload/duplicate smoke supplies the nonzero document rows.
 
 ## Final Definition Of Done
 
