@@ -45,8 +45,8 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
       managerCalls.push(['resetModeToPreset', modeId, presetId]);
       return { success: true, revision: 4 };
     },
-    exportMode: (modeId) => ({ format: 'iago.mode.v1', mode: { name: modeId }, referenceFiles: { referenceFilesIncluded: false, files: [] } }),
-    importMode: (payload) => ({ success: true, mode: { id: 'mode_imported', name: payload.mode.name }, referenceFilesIncluded: false }),
+    exportMode: (modeId) => ({ format: 'iago.mode.v2', mode: { name: modeId }, documents: { documentContentsIncluded: false, files: [] } }),
+    importMode: (payload) => ({ success: true, mode: { id: 'mode_imported', name: payload.mode.name }, documentContentsIncluded: false }),
     updateMode: (modeId, updates) => {
       managerCalls.push(['updateMode', modeId, updates]);
     },
@@ -91,7 +91,7 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
   });
 });
 
-test('mode export IPC omits reference document contents', async () => {
+test('mode export IPC omits document contents and uses documents terminology', async () => {
   const ipc = fakeIpc();
   registerModePresetIpcHandlers({
     ipc,
@@ -99,9 +99,9 @@ test('mode export IPC omits reference document contents', async () => {
     deps: {
       getModesManager: () => ({
         exportMode: () => ({
-          format: 'iago.mode.v1',
+          format: 'iago.mode.v2',
           mode: { name: 'Campaign' },
-          referenceFiles: { referenceFilesIncluded: false, files: [{ fileName: 'secrets.md', byteSize: 42 }] },
+          documents: { documentContentsIncluded: false, files: [{ modeDocumentId: 'mdoc_1', documentId: 'doc_1', displayName: 'secrets.md', byteSize: 42, pinned: false }] },
         }),
       }),
       isProOrTrialActive: () => true,
@@ -112,7 +112,148 @@ test('mode export IPC omits reference document contents', async () => {
 
   const exported = await ipc.handlers.get('modes:export')({}, 'mode_dnd');
   const text = JSON.stringify(exported);
-  assert.match(text, /referenceFilesIncluded/);
+  assert.match(text, /documentContentsIncluded/);
+  assert.doesNotMatch(text, /referenceFiles|referenceFilesIncluded|referenceFileCount/);
   assert.doesNotMatch(text, /content/);
   assert.doesNotMatch(text, /SECRET_SENTINEL/);
+});
+
+test('modes document and duplicate channels delegate to the modes manager', async () => {
+  const ipc = fakeIpc();
+  const events = [];
+  const calls = [];
+  const doc = {
+    id: 'mdoc_1',
+    documentId: 'doc_1',
+    modeId: 'mode_dnd',
+    displayName: 'lore.md',
+    content: 'lore body',
+    pinned: false,
+    sortOrder: 0,
+    createdAt: '2026-08-01T00:00:00.000Z',
+  };
+  const statuses = [{ modeDocumentId: 'mdoc_1', documentId: 'doc_1', status: 'pending', chunkCount: 0 }];
+  const modesManager = {
+    getDocuments: (modeId) => { calls.push(['getDocuments', modeId]); return [doc]; },
+    addDocument: (params) => { calls.push(['addDocument', params]); return doc; },
+    addTextDocument: (params) => { calls.push(['addTextDocument', params]); return { ...doc, id: 'mdoc_2', displayName: params.displayName }; },
+    getDocumentIndexStatuses: (modeId) => { calls.push(['getDocumentIndexStatuses', modeId]); return statuses; },
+    setDocumentPinned: (modeDocumentId, pinned) => {
+      calls.push(['setDocumentPinned', modeDocumentId, pinned]);
+      return pinned === 'too-large' ? { success: false, error: 'pinned_document_too_large' } : { success: true };
+    },
+    deleteDocument: (modeDocumentId) => { calls.push(['deleteDocument', modeDocumentId]); },
+    duplicateMode: (modeId, params) => { calls.push(['duplicateMode', modeId, params]); return { id: 'mode_copy', name: params?.name ?? 'copy', isActive: false }; },
+    indexModeDocument: async (document) => { calls.push(['indexModeDocument', document.id]); },
+  };
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => modesManager,
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: (channel, payload) => events.push([channel, payload]),
+      pickAndParseDocument: async (modeId) => { calls.push(['pickAndParseDocument', modeId]); return { success: true, fileName: 'lore.md', content: 'lore body' }; },
+    },
+  });
+
+  assert.deepEqual(await ipc.handlers.get('modes:get-documents')({}, 'mode_dnd'), [doc]);
+
+  const uploaded = await ipc.handlers.get('modes:upload-document')({}, 'mode_dnd');
+  assert.equal(uploaded.success, true);
+  assert.equal(uploaded.document.id, 'mdoc_1');
+  assert.deepEqual(uploaded.indexStatus, statuses[0], 'upload returns the linked document plus its current index status');
+  const addCall = calls.find(call => call[0] === 'addDocument')?.[1];
+  assert.equal(addCall.modeId, 'mode_dnd');
+  assert.equal(addCall.displayName, 'lore.md');
+  assert.equal(addCall.content, 'lore body');
+  assert.equal(addCall.pinned, false, 'uploaded documents default to unpinned');
+
+  // Unpinned documents kick fire-and-forget indexing and broadcast the
+  // renamed async status event once indexing settles.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(calls.some(call => call[0] === 'indexModeDocument' && call[1] === 'mdoc_1'));
+  assert.ok(events.some(([channel, payload]) =>
+    channel === 'mode-document-index-status' &&
+    payload.modeId === 'mode_dnd' &&
+    payload.modeDocumentId === 'mdoc_1' &&
+    payload.documentId === 'doc_1' &&
+    typeof payload.status === 'string'));
+
+  const addedText = await ipc.handlers.get('modes:add-text-document')({}, { modeId: 'mode_dnd', displayName: 'typed.md', content: 'typed body' });
+  assert.equal(addedText.success, true);
+  assert.equal(addedText.document.id, 'mdoc_2');
+  assert.deepEqual(calls.find(call => call[0] === 'addTextDocument')?.[1], { modeId: 'mode_dnd', displayName: 'typed.md', content: 'typed body' });
+
+  assert.deepEqual(await ipc.handlers.get('modes:get-document-index-status')({}, 'mode_dnd'), { success: true, statuses });
+
+  assert.deepEqual(await ipc.handlers.get('modes:set-document-pinned')({}, 'mdoc_1', true), { success: true });
+  assert.deepEqual(
+    await ipc.handlers.get('modes:set-document-pinned')({}, 'mdoc_1', 'too-large'),
+    { success: false, error: 'pinned_document_too_large' },
+    'pin-budget failures propagate the structured error so the toggle never stays falsely on',
+  );
+
+  assert.deepEqual(await ipc.handlers.get('modes:delete-document')({}, 'mdoc_1'), { success: true });
+  assert.ok(calls.some(call => call[0] === 'deleteDocument' && call[1] === 'mdoc_1'));
+
+  const duplicated = await ipc.handlers.get('modes:duplicate')({}, 'mode_dnd', 'Campaign Copy');
+  assert.equal(duplicated.success, true);
+  assert.equal(duplicated.mode.id, 'mode_copy');
+  assert.equal(duplicated.mode.name, 'Campaign Copy');
+  assert.ok(events.some(([channel, payload]) =>
+    channel === 'mode-settings-changed' && payload.modeId === 'mode_copy' && payload.reason === 'mode-duplicated'));
+
+  writeArtifact('mode-document-duplicate-ipc-evidence.json', {
+    calls,
+    events,
+    proves: [
+      'modes:get-documents / upload-document / add-text-document / get-document-index-status / set-document-pinned / delete-document / duplicate delegate to the modes manager',
+      'unpinned uploads kick indexing and broadcast mode-document-index-status with modeDocumentId/documentId',
+      'modes:duplicate emits mode-settings-changed for the new inactive mode',
+    ],
+  });
+});
+
+test('modes document channels require pro for mutations and report picker cancellation', async () => {
+  const ipc = fakeIpc();
+  const calls = [];
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        addDocument: () => { calls.push('addDocument'); throw new Error('should not run'); },
+        addTextDocument: () => { calls.push('addTextDocument'); throw new Error('should not run'); },
+        deleteDocument: () => { calls.push('deleteDocument'); throw new Error('should not run'); },
+        setDocumentPinned: () => { calls.push('setDocumentPinned'); throw new Error('should not run'); },
+        duplicateMode: () => { calls.push('duplicateMode'); throw new Error('should not run'); },
+      }),
+      isProOrTrialActive: () => false,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+      pickAndParseDocument: async () => ({ success: true, fileName: 'x.md', content: 'x' }),
+    },
+  });
+
+  for (const channel of ['modes:upload-document', 'modes:add-text-document', 'modes:delete-document', 'modes:set-document-pinned', 'modes:duplicate']) {
+    const result = await ipc.handlers.get(channel)({}, 'mode_dnd');
+    assert.deepEqual(result, { success: false, error: 'pro_required' }, `${channel} must be pro-gated`);
+  }
+  assert.equal(calls.length, 0, 'pro gate must run before any manager mutation');
+
+  const ipc2 = fakeIpc();
+  registerModePresetIpcHandlers({
+    ipc: ipc2,
+    appState: {},
+    deps: {
+      getModesManager: () => ({ addDocument: () => { throw new Error('should not run'); } }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+      pickAndParseDocument: async () => ({ success: false, cancelled: true }),
+    },
+  });
+  assert.deepEqual(await ipc2.handlers.get('modes:upload-document')({}, 'mode_dnd'), { success: false, cancelled: true });
 });

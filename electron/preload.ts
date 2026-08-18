@@ -777,7 +777,10 @@ interface ElectronAPI {
       customContext: string;
       isActive: boolean;
       createdAt: string;
-      referenceFileCount: number;
+      documentCount: number;
+      // TEMPORARY: removed by Task 6 UI cutover — the still-unconverted
+      // renderer Mode interface declares this old count field as required.
+      referenceFileCount?: number;
     }>
   >;
   modesGetActive: () => Promise<{
@@ -798,26 +801,45 @@ interface ElectronAPI {
   modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>;
   modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>;
   modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>;
-  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; referenceFilesIncluded?: false; error?: string }>;
+  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; documentContentsIncluded?: false; error?: string }>;
   modesUpdate: (
     id: string,
     updates: { name?: string; templateType?: string; customContext?: string },
   ) => Promise<{ success: boolean; error?: string }>;
   modesDelete: (id: string) => Promise<{ success: boolean; error?: string }>;
   modesSetActive: (id: string | null) => Promise<{ success: boolean; error?: string }>;
+  modesDuplicate: (modeId: string, name?: string) => Promise<{ success: boolean; mode?: any; error?: string }>;
+  modesGetDocuments: (
+    modeId: string,
+  ) => Promise<
+    Array<{ id: string; documentId: string; modeId: string; displayName: string; content: string; byteSize: number; pinned: boolean; sortOrder: number; createdAt: string }>
+  >;
+  modesUploadDocument: (
+    modeId: string,
+  ) => Promise<{ success: boolean; cancelled?: boolean; document?: any; indexStatus?: { modeDocumentId: string; documentId: string; status: string; chunkCount: number } | null; error?: string }>;
+  modesAddTextDocument: (
+    params: { modeId: string; displayName: string; content: string; pinned?: boolean },
+  ) => Promise<{ success: boolean; document?: any; indexStatus?: { modeDocumentId: string; documentId: string; status: string; chunkCount: number } | null; error?: string }>;
+  modesDeleteDocument: (modeDocumentId: string) => Promise<{ success: boolean; error?: string }>;
+  modesSetDocumentPinned: (modeDocumentId: string, pinned: boolean) => Promise<{ success: boolean; error?: string }>;
+  modesGetDocumentIndexStatus: (
+    modeId: string,
+  ) => Promise<{ success: boolean; statuses?: Array<{ modeDocumentId: string; documentId: string; status: string; chunkCount: number }>; error?: string }>;
+  onModeDocumentIndexStatus: (callback: (data: { modeId: string; modeDocumentId?: string; documentId?: string; status?: string }) => void) => () => void;
+  // TEMPORARY: removed by Task 6 UI cutover — reference-file-named aliases
+  // that delegate to the new document APIs so the still-unconverted
+  // ModesSettings renderer keeps compiling/working until its rewrite.
   modesGetReferenceFiles: (
     modeId: string,
   ) => Promise<
     Array<{ id: string; modeId: string; fileName: string; content: string; createdAt: string }>
   >;
+  // TEMPORARY: removed by Task 6 UI cutover.
   modesUploadReferenceFile: (
     modeId: string,
   ) => Promise<{ success: boolean; cancelled?: boolean; file?: any; error?: string }>;
+  // TEMPORARY: removed by Task 6 UI cutover.
   modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>;
-  modesGetReferenceFileStatus: (
-    modeId: string,
-  ) => Promise<{ success: boolean; statuses?: Array<{ fileId: string; fileName: string; status: string; chunkCount: number }>; error?: string }>;
-  onModeFileIndexStatus: (callback: (data: { modeId: string; fileId?: string }) => void) => () => void;
   modesGetNoteSections: (modeId: string) => Promise<
     Array<{
       id: string;
@@ -2326,20 +2348,54 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ) => ipcRenderer.invoke('modes:update', id, updates),
   modesDelete: (id: string) => ipcRenderer.invoke('modes:delete', id),
   modesSetActive: (id: string | null) => ipcRenderer.invoke('modes:set-active', id),
-  modesGetReferenceFiles: (modeId: string) =>
-    ipcRenderer.invoke('modes:get-reference-files', modeId),
-  modesUploadReferenceFile: (modeId: string) =>
-    ipcRenderer.invoke('modes:upload-reference-file', modeId),
-  modesDeleteReferenceFile: (id: string) => ipcRenderer.invoke('modes:delete-reference-file', id),
-  modesGetReferenceFileStatus: (modeId: string) =>
-    ipcRenderer.invoke('modes:get-reference-file-status', modeId),
-  onModeFileIndexStatus: (callback: (data: { modeId: string; fileId?: string }) => void) => {
-    const subscription = (_: any, data: { modeId: string; fileId?: string }) => callback(data);
-    ipcRenderer.on('mode-file-index-status', subscription);
+  modesDuplicate: (modeId: string, name?: string) => ipcRenderer.invoke('modes:duplicate', modeId, name),
+  modesGetDocuments: (modeId: string) =>
+    ipcRenderer.invoke('modes:get-documents', modeId),
+  modesUploadDocument: (modeId: string) =>
+    ipcRenderer.invoke('modes:upload-document', modeId),
+  modesAddTextDocument: (params: { modeId: string; displayName: string; content: string; pinned?: boolean }) =>
+    ipcRenderer.invoke('modes:add-text-document', params),
+  modesDeleteDocument: (modeDocumentId: string) => ipcRenderer.invoke('modes:delete-document', modeDocumentId),
+  modesSetDocumentPinned: (modeDocumentId: string, pinned: boolean) =>
+    ipcRenderer.invoke('modes:set-document-pinned', modeDocumentId, pinned),
+  modesGetDocumentIndexStatus: (modeId: string) =>
+    ipcRenderer.invoke('modes:get-document-index-status', modeId),
+  onModeDocumentIndexStatus: (callback: (data: { modeId: string; modeDocumentId?: string; documentId?: string; status?: string }) => void) => {
+    const subscription = (_: any, data: { modeId: string; modeDocumentId?: string; documentId?: string; status?: string }) => callback(data);
+    ipcRenderer.on('mode-document-index-status', subscription);
     return () => {
-      ipcRenderer.removeListener('mode-file-index-status', subscription);
+      ipcRenderer.removeListener('mode-document-index-status', subscription);
     };
   },
+  // TEMPORARY: removed by Task 6 UI cutover — reference-file-named aliases
+  // delegating to the new document APIs and mapping back to the old renderer
+  // shape (id → link id, fileName → displayName). No new product behavior.
+  modesGetReferenceFiles: (modeId: string) =>
+    ipcRenderer.invoke('modes:get-documents', modeId).then((docs: any[]) =>
+      (docs ?? []).map((doc: any) => ({
+        id: doc.id,
+        modeId: doc.modeId,
+        fileName: doc.displayName,
+        content: doc.content,
+        createdAt: doc.createdAt,
+      })),
+    ),
+  // TEMPORARY: removed by Task 6 UI cutover.
+  modesUploadReferenceFile: (modeId: string) =>
+    ipcRenderer.invoke('modes:upload-document', modeId).then((result: any) => ({
+      ...result,
+      file: result?.document
+        ? {
+            id: result.document.id,
+            modeId: result.document.modeId,
+            fileName: result.document.displayName,
+            content: result.document.content,
+            createdAt: result.document.createdAt,
+          }
+        : result?.file,
+    })),
+  // TEMPORARY: removed by Task 6 UI cutover.
+  modesDeleteReferenceFile: (id: string) => ipcRenderer.invoke('modes:delete-document', id),
   modesGetNoteSections: (modeId: string) => ipcRenderer.invoke('modes:get-note-sections', modeId),
   modesAddNoteSection: (modeId: string, title: string, description: string) =>
     ipcRenderer.invoke('modes:add-note-section', modeId, title, description),

@@ -103,6 +103,19 @@ test('every preload ipcRenderer.invoke channel has a matching ipcMain.handle reg
   assert.ok(channels.size > 50, `expected many invoke channels, found ${channels.size}`);
   assert.ok(channels.has('skills:list'), 'sanity: skills:list should appear in preload');
   assert.ok(channels.has('skills:open-folder'), 'sanity: skills:open-folder should appear in preload');
+  // Task 5: modes document + duplicate preload invokes must each resolve to a
+  // registered handler below (the missing-check at the end proves it).
+  for (const channel of [
+    'modes:duplicate',
+    'modes:get-documents',
+    'modes:upload-document',
+    'modes:add-text-document',
+    'modes:get-document-index-status',
+    'modes:set-document-pinned',
+    'modes:delete-document',
+  ]) {
+    assert.ok(channels.has(channel), `sanity: ${channel} should appear in preload`);
+  }
 
   // A handler counts if it's registered via ipcMain.handle OR via any local
   // wrapper that internally calls ipcMain.handle. We scan the full electron/

@@ -34,6 +34,8 @@ import { FACTORY_MODE_PRESETS } from './modes/factoryModePresets';
 import type { ModeRuntimeSnapshot } from './modes/ModeRuntimeAdapter';
 import { compileSavedDynamicActionTriggers, normalizeModeSettings, type ModeSettings } from './modes/ModeSettings';
 import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
+import type { ModeDocument, ModeDocumentSourceKind } from './modes/ModeDocumentTypes';
+import type { ModeDocumentStore } from './modes/ModeDocumentStore';
 
 export type ModeTemplateType =
     | 'general'
@@ -57,14 +59,6 @@ export interface Mode {
     description?: string;
     icon?: string;
     settingsRevision?: number;
-}
-
-export interface ModeReferenceFile {
-    id: string;
-    modeId: string;
-    fileName: string;
-    content: string;
-    createdAt: string;
 }
 
 export interface ModeNoteSection {
@@ -126,16 +120,6 @@ function rowToMode(row: any): Mode {
     };
 }
 
-function rowToFile(row: any): ModeReferenceFile {
-    return {
-        id: row.id,
-        modeId: row.mode_id,
-        fileName: row.file_name,
-        content: row.content ?? '',
-        createdAt: row.created_at,
-    };
-}
-
 function rowToSection(row: any): ModeNoteSection {
     return {
         id: row.id,
@@ -151,8 +135,8 @@ function rowToSection(row: any): ModeNoteSection {
 export class ModesManager {
     private static instance: ModesManager;
     // Task 3: retrieval is store/retriever-driven. Not `readonly` so tests can
-    // inject a temporary SQLite-backed retriever (precedent: this suite already
-    // overrides getActiveMode/getReferenceFiles on the singleton instance).
+    // inject a temporary SQLite-backed retriever (this suite also overrides
+    // instance methods like getActiveMode on the singleton).
     private modeContextRetriever: ModeContextRetriever = new ModeContextRetriever();
     private presetService: ModePresetService | null = null;
     private _activeRuntimeSnapshotCache: ModeRuntimeSnapshot | null = null;
@@ -423,58 +407,138 @@ export class ModesManager {
         this.invalidateActiveModeCache();
     }
 
-    // ── Reference Files ───────────────────────────────────────────
+    // ── Mode Documents (Task 5) ───────────────────────────────────
+    // Public document APIs over the shared deduped document store. Pinned
+    // documents are full prompt blocks; unpinned documents are retrieval
+    // sources. The pinned budget is enforced at the repository write
+    // boundary; failures surface here as structured codes.
 
-    public getReferenceFiles(modeId: string): ModeReferenceFile[] {
-        return DatabaseManager.getInstance().getReferenceFiles(modeId).map(rowToFile);
+    /**
+     * Map a store-level document error code onto the IPC-facing vocabulary:
+     * the renderer distinguishes "this one document is too large to pin" from
+     * "the mode's pinned set is full" to place the message next to the row.
+     */
+    private mapDocumentErrorCode(code: string): string {
+        if (code === 'pinned_documents_over_budget') return 'pinned_document_total_too_large';
+        return code || 'mode_document_error';
     }
 
-    public addReferenceFile(params: { modeId: string; fileName: string; content: string }): ModeReferenceFile {
-        const id = `ref_${crypto.randomUUID()}`;
-        DatabaseManager.getInstance().addReferenceFile({
-            id,
+    private requireDocumentStore(): ModeDocumentStore {
+        const store = this.modeContextRetriever.getDocumentStore();
+        if (!store) throw new Error('database_unavailable');
+        return store;
+    }
+
+    private throwDocumentError(error: { code: string; message: string }): never {
+        const err = new Error(error.message);
+        (err as any).code = this.mapDocumentErrorCode(error.code);
+        throw err;
+    }
+
+    public getDocuments(modeId: string): ModeDocument[] {
+        const store = this.modeContextRetriever.getDocumentStore();
+        return store?.getModeDocuments(modeId) ?? [];
+    }
+
+    /** Link a new document into a mode (upload dialog path). pinned defaults to false. */
+    public addDocument(params: { modeId: string; displayName: string; content: string; pinned?: boolean; originalName?: string; mimeType?: string; sourceKind?: ModeDocumentSourceKind }): ModeDocument {
+        const result = this.requireDocumentStore().addDocument({
             modeId: params.modeId,
-            fileName: params.fileName,
             content: params.content,
+            displayName: params.displayName,
+            pinned: params.pinned ?? false,
+            sourceKind: params.sourceKind ?? 'upload',
+            originalName: params.originalName,
+            mimeType: params.mimeType,
         });
-        return {
-            id,
-            modeId: params.modeId,
-            fileName: params.fileName,
-            content: params.content,
-            createdAt: new Date().toISOString(),
-        };
+        if (result.ok === false) this.throwDocumentError(result.error);
+        return result.value;
     }
 
-    public deleteReferenceFile(id: string): void {
-        DatabaseManager.getInstance().deleteReferenceFile(id);
-        // Task 3: retrieval now reads the shared document tables. If this
-        // legacy file was migrated by v22, its document link is `mdoc_${id}`
-        // — remove it so the deleted content also leaves retrieval, and let
-        // the repository prune unlinked bytes/chunks. Legacy-only files (added
-        // after the migration, before Task 5's IPC conversion) have no link;
-        // this is a no-op for them.
-        try { this.modeContextRetriever.getDocumentStore()?.removeDocument(`mdoc_${id}`); } catch { /* non-fatal */ }
+    /** Same store path as addDocument, with no native file dialog involved. */
+    public addTextDocument(params: { modeId: string; displayName: string; content: string; pinned?: boolean }): ModeDocument {
+        return this.addDocument({ ...params, sourceKind: 'text' });
     }
 
-    // ── PI v3 (W3) / Task 3: upload-time document indexing ───────────────
+    public getDocumentIndexStatuses(modeId: string): Array<{ modeDocumentId: string; documentId: string; status: string; chunkCount: number }> {
+        return this.getDocuments(modeId).map(doc => {
+            const { status, chunkCount } = this.modeContextRetriever.getDocumentIndexStatus(doc.documentId);
+            return { modeDocumentId: doc.id, documentId: doc.documentId, status, chunkCount };
+        });
+    }
+
+    public setDocumentPinned(modeDocumentId: string, pinned: boolean): { success: boolean; error?: string } {
+        const store = this.modeContextRetriever.getDocumentStore();
+        if (!store) return { success: false, error: 'database_unavailable' };
+        const result = store.setDocumentPinned(modeDocumentId, pinned);
+        if (result.ok === false) return { success: false, error: this.mapDocumentErrorCode(result.error.code) };
+        return { success: true };
+    }
+
+    public deleteDocument(modeDocumentId: string): void {
+        // removeDocument deletes the link and prunes the shared byte row (+ its
+        // chunks/index state) once no links remain.
+        this.modeContextRetriever.getDocumentStore()?.removeDocument(modeDocumentId);
+    }
+
+    /**
+     * Chunk + embed + persist one unpinned document's vectors (idempotent,
+     * never throws). Fire-and-forget from upload/add-text; status broadcasts
+     * ride the `mode-document-index-status` event at the IPC layer.
+     */
+    public async indexModeDocument(document: ModeDocument): Promise<void> {
+        if (document.pinned) return; // pinned documents are prompt blocks, never retrieval sources
+        await this.modeContextRetriever.indexDocument(document);
+    }
+
+    /**
+     * Task 5 — duplicate a mode: copied saved settings (system/user prompts,
+     * trigger config, transcript policy, dynamic actions, routing), copied
+     * note sections with fresh ids (compiled prompts carried verbatim), and
+     * copied document LINKS that reuse shared document byte rows. The new
+     * mode is inactive. All writes run inside one throwing DB transaction
+     * (DatabaseManager.duplicateModeWithDocuments) so a budget check or
+     * insert failure cannot leave a half-copied mode; any error propagates to
+     * the IPC caller, which converts it into a structured result.
+     */
+    public duplicateMode(sourceModeId: string, params?: { name?: string }): Mode {
+        const dbm = DatabaseManager.getInstance();
+        const sourceRow = dbm.getModes().find((m: any) => m.id === sourceModeId);
+        if (!sourceRow) throw new Error('mode_not_found');
+        const settings = this.getModeSettings(sourceModeId).settings;
+        const noteSections = this.getNoteSections(sourceModeId).map(section => ({
+            title: section.title,
+            description: section.description,
+            sortOrder: section.sortOrder,
+            compiledPrompt: section.compiledPrompt ?? '',
+        }));
+        const id = `mode_${crypto.randomUUID()}`;
+        const requestedName = params?.name?.trim();
+        const name = requestedName || `${String(sourceRow.name ?? 'Mode')} Copy`;
+        dbm.duplicateModeWithDocuments({
+            sourceModeId,
+            targetMode: {
+                id,
+                name,
+                templateType: settings.templateType,
+                userPrompt: settings.userPrompt,
+                settingsJson: JSON.stringify(settings),
+                modeKind: settings.modeKind,
+                description: String(sourceRow.description ?? ''),
+                icon: String(sourceRow.icon ?? ''),
+            },
+            noteSections,
+        });
+        this.invalidateActiveModeCache();
+        const createdRow = dbm.getModes().find((m: any) => m.id === id);
+        if (!createdRow) throw new Error('mode_duplicate_readback_failed');
+        return rowToMode(createdRow);
+    }
+
+    // ── Upload-time document indexing (PI v3 / Task 3) ───────────
     // Chunk + embed + persist a document's vectors so the per-question hot path
     // embeds ONLY the live query. Fire-and-forget from upload/activation; the
     // retriever degrades to lexical for any document that isn't 'ready' yet.
-
-    /**
-     * Legacy IPC-compat wrapper (Task 5 converts the public document APIs):
-     * index the migrated document behind a legacy reference-file id. Files
-     * uploaded before the v22 migration are linked as `mdoc_${file.id}`;
-     * files added after it have no document link (their upload path is
-     * converted in Task 5), so this is a no-op for them.
-     */
-    public async indexReferenceFile(file: ModeReferenceFile): Promise<void> {
-        const store = this.modeContextRetriever.getDocumentStore();
-        const link = store?.getModeDocuments(file.modeId).find(doc => doc.id === `mdoc_${file.id}`);
-        if (!link) return;
-        await this.modeContextRetriever.indexDocument(link);
-    }
 
     /** Kick indexing for every not-yet-ready unpinned document of a mode (mode activation prewarm). */
     public async prewarmModeDocumentIndex(modeId: string): Promise<void> {
@@ -486,19 +550,6 @@ export class ModesManager {
                 await this.modeContextRetriever.indexDocument(doc).catch(() => { /* logged inside */ });
             }
         }
-    }
-
-    /** Per-file index status for the Modes Manager UI badges (legacy IPC-compat wrapper until Task 5). */
-    public getReferenceFileIndexStatuses(modeId: string): Array<{ fileId: string; fileName: string; status: string; chunkCount: number }> {
-        const store = this.modeContextRetriever.getDocumentStore();
-        const documents = store?.getModeDocuments(modeId) ?? [];
-        return this.getReferenceFiles(modeId).map(file => {
-            const link = documents.find(doc => doc.id === `mdoc_${file.id}`);
-            const status = link
-                ? this.modeContextRetriever.getDocumentIndexStatus(link.documentId)
-                : { status: 'pending', chunkCount: 0 };
-            return { fileId: file.id, fileName: file.fileName, ...status };
-        });
     }
 
     // ── Note Sections ─────────────────────────────────────────────

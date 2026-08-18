@@ -1,6 +1,7 @@
 
 import Database from 'better-sqlite3';
 import path from 'path';
+import crypto from 'crypto';
 import { app } from 'electron';
 import fs from 'fs';
 import * as sqliteVec from 'sqlite-vec';
@@ -1552,6 +1553,75 @@ export class DatabaseManager {
         } catch (e) {
             console.error('[DatabaseManager] deleteAllNoteSections failed:', e);
         }
+    }
+
+    /**
+     * Task 5 — atomic mode duplication write boundary. Inserts the new mode
+     * row (always inactive, never builtin, never preset-linked), copies the
+     * source mode's note sections onto fresh section ids (carrying
+     * compiled_prompt verbatim), and copies the source mode's document LINKS
+     * (reusing shared documents byte rows) — all inside ONE throwing
+     * transaction. Any failure (including the pinned-document budget check
+     * inside the link copy) rolls the whole duplicate back, so a mode can
+     * never be left half-copied. Unlike createMode/addNoteSection (which
+     * catch/log and return void), every statement here throws to the caller;
+     * the service/IPC layers convert errors into structured results.
+     */
+    public duplicateModeWithDocuments(params: {
+        sourceModeId: string;
+        targetMode: {
+            id: string;
+            name: string;
+            templateType: string;
+            userPrompt: string;
+            settingsJson?: string;
+            modeKind?: string;
+            description?: string;
+            icon?: string;
+        };
+        noteSections: Array<{ title: string; description: string; sortOrder: number; compiledPrompt?: string }>;
+    }): void {
+        if (!this.db) throw new Error('database_unavailable');
+        const db = this.db;
+        const documentStore = this.getModeDocumentStore();
+        const tx = db.transaction(() => {
+            db.prepare(`
+                INSERT INTO modes (
+                    id, name, template_type, user_prompt, is_active,
+                    settings_json, preset_id, preset_version, is_builtin, mode_kind,
+                    description, icon, updated_at, settings_revision
+                )
+                VALUES (?, ?, ?, ?, 0, ?, NULL, 0, 0, ?, ?, ?, datetime('now'), 0)
+            `).run(
+                params.targetMode.id,
+                params.targetMode.name,
+                params.targetMode.templateType,
+                params.targetMode.userPrompt,
+                params.targetMode.settingsJson ?? null,
+                params.targetMode.modeKind ?? params.targetMode.templateType,
+                params.targetMode.description ?? '',
+                params.targetMode.icon ?? '',
+            );
+            params.noteSections.forEach((section, index) => {
+                const sectionId = `ns_${crypto.randomUUID()}`;
+                db.prepare(`
+                    INSERT INTO mode_note_sections (id, mode_id, title, description, sort_order)
+                    VALUES (?, ?, ?, ?, ?)
+                `).run(sectionId, params.targetMode.id, section.title, section.description, section.sortOrder ?? index);
+                if (section.compiledPrompt) {
+                    try { db.prepare('UPDATE mode_note_sections SET compiled_prompt = ? WHERE id = ?').run(section.compiledPrompt, sectionId); } catch { /* column may not exist on very old DB */ }
+                }
+            });
+            if (documentStore) {
+                const copied = documentStore.duplicateModeDocuments(params.sourceModeId, params.targetMode.id);
+                if (copied.ok === false) {
+                    const error = new Error(copied.error.message);
+                    (error as any).code = copied.error.code;
+                    throw error;
+                }
+            }
+        });
+        tx();
     }
 
     // ============================================

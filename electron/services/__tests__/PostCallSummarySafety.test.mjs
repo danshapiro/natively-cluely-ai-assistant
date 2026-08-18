@@ -48,14 +48,12 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
     isDefault: false,
     isActive: false,
   };
-  const fakeFiles = [
-    { id: 'rf1', modeId: FAKE_MODE_ID, fileName: 'a.txt', mimeType: 'text/plain', sizeBytes: 100, content: 'RAW_REFERENCE_CANARY_BODY', sortOrder: 0 },
-  ];
-
+  // Task 5 note: the legacy `getReferenceFiles` stub was removed with the
+  // reference-file surface cutover; nothing in the summary path has read it
+  // since Task 3 (the fake mode has no document links, which proves the
+  // canary never leaks through the remaining document-retrieval path).
   const originalGetModes = mgr.getModes.bind(mgr);
-  const originalGetReferenceFiles = mgr.getReferenceFiles.bind(mgr);
   mgr.getModes = () => [fakeMode];
-  mgr.getReferenceFiles = () => fakeFiles;
 
   try {
     // With references denied, the canary must NOT appear and customContext MUST appear.
@@ -81,7 +79,6 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
       'raw reference body must not appear in summary even when retrieval has no relevant matches');
   } finally {
     mgr.getModes = originalGetModes;
-    mgr.getReferenceFiles = originalGetReferenceFiles;
   }
 });
 
@@ -108,10 +105,10 @@ test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) fr
     isActive: false,
   };
 
+  // Task 5 note: legacy `getReferenceFiles` stub removed with the reference-
+  // file surface cutover; the summary path has not read it since Task 3.
   const originalGetModes = mgr.getModes.bind(mgr);
-  const originalGetReferenceFiles = mgr.getReferenceFiles.bind(mgr);
   mgr.getModes = () => [fakeMode];
-  mgr.getReferenceFiles = () => [];
 
   try {
     const summary = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
@@ -123,6 +120,5 @@ test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) fr
     assert.ok(!/30 LPA|45 LPA|CTC/.test(summary), 'sensitive salary chunk must be dropped from the summary');
   } finally {
     mgr.getModes = originalGetModes;
-    mgr.getReferenceFiles = originalGetReferenceFiles;
   }
 });

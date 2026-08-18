@@ -6204,10 +6204,10 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { ModesManager } = require('./services/ModesManager');
       const mgr = ModesManager.getInstance();
       const modes = mgr.getModes();
-      // Attach reference file counts
+      // Attach document counts
       return modes.map((m: any) => ({
         ...m,
-        referenceFileCount: mgr.getReferenceFiles(m.id).length,
+        documentCount: mgr.getDocuments(m.id).length,
       }));
     } catch (e: any) {
       console.error('[IPC] modes:get-all error:', e);
@@ -6452,10 +6452,10 @@ export function initializeIpcHandlers(appState: AppState): void {
           try {
             await ModesManager.getInstance().prewarmModeDocumentIndex(activeMode.id);
             BrowserWindow.getAllWindows().forEach((win) => {
-              if (!win.isDestroyed()) win.webContents.send('mode-file-index-status', { modeId: activeMode.id });
+              if (!win.isDestroyed()) win.webContents.send('mode-document-index-status', { modeId: activeMode.id });
             });
           } catch (warmErr: any) {
-            console.warn('[IPC] mode reference prewarm failed (non-fatal):', warmErr?.message);
+            console.warn('[IPC] mode document prewarm failed (non-fatal):', warmErr?.message);
           }
           try {
             await appState.processingHelper?.getLLMHelper?.()?.prewarmPromptCache?.();
@@ -6469,28 +6469,90 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  // PI v3 (W3): per-file index status for the Modes Manager UI badges.
-  safeHandle('modes:get-reference-file-status', async (_, modeId: string) => {
+  // ── Task 5: mode documents + duplication ───────────────────────
+
+  safeHandle('modes:duplicate', async (_, modeId: string, name?: string) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const mode = ModesManager.getInstance().duplicateMode(modeId, { name });
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId: mode.id, reason: 'mode-duplicated' });
+      });
+      return { success: true, mode };
+    } catch (e: any) {
+      console.error('[IPC] modes:duplicate error:', e);
+      return { success: false, error: e?.code ?? e?.message ?? 'mode_duplicate_failed' };
+    }
+  });
+
+  // Per-document index status for the Modes Manager UI badges (keyed by the
+  // mode_documents link id plus the shared document_id).
+  safeHandle('modes:get-document-index-status', async (_, modeId: string) => {
     try {
       const { ModesManager } = require('./services/ModesManager');
-      return { success: true, statuses: ModesManager.getInstance().getReferenceFileIndexStatuses(modeId) };
+      return { success: true, statuses: ModesManager.getInstance().getDocumentIndexStatuses(modeId) };
     } catch (e: any) {
-      console.error('[IPC] modes:get-reference-file-status error:', e);
+      console.error('[IPC] modes:get-document-index-status error:', e);
       return { success: false, error: e.message };
     }
   });
 
-  safeHandle('modes:get-reference-files', async (_, modeId: string) => {
+  safeHandle('modes:get-documents', async (_, modeId: string) => {
     try {
       const { ModesManager } = require('./services/ModesManager');
-      return ModesManager.getInstance().getReferenceFiles(modeId);
+      return ModesManager.getInstance().getDocuments(modeId);
     } catch (e: any) {
-      console.error('[IPC] modes:get-reference-files error:', e);
+      console.error('[IPC] modes:get-documents error:', e);
       return [];
     }
   });
 
-  safeHandle('modes:upload-reference-file', async (_, modeId: string) => {
+  safeHandle('modes:add-text-document', async (_, params: { modeId: string; displayName: string; content: string; pinned?: boolean }) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      const mgr = ModesManager.getInstance();
+      const document = mgr.addTextDocument(params);
+      const indexStatus = mgr.getDocumentIndexStatuses(params.modeId)
+        .find((s: any) => s.modeDocumentId === document.id) ?? null;
+      // Unpinned documents are retrieval sources: index at insert time
+      // (fire-and-forget) and broadcast status so the UI shows pending →
+      // ready without polling. Pinned documents are prompt blocks and are
+      // never indexed.
+      if (!document.pinned) {
+        void (async () => {
+          try {
+            await mgr.indexModeDocument(document);
+          } catch (idxErr: any) {
+            console.warn('[IPC] document indexing failed (lexical fallback remains):', idxErr?.message);
+          }
+          const status = mgr.getDocumentIndexStatuses(params.modeId)
+            .find((s: any) => s.modeDocumentId === document.id)?.status ?? 'pending';
+          BrowserWindow.getAllWindows().forEach((win) => {
+            if (!win.isDestroyed()) win.webContents.send('mode-document-index-status', { modeId: params.modeId, modeDocumentId: document.id, documentId: document.documentId, status });
+          });
+        })();
+      }
+      return { success: true, document, indexStatus };
+    } catch (e: any) {
+      console.error('[IPC] modes:add-text-document error:', e);
+      return { success: false, error: e?.code ?? e?.message ?? 'document_add_failed' };
+    }
+  });
+
+  safeHandle('modes:set-document-pinned', async (_, modeDocumentId: string, pinned: boolean) => {
+    try {
+      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
+      const { ModesManager } = require('./services/ModesManager');
+      return ModesManager.getInstance().setDocumentPinned(modeDocumentId, pinned);
+    } catch (e: any) {
+      console.error('[IPC] modes:set-document-pinned error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
+  safeHandle('modes:upload-document', async (_, modeId: string) => {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       // Server-side allow-list. The dialog filter is a hint to users — never
@@ -6514,8 +6576,8 @@ export function initializeIpcHandlers(appState: AppState): void {
         '.doc',
       ]);
       // 10 MiB per file. Anything larger is almost always a database dump,
-      // a media file, or a misclicked archive; the modes layer would just
-      // truncate it to ~40 KB anyway via MAX_TOTAL_CHARS.
+      // a media file, or a misclicked archive; the pinned-document budget
+      // would reject pinning anything near this size anyway.
       const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
       const result: any = await dialog.showOpenDialog({
@@ -6566,7 +6628,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         const mb = (stats.size / (1024 * 1024)).toFixed(1);
         return {
           success: false,
-          error: `File is ${mb} MB; the maximum is 10 MB. Trim the file or split it into smaller reference documents.`,
+          error: `File is ${mb} MB; the maximum is 10 MB. Trim the file or split it into smaller documents.`,
         };
       }
 
@@ -6643,7 +6705,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // Parser-specific failures (timeout, malformed PDF, zip-bomb DOCX).
         // Log detail to main-process; return a generic message.
         console.error(
-          '[IPC] modes:upload-reference-file parser error:',
+          '[IPC] modes:upload-document parser error:',
           parseErr?.message ?? parseErr,
         );
         return {
@@ -6660,26 +6722,38 @@ export function initializeIpcHandlers(appState: AppState): void {
       }
 
       const { ModesManager } = require('./services/ModesManager');
-      const file = ModesManager.getInstance().addReferenceFile({ modeId, fileName, content });
-      // PI v3 (W3) — index at UPLOAD time (fire-and-forget): chunk + embed +
-      // persist vectors now so live retrieval never pays the embedding cost.
-      // Status events let the UI show pending → ready.
+      const mgr = ModesManager.getInstance();
+      // Uploaded documents start unpinned (retrieval sources). The result
+      // returns the linked document immediately plus its current index
+      // status so the UI can show pending/ready without polling.
+      const document = mgr.addDocument({ modeId, displayName: fileName, content, originalName: fileName });
+      const indexStatus = mgr.getDocumentIndexStatuses(modeId)
+        .find((s: any) => s.modeDocumentId === document.id) ?? null;
+      // Index at UPLOAD time (fire-and-forget): chunk + embed + persist
+      // vectors now so live retrieval never pays the embedding cost. Status
+      // events let the UI show pending → ready.
       void (async () => {
         try {
-          await ModesManager.getInstance().indexReferenceFile(file);
+          await mgr.indexModeDocument(document);
         } catch (idxErr: any) {
-          console.warn('[IPC] reference-file indexing failed (lexical fallback remains):', idxErr?.message);
+          console.warn('[IPC] document indexing failed (lexical fallback remains):', idxErr?.message);
         }
+        const status = mgr.getDocumentIndexStatuses(modeId)
+          .find((s: any) => s.modeDocumentId === document.id)?.status ?? 'pending';
         BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) win.webContents.send('mode-file-index-status', { modeId, fileId: file.id });
+          if (!win.isDestroyed()) win.webContents.send('mode-document-index-status', { modeId, modeDocumentId: document.id, documentId: document.documentId, status });
         });
       })();
-      return { success: true, file };
+      return { success: true, document, indexStatus };
     } catch (e: any) {
-      console.error('[IPC] modes:upload-reference-file error:', e);
+      console.error('[IPC] modes:upload-document error:', e);
       // Do not leak raw error.message to the renderer (may contain absolute
-      // paths or library internals). Return a generic message; the detail is
-      // already in the main-process log above.
+      // paths or library internals). Structured pin-budget codes are safe to
+      // surface; everything else gets a generic message.
+      const code = typeof (e as any)?.code === 'string' ? String((e as any).code) : null;
+      if (code && code.startsWith('pinned_document')) {
+        return { success: false, error: code };
+      }
       return {
         success: false,
         error: 'Could not read the selected file. Please try a different file or contact support.',
@@ -6687,14 +6761,14 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  safeHandle('modes:delete-reference-file', async (_, id: string) => {
+  safeHandle('modes:delete-document', async (_, modeDocumentId: string) => {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteReferenceFile(id);
+      ModesManager.getInstance().deleteDocument(modeDocumentId);
       return { success: true };
     } catch (e: any) {
-      console.error('[IPC] modes:delete-reference-file error:', e);
+      console.error('[IPC] modes:delete-document error:', e);
       return { success: false, error: e.message };
     }
   });

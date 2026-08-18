@@ -15,7 +15,7 @@ import {
 import type { TranscriptPolicy } from './TranscriptPolicy';
 
 export interface ModeExportPayload {
-    format: 'iago.mode.v1';
+    format: 'iago.mode.v2';
     exportedAt: string;
     mode: {
         name: string;
@@ -25,9 +25,21 @@ export interface ModeExportPayload {
         icon: string;
         settings: ModeSettings;
     };
-    referenceFiles: {
-        referenceFilesIncluded: false;
-        files: Array<{ id: string; fileName: string; byteSize: number; createdAt?: string }>;
+    /**
+     * Neutral document metadata: describes the mode's linked documents
+     * WITHOUT embedding their bytes. Import recreates the mode's settings and
+     * note sections only; documents never travel with the payload.
+     */
+    documents: {
+        documentContentsIncluded: false;
+        files: Array<{
+            modeDocumentId: string;
+            documentId: string;
+            displayName: string;
+            byteSize: number;
+            pinned: boolean;
+            createdAt?: string;
+        }>;
     };
 }
 
@@ -274,14 +286,17 @@ export class ModePresetService {
         if (!row) throw new Error('mode_not_found');
         const snapshot = this.getRuntimeSnapshot(modeId);
         if (!snapshot) throw new Error('mode_not_found');
-        const files = this.db.getReferenceFiles(modeId).map((file: any) => ({
-            id: file.id,
-            fileName: file.file_name,
-            byteSize: Buffer.byteLength(file.content ?? '', 'utf8'),
-            createdAt: file.created_at,
+        const documents = (this.db as any).getModeDocumentStore?.()?.getModeDocuments(modeId) ?? [];
+        const files = documents.map((doc: any) => ({
+            modeDocumentId: doc.id,
+            documentId: doc.documentId,
+            displayName: doc.displayName,
+            byteSize: doc.byteSize,
+            pinned: doc.pinned,
+            createdAt: doc.createdAt,
         }));
         return {
-            format: 'iago.mode.v1',
+            format: 'iago.mode.v2',
             exportedAt: new Date().toISOString(),
             mode: {
                 name: row.name,
@@ -301,16 +316,21 @@ export class ModePresetService {
                     summarySections: snapshot.summarySections,
                 }),
             },
-            referenceFiles: {
-                referenceFilesIncluded: false,
+            documents: {
+                documentContentsIncluded: false,
                 files,
             },
         };
     }
 
-    public importMode(payload: any): { success: boolean; mode?: any; referenceFilesIncluded: false; error?: string } {
-        if (!payload || payload.format !== 'iago.mode.v1' || !payload.mode?.settings) {
-            return { success: false, referenceFilesIncluded: false, error: 'invalid_mode_export' };
+    public importMode(payload: any): { success: boolean; mode?: any; documentContentsIncluded?: false; error?: string } {
+        // The profile-era export format carried a `referenceFiles` block. It is
+        // rejected outright rather than silently accepted under the new surface.
+        if (payload && (payload.format === 'iago.mode.v1' || payload.referenceFiles !== undefined)) {
+            return { success: false, documentContentsIncluded: false, error: 'legacy_reference_files_export_unsupported' };
+        }
+        if (!payload || payload.format !== 'iago.mode.v2' || !payload.mode?.settings) {
+            return { success: false, documentContentsIncluded: false, error: 'invalid_mode_export' };
         }
         const settings = normalizeModeSettings(payload.mode.settings);
         const id = `mode_${crypto.randomUUID()}`;
@@ -338,7 +358,7 @@ export class ModePresetService {
             });
         });
         const mode = { id, name, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() };
-        return { success: true, mode, referenceFilesIncluded: false };
+        return { success: true, mode, documentContentsIncluded: false };
     }
 
     private findPresetForRow(row: any): ModePreset {

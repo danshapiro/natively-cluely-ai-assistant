@@ -1,7 +1,8 @@
 // electron/services/__tests__/ModeUploadHardening.test.mjs
 //
-// Regression for FIX-009: modes:upload-reference-file used to fall through
-// to fs.readFileSync(utf8) for any non-PDF/DOCX file, regardless of
+// Regression for FIX-009: the mode document upload handler (Task 5:
+// modes:upload-document, previously modes:upload-reference-file) used to fall
+// through to fs.readFileSync(utf8) for any non-PDF/DOCX file, regardless of
 // extension. Renamed binaries (e.g. secret.zip → secret.txt) were stored as
 // mojibake-laden text and polluted every subsequent retrieval. Size and
 // empty-result handling were also absent.
@@ -21,12 +22,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE = fs.readFileSync(path.resolve(__dirname, '../../ipcHandlers.ts'), 'utf8');
 
 function handlerBody() {
-  const start = findSafeHandle(SOURCE, 'modes:upload-reference-file');
+  const start = findSafeHandle(SOURCE, 'modes:upload-document');
   assert.ok(start >= 0, 'Upload handler must exist');
-  return sliceSafeHandleBlock(SOURCE, 'modes:upload-reference-file');
+  return sliceSafeHandleBlock(SOURCE, 'modes:upload-document');
 }
 
-describe('FIX-009: modes:upload-reference-file hardening', () => {
+describe('FIX-009: modes:upload-document hardening', () => {
   const body = handlerBody();
 
   test('declares an explicit server-side ALLOWED_EXTENSIONS allow-list', () => {
@@ -89,7 +90,7 @@ describe('FIX-009: modes:upload-reference-file hardening', () => {
       'Handler must NOT echo raw e.message back to the renderer'
     );
     assert.ok(
-      /console\.error\(.+modes:upload-reference-file/.test(body),
+      /console\.error\(.+modes:upload-document/.test(body),
       'Handler must log the raw error in main-process console'
     );
   });

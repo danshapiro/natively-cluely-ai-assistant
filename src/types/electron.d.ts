@@ -302,7 +302,8 @@ export interface ElectronAPI {
   onModeSettingsChanged: (callback: (data: { modeId: string; reason?: string }) => void) => () => void
 
   // Modes
-  modesGetAll: () => Promise<Array<{ id: string; name: string; templateType: string; customContext: string; isActive: boolean; createdAt: string; referenceFileCount: number }>>
+  // TEMPORARY: removed by Task 6 UI cutover — `referenceFileCount?` only keeps the unconverted renderer Mode interface cast compiling; the wire now carries `documentCount`.
+  modesGetAll: () => Promise<Array<{ id: string; name: string; templateType: string; customContext: string; isActive: boolean; createdAt: string; documentCount: number; referenceFileCount?: number }>>
   modesGetActive: () => Promise<{ id: string; name: string; templateType: string; customContext: string; isActive: boolean; createdAt: string } | null>
   modesCreate: (params: { name: string; templateType: string }) => Promise<{ success: boolean; mode?: any; error?: string }>
   modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>
@@ -311,12 +312,25 @@ export interface ElectronAPI {
   modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>
   modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>
   modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>
-  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; referenceFilesIncluded?: false; error?: string }>
+  modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; documentContentsIncluded?: false; error?: string }>
   modesUpdate: (id: string, updates: { name?: string; templateType?: string; customContext?: string }) => Promise<{ success: boolean; error?: string }>
   modesDelete: (id: string) => Promise<{ success: boolean; error?: string }>
   modesSetActive: (id: string | null) => Promise<{ success: boolean; error?: string }>
+  modesDuplicate: (modeId: string, name?: string) => Promise<{ success: boolean; mode?: any; error?: string }>
+  modesGetDocuments: (modeId: string) => Promise<Array<{ id: string; documentId: string; modeId: string; displayName: string; content: string; byteSize: number; pinned: boolean; sortOrder: number; createdAt: string }>>
+  modesUploadDocument: (modeId: string) => Promise<{ success: boolean; document?: any; indexStatus?: { modeDocumentId: string; documentId: string; status: string; chunkCount: number } | null; cancelled?: boolean; error?: string }>
+  modesAddTextDocument: (params: { modeId: string; displayName: string; content: string; pinned?: boolean }) => Promise<{ success: boolean; document?: any; indexStatus?: { modeDocumentId: string; documentId: string; status: string; chunkCount: number } | null; error?: string }>
+  modesDeleteDocument: (modeDocumentId: string) => Promise<{ success: boolean; error?: string }>
+  modesSetDocumentPinned: (modeDocumentId: string, pinned: boolean) => Promise<{ success: boolean; error?: string }>
+  modesGetDocumentIndexStatus: (modeId: string) => Promise<{ success: boolean; statuses?: Array<{ modeDocumentId: string; documentId: string; status: string; chunkCount: number }>; error?: string }>
+  onModeDocumentIndexStatus: (callback: (data: { modeId: string; modeDocumentId?: string; documentId?: string; status?: string }) => void) => () => void
+  // TEMPORARY: removed by Task 6 UI cutover — reference-file-named aliases
+  // that delegate to the new document APIs so the still-unconverted
+  // ModesSettings renderer keeps compiling until its rewrite.
   modesGetReferenceFiles: (modeId: string) => Promise<Array<{ id: string; modeId: string; fileName: string; content: string; createdAt: string }>>
+  // TEMPORARY: removed by Task 6 UI cutover.
   modesUploadReferenceFile: (modeId: string) => Promise<{ success: boolean; file?: any; cancelled?: boolean; error?: string }>
+  // TEMPORARY: removed by Task 6 UI cutover.
   modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>
   modesGetNoteSections: (modeId: string) => Promise<Array<{ id: string; modeId: string; title: string; description: string; sortOrder: number }>>
   modesAddNoteSection: (modeId: string, title: string, description: string) => Promise<{ success: boolean; section?: any; error?: string }>

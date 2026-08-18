@@ -7,6 +7,19 @@ type ModesIpcDeps = {
     isProOrTrialActive: () => boolean;
     refreshActiveMode: (reason: string, modeId?: string | null) => void;
     sendToWindows: (channel: string, payload: any) => void;
+    /**
+     * Dialog + parse step for `modes:upload-document` (Task 5). The seam owns
+     * no electron/fs imports, so the picker is injected; production registers
+     * its handlers inline in ipcHandlers.ts with the real dialog/parser.
+     */
+    pickAndParseDocument?: (modeId: string) => Promise<{
+        success: boolean;
+        cancelled?: boolean;
+        fileName?: string;
+        content?: string;
+        mimeType?: string;
+        error?: string;
+    }>;
 };
 
 export function registerModePresetIpcHandlers(params: {
@@ -107,6 +120,119 @@ export function registerModePresetIpcHandlers(params: {
             return result;
         } catch (e: any) {
             return { success: false, error: e?.message ?? 'mode_update_failed' };
+        }
+    });
+
+    // ── Task 5: mode documents + duplication ─────────────────────────────
+    // Mirror of the production inline registrations in ipcHandlers.ts. The
+    // fire-and-forget indexing kick for unpinned documents broadcasts the
+    // `mode-document-index-status` event once indexing settles.
+
+    const currentIndexStatus = (manager: any, modeId: string, modeDocumentId: string) => {
+        const statuses = manager.getDocumentIndexStatuses(modeId) ?? [];
+        return statuses.find((s: any) => s.modeDocumentId === modeDocumentId) ?? null;
+    };
+    const kickDocumentIndexing = (manager: any, modeId: string, document: any) => {
+        if (!document || document.pinned) return; // pinned documents are prompt blocks, never retrieval sources
+        void (async () => {
+            try {
+                await manager.indexModeDocument(document);
+            } catch { /* indexing failure keeps lexical fallback; status stays non-ready */ }
+            const status = currentIndexStatus(manager, modeId, document.id)?.status ?? 'pending';
+            deps.sendToWindows('mode-document-index-status', {
+                modeId,
+                modeDocumentId: document.id,
+                documentId: document.documentId,
+                status,
+            });
+        })();
+    };
+
+    ipc.handle('modes:get-documents', async (_event: any, modeId: string) => {
+        try {
+            return deps.getModesManager().getDocuments(modeId);
+        } catch (e: any) {
+            return [];
+        }
+    });
+
+    ipc.handle('modes:upload-document', async (_event: any, modeId: string) => {
+        const blocked = requirePro();
+        if (blocked) return blocked;
+        try {
+            const picked = deps.pickAndParseDocument
+                ? await deps.pickAndParseDocument(modeId)
+                : { success: false, error: 'document_picker_unavailable' };
+            if (!picked?.success) return picked;
+            const manager = deps.getModesManager();
+            const document = manager.addDocument({
+                modeId,
+                displayName: picked.fileName,
+                content: picked.content,
+                pinned: false,
+                originalName: picked.fileName,
+                mimeType: picked.mimeType,
+            });
+            const indexStatus = currentIndexStatus(manager, modeId, document.id);
+            kickDocumentIndexing(manager, modeId, document);
+            return { success: true, document, indexStatus };
+        } catch (e: any) {
+            return { success: false, error: e?.code ?? e?.message ?? 'document_upload_failed' };
+        }
+    });
+
+    ipc.handle('modes:add-text-document', async (_event: any, params: { modeId: string; displayName: string; content: string; pinned?: boolean }) => {
+        const blocked = requirePro();
+        if (blocked) return blocked;
+        try {
+            const manager = deps.getModesManager();
+            const document = manager.addTextDocument(params);
+            const indexStatus = currentIndexStatus(manager, params.modeId, document.id);
+            kickDocumentIndexing(manager, params.modeId, document);
+            return { success: true, document, indexStatus };
+        } catch (e: any) {
+            return { success: false, error: e?.code ?? e?.message ?? 'document_add_failed' };
+        }
+    });
+
+    ipc.handle('modes:get-document-index-status', async (_event: any, modeId: string) => {
+        try {
+            return { success: true, statuses: deps.getModesManager().getDocumentIndexStatuses(modeId) };
+        } catch (e: any) {
+            return { success: false, error: e?.message ?? 'document_index_status_failed' };
+        }
+    });
+
+    ipc.handle('modes:set-document-pinned', async (_event: any, modeDocumentId: string, pinned: boolean) => {
+        const blocked = requirePro();
+        if (blocked) return blocked;
+        try {
+            return deps.getModesManager().setDocumentPinned(modeDocumentId, pinned);
+        } catch (e: any) {
+            return { success: false, error: e?.message ?? 'document_pin_failed' };
+        }
+    });
+
+    ipc.handle('modes:delete-document', async (_event: any, modeDocumentId: string) => {
+        const blocked = requirePro();
+        if (blocked) return blocked;
+        try {
+            deps.getModesManager().deleteDocument(modeDocumentId);
+            return { success: true };
+        } catch (e: any) {
+            return { success: false, error: e?.message ?? 'document_delete_failed' };
+        }
+    });
+
+    ipc.handle('modes:duplicate', async (_event: any, modeId: string, name?: string) => {
+        const blocked = requirePro();
+        if (blocked) return blocked;
+        try {
+            const mode = deps.getModesManager().duplicateMode(modeId, { name });
+            notifySettings(mode.id, 'mode-duplicated');
+            return { success: true, mode };
+        } catch (e: any) {
+            return { success: false, error: e?.message ?? 'mode_duplicate_failed' };
         }
     });
 

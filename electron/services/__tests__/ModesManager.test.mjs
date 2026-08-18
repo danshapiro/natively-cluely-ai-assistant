@@ -659,6 +659,263 @@ test('isPremiumKnowledgeInterceptAllowed honors templateType on user-created cus
   );
 });
 
+// ── Task 5: mode duplication + document APIs ─────────────────────────────
+// These tests drive the REAL production stack: the bundled DatabaseManager
+// auto-initializes a real SQLite DB under the electron-stub userData dir, so
+// createMode/updateModeSettings/the document store all land on real tables.
+// A second better-sqlite3 connection is only used for read-side row
+// assertions (countRows / prepared SELECTs), matching the plan sketch.
+
+const realDbPath = path.join(electronStub.userData, 'iago.db');
+
+function openRealDbReader() {
+  return new Database(realDbPath);
+}
+
+function seedRealModeWithSentinels(name = 'Duplication Source') {
+  const manager = ModesManager.getInstance();
+  const mode = manager.createMode({ name, templateType: 'dnd-dm-helper' });
+  const result = manager.updateModeSettings(mode.id, {
+    systemPrompt: 'SYSTEM_SENTINEL',
+    userPrompt: 'USER_SENTINEL',
+    triggerConfig: { enabled: true, criteria: [{ id: 'q', type: 'questionSignal', threshold: 0, enabled: true }] },
+    transcriptPolicy: { answerContextWindowSeconds: 420, fastGateWindowSeconds: 45, retrievalQueryWindowSeconds: 180 },
+    routingProfile: {
+      fallbackLiveAnswerType: 'dm_advice_answer',
+      fallbackManualAnswerType: 'general_meeting_answer',
+      requiredContextLayers: ['documents'],
+      forbiddenContextLayers: [],
+    },
+    dynamicActions: [{
+      id: 'act_secret_door',
+      enabled: true,
+      type: 'phrase',
+      label: 'Secret door',
+      priority: 0.8,
+      promptInstruction: 'Advise on secret doors.',
+      patterns: [{ id: 'p1', kind: 'phrase', value: 'secret door' }],
+    }],
+  });
+  assert.equal(result.success, true, `sentinel settings must persist: ${result.error ?? ''}`);
+  return mode;
+}
+
+test('duplicate mode copies prompts, sections, triggers, policy, routing, actions, and document links without duplicating bytes', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  const count = (table) => reader.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const source = seedRealModeWithSentinels();
+  try {
+    // Compiled summary-section prompts are cached per section row and must be
+    // carried over verbatim (not recompiled, not dropped).
+    const sourceSections = manager.getNoteSections(source.id);
+    assert.ok(sourceSections.length > 0, 'seeded preset must have note sections');
+    manager.updateNoteSection(sourceSections[0].id, { compiledPrompt: 'COMPILED_SUMMARY_PROMPT_SENTINEL' });
+
+    // One pinned + one unpinned document linked to the source mode.
+    const store = manager.modeContextRetriever.getDocumentStore();
+    assert.ok(store, 'production document store must resolve against the real db');
+    const pinnedAdd = store.addDocument({ modeId: source.id, displayName: 'lore.md', content: 'SECRET_DOOR_LORE body', pinned: true });
+    const unpinnedAdd = store.addDocument({ modeId: source.id, displayName: 'rules.md', content: 'rules reference body' });
+    assert.equal(pinnedAdd.ok, true);
+    assert.equal(unpinnedAdd.ok, true);
+
+    const documentsBefore = count('documents');
+
+    const duplicate = manager.duplicateMode(source.id, { name: 'Source Copy' });
+
+    assert.equal(duplicate.name, 'Source Copy');
+    assert.notEqual(duplicate.id, source.id);
+    assert.equal(duplicate.isActive, false, 'duplicated modes must start inactive');
+
+    // Document LINKS are copied; document byte rows are not duplicated.
+    assert.equal(count('documents'), documentsBefore, 'documents byte rows must not be duplicated');
+    const sourceLinks = reader.prepare('SELECT document_id, pinned, sort_order, display_name FROM mode_documents WHERE mode_id = ? ORDER BY sort_order').all(source.id);
+    const duplicateLinks = reader.prepare('SELECT document_id, pinned, sort_order, display_name FROM mode_documents WHERE mode_id = ? ORDER BY sort_order').all(duplicate.id);
+    assert.equal(duplicateLinks.length, 2);
+    assert.deepEqual(duplicateLinks, sourceLinks, 'links reuse document_id and preserve pinned/sort_order/display_name');
+    const duplicateLinkIds = reader.prepare('SELECT id FROM mode_documents WHERE mode_id = ?').all(duplicate.id).map(row => row.id);
+    const sourceLinkIds = new Set(reader.prepare('SELECT id FROM mode_documents WHERE mode_id = ?').all(source.id).map(row => row.id));
+    for (const id of duplicateLinkIds) assert.ok(!sourceLinkIds.has(id), 'link ids must be fresh');
+
+    // Note sections: new ids, carried compiled_prompt, same order/content.
+    const sourceSectionRows = reader.prepare('SELECT id, title, description, sort_order, compiled_prompt FROM mode_note_sections WHERE mode_id = ? ORDER BY sort_order').all(source.id);
+    const duplicateSectionRows = reader.prepare('SELECT id, title, description, sort_order, compiled_prompt FROM mode_note_sections WHERE mode_id = ? ORDER BY sort_order').all(duplicate.id);
+    assert.deepEqual(
+      duplicateSectionRows.map(row => ({ title: row.title, description: row.description, sort_order: row.sort_order, compiled_prompt: row.compiled_prompt })),
+      sourceSectionRows.map(row => ({ title: row.title, description: row.description, sort_order: row.sort_order, compiled_prompt: row.compiled_prompt })),
+    );
+    assert.ok(duplicateSectionRows.some(row => row.compiled_prompt === 'COMPILED_SUMMARY_PROMPT_SENTINEL'));
+    const sourceSectionIds = new Set(sourceSectionRows.map(row => row.id));
+    for (const row of duplicateSectionRows) assert.ok(!sourceSectionIds.has(row.id), 'note-section ids must be fresh');
+
+    // Saved settings: prompts, trigger settings, transcript policy, routing
+    // profile, and dynamic actions all survive the copy.
+    const copied = manager.getModeSettings(duplicate.id).settings;
+    assert.equal(copied.systemPrompt, 'SYSTEM_SENTINEL');
+    assert.equal(copied.userPrompt, 'USER_SENTINEL');
+    assert.equal(copied.transcriptPolicy.answerContextWindowSeconds, 420);
+    assert.equal(copied.transcriptPolicy.fastGateWindowSeconds, 45);
+    assert.equal(copied.transcriptPolicy.retrievalQueryWindowSeconds, 180);
+    assert.deepEqual(copied.routingProfile.requiredContextLayers, ['documents']);
+    assert.equal(copied.routingProfile.fallbackLiveAnswerType, 'dm_advice_answer');
+    assert.deepEqual(copied.triggerConfig.criteria.map(c => c.type), ['questionSignal']);
+    assert.equal(copied.dynamicActions[0].id, 'act_secret_door');
+    assert.equal(copied.dynamicActions[0].patterns[0].value, 'secret door');
+    assert.equal(copied.dynamicActions[0].promptInstruction, 'Advise on secret doors.');
+    assert.equal(copied.summarySections.some(s => s.title === 'Scene state'), true);
+
+    manager.deleteMode(duplicate.id);
+  } finally {
+    reader.close();
+    manager.deleteMode(source.id);
+  }
+});
+
+test('duplicate rolls back mode row, note sections, and links when document copy fails', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  const count = (table) => reader.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const source = seedRealModeWithSentinels('Rollback Source');
+  const store = manager.modeContextRetriever.getDocumentStore();
+  try {
+    const added = store.addDocument({ modeId: source.id, displayName: 'a.md', content: 'alpha body', pinned: true });
+    assert.equal(added.ok, true);
+
+    const beforeModes = count('modes');
+    const beforeSections = count('mode_note_sections');
+    const beforeLinks = count('mode_documents');
+
+    const original = store.duplicateModeDocuments;
+    store.duplicateModeDocuments = () => ({ ok: false, error: { code: 'forced_link_copy_failure', message: 'forced_link_copy_failure' } });
+    try {
+      assert.throws(() => manager.duplicateMode(source.id, { name: 'Broken Copy' }), /forced_link_copy_failure/);
+    } finally {
+      store.duplicateModeDocuments = original;
+    }
+
+    assert.equal(count('modes'), beforeModes, 'mode row insert must roll back');
+    assert.equal(count('mode_note_sections'), beforeSections, 'note-section copies must roll back');
+    assert.equal(count('mode_documents'), beforeLinks, 'document link copies must roll back');
+    assert.equal(reader.prepare("SELECT COUNT(*) AS n FROM modes WHERE name = 'Broken Copy'").get().n, 0);
+  } finally {
+    reader.close();
+    delete store.duplicateModeDocuments; // restore prototype method even on assertion failure
+    manager.deleteMode(source.id);
+  }
+});
+
+test('document APIs add, list, pin-gate, de-dupe, and delete mode document links', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  const count = (table) => reader.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const mode = manager.createMode({ name: 'Document API Source', templateType: 'general' });
+  try {
+    const documentsBase = count('documents');
+    // addTextDocument defaults pinned to false and dedupes identical bytes.
+    const first = manager.addTextDocument({ modeId: mode.id, displayName: 'notes.md', content: 'hello documents' });
+    assert.equal(first.pinned, false, 'documents default to unpinned');
+    assert.ok(first.documentId.startsWith('doc_'));
+    const second = manager.addTextDocument({ modeId: mode.id, displayName: 'notes-copy.md', content: 'hello documents' });
+    assert.equal(second.documentId, first.documentId, 'identical bytes share one documents row');
+    assert.notEqual(second.id, first.id, 'identical bytes still produce two user-visible links');
+    assert.equal(count('documents'), documentsBase + 1);
+
+    let documents = manager.getDocuments(mode.id);
+    assert.equal(documents.length, 2);
+    assert.deepEqual(documents.map(doc => doc.displayName).sort(), ['notes-copy.md', 'notes.md']);
+
+    // Pin privilege enforcement: single-document cap.
+    const oversized = manager.addTextDocument({ modeId: mode.id, displayName: 'huge.md', content: 'A'.repeat(24_001) });
+    const tooLarge = manager.setDocumentPinned(oversized.id, true);
+    assert.deepEqual(tooLarge, { success: false, error: 'pinned_document_too_large' });
+    assert.equal(manager.getDocuments(mode.id).find(doc => doc.id === oversized.id).pinned, false);
+    assert.throws(
+      () => manager.addTextDocument({ modeId: mode.id, displayName: 'huge-pinned.md', content: 'A'.repeat(24_001), pinned: true }),
+      /pinned_document_too_large/,
+    );
+
+    // Total pinned budget across documents.
+    const bigOne = manager.addTextDocument({ modeId: mode.id, displayName: 'big-one.md', content: 'B'.repeat(24_000) });
+    const bigTwo = manager.addTextDocument({ modeId: mode.id, displayName: 'big-two.md', content: 'C'.repeat(24_000) });
+    assert.deepEqual(manager.setDocumentPinned(bigOne.id, true), { success: true });
+    assert.deepEqual(manager.setDocumentPinned(bigTwo.id, true), { success: true });
+    const overTop = manager.addTextDocument({ modeId: mode.id, displayName: 'over-top.md', content: 'D'.repeat(100) });
+    const overBudget = manager.setDocumentPinned(overTop.id, true);
+    assert.deepEqual(overBudget, { success: false, error: 'pinned_document_total_too_large' });
+
+    // Index status rows are keyed by shared document id.
+    const statuses = manager.getDocumentIndexStatuses(mode.id);
+    assert.equal(statuses.length, manager.getDocuments(mode.id).length);
+    const firstStatus = statuses.find(s => s.modeDocumentId === first.id);
+    assert.equal(firstStatus.documentId, first.documentId);
+    assert.equal(typeof firstStatus.status, 'string');
+    assert.equal(typeof firstStatus.chunkCount, 'number');
+
+    // Deleting one link prunes the shared byte row only once no links remain.
+    manager.deleteDocument(first.id);
+    assert.equal(manager.getDocuments(mode.id).some(doc => doc.id === first.id), false);
+    assert.equal(reader.prepare('SELECT COUNT(*) AS n FROM documents WHERE id = ?').get(first.documentId).n, 1,
+      'shared byte row survives while a second link exists');
+    manager.deleteDocument(second.id);
+    assert.equal(reader.prepare('SELECT COUNT(*) AS n FROM documents WHERE id = ?').get(first.documentId).n, 0,
+      'unlinked byte row is pruned');
+  } finally {
+    reader.close();
+    manager.deleteMode(mode.id);
+  }
+});
+
+test('mode export describes documents and never leaks document bytes or reference-file payload keys', () => {
+  const manager = ModesManager.getInstance();
+  const source = seedRealModeWithSentinels('Export Source');
+  try {
+    manager.addTextDocument({ modeId: source.id, displayName: 'lore.md', content: 'SECRET_SENTINEL lich lair actions', pinned: true });
+
+    const exported = manager.exportMode(source.id);
+    assert.equal(exported.format, 'iago.mode.v2');
+    assert.deepEqual(Object.keys(exported.documents), ['documentContentsIncluded', 'files']);
+    assert.equal(exported.documents.documentContentsIncluded, false);
+    assert.equal(exported.documents.files.length, 1);
+    assert.equal(exported.documents.files[0].displayName, 'lore.md');
+    assert.equal(exported.documents.files[0].pinned, true);
+    assert.ok(exported.documents.files[0].documentId);
+    assert.ok(exported.documents.files[0].modeDocumentId);
+    assert.ok(exported.documents.files[0].byteSize > 0);
+    const serialized = JSON.stringify(exported);
+    assert.doesNotMatch(serialized, /referenceFiles|referenceFilesIncluded|referenceFileCount/);
+    assert.doesNotMatch(serialized, /SECRET_SENTINEL/, 'export never embeds document bytes');
+
+    // v2 import round-trips the mode (documents stay local metadata).
+    const roundTrip = manager.importMode(exported);
+    assert.equal(roundTrip.success, true);
+    assert.equal(roundTrip.documentContentsIncluded, false);
+    assert.equal('referenceFilesIncluded' in roundTrip, false);
+    assert.ok(roundTrip.mode.id);
+    manager.deleteMode(roundTrip.mode.id);
+  } finally {
+    manager.deleteMode(source.id);
+  }
+});
+
+test('mode import rejects legacy reference-files export payloads with a clear error', () => {
+  const manager = ModesManager.getInstance();
+  const source = seedRealModeWithSentinels('Legacy Import Source');
+  try {
+    const exported = manager.exportMode(source.id);
+    const legacyPayload = {
+      format: 'iago.mode.v1',
+      mode: exported.mode,
+      referenceFiles: { referenceFilesIncluded: false, files: [] },
+    };
+    const rejected = manager.importMode(legacyPayload);
+    assert.equal(rejected.success, false);
+    assert.equal(rejected.error, 'legacy_reference_files_export_unsupported');
+  } finally {
+    manager.deleteMode(source.id);
+  }
+});
+
 test('pinned document block assembly stays within low local latency budget', () => {
   const docDb = new Database(':memory:');
   docDb.exec(`
