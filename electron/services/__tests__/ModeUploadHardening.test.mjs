@@ -102,3 +102,51 @@ describe('FIX-009: modes:upload-document hardening', () => {
     assert.ok(gateIdx < showDialogIdx, 'Pro gate must run before opening the file dialog');
   });
 });
+
+// The two NEW Task 5 channels (modes:duplicate, modes:add-text-document) must
+// follow the same no-leak posture as the FIX-009-hardened upload handler:
+// uncoded throws (better-sqlite3 messages embed SQL text and absolute paths)
+// get a generic renderer-facing string and are only logged in the main
+// process; whitelisted structured pin-budget codes pass through so the
+// renderer can place the error next to the document row. Behavioral twin of
+// these assertions runs against the test-only seam in ModesPresetIpc.test.mjs.
+describe('Task 5 new channels: modes:duplicate / modes:add-text-document error sanitization', () => {
+  const channels = [
+    { channel: 'modes:duplicate', generic: 'mode_duplicate_failed' },
+    { channel: 'modes:add-text-document', generic: 'document_add_failed' },
+  ];
+
+  for (const { channel, generic } of channels) {
+    const body = sliceSafeHandleBlock(SOURCE, channel);
+
+    test(`${channel} handler exists`, () => {
+      assert.ok(body.length > 0, 'Handler must exist');
+    });
+
+    test(`${channel} catch does not echo raw error.message to the renderer`, () => {
+      assert.ok(
+        !/error:\s*e\.message/.test(body),
+        'Handler must NOT return error: e.message',
+      );
+      assert.ok(
+        !/e\?\.code\s*\?\?\s*e\?\.message/.test(body),
+        'Handler must NOT fall back to raw e?.message after e?.code',
+      );
+      assert.ok(
+        new RegExp(`console\\.error\\(.+${channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(body),
+        'Handler must log the raw error in main-process console',
+      );
+    });
+
+    test(`${channel} whitelists pinned_document* structured codes and genericizes the rest`, () => {
+      assert.ok(
+        /startsWith\(\s*'pinned_document'\s*\)/.test(body),
+        'Handler must let whitelisted pinned_document* codes pass through',
+      );
+      assert.ok(
+        new RegExp(`error:\\s*'${generic}'`).test(body),
+        `Handler must fall back to the generic '${generic}' for uncoded errors`,
+      );
+    });
+  }
+});

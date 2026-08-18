@@ -191,7 +191,15 @@ export function registerModePresetIpcHandlers(params: {
             kickDocumentIndexing(manager, params.modeId, document);
             return { success: true, document, indexStatus };
         } catch (e: any) {
-            return { success: false, error: e?.code ?? e?.message ?? 'document_add_failed' };
+            // Mirrors the production catch in ipcHandlers.ts (FIX-009 posture):
+            // never echo raw error.message to the renderer (uncoded sqlite
+            // errors embed SQL text and absolute paths); only whitelisted
+            // pinned_document* structured codes pass through.
+            const code = typeof e?.code === 'string' ? String(e.code) : null;
+            if (code && code.startsWith('pinned_document')) {
+                return { success: false, error: code };
+            }
+            return { success: false, error: 'document_add_failed' };
         }
     });
 
@@ -232,7 +240,15 @@ export function registerModePresetIpcHandlers(params: {
             notifySettings(mode.id, 'mode-duplicated');
             return { success: true, mode };
         } catch (e: any) {
-            return { success: false, error: e?.message ?? 'mode_duplicate_failed' };
+            // Mirrors the production catch in ipcHandlers.ts (FIX-009 posture):
+            // never echo raw error.message to the renderer (uncoded sqlite
+            // errors embed SQL text and absolute paths); only whitelisted
+            // pinned_document* structured codes pass through.
+            const code = typeof e?.code === 'string' ? String(e.code) : null;
+            if (code && code.startsWith('pinned_document')) {
+                return { success: false, error: code };
+            }
+            return { success: false, error: 'mode_duplicate_failed' };
         }
     });
 

@@ -6482,7 +6482,15 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true, mode };
     } catch (e: any) {
       console.error('[IPC] modes:duplicate error:', e);
-      return { success: false, error: e?.code ?? e?.message ?? 'mode_duplicate_failed' };
+      // Do not leak raw error.message to the renderer (uncoded better-sqlite3
+      // errors embed SQL text and absolute paths). Structured pin-budget codes
+      // are safe to surface; everything else gets a generic message (same
+      // FIX-009 posture as the modes:upload-document catch below).
+      const code = typeof (e as any)?.code === 'string' ? String((e as any).code) : null;
+      if (code && code.startsWith('pinned_document')) {
+        return { success: false, error: code };
+      }
+      return { success: false, error: 'mode_duplicate_failed' };
     }
   });
 
@@ -6537,7 +6545,15 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true, document, indexStatus };
     } catch (e: any) {
       console.error('[IPC] modes:add-text-document error:', e);
-      return { success: false, error: e?.code ?? e?.message ?? 'document_add_failed' };
+      // Do not leak raw error.message to the renderer (uncoded better-sqlite3
+      // errors embed SQL text and absolute paths). Structured pin-budget codes
+      // are safe to surface; everything else gets a generic message (same
+      // FIX-009 posture as the modes:upload-document catch below).
+      const code = typeof (e as any)?.code === 'string' ? String((e as any).code) : null;
+      if (code && code.startsWith('pinned_document')) {
+        return { success: false, error: code };
+      }
+      return { success: false, error: 'document_add_failed' };
     }
   });
 

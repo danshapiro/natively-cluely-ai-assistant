@@ -515,20 +515,30 @@ export class ModesManager {
         const id = `mode_${crypto.randomUUID()}`;
         const requestedName = params?.name?.trim();
         const name = requestedName || `${String(sourceRow.name ?? 'Mode')} Copy`;
-        dbm.duplicateModeWithDocuments({
-            sourceModeId,
-            targetMode: {
-                id,
-                name,
-                templateType: settings.templateType,
-                userPrompt: settings.userPrompt,
-                settingsJson: JSON.stringify(settings),
-                modeKind: settings.modeKind,
-                description: String(sourceRow.description ?? ''),
-                icon: String(sourceRow.icon ?? ''),
-            },
-            noteSections,
-        });
+        try {
+            dbm.duplicateModeWithDocuments({
+                sourceModeId,
+                targetMode: {
+                    id,
+                    name,
+                    templateType: settings.templateType,
+                    userPrompt: settings.userPrompt,
+                    settingsJson: JSON.stringify(settings),
+                    modeKind: settings.modeKind,
+                    description: String(sourceRow.description ?? ''),
+                    icon: String(sourceRow.icon ?? ''),
+                },
+                noteSections,
+            });
+        } catch (e: any) {
+            // The duplicate transaction re-throws document-store failures with
+            // the store-level code (e.g. pinned_documents_over_budget from the
+            // link-copy budget check). Normalize onto the same IPC-facing
+            // vocabulary as the add/pin paths so the renderer can place the
+            // error (pinned_document_total_too_large) next to the document row.
+            if (e && typeof e.code === 'string') e.code = this.mapDocumentErrorCode(e.code);
+            throw e;
+        }
         this.invalidateActiveModeCache();
         const createdRow = dbm.getModes().find((m: any) => m.id === id);
         if (!createdRow) throw new Error('mode_duplicate_readback_failed');

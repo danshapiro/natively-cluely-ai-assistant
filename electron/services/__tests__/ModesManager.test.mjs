@@ -805,6 +805,47 @@ test('duplicate rolls back mode row, note sections, and links when document copy
   }
 });
 
+test('duplicate surfaces pinned_document_total_too_large and rolls back when the copied pinned set is over budget', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  const count = (table) => reader.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const mode = manager.createMode({ name: 'Duplicate Budget Source', templateType: 'general' });
+  try {
+    // Two at-cap pinned links validate fine (exactly at the 48k budget).
+    const bigOne = manager.addTextDocument({ modeId: mode.id, displayName: 'big-one.md', content: 'B'.repeat(24_000) });
+    const bigTwo = manager.addTextDocument({ modeId: mode.id, displayName: 'big-two.md', content: 'C'.repeat(24_000) });
+    assert.deepEqual(manager.setDocumentPinned(bigOne.id, true), { success: true });
+    assert.deepEqual(manager.setDocumentPinned(bigTwo.id, true), { success: true });
+    // The validated write paths refuse a third pinned link, so pin it through
+    // the raw back door: this simulates a legacy over-budget source mode, the
+    // only way the duplicate-time budget re-validation can trip (a within-
+    // budget source duplicates within-budget under the same constants).
+    const extra = manager.addTextDocument({ modeId: mode.id, displayName: 'extra.md', content: 'D'.repeat(200) });
+    assert.deepEqual(manager.setDocumentPinned(extra.id, true), { success: false, error: 'pinned_document_total_too_large' });
+    reader.prepare('UPDATE mode_documents SET pinned = 1 WHERE id = ?').run(extra.id);
+    assert.equal(manager.getDocuments(mode.id).filter(doc => doc.pinned).length, 3, 'raw back-door pin must be visible to the manager connection');
+
+    const beforeModes = count('modes');
+    const beforeSections = count('mode_note_sections');
+    const beforeLinks = count('mode_documents');
+
+    assert.throws(
+      () => manager.duplicateMode(mode.id, { name: 'Over Budget Copy' }),
+      (err) => err?.code === 'pinned_document_total_too_large',
+      'duplicate must surface the plan vocabulary code pinned_document_total_too_large, not the raw store code pinned_documents_over_budget',
+    );
+
+    // The duplicate transaction must roll back completely on the budget trip.
+    assert.equal(count('modes'), beforeModes, 'mode row insert must roll back');
+    assert.equal(count('mode_note_sections'), beforeSections, 'note-section copies must roll back');
+    assert.equal(count('mode_documents'), beforeLinks, 'document link copies must roll back');
+    assert.equal(reader.prepare("SELECT COUNT(*) AS n FROM modes WHERE name = 'Over Budget Copy'").get().n, 0);
+  } finally {
+    reader.close();
+    manager.deleteMode(mode.id);
+  }
+});
+
 test('document APIs add, list, pin-gate, de-dupe, and delete mode document links', () => {
   const manager = ModesManager.getInstance();
   const reader = openRealDbReader();

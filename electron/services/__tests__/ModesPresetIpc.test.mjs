@@ -257,3 +257,53 @@ test('modes document channels require pro for mutations and report picker cancel
   });
   assert.deepEqual(await ipc2.handlers.get('modes:upload-document')({}, 'mode_dnd'), { success: false, cancelled: true });
 });
+
+test('modes:add-text-document and modes:duplicate never leak raw sqlite error text to the renderer', async () => {
+  const ipc = fakeIpc();
+  let failure = null;
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        addTextDocument: () => { throw failure; },
+        duplicateMode: () => { throw failure; },
+        getDocumentIndexStatuses: () => [],
+      }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+    },
+  });
+
+  // Uncoded better-sqlite3-style throw: the message embeds SQL text and an
+  // absolute path. Neither may cross the IPC boundary (FIX-009 posture,
+  // matching the hardened modes:upload-document production catch).
+  failure = new Error('SQLITE_CANTOPEN: unable to open database file C:\\Users\\dan\\AppData\\secret\\iago.sqlite while running CREATE TABLE modes (id TEXT PRIMARY KEY)');
+
+  const added = await ipc.handlers.get('modes:add-text-document')({}, { modeId: 'mode_dnd', displayName: 'typed.md', content: 'typed body' });
+  assert.equal(added.success, false);
+  assert.doesNotMatch(String(added.error), /SQLITE_CANTOPEN|CREATE TABLE|C:\\Users/i,
+    'modes:add-text-document must not echo raw sqlite error text to the renderer');
+  assert.equal(added.error, 'document_add_failed');
+
+  const duplicated = await ipc.handlers.get('modes:duplicate')({}, 'mode_dnd', 'Campaign Copy');
+  assert.equal(duplicated.success, false);
+  assert.doesNotMatch(String(duplicated.error), /SQLITE_CANTOPEN|CREATE TABLE|C:\\Users/i,
+    'modes:duplicate must not echo raw sqlite error text to the renderer');
+  assert.equal(duplicated.error, 'mode_duplicate_failed');
+
+  // Whitelisted structured pin-budget codes still pass through, so the
+  // renderer can place the error next to the document row.
+  const coded = new Error('pinned set totals 48200 chars');
+  coded.code = 'pinned_document_total_too_large';
+  failure = coded;
+  assert.deepEqual(
+    await ipc.handlers.get('modes:add-text-document')({}, { modeId: 'mode_dnd', displayName: 'typed.md', content: 'typed body' }),
+    { success: false, error: 'pinned_document_total_too_large' },
+  );
+  assert.deepEqual(
+    await ipc.handlers.get('modes:duplicate')({}, 'mode_dnd', 'Campaign Copy'),
+    { success: false, error: 'pinned_document_total_too_large' },
+  );
+});
