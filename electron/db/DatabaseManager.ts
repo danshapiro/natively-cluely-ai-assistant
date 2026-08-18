@@ -5,6 +5,8 @@ import { app } from 'electron';
 import fs from 'fs';
 import * as sqliteVec from 'sqlite-vec';
 import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
+import { ensureModeDocumentSchema } from '../services/modes/ModeDocumentSchema';
+import { ModeDocumentRepository } from '../services/modes/ModeDocumentRepository';
 import type { ActionItem, DecisionItem, FollowUpDraft, MeetingSummaryGenerationMeta, MeetingSummaryModeMeta, MeetingSummarySectionV3, NoteBlock, PersonMention, QuestionItem, RiskItem, SourceQualityMeta, SpeakerLabelMap, SummaryStatus, TimelineItem } from '../services/meeting/types';
 
 // =====================================================================
@@ -255,6 +257,13 @@ export class DatabaseManager {
 
             this.db = new Database(this.dbPath);
             this.db.pragma('journal_mode = WAL');
+            // Enforce declared foreign keys on EVERY better-sqlite3 connection
+            // immediately after opening (SQLite defaults them off per
+            // connection; several legacy tables only declared cascades). Write
+            // paths must still clean up explicitly and never rely on cascades
+            // alone — readers on foreign-key-less connections must see the
+            // same state.
+            this.db.pragma('foreign_keys = ON');
 
             // Load sqlite-vec extension for native vector search
             try {
@@ -982,6 +991,179 @@ export class DatabaseManager {
         }
         // ── END v21 legacy prompt migration arm ──────────────────────────────
 
+        // Version 21 → 22: shared mode document storage. Creates the deduped
+        // documents/mode_documents/mode_document_chunks/mode_document_index_state
+        // tables (DDL owned by ensureModeDocumentSchema) and backfills legacy
+        // mode_reference_files into unpinned per-mode links.
+        //
+        // Task 2 → Task 6 handoff: the legacy mode_reference_files /
+        // mode_reference_chunks / mode_reference_index_state tables are NOT
+        // dropped here — runtime reference-file readers (ModeContextRetriever,
+        // ModeHybridRetriever, ModesManager, IPC/preload, renderer) still read
+        // them until the Task 6 public API/UI cutover, which owns the final
+        // drop/clear so the shipped DB keeps only the new document tables.
+        if (version < 22) {
+            console.log('[DatabaseManager] Applying migration v21 → v22: shared mode documents schema + reference-file backfill');
+            // Foreign-key enforcement is per-connection, so set it here as
+            // well for handles that did not come through init() (migration
+            // harnesses). Orphaned legacy rows are pruned BEFORE the first
+            // mode_documents insert so this enforcement cannot abort the
+            // migration.
+            this.db.pragma('foreign_keys = ON');
+            ensureModeDocumentSchema(this.db);
+            const documentRepository = new ModeDocumentRepository(this.db);
+
+            const tableExists = (tableName: string) => Boolean(
+                this.db!.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName),
+            );
+            const blobEquals = (a: any, b: any): boolean => {
+                if (a == null && b == null) return true;
+                if (a == null || b == null) return false;
+                const bufA = Buffer.isBuffer(a) ? a : Buffer.from(a);
+                const bufB = Buffer.isBuffer(b) ? b : Buffer.from(b);
+                return bufA.equals(bufB);
+            };
+            const chunkSetsEqual = (a: any[], b: any[]): boolean => {
+                if (a.length !== b.length) return false;
+                for (let i = 0; i < a.length; i++) {
+                    if (Number(a[i].chunk_index) !== Number(b[i].chunk_index)) return false;
+                    if (String(a[i].text ?? '') !== String(b[i].text ?? '')) return false;
+                    if ((a[i].embedding_space ?? null) !== (b[i].embedding_space ?? null)) return false;
+                    if (!blobEquals(a[i].embedding, b[i].embedding)) return false;
+                }
+                return true;
+            };
+
+            const tx = this.db.transaction(() => {
+                if (!tableExists('modes') || !tableExists('mode_reference_files')) return;
+
+                // Older app versions did not reliably enforce foreign keys and
+                // deleteMode deleted only from `modes`, so legacy reference
+                // rows can exist without a parent mode. Prune them (and their
+                // old chunk/index rows) before any mode_documents insert.
+                const orphanFiles = this.db!.prepare(`
+                    SELECT rf.id
+                    FROM mode_reference_files rf
+                    LEFT JOIN modes m ON m.id = rf.mode_id
+                    WHERE m.id IS NULL
+                `).all() as Array<{ id: string }>;
+                for (const orphan of orphanFiles) {
+                    if (tableExists('mode_reference_chunks')) {
+                        this.db!.prepare('DELETE FROM mode_reference_chunks WHERE file_id = ?').run(orphan.id);
+                    }
+                    if (tableExists('mode_reference_index_state')) {
+                        this.db!.prepare('DELETE FROM mode_reference_index_state WHERE file_id = ?').run(orphan.id);
+                    }
+                    this.db!.prepare('DELETE FROM mode_reference_files WHERE id = ?').run(orphan.id);
+                }
+
+                // Backfill parented rows only, as unpinned links. Never
+                // INSERT OR ABORT: same-content files in the same mode become
+                // two links over one shared document and must not abort.
+                const legacyFiles = this.db!.prepare(`
+                    SELECT rf.id, rf.mode_id, rf.file_name, rf.content
+                    FROM mode_reference_files rf
+                    JOIN modes m ON m.id = rf.mode_id
+                    ORDER BY rf.mode_id ASC, rf.created_at ASC, rf.id ASC
+                `).all() as any[];
+                const insertMigratedLink = this.db!.prepare(`
+                    INSERT OR IGNORE INTO mode_documents (id, mode_id, document_id, display_name, pinned, sort_order)
+                    VALUES (?, ?, ?, ?, 0, ?)
+                `);
+                const fileToDocumentId = new Map<string, string>();
+                const nextSortOrderByMode = new Map<string, number>();
+                for (const file of legacyFiles) {
+                    const content = String(file.content ?? '');
+                    if (!content.trim()) continue;
+                    const document = documentRepository.upsertDocumentByContent({
+                        content,
+                        sourceKind: 'legacy-mode-reference',
+                        originalName: String(file.file_name ?? ''),
+                        mimeType: 'text/plain',
+                    });
+                    const nextSortOrder = nextSortOrderByMode.get(String(file.mode_id)) ?? 0;
+                    nextSortOrderByMode.set(String(file.mode_id), nextSortOrder + 1);
+                    insertMigratedLink.run(`mdoc_${file.id}`, file.mode_id, document.id, String(file.file_name ?? ''), nextSortOrder);
+                    fileToDocumentId.set(String(file.id), document.id);
+                }
+
+                if (!tableExists('mode_reference_chunks')) return;
+
+                // Chunk/index migration runs AFTER the file→document map is
+                // complete, grouped by the deduped document_id: duplicate
+                // legacy files can now point at the same shared document, so a
+                // naive per-file copy would collide on
+                // UNIQUE(document_id, chunk_index).
+                const chunkRowsByFile = new Map<string, any[]>();
+                for (const fileId of fileToDocumentId.keys()) {
+                    chunkRowsByFile.set(fileId, this.db!.prepare(
+                        'SELECT chunk_index, text, embedding, embedding_space FROM mode_reference_chunks WHERE file_id = ? ORDER BY chunk_index ASC'
+                    ).all(fileId) as any[]);
+                }
+                const indexStateByFile = new Map<string, any>();
+                if (tableExists('mode_reference_index_state')) {
+                    for (const fileId of fileToDocumentId.keys()) {
+                        const state = this.db!.prepare('SELECT * FROM mode_reference_index_state WHERE file_id = ?').get(fileId) as any;
+                        if (state) indexStateByFile.set(fileId, state);
+                    }
+                }
+                const filesByDocument = new Map<string, string[]>();
+                for (const [fileId, documentId] of fileToDocumentId) {
+                    const list = filesByDocument.get(documentId) ?? [];
+                    list.push(fileId);
+                    filesByDocument.set(documentId, list);
+                }
+                const insertChunk = this.db!.prepare(`
+                    INSERT INTO mode_document_chunks (document_id, chunk_index, text, embedding, embedding_space, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                `);
+                const upsertIndexState = this.db!.prepare(`
+                    INSERT INTO mode_document_index_state (document_id, content_hash, indexed_at, chunk_count, status, embedding_space)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(document_id) DO UPDATE SET
+                        content_hash = excluded.content_hash,
+                        indexed_at = excluded.indexed_at,
+                        chunk_count = excluded.chunk_count,
+                        status = excluded.status,
+                        embedding_space = excluded.embedding_space
+                `);
+                const documentHash = (documentId: string): string => String(
+                    (this.db!.prepare('SELECT content_hash FROM documents WHERE id = ?').get(documentId) as any)?.content_hash ?? '',
+                );
+                for (const [documentId, fileIds] of filesByDocument) {
+                    const chunkSets = fileIds.map((fileId) => chunkRowsByFile.get(fileId) ?? []);
+                    const verifiedCompatible = chunkSets.every((set) => chunkSetsEqual(set, chunkSets[0]));
+                    if (verifiedCompatible && chunkSets[0].length > 0) {
+                        // One verified-compatible set only: every contributing
+                        // legacy file holds byte-identical chunks per
+                        // chunk_index, so copying the first set loses nothing.
+                        const chosenFileId = fileIds[0];
+                        const now = Date.now();
+                        for (const chunk of chunkSets[0]) {
+                            insertChunk.run(documentId, chunk.chunk_index, String(chunk.text ?? ''), chunk.embedding ?? null, chunk.embedding_space ?? null, now);
+                        }
+                        const legacyState = indexStateByFile.get(chosenFileId);
+                        upsertIndexState.run(
+                            documentId,
+                            documentHash(documentId),
+                            Number(legacyState?.indexed_at) || now,
+                            chunkSets[0].length,
+                            legacyState?.status === 'ready' ? 'ready' : 'pending',
+                            legacyState?.embedding_space ?? chunkSets[0].find((c: any) => c.embedding_space)?.embedding_space ?? null,
+                        );
+                    } else if (chunkSets.some((set) => set.length > 0)) {
+                        // Duplicate legacy files disagree: never copy partial
+                        // or conflicting chunks — mark the document for
+                        // reindex instead of aborting the migration.
+                        this.db!.prepare('DELETE FROM mode_document_chunks WHERE document_id = ?').run(documentId);
+                        upsertIndexState.run(documentId, documentHash(documentId), Date.now(), 0, 'pending', null);
+                    }
+                }
+            });
+            tx();
+            this.db.pragma('user_version = 22');
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -1207,7 +1389,26 @@ export class DatabaseManager {
     public deleteMode(id: string): void {
         if (!this.db) return;
         try {
-            this.db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+            const db = this.db;
+            const hasDocumentLinks = Boolean(
+                db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_documents'").get(),
+            );
+            // Never rely on ON DELETE CASCADE alone: foreign-key enforcement
+            // may be unavailable on a connection, so document link removal and
+            // unlinked-document pruning are explicit and transactional.
+            const documentRepository = hasDocumentLinks ? new ModeDocumentRepository(db) : null;
+            const deleteModeTx = db.transaction(() => {
+                if (documentRepository) {
+                    const linkedDocumentIds = (db.prepare('SELECT document_id FROM mode_documents WHERE mode_id = ?').all(id) as any[])
+                        .map((row) => String(row.document_id));
+                    db.prepare('DELETE FROM mode_documents WHERE mode_id = ?').run(id);
+                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+                    for (const documentId of linkedDocumentIds) documentRepository.pruneUnlinkedDocument(documentId);
+                } else {
+                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+                }
+            });
+            deleteModeTx();
         } catch (e) {
             console.error('[DatabaseManager] deleteMode failed:', e);
         }

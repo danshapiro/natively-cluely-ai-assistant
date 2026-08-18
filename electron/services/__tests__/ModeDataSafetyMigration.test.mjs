@@ -507,7 +507,7 @@ test('mode migration/backfill preserves synthetic user data and ports legacy tri
   const settings = readModeSettings(dbPath, 'mode_campaign');
   writeArtifact('data-safety-after.json', after);
 
-  assert.equal(after.userVersion, 21);
+  assert.equal(after.userVersion, 22);
   assert.deepEqual(after.meetings, before.meetings);
   assert.deepEqual(after.transcripts, before.transcripts);
   assert.deepEqual(after.ai_interactions, before.ai_interactions);
@@ -558,7 +558,7 @@ test('mode migration/backfill preserves v10-v18 fixtures across the full upgrade
     const after = safetySnapshot(dbPath);
     const settings = readModeSettings(dbPath, 'mode_campaign');
 
-    assert.equal(after.userVersion, 21, `v${legacyVersion} user_version migrated`);
+    assert.equal(after.userVersion, 22, `v${legacyVersion} user_version migrated`);
     assert.deepEqual(after.meetings, before.meetings, `v${legacyVersion} meetings preserved`);
     assert.deepEqual(after.transcripts, before.transcripts, `v${legacyVersion} transcripts preserved`);
     assert.deepEqual(after.ai_interactions, before.ai_interactions, `v${legacyVersion} interactions preserved`);
@@ -823,5 +823,292 @@ test('a real saved v2 triggerConfig wins over legacy settings.json values', asyn
   assert.equal(saved.triggerConfig.fastModelGate.gatePrompt, 'SAVED_GATE_PROMPT');
   assert.equal(saved.triggerConfig.bigModel.transcriptWindow, 420);
   assert.equal(saved.triggerConfig.fastModelGate.model, 'saved/model');
+  db.close();
+});
+
+// ── Task 2: shared mode documents schema (v21 → v22) ──────────────────────
+
+// migrateLegacyDocumentDb: seed a legacy modes + mode_reference_files DB at
+// the given user_version, then run the REAL migration chain through the v22
+// document backfill. The legacy chunk/index tables are optional because they
+// were created lazily by ModeHybridRetriever and may be absent on real DBs.
+function migrateLegacyDocumentDb({
+  schemaVersion = 21,
+  modes = [],
+  referenceFiles = [],
+  referenceChunks = [],
+  referenceIndexStates = [],
+  withChunkTable = true,
+  withIndexStateTable = false,
+} = {}) {
+  assert.ok(Number.isInteger(schemaVersion) && schemaVersion >= 20 && schemaVersion <= 21,
+    `migrateLegacyDocumentDb supports schemaVersion 20..21, got ${schemaVersion}`);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-modedoc-migration-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
+  const hasUserPromptColumn = schemaVersion >= 21;
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE transcripts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      meeting_id TEXT,
+      speaker TEXT,
+      content TEXT,
+      timestamp_ms INTEGER,
+      end_timestamp_ms INTEGER
+    );
+    CREATE TABLE modes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      template_type TEXT NOT NULL DEFAULT 'general',
+      custom_context TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      ${V19_MODE_COLUMNS}
+      ${hasUserPromptColumn ? ", user_prompt TEXT NOT NULL DEFAULT ''" : ''}
+    );
+    CREATE TABLE mode_note_sections (
+      id TEXT PRIMARY KEY,
+      mode_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      compiled_prompt TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE mode_reference_files (
+      id TEXT PRIMARY KEY,
+      mode_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  if (withChunkTable) {
+    db.exec(`
+      CREATE TABLE mode_reference_chunks (
+        file_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        embedding BLOB,
+        embedding_space TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (file_id, chunk_index)
+      );
+    `);
+  }
+  if (withIndexStateTable) {
+    db.exec(`
+      CREATE TABLE mode_reference_index_state (
+        file_id TEXT PRIMARY KEY,
+        file_hash TEXT NOT NULL,
+        indexed_at INTEGER NOT NULL,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        embedding_space TEXT
+      );
+    `);
+  }
+  const insertMode = db.prepare(`
+    INSERT INTO modes (id, name, template_type, custom_context, is_active, settings_json, mode_kind)
+    VALUES (?, ?, ?, ?, 0, ?, ?)
+  `);
+  for (const mode of modes) {
+    insertMode.run(
+      mode.id,
+      mode.name ?? mode.id,
+      mode.template_type ?? 'general',
+      mode.custom_context ?? '',
+      mode.settings_json ?? null,
+      mode.mode_kind ?? (mode.template_type ?? 'general'),
+    );
+  }
+  const insertFile = db.prepare('INSERT INTO mode_reference_files (id, mode_id, file_name, content) VALUES (?, ?, ?, ?)');
+  for (const file of referenceFiles) {
+    insertFile.run(file.id, file.mode_id, file.file_name, file.content ?? '');
+  }
+  if (withChunkTable) {
+    const insertChunk = db.prepare('INSERT INTO mode_reference_chunks (file_id, chunk_index, text, embedding, embedding_space) VALUES (?, ?, ?, ?, ?)');
+    for (const chunk of referenceChunks) {
+      insertChunk.run(chunk.file_id, chunk.chunk_index, chunk.text, chunk.embedding ?? null, chunk.embedding_space ?? null);
+    }
+  }
+  if (withIndexStateTable) {
+    const insertState = db.prepare('INSERT INTO mode_reference_index_state (file_id, file_hash, indexed_at, chunk_count, status, embedding_space) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const state of referenceIndexStates) {
+      insertState.run(state.file_id, state.file_hash ?? 'legacy', state.indexed_at ?? 1, state.chunk_count ?? 0, state.status ?? 'pending', state.embedding_space ?? null);
+    }
+  }
+  db.pragma(`user_version = ${schemaVersion}`);
+  newDM(db, dbPath).runMigrations();
+  return { db, dbPath, userDataDir };
+}
+
+test('legacy mode_reference_files backfill into deduped documents as unpinned links, with chunks migrated', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-mode-doc-safety-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
+  seedLegacyDb(dbPath, 18);
+  writeLegacySettingsJson(userDataDir, { triggerConfigs: { mode_campaign: LEGACY_TRIGGER_CONFIG } });
+
+  migrateAndSeed(dbPath);
+
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    assert.equal(db.pragma('user_version', { simple: true }), 22);
+    const docs = db.prepare('SELECT * FROM documents').all();
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0].content, 'SYNTH_CAMPAIGN_DOC_SENTINEL');
+    assert.equal(docs[0].source_kind, 'legacy-mode-reference');
+    assert.equal(docs[0].original_name, 'campaign.md');
+    assert.equal(docs[0].content_hash, hash('SYNTH_CAMPAIGN_DOC_SENTINEL'));
+    const links = db.prepare('SELECT * FROM mode_documents').all();
+    assert.equal(links.length, 1);
+    assert.equal(links[0].id, 'mdoc_file_campaign');
+    assert.equal(links[0].mode_id, 'mode_campaign');
+    assert.equal(links[0].document_id, docs[0].id);
+    assert.equal(links[0].pinned, 0, 'legacy reference files land as unpinned retrieval documents');
+    const chunks = db.prepare('SELECT * FROM mode_document_chunks WHERE document_id = ?').all(docs[0].id);
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].chunk_index, 0);
+    assert.equal(chunks[0].text, 'SYNTH_CAMPAIGN_CHUNK_SENTINEL');
+    assert.equal(chunks[0].embedding_space, 'fixture-space');
+    const indexState = db.prepare('SELECT * FROM mode_document_index_state WHERE document_id = ?').get(docs[0].id);
+    assert.ok(indexState, 'migrated document gets an index state row');
+    assert.equal(indexState.chunk_count, 1);
+    assert.equal(indexState.content_hash, docs[0].content_hash);
+    // Task 1 outcomes are preserved by the v22 arm: user_prompt intact, no legacy key.
+    const modeRow = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_campaign');
+    assert.equal(modeRow.user_prompt, 'SYNTH_CUSTOM_CONTEXT_SENTINEL');
+    assert.equal(JSON.parse(modeRow.settings_json).customContext, undefined);
+    // The legacy tables are migration sources until Task 6: rows are NOT dropped here.
+    assert.ok(db.prepare("SELECT 1 FROM mode_reference_files WHERE id = 'file_campaign'").get());
+  } finally {
+    db.close();
+  }
+});
+
+test('document migration prunes orphaned legacy reference files before linking, without chunk/index tables present', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyDocumentDb({
+    schemaVersion: 21,
+    modes: [{ id: 'mode_a', name: 'Mode A' }],
+    referenceFiles: [
+      { id: 'rf_ok', mode_id: 'mode_a', file_name: 'keep.md', content: 'KEEP ME' },
+      { id: 'rf_blank', mode_id: 'mode_a', file_name: 'blank.md', content: '' },
+      { id: 'rf_orphan', mode_id: 'mode_deleted', file_name: 'orphan.md', content: 'ORPHAN' },
+    ],
+    withChunkTable: false,
+    withIndexStateTable: false,
+  });
+
+  assert.equal(db.pragma('user_version', { simple: true }), 22,
+    'foreign-key enforcement cannot abort the migration once orphans are pruned');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents').get().n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents').get().n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_reference_files WHERE id = ?').get('rf_orphan').n, 0,
+    'orphaned legacy file rows are pruned before any mode_documents insert');
+  const link = db.prepare('SELECT * FROM mode_documents').get();
+  assert.equal(link.id, 'mdoc_rf_ok');
+  assert.equal(link.mode_id, 'mode_a');
+  assert.equal(link.pinned, 0);
+  const doc = db.prepare('SELECT * FROM documents').get();
+  assert.equal(doc.content, 'KEEP ME', 'blank legacy files are skipped, not migrated');
+  db.close();
+});
+
+test('duplicate legacy index rows collapse onto one shared document without unique-key conflicts', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyDocumentDb({
+    schemaVersion: 21,
+    modes: [{ id: 'mode_a' }, { id: 'mode_b' }],
+    referenceFiles: [
+      { id: 'rf_a', mode_id: 'mode_a', file_name: 'one.md', content: 'same content' },
+      { id: 'rf_b', mode_id: 'mode_b', file_name: 'copy.md', content: 'same content' },
+    ],
+    referenceChunks: [
+      { file_id: 'rf_a', chunk_index: 0, text: 'same content chunk from A' },
+      { file_id: 'rf_b', chunk_index: 0, text: 'same content chunk from B' },
+    ],
+    withChunkTable: true,
+  });
+
+  const docs = db.prepare('SELECT * FROM documents').all();
+  assert.equal(docs.length, 1, 'same-content legacy files dedupe onto one byte row');
+  const links = db.prepare('SELECT * FROM mode_documents ORDER BY id').all();
+  assert.equal(links.length, 2);
+  assert.equal(links[0].document_id, links[1].document_id);
+  assert.deepEqual(links.map((l) => l.id).sort(), ['mdoc_rf_a', 'mdoc_rf_b']);
+  // The duplicate chunk sets disagree, so no partial copy may land and the
+  // document must be marked pending for Task 3 reindex — no unique-key abort.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_document_chunks WHERE document_id = ?').get(docs[0].id).n, 0);
+  const state = db.prepare('SELECT * FROM mode_document_index_state WHERE document_id = ?').get(docs[0].id);
+  assert.equal(state.status, 'pending');
+  assert.equal(state.chunk_count, 0);
+  assert.equal(db.pragma('user_version', { simple: true }), 22);
+  db.close();
+});
+
+test('identical legacy chunk sets migrate exactly one verified chunk set per deduped document', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyDocumentDb({
+    schemaVersion: 21,
+    modes: [{ id: 'mode_a' }, { id: 'mode_b' }],
+    referenceFiles: [
+      { id: 'rf_a', mode_id: 'mode_a', file_name: 'one.md', content: 'same content' },
+      { id: 'rf_b', mode_id: 'mode_b', file_name: 'copy.md', content: 'same content' },
+    ],
+    referenceChunks: [
+      { file_id: 'rf_a', chunk_index: 0, text: 'identical chunk text', embedding_space: 'fixture-space' },
+      { file_id: 'rf_a', chunk_index: 1, text: 'second identical chunk', embedding_space: 'fixture-space' },
+      { file_id: 'rf_b', chunk_index: 0, text: 'identical chunk text', embedding_space: 'fixture-space' },
+      { file_id: 'rf_b', chunk_index: 1, text: 'second identical chunk', embedding_space: 'fixture-space' },
+    ],
+    referenceIndexStates: [
+      { file_id: 'rf_a', status: 'ready', chunk_count: 2, indexed_at: 42, embedding_space: 'fixture-space' },
+      { file_id: 'rf_b', status: 'ready', chunk_count: 2, indexed_at: 43, embedding_space: 'fixture-space' },
+    ],
+    withChunkTable: true,
+    withIndexStateTable: true,
+  });
+
+  const docs = db.prepare('SELECT * FROM documents').all();
+  assert.equal(docs.length, 1);
+  const chunks = db.prepare('SELECT * FROM mode_document_chunks WHERE document_id = ? ORDER BY chunk_index').all(docs[0].id);
+  assert.equal(chunks.length, 2, 'exactly one chunk set copied — no (document_id, chunk_index) duplicates');
+  assert.deepEqual(chunks.map((c) => c.text), ['identical chunk text', 'second identical chunk']);
+  assert.deepEqual(chunks.map((c) => c.embedding_space), ['fixture-space', 'fixture-space']);
+  const state = db.prepare('SELECT * FROM mode_document_index_state WHERE document_id = ?').get(docs[0].id);
+  assert.equal(state.status, 'ready', 'a verified-compatible copy keeps its ready index state');
+  assert.equal(state.chunk_count, 2);
+  assert.equal(state.embedding_space, 'fixture-space');
+  assert.equal(state.content_hash, docs[0].content_hash);
+  db.close();
+});
+
+test('document migration preserves Task 1 prompt outcomes when the fixture starts at v20', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyDocumentDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_v20',
+      name: 'V20 Mode',
+      custom_context: 'v20 legacy prompt',
+      settings_json: JSON.stringify({ customContext: 'v20 legacy prompt', modeKind: 'general' }),
+    }],
+    referenceFiles: [
+      { id: 'rf_v20', mode_id: 'mode_v20', file_name: 'notes.md', content: 'V20 DOC' },
+    ],
+    withChunkTable: false,
+  });
+
+  assert.equal(db.pragma('user_version', { simple: true }), 22);
+  const row = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_v20');
+  assert.equal(row.user_prompt, 'v20 legacy prompt');
+  const saved = JSON.parse(row.settings_json);
+  assert.equal(saved.userPrompt, 'v20 legacy prompt');
+  assert.equal(saved.customContext, undefined);
+  const link = db.prepare('SELECT * FROM mode_documents WHERE id = ?').get('mdoc_rf_v20');
+  assert.ok(link);
+  assert.equal(link.pinned, 0);
   db.close();
 });
