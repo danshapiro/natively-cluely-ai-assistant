@@ -301,7 +301,17 @@ Subsystems main gained after the original 2026-07-04 plan that the cutover must 
 - **Newly mapped removal surface.** Negotiation/profile vocabulary extended beyond the original file list into `electron/intelligence/SessionMemory.ts`, both `electron/services/telemetry/*` files, and `tests/fixtures/modes/**`; all three are now in File Structure. A repo-wide count as of 2026-08-17: ~311 "negotiation" matches across 37 files (tests included in that count), so grep gates in Task 11 are the authority, not the file list.
 - **Untouched by this cutover.** SkillsManager (`skills:*`), OneCLIGatewayService, the STT/audio stack, calendar/phone-mirror/browser-context settings aside from the JD category removal, and the meeting-notes pipeline (`electron/services/meeting/*`, including `MeetingModeDetector`, which only suggests `templateType` for notes and never switches the live mode).
 
----
+Load-bearing validation (2026-08-18; ledger and reports under the run's logs directory):
+
+- **L1 falsified (High).** `electron/FixtureRun.ts:510,525` consumes `MODE_TEMPLATES` from `ModesManager` to resolve the `IAGO_FIXTURE_MODE` activation label — the Windows fixture smoke depends on it. Task 1 now migrates that consumer to `factoryModePresets`/`ModePresetService` before the export removal.
+- **L2 falsified (Critical).** Task 9's production port could not safely write Dan's live WAL-mode `iago.db` from WSL over the 9P mount: SQLite's own docs require all WAL processes on one host, an un-checkpointed `-wal`/`-shm` pair and 8 running `Iago.exe` processes were observed, and the plan carried no app-closed precondition. Task 9 Step 5 now runs the production port on Windows only, with Iago verified quit, a checkpoint, and a same-host online backup; the script hard-refuses `/mnt/` paths in production mode.
+- **L3 verified (High).** Under `ELECTRON_RUN_AS_NODE`, the compiled `IntelligenceEngine`, `SessionTracker`, `WhatToAnswerLLM`, and `LLMHelper` import, construct, and drive end-to-end with zero shim and zero network (proved to a fake `/tmp` codex binary). `DatabaseManager` alone needs a one-hook `Module._load` electron stub if the Task 10 harness wants real DB state (one DB per process; call `engine.stopSilenceTimer()` to exit; the vec0 migration fails tolerated-ly in WSL with the JS-cosine fallback, so final DB-touching live checks stay on the Windows gate).
+- **L4 verified (High).** `codex exec` 0.147.0 works here (ChatGPT OAuth valid): a trivial probe returned `OK` as JSONL with the configured default model (`~/.codex/config.toml` `model = "gpt-5.6-sol"`) when `--model` was omitted. Untrusted cwd requires `--skip-git-repo-check`, which `CodexCliService.buildArgs` already always passes. The prompt travels on stdin, not argv — Task 10's observer hook captures the spawn args/cwd/env AND the stdin write; a recording mock binary that emits canned JSONL is the zero-intrusion alternative.
+- **L5 falsified (High).** The pinned premium remote can never be initialized again: the org `Iago-AI-assistant` itself 404s (public-org lookups are unauthenticated-readable, so it is deleted, not private), both of Dan's `repo`-scope accounts 404 on every historical remote URL, no local module cache or pinned commit object exists. Premium evidence in Tasks 8/11 therefore uses the tracked import surface plus the on-disk `premium/` inventory in the primary checkout (9 files), with an explicit "pinned SHA `58799a00…` unverifiable" caveat recorded in the run notes. Gitlink/`.gitmodules` removal remains a purely local operation.
+- **L6 acceptable (Low).** The worktree's `node_modules` symlinks into the main checkout: dependency surgery in WSL uses `npm uninstall --package-lock-only`; the real `node_modules` removal happens on the Windows checkout's next install.
+- **L7 verified (Medium).** Playwright `_electron.launch` launches a throwaway Electron app in this WSL session with zero extra flags (WSLg present; DOM readable; clean close). Task 6's electron-app project runs in WSL as-is with an isolated userData dir; no Windows e2e fallback required here.
+- **L8 acceptable (Low).** The worktree's `.git` is a gitfile (Linux gitdir) that Windows git cannot resolve: Windows mirror commands fetch from the main checkout's UNC path (`\\wsl.localhost\Ubuntu\home\dan\code\iago`), never from the worktree path and never from `origin` (this branch is local-only).
+- **L9 falsified (Low).** `test:modes`/`test:modes:no-build` pin a nonexistent `electron/services/__tests__/IagoApiE2E.test.mjs` (broken at base); Task 7's package.json rewrite now drops it.
 
 ### Task 1: Lock The New Mode Contract
 
@@ -313,6 +323,7 @@ Subsystems main gained after the original 2026-07-04 plan that the cutover must 
 - Modify: `electron/services/modes/ModePresetService.ts`
 - Modify: `electron/services/modes/factoryModePresets.ts`
 - Modify: `electron/services/ModesManager.ts`
+- Modify: `electron/FixtureRun.ts` (migrate its `MODE_TEMPLATES` label lookup for `IAGO_FIXTURE_MODE` activation — `electron/FixtureRun.ts:510,525` — onto `factoryModePresets`/`ModePresetService` before the export removal; load-bearing L1)
 - Test: `electron/services/__tests__/ModeRuntimeAdapter.test.mjs`
 - Test: `electron/services/__tests__/ModePresetServiceRegression.test.mjs`
 - Test: `electron/services/__tests__/ModesManager.test.mjs`
@@ -776,7 +787,7 @@ prompt: {
 
 Update `ModesManager.getModeSettings`, active mode prompt accessors, `ModePresetService`, and factory presets to store/read `userPrompt`. Replace the D&D hard-coded routing override in `normalizeRoutingProfile` with D&D defaults supplied by the factory preset; saved routing profile values must be merged and validated like other modes. Rewrite the D&D defaults from profile-era layers to neutral layers, for example `requiredContextLayers: ['live_transcript', 'documents', 'active_mode']` and no `resume`, `jd`, `negotiation`, `custom_context`, or `reference_files` entries. If a forbidden layer list remains useful, it must name only neutral layers supported by the new `ContextLayer` type.
 
-Remove the remaining `MODE_TEMPLATES` and `TEMPLATE_NOTE_SECTIONS` exports from `ModesManager.ts`. `ModePresetService`/`factoryModePresets.ts` should be the source of truth for production mode metadata and note-section defaults; `ModesManager` should query saved/factory presets instead of keeping duplicate in-memory tables. Keep note section text unchanged by moving the current richer `ModesManager.TEMPLATE_NOTE_SECTIONS` contents into `factoryModePresets.ts` exactly, including title, description, and order, before deleting the duplicate catalog.
+Remove the remaining `MODE_TEMPLATES` and `TEMPLATE_NOTE_SECTIONS` exports from `ModesManager.ts`. `ModePresetService`/`factoryModePresets.ts` should be the source of truth for production mode metadata and note-section defaults; `ModesManager` should query saved/factory presets instead of keeping duplicate in-memory tables. Before removing the `MODE_TEMPLATES` export, migrate its last production consumer: `electron/FixtureRun.ts:510,525` resolves the `IAGO_FIXTURE_MODE` activation label through `MODE_TEMPLATES`; point that lookup at `factoryModePresets`/`ModePresetService` (same env value → preset identity) so the Windows fixture smoke's dnd-mode activation keeps working. Keep note section text unchanged by moving the current richer `ModesManager.TEMPLATE_NOTE_SECTIONS` contents into `factoryModePresets.ts` exactly, including title, description, and order, before deleting the duplicate catalog.
 
 Remove `negotiation` from `ModeKind`, `ModeKind` aliases, and runtime template-type handling. Preserve old negotiation rows by mapping `mode_kind`, `template_type`, `settings_json.modeKind`, and `settings_json.templateType` to `custom` or `general` during the user-prompt migration. Update `classifyLegacyModeRow` at the same time: arbitrary `mode_builtin_*` ids are not enough to classify a row as builtin after this cutover. Builtin ownership should require a known remaining factory preset id/kind (for example an explicit allowlist of current factory ids) plus current builtin metadata; `mode_builtin_negotiation` with `is_builtin = 0`, `preset_id = null`, and neutral kind/template must classify as `user` even if its old id remains. Do not keep a negotiation-specific runtime primitive.
 
@@ -2091,6 +2102,9 @@ git commit -m "feat: add mode document and duplicate APIs"
 
 ### Task 6: Update Modes Settings UI
 
+**Current-fact note (2026-08-18, load-bearing L7 verified):** Playwright `_electron.launch` runs a headful Electron app in this WSL session with zero extra flags (WSLg present; DOM readable via `firstWindow()`; clean close). The electron-app project introduced here needs no Windows fallback and no sandbox/GPU/runtime-dir workarounds on this machine. It must point the app at an isolated userData dir (the `IAGO_E2E_USER_DATA` override below) — the probe deliberately never launched the real app against Dan's real userData. If a headless environment ever lacks `DISPLAY`, defer that spec to the Windows side rather than weakening the assertions.
+
+
 **Files:**
 - Modify: `electron/db/DatabaseManager.ts`
 - Modify: `electron/appIdentity.ts`
@@ -2622,7 +2636,7 @@ Remove:
 - persisted Tavily secrets in credential storage. Add a load-time credential sanitizer in `CredentialsManager` that deletes `tavilyApiKey` from any parsed credential object loaded from the OS keyring file, app-managed fallback file, or legacy plaintext path, then immediately persists the sanitized object using the available storage backend before returning. Do not preserve unknown profile/search credential keys just because their typed accessors were removed; source greps are not enough if the encrypted JSON can carry the removed property forward on future saves.
 - visible premium profile/knowledge/search entry points such as `ProfileVisualizer` and `NegotiationCoachingCard`. Do not delete the `premium` gitlink, remove `electron/tsconfig.json` premium compile inclusion, or remove runtime `KnowledgeOrchestrator`/`KnowledgeDatabaseManager` importers in Task 7; Task 8 removes those after answer-pipeline callers are gone and after the submodule contents have been inspected.
 - every `package.json` script whose command references `benchmarks/profile-intelligence`, `profile-intelligence`, or removed profile answer modules, including but not limited to `benchmark:profile*`, `benchmark:wta*`, `benchmark:manual-*`, `benchmark:residual-failures`, `benchmark:multimode:*`, `benchmark:followup:*`, `benchmark:longsession:*`, `benchmark:answer-quality`, `benchmark:live-replay:*`, `benchmark:livememory`, `verify:memory-context`, and `ci:tier*`,
-- `ProfileIntelligenceGate` from `test:modes` and `test:modes:no-build`; replace it with `ModesNoProfileSurface.test.mjs`.
+- `ProfileIntelligenceGate` from `test:modes` and `test:modes:no-build`; replace it with `ModesNoProfileSurface.test.mjs`. Also drop `electron/services/__tests__/IagoApiE2E.test.mjs` from both script strings — the file does not exist at base, so both scripts are broken pre-plan (load-bearing L9), and `test:modes:e2e` inherits the same list via `npm run test:modes`.
 
 Before deleting a profile-era product-surface module, inspect its import graph and classify it:
 
@@ -3006,9 +3020,13 @@ rg -n "profile_detail|jd_alignment|jd_topic|\\bcomp\\b|salary|ctc|toCandidateFra
 rg -n "product_candidate_mix_answer|project_about_answer|project_link_answer|source_code_evidence_answer" electron/llm/AnswerPlanner.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/ipcHandlers.ts electron/IntelligenceEngine.ts
 rg -n "Profile Intelligence|candidate_experience|candidate_profile|candidate profile|salary_intelligence|profile_history|reference_files|job description|\\bJD\\b|negotiation|profile_tree|active_jd|ProfileTreeService|decideProfileIntelligence" electron/llm/prompts.ts electron/llm/tinyPrompts.ts electron/llm/contextRoute.ts electron/llm/streamContextPolicy.ts electron/llm/modeProfiles.ts electron/intelligence
 if git ls-files -s premium | rg -q '^160000'; then
-  git submodule status -- premium | rg -v '^-'
-  test -n "$(find premium -type f -print -quit)"
-  rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|candidateProfile|profileContextPolicy" premium
+  # Load-bearing L5 (validated 2026-08-18): the pinned premium remote's org no
+  # longer exists; the gitlink cannot be initialized from any credential path,
+  # and no local cache or pinned commit object exists. Premium evidence is the
+  # tracked import surface above plus the on-disk inventory in the primary
+  # checkout (9 files: 7 electron/knowledge/*.ts + 2 src/*.tsx), with the
+  # "pinned SHA unverifiable" caveat recorded in the run notes.
+  rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|NegotiationConversationTracker|candidateProfile|profileContextPolicy" /home/dan/code/iago/premium
 fi
 npm run typecheck:electron
 npm run test:intelligence
@@ -3057,7 +3075,7 @@ Expected result from the temporary port helper:
 - Oversized persona/custom-notes/intro/profile fixtures exceed the pinned per-document and total pinned budgets. Expected: every non-empty legacy source is preserved losslessly as a mode document, oversized or overflow pinned candidates are linked unpinned instead of truncated, and the audit records `pinnedBudgetExceeded: true` with source names and lengths but no raw content.
 - If the selected DB has legacy profile tables but no non-empty profile material, the helper exits successfully with `nothingToPort: true` and does not create empty documents.
 - The helper is rerun-safe after interruption. Add a fixture that simulates an earlier partial attempt with `legacy-profile-port` documents/links already present, plus legacy tables still present. Expected: rerunning the helper does not create duplicate visible `Resume.md`, `Target role.md`, `Profile material.md`, `Personal notes.md`, or `Answer voice.md` links for the same source/content, and it still drops legacy tables only after preservation is verified.
-- The helper is also rerun-safe after a successful DB transaction if the process was interrupted before `/tmp/iago-profile-port-summary.json` was printed or before `.trycycle-artifacts/profile-port-summary.json` was committed. Add a fixture with legacy profile/company/knowledge tables already absent, deterministic `legacy-profile-port` links/source metadata already present, and either a sibling backup or a pending sanitized audit. Expected: rerunning emits `alreadyPorted: true` or `alreadyCleaned: true`, does not require legacy tables to exist, does not create duplicate links, verifies dropped tables remain absent, and produces the sanitized audit needed for the next task.
+- The helper is also rerun-safe after a successful DB transaction if the process was interrupted before the temp-dir summary (`path.join(os.tmpdir(), 'iago-profile-port-summary.json')`) was printed or before `.trycycle-artifacts/profile-port-summary.json` was committed. Add a fixture with legacy profile/company/knowledge tables already absent, deterministic `legacy-profile-port` links/source metadata already present, and either a sibling backup or a pending sanitized audit. Expected: rerunning emits `alreadyPorted: true` or `alreadyCleaned: true`, does not require legacy tables to exist, does not create duplicate links, verifies dropped tables remain absent, and produces the sanitized audit needed for the next task.
 - A fixture where `profile_persona.content` or intro text also appears in `user_profile.structured_json` still produces a deterministic `Answer voice.md` link that is pinned when it fits the budget. Byte rows may dedupe, but the source link and pin state must preserve the accepted requirement that persona/custom notes are full prompt context.
 - The helper mutates the selected DB atomically after the backup. Add a fixture that throws between link creation and legacy table drop; expected: the transaction rolls back link/table changes, the backup remains, and a rerun produces exactly one link per non-empty source.
 - The fixture executes the script entrypoint with the exact Electron Node command after `npm run build:electron`; it must not pass only by importing TypeScript internals from the test runner. Expected: the entrypoint can load the shared schema helper from compiled `dist-electron` output and does not throw `ERR_UNKNOWN_FILE_EXTENSION`.
@@ -3082,15 +3100,18 @@ Create `scripts/one-time-port-profile-to-mode.mjs` as a standalone script using 
 
 It must:
 
-1. Locate candidate DBs:
+1. Locate candidate DBs (platform-aware; the production run of this script happens on Windows, never from WSL):
 
 ```js
 const candidates = [
-  process.env.IAGO_DB_PATH,
-  path.join(os.homedir(), '.config', 'Iago', 'iago.db'),
-  '/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db',
+  process.env.IAGO_DB_PATH, // fixture/dev override (temp DBs in WSL)
+  process.platform === 'win32'
+    ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Iago', 'iago.db')
+    : null,
 ].filter(Boolean);
 ```
+
+Safety guards (load-bearing L2): when `IAGO_DB_PATH` is unset (production mode), the script must (a) fail on non-`win32` platforms with "the production port runs on Windows only"; (b) refuse any selected path under `/mnt/`, `/media/`, or a UNC/9P share — never open the live DB across the WSL↔Windows boundary; (c) verify no Iago process is running (`tasklist /FI "IMAGENAME eq Iago.exe"` on win32) and fail closed if any is. The fixture suite always sets `IAGO_DB_PATH` to a temp path and therefore skips these guards.
 
 2. Require the selected DB to exist. Before mutating, require either at least one legacy profile/company/knowledge table, or a verifiable completed-prior-run state: legacy tables absent plus deterministic `legacy-profile-port` links/source metadata, a sibling `.before-modes-profile-unification...bak` backup or pending sanitized audit, and no remaining legacy tables. If the completed-prior-run state is present, do not mutate just to recreate history; emit a sanitized `alreadyPorted: true` or `alreadyCleaned: true` summary that the conductor can commit, and verify the legacy tables remain absent. If neither legacy tables nor a verifiable completed-prior-run state exists, fail with a clear "nothing to inspect" error rather than guessing.
 3. Inventory only counts and content lengths first, including `user_profile.structured_json`, `user_profile.compact_persona`, `user_profile.intro_short`, `user_profile.intro_interview`, `resume_nodes`, `knowledge_documents`, and `company_dossiers` when present. Do not print real profile, resume, JD, notes, persona, intro, or company-research content. The plan-time read-only inventory of `/mnt/c/Users/dan/AppData/Roaming/Iago/iago.db` found profile tables present but empty, so zero-data must be treated as a successful no-op:
@@ -3112,7 +3133,7 @@ const backup = `${dbPath}.before-modes-profile-unification.${new Date().toISOStr
 await db.backup(backup);
 ```
 
-4a. Before starting the transaction, write a sanitized pending audit beside the DB and to `/tmp/iago-profile-port-summary.pending.json`. It should contain only `dbPath`, backup path, selected candidate mode/source identities, inventory counts/lengths, and `state: "pending"`, never raw profile/resume/JD/persona/company content. After the transaction commits, finalize the same audit data with `state: "complete"` and print it. If a later rerun finds legacy tables absent and the final `/tmp` summary missing, it must recover from the pending audit plus DB/source-link state, emit `alreadyPorted`/`alreadyCleaned`, and leave the DB unchanged.
+4a. Before starting the transaction, write a sanitized pending audit beside the DB and to `path.join(os.tmpdir(), 'iago-profile-port-summary.pending.json')` (`%TEMP%` on Windows, `/tmp` on WSL). It should contain only `dbPath`, backup path, selected candidate mode/source identities, inventory counts/lengths, and `state: "pending"`, never raw profile/resume/JD/persona/company content. After the transaction commits, finalize the same audit data with `state: "complete"` and print it. If a later rerun finds legacy tables absent and the final temp summary missing, it must recover from the pending audit plus DB/source-link state, emit `alreadyPorted`/`alreadyCleaned`, and leave the DB unchanged.
 
 5. Ensure document tables exist by calling the shared `ensureModeDocumentSchema(db)` helper from the compiled Electron build output, for example `dist-electron/electron/services/modes/ModeDocumentSchema.js`, after `npm run build:electron`. The temporary `.mjs` script runs under Electron Node and must not import `electron/services/modes/ModeDocumentSchema.ts` directly; Electron Node cannot load `.ts` files without a loader, and the port script must exercise the same compiled helper the app build produced. Do not duplicate document DDL inside the temporary script.
    - All selected-DB mutations after the backup must run inside one SQLite transaction: document upserts, deterministic legacy-port link reconciliation, pin-state updates, audit inventory flags stored in memory, and legacy table drops.
@@ -3165,12 +3186,34 @@ ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__t
 
 Expected: PASS.
 
-- [ ] **Step 5: Run the local port and verify data**
+- [ ] **Step 5: Run the local port and verify data (production run: Windows only — load-bearing L2)**
 
-Run the port:
+The production port NEVER runs from WSL. SQLite WAL requires all processes on one host machine and does not work over a network/9P mount (validated against sqlite.org docs on 2026-08-18); Dan's live DB is WAL-mode and is normally held open by the running Windows app. The fixture suite above already proved the script end-to-end in WSL against temp DBs; the real-DB run happens in the Windows temp checkout.
 
-```bash
-ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/one-time-port-profile-to-mode.mjs | tee /tmp/iago-profile-port-summary.json
+1. Mirror the exact worktree commit into the Windows temp checkout (fetch from the main checkout's UNC path — the worktree's `.git` is a gitfile Windows cannot resolve, and `origin` never has this local-only branch):
+
+```powershell
+$buildDir = Join-Path $env:TEMP 'iago-build'
+if (!(Test-Path $buildDir)) { git clone --branch modes-profile-unification "\\wsl.localhost\Ubuntu\home\dan\code\iago" $buildDir }
+Set-Location $buildDir
+git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification
+git checkout --detach FETCH_HEAD
+git log -1 --format=%H   # must equal the worktree HEAD that contains the port script
+```
+
+2. Quit Iago completely (tray → Quit, or `Stop-Process -Name Iago -Force`), then verify: `Get-Process Iago -ErrorAction SilentlyContinue` returns nothing, and `%APPDATA%\Iago\iago.db-wal` is absent or 0 bytes. If the WAL is still non-empty after the app is fully quit, checkpoint it same-host with the repo runtime before touching anything:
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE='1'
+.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.APPDATA+"\\Iago\\iago.db"); db.pragma("wal_checkpoint(TRUNCATE)"); db.close(); console.log("checkpoint ok")'
+# re-verify: iago.db-wal now absent or 0 bytes
+```
+
+3. Run the port on Windows from that checkout (the script's production-mode guards assert win32, no running Iago process, and no `/mnt/`/UNC path):
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE='1'
+.\node_modules\electron\dist\electron.exe .\scripts\one-time-port-profile-to-mode.mjs | Tee-Object (Join-Path $env:TEMP 'iago-profile-port-summary.json')
 ```
 
 Expected output includes:
@@ -3210,25 +3253,21 @@ If a previous run already committed the DB cleanup but the final audit artifact 
 }
 ```
 
-Verify DB rows directly:
+Verify DB rows directly — on Windows through the same runtime (sqlite3 CLI is a WSL convenience and must not be pointed at the live DB across 9P; keep all verification of the real DB same-host):
 
-```bash
-export IAGO_DB_PATH="$(node -e 'const fs=require("fs"); const text=fs.readFileSync("/tmp/iago-profile-port-summary.json","utf8").trim().split(/\\n/).pop(); console.log(JSON.parse(text).dbPath || "")')"
-export IAGO_PORT_MODE_ID="$(node -e 'const fs=require("fs"); const text=fs.readFileSync("/tmp/iago-profile-port-summary.json","utf8").trim().split(/\\n/).pop(); console.log(JSON.parse(text).modeId || "")')"
-sqlite3 "$IAGO_DB_PATH" "SELECT m.name, m.mode_kind, m.preset_id, md.display_name, md.pinned FROM modes m JOIN mode_documents md ON md.mode_id=m.id WHERE m.id='$IAGO_PORT_MODE_ID' ORDER BY md.pinned DESC, md.display_name;"
+```powershell
+$summary = Get-Content (Join-Path $env:TEMP 'iago-profile-port-summary.json') -Raw | ConvertFrom-Json
+$env:ELECTRON_RUN_AS_NODE='1'; $env:PORT_DB=$summary.dbPath; $env:PORT_MODE=$summary.modeId
+.\node_modules\electron\dist\electron.exe -e 'const db=require("better-sqlite3")(process.env.PORT_DB,{readonly:true}); console.log(JSON.stringify(db.prepare("SELECT m.name, m.mode_kind, m.preset_id, md.display_name, md.pinned FROM modes m JOIN mode_documents md ON md.mode_id=m.id WHERE m.id=? ORDER BY md.pinned DESC, md.display_name").all(process.env.PORT_MODE))); console.log(JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type=''table'' AND name IN (''user_profile'',''resume_nodes'',''profile_custom_notes'',''profile_persona'',''knowledge_documents'',''company_dossiers'')").all())); db.close()'
 ```
 
 Expected: `Personal notes.md` and `Answer voice.md` pinned when they fit the pinned budget; profile/resume and target role unpinned if source data exists. If oversized desired-pinned material was present, the full content appears as unpinned documents and the JSON summary reports `pinnedBudgetExceeded: true` plus `allNonEmptySourcesPreserved: true`. If `nothingToPort` is true, the verification query should return no rows and the JSON summary is the acceptance artifact.
 
-Verify legacy profile tables were removed from the selected local DB after the backup:
+Verify legacy profile tables were removed: the second JSON array printed by the query above lists surviving tables.
 
-```bash
-sqlite3 "$IAGO_DB_PATH" "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('user_profile','resume_nodes','profile_custom_notes','profile_persona','knowledge_documents','company_dossiers');"
-```
+Expected: `[]` (no rows).
 
-Expected: no rows.
-
-Verify the ported mode is visible and usable before deleting profile code. If `nothingToPort` is false, launch the app or an Electron smoke harness against the selected DB, open Modes, confirm the resolved Looking for Work mode appears with the expected document names and pin states, and run a manual/live prompt check that captures a provider request containing the pinned notes/persona/intro block and retrieved resume/JD snippets. If `nothingToPort` is true, verify the app opens Modes without ported documents and the committed audit records the no-op plus dropped tables.
+Verify the ported mode is visible and usable before deleting profile code (on Windows). If `nothingToPort` is false, launch the app on Windows (installed or dev-run from the checkout, which shares the real userData), open Modes, confirm the resolved Looking for Work mode appears with the expected document names and pin states, and run a manual/live prompt check that captures a provider request containing the pinned notes/persona/intro block and retrieved resume/JD snippets. If `nothingToPort` is true, verify the app opens Modes without ported documents and the committed audit records the no-op plus dropped tables.
 
 Then delete the temporary script and temporary test:
 
@@ -3240,11 +3279,13 @@ Do not delete the DB backup.
 
 Do not remove product-side profile schema/accessor code in this task. That deletion is Task 7, after the one-time port/audit is committed.
 
-Create a sanitized committed audit artifact before committing:
+Create a sanitized committed audit artifact before committing (the production summary lives in Windows `%TEMP%`; the WSL conductor reads it once, read-only, through the mount — reading a finished file is safe; fixture runs on WSL keep using the local temp dir):
 
 ```bash
 mkdir -p .trycycle-artifacts
-node -e 'const fs=require("fs"); const text=fs.readFileSync("/tmp/iago-profile-port-summary.json","utf8").trim().split(/\n/).pop(); const s=JSON.parse(text); const audit={success:Boolean(s.success), nothingToPort:Boolean(s.nothingToPort), alreadyPorted:Boolean(s.alreadyPorted), alreadyCleaned:Boolean(s.alreadyCleaned), dbPath:s.dbPath||"", backupPath:s.backupPath||null, modeId:s.modeId||null, modeName:s.modeName||null, modeKind:s.modeKind||null, documentsLinked:s.documentsLinked||0, pinnedDocuments:s.pinnedDocuments||0, unpinnedDocuments:s.unpinnedDocuments||0, sourceCounts:s.sourceCounts||{}, userProfileColumnLengths:s.userProfileColumnLengths||{}, knowledgeDocumentCounts:s.knowledgeDocumentCounts||{}, companyDossierCounts:s.companyDossierCounts||{}, droppedLegacyTables:s.droppedLegacyTables||[], allNonEmptySourcesPreserved:Boolean(s.allNonEmptySourcesPreserved), pinnedBudgetExceeded:Boolean(s.pinnedBudgetExceeded), overflowPinnedAsUnpinned:s.overflowPinnedAsUnpinned||[]}; fs.writeFileSync(".trycycle-artifacts/profile-port-summary.json", JSON.stringify(audit,null,2)+"\n")'
+SUMMARY=/mnt/c/Users/dan/AppData/Local/Temp/iago-profile-port-summary.json
+test -f "$SUMMARY" || SUMMARY="$(node -e 'console.log(require("os").tmpdir()+"/iago-profile-port-summary.json")')"
+node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf8").trim().split(/\n/).pop(); const s=JSON.parse(text); const audit={success:Boolean(s.success), nothingToPort:Boolean(s.nothingToPort), alreadyPorted:Boolean(s.alreadyPorted), alreadyCleaned:Boolean(s.alreadyCleaned), dbPath:s.dbPath||"", backupPath:s.backupPath||null, modeId:s.modeId||null, modeName:s.modeName||null, modeKind:s.modeKind||null, documentsLinked:s.documentsLinked||0, pinnedDocuments:s.pinnedDocuments||0, unpinnedDocuments:s.unpinnedDocuments||0, sourceCounts:s.sourceCounts||{}, userProfileColumnLengths:s.userProfileColumnLengths||{}, knowledgeDocumentCounts:s.knowledgeDocumentCounts||{}, companyDossierCounts:s.companyDossierCounts||{}, droppedLegacyTables:s.droppedLegacyTables||[], allNonEmptySourcesPreserved:Boolean(s.allNonEmptySourcesPreserved), pinnedBudgetExceeded:Boolean(s.pinnedBudgetExceeded), overflowPinnedAsUnpinned:s.overflowPinnedAsUnpinned||[]}; fs.writeFileSync(".trycycle-artifacts/profile-port-summary.json", JSON.stringify(audit,null,2)+"\n")' "$SUMMARY"
 ```
 
 This file must contain counts, dropped table names, and paths only. It must not include real resume, JD, persona, or notes content.
@@ -3264,6 +3305,8 @@ If there are product-code changes from this task, include them. Otherwise commit
 ### Task 10: Add Generated Live Pipeline Verification
 
 **Current-fact note (2026-08-17):** `CodexCliService` is an all-static class today, and `buildArgs` (`:106-158`) always appends `--model <wireId>`; no request-observer hook exists. The observer and the `useCliDefaultModel` model-omission path in the tests below are both new code introduced by this task — do not assume either exists. Existing `CodexCliService` tests mock the `codex` binary with a temp shell script (`electron/services/__tests__/CodexCliService.test.mjs:21`); the observer hook must be compiled into the same bundled copy used by `LLMHelper`, so prefer a module-level/injected hook in `CodexCliService.ts` over test-binary substitution for the live script's capture.
+
+**Load-bearing update (2026-08-18, L3/L4 verified):** the production path is proven importable, constructable, and drivable under `ELECTRON_RUN_AS_NODE` with zero shim and zero network (compiled `IntelligenceEngine` + real `SessionTracker` + `WhatToAnswerLLM` + `LLMHelper` → fake `/tmp` codex binary → streamed sentinel tokens observed). If the harness wants real DB state, `DatabaseManager` needs exactly one `Module._load` hook stubbing `require('electron')`'s `app` (`getPath`→temp dir, `getName`/`getVersion`/`getAppPath`, `isPackaged:false`, `isReady:()=>true`, resolved `whenReady`, `on/once/setPath/setName` no-ops) — verified to unblock it (better-sqlite3 opens, migrations reach v20). One DB per process (singleton); call `engine.stopSilenceTimer()` to let the process exit. The vec0 migration falls back to JS cosine in WSL (tolerated — the Windows fixture smoke is the DB-touching live gate). `codex exec` was probe-verified: ChatGPT OAuth auth works; `--json`/`--sandbox`/`--cd` are honored; omitting `--model` uses `~/.codex/config.toml`'s `model` (currently `gpt-5.6-sol`); untrusted cwd requires the `--skip-git-repo-check` flag `buildArgs` already passes; and the prompt travels on stdin, not argv, so the observer hook must capture the spawn args/cwd/env AND the stdin write. `exec` has no `--ask-for-approval` flag — the service already passes `-c approval_policy="never"` instead.
 
 **Files:**
 - Create: `scripts/verify-modes-live-pipeline.mjs`
@@ -3510,13 +3553,15 @@ rg -n "Profile Intelligence|Profile Intel|profile:|profile[A-Z]|profileUpload|pr
   --glob '!electron/db/DatabaseManager.ts' \
   --glob '!electron/services/__tests__/ModeDataSafetyMigration.test.mjs'
 if git ls-files -s premium | rg -q '^160000'; then
-  git submodule status -- premium | rg -v '^-'
-  test -n "$(find premium -type f -print -quit)"
-  rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|candidateProfile|profileContextPolicy" premium
+  # Load-bearing L5 (validated 2026-08-18): the pinned premium remote's org no
+  # longer exists; the gitlink cannot be initialized from any credential path.
+  # Evidence = tracked import surface + on-disk inventory in the primary
+  # checkout; the pinned SHA is unverifiable (recorded caveat, not a gate fail).
+  rg -n "Profile Intelligence|profile:|profile[A-Z]|company research|Tavily|tavily|ProfileTreeService|profile_tree|KnowledgeOrchestrator|KnowledgeDatabaseManager|candidateProfile|profileContextPolicy" /home/dan/code/iago/premium
 fi
 ```
 
-Expected: no runtime/product-surface matches, including seeded/demo copy in `DatabaseManager.ts`. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If a `premium` gitlink remains, it must be initialized/inspectable and the premium grep must pass; an uninitialized gitlink is not acceptable final evidence. The unrelated `iago-api` gitlink (index entry with no `.gitmodules` mapping) is expected to remain and is out of scope for the grep gate. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
+Expected: no runtime/product-surface matches, including seeded/demo copy in `DatabaseManager.ts`. Migration cleanup SQL and migration tests may still mention legacy table/channel names only to drop tables or prove migration from old data. If a `premium` gitlink remains, it cannot be initialized — the remote org no longer exists (load-bearing L5, validated 2026-08-18) — so acceptable final evidence is: the tracked import surface carries no premium profile/knowledge/search imports, and the on-disk inventory grep above against `/home/dan/code/iago/premium` passes; record the "pinned SHA unverifiable" caveat in the run notes. The unrelated `iago-api` gitlink (index entry with no `.gitmodules` mapping) is expected to remain and is out of scope for the grep gate. If matches remain in deleted-obsolete tests, delete or rewrite those tests.
 
 Run old-name grep for mode primitives:
 
@@ -3605,10 +3650,14 @@ If showing UI, start from WSL bound to `0.0.0.0` and open Windows Chrome only fo
 git rev-parse HEAD
 ```
 
-If the Windows temp checkout must be used for installer tooling, check out the exact commit from this worktree before building:
+If the Windows temp checkout must be used for installer tooling, check out the exact commit from this worktree before building. Fetch from the MAIN checkout's UNC path (a real git dir); the worktree's own UNC path is unresolvable by Windows git because its `.git` is a gitfile pointing at a Linux path (load-bearing L8), and `origin` never has this local-only branch:
 
-```bash
-cmd.exe /c "cd /d %TEMP%\\iago-build && git fetch \\\\wsl.localhost\\Ubuntu\\home\\dan\\code\\iago\\.worktrees\\modes-profile-unification HEAD && git checkout --detach FETCH_HEAD"
+```powershell
+$buildDir = Join-Path $env:TEMP 'iago-build'
+Set-Location $buildDir
+git fetch "\\wsl.localhost\Ubuntu\home\dan\code\iago" modes-profile-unification
+git checkout --detach FETCH_HEAD
+git log -1 --format=%H   # must equal the worktree HEAD being verified
 ```
 
 Then run the existing package/reinstall commands from that detached commit. Rebuild/reinstall is approved by prior user instruction when needed.
