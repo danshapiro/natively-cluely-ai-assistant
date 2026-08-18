@@ -2279,19 +2279,17 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!scopes || typeof scopes !== 'object') {
       return { success: false, error: 'invalid_scopes' };
     }
-    const allowedKeys = new Set([
-      'transcript',
-      'screenshots',
-      'reference_files',
-      'profile_history',
-      'embeddings',
-      'post_call_summary',
-    ]);
+    // Provider data-scope contract (Task 4): documents / prior_assistant_responses.
+    // Legacy pre-unification keys are rejected, never persisted.
+    const providerRouter = require('./llm/ProviderRouter') as typeof import('./llm/ProviderRouter');
+    const assertScopeKey: (scope: string) => void = providerRouter.assertValidProviderDataScope;
     const sanitized: Record<string, boolean> = {};
     for (const [key, value] of Object.entries(scopes)) {
-      if (allowedKeys.has(key) && typeof value === 'boolean') {
+      if (typeof value !== 'boolean') continue;
+      try {
+        assertScopeKey(key);
         sanitized[key] = value;
-      }
+      } catch { /* legacy/unknown key — drop */ }
     }
     SettingsManager.getInstance().set('providerDataScopes', sanitized as any);
     BrowserWindow.getAllWindows().forEach((win) => {
@@ -5320,8 +5318,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       const manager = ModesManager.getInstance();
       return {
         success: true,
-        block: manager.buildActiveModeContextBlock(),
-        suffix: manager.getActiveModeSystemPromptSuffix(),
+        pinnedDocuments: manager.buildPinnedActiveModeDocumentsBlock(),
+        systemPrompt: manager.getActiveModeSystemPrompt(),
+        userPrompt: manager.getActiveModeUserPrompt(),
       };
     } catch (error: any) {
       return { success: false, error: error.message };

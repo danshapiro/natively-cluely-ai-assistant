@@ -235,12 +235,12 @@ export class MeetingPersistence {
                     console.log(`[MeetingPersistence] Summary mode: "${modeName}" (${templateType}), sections: ${modeNoteSections.length} (${dbSections.length > 0 ? 'custom DB' : 'saved settings'})`);
 
                     // Build the summary-safe mode context block.
-                    // Phase 6 — never inject raw reference-file bodies into post-call summary
+                    // Phase 6 — never inject raw document bodies into post-call summary
                     // prompts. Use ModesManager.buildSummarySafeModeContextBlock(), which keeps
-                    // the mode's customContext (trusted, low-token) and only adds retrieved
-                    // reference snippets. Honors the providerDataScopes policy:
+                    // the mode's saved user prompt (guarded, low-token) and only adds retrieved
+                    // document snippets. Honors the providerDataScopes policy:
                     //   - `post_call_summary === false` → no mode context at all
-                    //   - `reference_files === false`   → customContext only, no retrieved snippets
+                    //   - `documents === false`         → user prompt only, no retrieved snippets
                     if (modeSnapshot) {
                         let scopePolicy: ProviderDataScopePolicy | undefined = undefined;
                         try {
@@ -249,7 +249,7 @@ export class MeetingPersistence {
                         } catch { /* non-fatal */ }
                         const summaryAllowed = scopePolicy?.post_call_summary !== false;
                         postCallSummaryAllowed = summaryAllowed;
-                        const referenceSnippetsAllowed = scopePolicy?.reference_files !== false;
+                        const documentSnippetsAllowed = scopePolicy?.documents !== false;
 
                         if (summaryAllowed) {
                             const transcriptHint = data.transcript
@@ -260,7 +260,7 @@ export class MeetingPersistence {
                                 query: 'meeting summary',
                                 transcript: transcriptHint,
                                 tokenBudget: 1200,
-                                includeReferenceSnippets: referenceSnippetsAllowed,
+                                includeReferenceSnippets: documentSnippetsAllowed,
                             }) || '';
                         } else {
                             console.warn('[ScopeFallback] post_call_summary denied for cloud; routing to Ollama');

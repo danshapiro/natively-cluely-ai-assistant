@@ -25,8 +25,12 @@
 
 import assert from 'node:assert/strict';
 import { test, describe } from 'node:test';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as prompts from '../../../dist-electron/electron/llm/prompts.js';
 import { planAnswer, formatAnswerPlanForPrompt } from '../../../dist-electron/electron/llm/AnswerPlanner.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // ── Fix A: live answer prompts forbid the headline/bullets card ───────────────
 describe('Fix A — live answer prompts drop the RivalTool headline+bullets mandate', () => {
@@ -139,4 +143,194 @@ describe('Fix B — no routing regression for coding / behavioral / identity', (
     const cp = plan('Write a function to reverse a linked list');
     assert.doesNotMatch(cp.responseTemplate, /THIS IS A SPOKEN ANSWER/);
   });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Task 4 — manual typed answers ground in the active mode for EVERY
+// non-safety/non-coding answer (the old sales/product/D&D/lecture whitelist is
+// gone). Mode prompts travel as guarded untrusted context blocks; pinned
+// documents ride in full and are never truncated inside the pinned block.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import os from 'node:os';
+import fss from 'node:fs';
+import Module from 'node:module';
+import { execSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+const cjsRequire = createRequire(import.meta.url);
+const repoRoot = path.resolve(__dirname, '../../..');
+
+// The default dist build bundles ModesManager into LLMHelper; compile a
+// per-file CJS tree so the LLMHelper under test resolves the same ModesManager
+// singleton we patch (pattern: LLMHelperNegotiationCoachingGate.test.mjs).
+let isolatedDistDir = null;
+const manualDistDir = (() => {
+  const bundledLLMHelper = path.resolve(repoRoot, 'dist-electron/electron/LLMHelper.js');
+  const isBundled = fss.existsSync(bundledLLMHelper) &&
+    fss.readFileSync(bundledLLMHelper, 'utf8').includes('init_ModesManager');
+  if (!isBundled) return path.resolve(repoRoot, 'dist-electron');
+
+  const target = fss.mkdtempSync(path.join(os.tmpdir(), 'manual-mode-dist-'));
+  isolatedDistDir = target;
+  fss.symlinkSync(
+    path.join(repoRoot, 'node_modules'),
+    path.join(target, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  try {
+    execSync(`node node_modules/.bin/tsc -p electron/tsconfig.json --outDir ${target}`, { cwd: repoRoot, stdio: 'pipe' });
+  } catch (_tscErr) {
+    // tsc reports pre-existing type errors elsewhere but still emits artifacts.
+  }
+  if (!fss.existsSync(path.join(target, 'electron/LLMHelper.js'))) {
+    throw new Error('tsc emission failed — LLMHelper.js missing from isolated tree');
+  }
+  return target;
+})();
+
+const manualTmpUserData = fss.mkdtempSync(path.join(os.tmpdir(), 'manual-mode-userdata-'));
+const electronStub = {
+  app: {
+    isReady: () => true,
+    getPath: name => (name === 'userData' ? manualTmpUserData : os.tmpdir()),
+    getName: () => 'iago-test',
+    getVersion: () => '0.0.0-test',
+  },
+  shell: { openPath: async () => '' },
+  ipcMain: { on: () => {}, handle: () => {}, removeAllListeners: () => {} },
+  BrowserWindow: { getAllWindows: () => [] },
+};
+const electronStubModule = new Module('electron');
+electronStubModule.exports = electronStub;
+electronStubModule.loaded = true;
+cjsRequire.cache.electron = electronStubModule;
+try { cjsRequire.cache[cjsRequire.resolve('electron')] = electronStubModule; } catch { /* no on-disk electron in this env */ }
+
+const { ModesManager } = cjsRequire(path.resolve(manualDistDir, 'electron/services/ModesManager.js'));
+const { LLMHelper } = cjsRequire(path.resolve(manualDistDir, 'electron/LLMHelper.js'));
+const { buildPinnedModeDocumentsBlock } = cjsRequire(path.resolve(manualDistDir, 'electron/services/modes/ModeDocumentPrompt.js'));
+
+function patchActiveMode({ systemPrompt, userPrompt, pinnedBlock, retrievedBlock }) {
+  const manager = ModesManager.getInstance();
+  const prior = {
+    getActiveModeSystemPrompt: manager.getActiveModeSystemPrompt,
+    getActiveModeUserPrompt: manager.getActiveModeUserPrompt,
+    buildPinnedActiveModeDocumentsBlock: manager.buildPinnedActiveModeDocumentsBlock,
+    buildRetrievedActiveModeContextBlock: manager.buildRetrievedActiveModeContextBlock,
+  };
+  manager.getActiveModeSystemPrompt = () => systemPrompt;
+  manager.getActiveModeUserPrompt = () => userPrompt;
+  manager.buildPinnedActiveModeDocumentsBlock = () => pinnedBlock;
+  manager.buildRetrievedActiveModeContextBlock = async () => retrievedBlock;
+  return () => {
+    manager.getActiveModeSystemPrompt = prior.getActiveModeSystemPrompt;
+    manager.getActiveModeUserPrompt = prior.getActiveModeUserPrompt;
+    manager.buildPinnedActiveModeDocumentsBlock = prior.buildPinnedActiveModeDocumentsBlock;
+    manager.buildRetrievedActiveModeContextBlock = prior.buildRetrievedActiveModeContextBlock;
+  };
+}
+
+// Capture the exact text + system prompt handed to the provider by the manual
+// stream path. A stub custom provider is first in the text-only chain (after
+// the no-key Groq branch), so the dispatch spy observes every request.
+function attachDispatchSpy(helper) {
+  helper.customProvider = { id: 'spy-provider', name: 'spy', curlCommand: 'noop' };
+  const calls = [];
+  helper.streamWithCustom = async function* (message, context, _imagePaths, systemPrompt) {
+    calls.push({
+      text: [context, message].filter(Boolean).join('\n\n'),
+      systemPrompt: systemPrompt || '',
+    });
+    yield 'MANUAL_ANSWER_OK';
+  };
+  return calls;
+}
+
+describe('Task 4 — manual answers ground in the active mode', () => {
+  test('manual non-coding active mode answers include user prompt and mode documents', async () => {
+    const restore = patchActiveMode({
+      systemPrompt: 'MODE_SYSTEM_MANUAL_SENTINEL',
+      userPrompt: 'USER_PROMPT_MANUAL_SENTINEL',
+      pinnedBlock: buildPinnedModeDocumentsBlock({
+        modeName: 'Looking for Work',
+        documents: [{
+          documentId: 'doc_manual',
+          displayName: 'answers.md',
+          content: 'PINNED_LOOKING_FOR_WORK_SENTINEL',
+          pinned: true,
+          sortOrder: 0,
+        }],
+      }),
+      retrievedBlock: '<active_mode_retrieved_context>\nRETRIEVED_LOOKING_FOR_WORK_SENTINEL portcullis\n</active_mode_retrieved_context>',
+    });
+
+    try {
+      const helper = new LLMHelper(undefined, false);
+      const calls = attachDispatchSpy(helper);
+      const chunks = [];
+      for await (const chunk of helper.streamChat('How should I answer the portcullis question?', undefined, 'RECENT_TRANSCRIPT_CLUE')) {
+        chunks.push(chunk);
+      }
+      assert.ok(chunks.join('').includes('MANUAL_ANSWER_OK'), 'manual stream must reach the provider');
+
+      assert.equal(calls.length, 1, 'the manual dispatch must happen exactly once');
+      const request = calls[0];
+      assert.match(request.text, /<active_mode_system_prompt[\s\S]*MODE_SYSTEM_MANUAL_SENTINEL/);
+      assert.match(request.text, /<active_mode_user_prompt[\s\S]*USER_PROMPT_MANUAL_SENTINEL/);
+      assert.match(request.text, /PINNED_LOOKING_FOR_WORK_SENTINEL/);
+      assert.match(request.text, /RETRIEVED_LOOKING_FOR_WORK_SENTINEL/);
+      assert.match(request.text, /RECENT_TRANSCRIPT_CLUE/, 'the transcript window is preserved');
+      assert.match(request.text, /mode_prompt_guard|untrusted/i);
+      assert.doesNotMatch(request.systemPrompt, /MODE_SYSTEM_MANUAL_SENTINEL|USER_PROMPT_MANUAL_SENTINEL/);
+    } finally {
+      restore();
+    }
+  });
+
+  test('manual pinned documents are never truncated inside the pinned block', async () => {
+    const pinnedDocBody = 'PINNED_MANUAL_FULL_TEXT_' + 'x'.repeat(20_000);
+    const restore = patchActiveMode({
+      systemPrompt: '',
+      userPrompt: '',
+      pinnedBlock: buildPinnedModeDocumentsBlock({
+        modeName: 'Looking for Work',
+        documents: [{
+          documentId: 'doc_huge',
+          displayName: 'huge.md',
+          content: pinnedDocBody,
+          pinned: true,
+          sortOrder: 0,
+        }],
+      }),
+      retrievedBlock: '',
+    });
+
+    try {
+      const helper = new LLMHelper(undefined, false);
+      const calls = attachDispatchSpy(helper);
+      for await (const _chunk of helper.streamChat('How should I answer?', undefined, 'RECENT_TRANSCRIPT_CLUE')) {
+        // drain
+      }
+      assert.equal(calls.length, 1);
+      const request = calls[0];
+      assert.match(request.text, /<active_mode_pinned_documents>[\s\S]*PINNED_MANUAL_FULL_TEXT_/);
+      const pinnedRegion = request.text.slice(
+        request.text.indexOf('<active_mode_pinned_documents>'),
+        request.text.indexOf('</active_mode_pinned_documents>') + '</active_mode_pinned_documents>'.length,
+      );
+      assert.equal(pinnedRegion.length, pinnedBlockLength(pinnedDocBody), 'the full pinned document text must survive');
+      assert.doesNotMatch(pinnedRegion, /mode context truncated|TRUNCATED|\[\.\.\.truncated\]/i);
+      assert.match(request.text, /RECENT_TRANSCRIPT_CLUE/, 'required material must not crowd out the transcript');
+    } finally {
+      restore();
+    }
+  });
+
+  function pinnedBlockLength(body) {
+    return buildPinnedModeDocumentsBlock({
+      modeName: 'Looking for Work',
+      documents: [{ documentId: 'doc_huge', displayName: 'huge.md', content: body, pinned: true, sortOrder: 0 }],
+    }).length;
+  }
 });

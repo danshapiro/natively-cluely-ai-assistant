@@ -696,16 +696,16 @@ interface ElectronAPI {
   getProviderDataScopes: () => Promise<{
     transcript?: boolean;
     screenshots?: boolean;
-    reference_files?: boolean;
-    profile_history?: boolean;
+    documents?: boolean;
+    prior_assistant_responses?: boolean;
     embeddings?: boolean;
     post_call_summary?: boolean;
   }>;
   setProviderDataScopes: (scopes: {
     transcript?: boolean;
     screenshots?: boolean;
-    reference_files?: boolean;
-    profile_history?: boolean;
+    documents?: boolean;
+    prior_assistant_responses?: boolean;
     embeddings?: boolean;
     post_call_summary?: boolean;
   }) => Promise<{ success: boolean; error?: string }>;
@@ -713,8 +713,8 @@ interface ElectronAPI {
     callback: (scopes: {
       transcript?: boolean;
       screenshots?: boolean;
-      reference_files?: boolean;
-      profile_history?: boolean;
+      documents?: boolean;
+      prior_assistant_responses?: boolean;
       embeddings?: boolean;
       post_call_summary?: boolean;
     }) => void,

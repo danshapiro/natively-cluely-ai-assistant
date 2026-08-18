@@ -79,8 +79,8 @@ export interface AppSettings {
     providerDataScopes?: {
         transcript?: boolean;
         screenshots?: boolean;
-        reference_files?: boolean;
-        profile_history?: boolean;
+        documents?: boolean;
+        prior_assistant_responses?: boolean;
         embeddings?: boolean;
         post_call_summary?: boolean;
         // Verified code execution: when false, the model's code is NOT sent to

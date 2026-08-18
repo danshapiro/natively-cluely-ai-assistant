@@ -1,8 +1,12 @@
-import { test } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import os from 'node:os';
 import fs from 'node:fs';
+import Module from 'node:module';
+import { execSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../..');
@@ -38,27 +42,6 @@ test('transcript scope denial routes full context to Ollama when available', () 
   assert.match(src, /yield\* this\.streamWithOllama\(message, context/);
 });
 
-test('transcript scope denial omits transcript from cloud calls when Ollama is unavailable', () => {
-  const src = read('electron/LLMHelper.ts');
-
-  assert.match(src, /shouldOmitContext = deniedOutboundScopes\.some\(scope => scope === 'transcript' \|\| scope === 'reference_files' \|\| scope === 'profile_history' \|\| scope === 'post_call_summary'\)/);
-  assert.match(src, /cloudContext = shouldOmitContext \? undefined : context/);
-  assert.match(src, /const cloudCombinedMessages = \{/);
-  assert.match(src, /return await this\.generateWithCodexCli\(cloudUserContent/);
-  assert.match(src, /return await this\.generateWithGroq\(cloudUserContent/);
-  assert.match(src, /return await this\.chatWithCurl\(cloudUserContent/);
-  assert.match(src, /shouldOmitContext \? "" : context \|\| ""/);
-});
-
-test('LLMHelper infers auxiliary context scopes before cloud routing', () => {
-  const src = read('electron/LLMHelper.ts');
-
-  assert.match(src, /inferContextScopes\(context\?: string\): ProviderDataScope\[\]/);
-  assert.match(src, /<reference_file\|<active_mode_retrieved_context\|mode_retrieval/);
-  assert.match(src, /<meeting_history\|USER-PROVIDED PERSONA CONTEXT\|<user_context/);
-  assert.match(src, /<post_call_summary\|meeting summary\|silent meeting summarizer\|silent meeting note-taker/);
-});
-
 test('routeLLMProviders keeps Ollama available when cloud scopes are denied', async () => {
   const { routeLLMProviders, routeWithScopeFallback, hasLocalFallbackAvailable } = await loadRouter();
 
@@ -89,12 +72,144 @@ test('routeLLMProviders keeps Ollama available when cloud scopes are denied', as
   }));
 });
 
-test('MeetingPersistence post_call_summary denial falls back to local summary path', () => {
-  const meetingPersistence = read('electron/MeetingPersistence.ts');
-  const llmHelper = read('electron/LLMHelper.ts');
+// ─────────────────────────────────────────────────────────────────────────────
+// Task 4 — provider scope contract rename + final-payload inference.
+// reference_files → documents, profile_history → prior_assistant_responses,
+// and scopes are additive (transcript inference is not suppressed by supplied
+// document scopes). These tests execute the compiled modules.
+// ─────────────────────────────────────────────────────────────────────────────
 
-  assert.match(meetingPersistence, /\[ScopeFallback\] post_call_summary denied for cloud; routing to Ollama/);
-  assert.match(llmHelper, /getDeniedDataScopes\(\['post_call_summary'\], this\.getProviderScopePolicy\(\)\)/);
-  assert.match(llmHelper, /this\.logScopeFallback\('post_call_summary', ollamaAvailable \? 'routing' : 'omitting'\)/);
-  assert.match(llmHelper, /this\.callOllama\(`Context:\\n\$\{context\}`/);
+test('provider data scope validator accepts the renamed scopes and rejects legacy keys', async () => {
+  const { assertValidProviderDataScope } = await loadRouter();
+
+  assert.doesNotThrow(() => assertValidProviderDataScope('documents'));
+  assert.doesNotThrow(() => assertValidProviderDataScope('prior_assistant_responses'));
+  assert.doesNotThrow(() => assertValidProviderDataScope('transcript'));
+  assert.throws(() => assertValidProviderDataScope('reference_files'), /invalid|unsupported/i);
+  assert.throws(() => assertValidProviderDataScope('profile_history'), /invalid|unsupported/i);
+});
+
+// LLMHelper harness: the default dist build bundles ModesManager into
+// LLMHelper, so for behavioral scope checks we compile a per-file CJS tree
+// on demand (same approach as LLMHelperNegotiationCoachingGate.test.mjs).
+let isolatedDistDir = null;
+const cjsRequire = createRequire(import.meta.url);
+const distDir = (() => {
+  const bundledLLMHelper = path.resolve(repoRoot, 'dist-electron/electron/LLMHelper.js');
+  const isBundled = fs.existsSync(bundledLLMHelper) &&
+    fs.readFileSync(bundledLLMHelper, 'utf8').includes('init_ModesManager');
+  if (!isBundled) return path.resolve(repoRoot, 'dist-electron');
+
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'scope-fallback-dist-'));
+  isolatedDistDir = target;
+  fs.symlinkSync(
+    path.join(repoRoot, 'node_modules'),
+    path.join(target, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  try {
+    execSync(`node node_modules/.bin/tsc -p electron/tsconfig.json --outDir ${target}`, {
+      cwd: repoRoot,
+      stdio: 'pipe',
+    });
+  } catch (_tscErr) {
+    // tsc reports pre-existing type errors elsewhere but still emits artifacts.
+  }
+  if (!fs.existsSync(path.join(target, 'electron/LLMHelper.js'))) {
+    throw new Error('tsc emission failed — LLMHelper.js missing from isolated tree');
+  }
+  return target;
+})();
+
+const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'scope-fallback-userdata-'));
+const electronStub = {
+  app: {
+    isReady: () => true,
+    getPath: name => (name === 'userData' ? tmpUserData : os.tmpdir()),
+    getName: () => 'iago-test',
+    getVersion: () => '0.0.0-test',
+  },
+  shell: { openPath: async () => '' },
+  ipcMain: { on: () => {}, handle: () => {}, removeAllListeners: () => {} },
+  BrowserWindow: { getAllWindows: () => [] },
+};
+const electronStubModule = new Module('electron');
+electronStubModule.exports = electronStub;
+electronStubModule.loaded = true;
+cjsRequire.cache.electron = electronStubModule;
+try { cjsRequire.cache[cjsRequire.resolve('electron')] = electronStubModule; } catch { /* no on-disk electron in this env */ }
+
+const { LLMHelper } = cjsRequire(path.resolve(distDir, 'electron/LLMHelper.js'));
+
+after(() => {
+  if (isolatedDistDir) fs.rmSync(isolatedDistDir, { recursive: true, force: true });
+});
+
+function makeHelperWithScopes(scopePolicy) {
+  const helper = new LLMHelper(undefined, false);
+  helper.getProviderScopePolicy = () => scopePolicy;
+  return helper;
+}
+
+describe('LLMHelper final-payload scope inference (additive)', () => {
+  test('documents material scopes to documents, transcript material still scopes to transcript alongside it', () => {
+    const helper = makeHelperWithScopes({ transcript: false, documents: true });
+    const payload = '<active_mode_pinned_documents>PINNED_SECRET</active_mode_pinned_documents>\n<live_transcript>RECENT</live_transcript>';
+    const denied = helper.getDeniedOutboundScopes(payload, [], ['documents']);
+    assert.deepEqual(denied, ['transcript'], 'transcript inference must not be suppressed by supplied document scopes');
+  });
+
+  test('documents denial surfaces for pinned and retrieved document payloads', () => {
+    const helper = makeHelperWithScopes({ documents: false });
+    for (const payload of [
+      '<active_mode_pinned_documents>PINNED</active_mode_pinned_documents>',
+      '<active_mode_retrieved_context>SNIPPET</active_mode_retrieved_context>',
+    ]) {
+      const denied = helper.getDeniedOutboundScopes(payload, [], []);
+      assert.ok(denied.includes('documents'), `documents scope must be inferred from ${payload.slice(0, 40)}`);
+    }
+  });
+
+  test('prior assistant responses scope to prior_assistant_responses', () => {
+    const helper = makeHelperWithScopes({ prior_assistant_responses: false });
+    const denied = helper.getDeniedOutboundScopes('<previous_responses>Earlier answer</previous_responses>', [], []);
+    assert.deepEqual(denied, ['prior_assistant_responses']);
+    const deniedBracket = helper.getDeniedOutboundScopes('[RECENT ASSISTANT RESPONSES]\nEarlier', [], []);
+    assert.ok(deniedBracket.includes('prior_assistant_responses'));
+  });
+});
+
+describe('generateMeetingSummary enforces the final outbound scope contract', () => {
+  test('transcript-denied summaries reject with a structured scope error when no local provider exists', async () => {
+    const helper = makeHelperWithScopes({ transcript: false });
+    await assert.rejects(
+      () => helper.generateMeetingSummary('Summarize', '<live_transcript>RECENT MEETING</live_transcript>'),
+      /transcript/,
+    );
+  });
+
+  test('documents-denied summaries reject with a structured scope error when no local provider exists', async () => {
+    const helper = makeHelperWithScopes({ documents: false });
+    await assert.rejects(
+      () => helper.generateMeetingSummary('Summarize', '<active_mode_retrieved_context>DOC SECRET</active_mode_retrieved_context>'),
+      /documents/,
+    );
+  });
+
+  test('fully permitted summary scopes proceed past the scope gate', async () => {
+    const helper = makeHelperWithScopes({
+      transcript: true,
+      documents: true,
+      post_call_summary: true,
+    });
+    // Reach the provider chain without a network call: a stub custom provider
+    // plus a patched streamChat collect loop makes the first attempt succeed.
+    helper.customProvider = { id: 'spy-provider', name: 'spy', curlCommand: 'noop' };
+    helper.streamChat = async function* () { yield 'SUMMARY_OK'; };
+    const summary = await helper.generateMeetingSummary(
+      'Summarize',
+      '<live_transcript>RECENT</live_transcript>\n<active_mode_pinned_documents>PINNED</active_mode_pinned_documents>',
+    );
+    assert.match(summary, /SUMMARY_OK/);
+  });
 });

@@ -46,15 +46,28 @@
      chunkId?: string;
  }
 
- export interface ContextBlock {
-     type: string;
-     trustLevel: TrustLevel;
-     source: string;
-     tokenBudget: number;
-     recency?: number; // ms age
-     evidenceRefs?: EvidenceRef[];
-     content: string;
- }
+  export interface ContextBlock {
+      type: string;
+      trustLevel: TrustLevel;
+      source: string;
+      tokenBudget: number;
+      recency?: number; // ms age
+      evidenceRefs?: EvidenceRef[];
+      content: string;
+      /**
+       * Explicit assembly placement. Assignment order is monotonic per packet,
+       * so the final user message order is a product decision — trust level
+       * remains metadata for safety/telemetry and never reorders blocks.
+       */
+      assemblyOrder?: number;
+      /**
+       * Required blocks (e.g. pinned mode documents) are reserved before any
+       * optional block during budget enforcement and are never truncated or
+       * dropped. If required content cannot fit the token budget, assembly
+       * fails visibly instead of slicing into the block.
+       */
+      required?: boolean;
+  }
 
  // Ordered list for assembly — trust levels sorted highest to lowest
  export const TRUST_LEVEL_ORDER: TrustLevel[] = [

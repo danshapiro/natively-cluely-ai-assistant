@@ -15,6 +15,10 @@ function dropSensitiveModePromptText(raw: string, answerType: AnswerType = 'gene
     return scopeModePromptTextForAnswer(raw, answerType);
 }
 import {
+    buildPinnedModeDocumentsBlock,
+} from './modes/ModeDocumentPrompt';
+import { buildActiveModeUserPromptBlock } from './context/PromptAssembler';
+import {
     MODE_GENERAL_PROMPT,
     MODE_LOOKING_FOR_WORK_PROMPT,
     MODE_SALES_PROMPT,
@@ -88,7 +92,7 @@ const TEMPLATE_SYSTEM_PROMPTS: Record<ModeTemplateType, string> = {
 };
 
 // Startup invariant: every MODE_*_PROMPT must begin with one of the two shared
-// prefixes so getActiveModeSystemPromptSuffix() can strip duplicated tokens.
+// prefixes so getActiveModeSystemPrompt() can strip duplicated tokens.
 // If a future template diverges, we silently regress to shipping ~1.6K duplicate
 // tokens per request. Warn loudly here instead so the regression is caught at
 // app launch, not by a prod cost spike.
@@ -625,25 +629,18 @@ export class ModesManager {
     // ── LLM Context ───────────────────────────────────────────────
 
     /**
-     * Returns the system prompt suffix for the active mode's template type.
-     * Returns the template's MODE_*_PROMPT (including general's MODE_GENERAL_PROMPT
-     * and technical-interview's MODE_TECHNICAL_INTERVIEW_PROMPT). Empty string
-     * only when no mode is active.
+     * The active mode's (user-editable) system prompt text, with the shared
+     * global-rules prefix stripped (the global rules already ride the provider
+     * system message, so duplicating them in the guarded context block would
+     * ship ~1.6K duplicate tokens per request). Returned to prompt builders as
+     * guarded untrusted context — NEVER appended to the provider system prompt.
+     * Empty string only when no mode is active.
      */
-    public getActiveModeSystemPromptSuffix(pinnedModeId?: string): string {
-        const mode = this.resolveMode(pinnedModeId);
+    public getActiveModeSystemPrompt(modeId?: string): string {
+        const mode = this.resolveMode(modeId);
         if (!mode) return '';
-        const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
+        const snapshot = modeId ? this.getRuntimeSnapshot(modeId) : this.getActiveRuntimeSnapshot();
         const full = snapshot?.prompt.systemPrompt || '';
-        // Strip the shared prefix that's already in HARD_SYSTEM_PROMPT, otherwise
-        // CORE_IDENTITY + EXECUTION_CONTRACT + CONTEXT_INTELLIGENCE_LAYER (+
-        // SHARED_CODING_RULES for coding modes) ship twice per request — ~1.6K
-        // duplicated tokens for coding modes, ~1.2K for non-coding.
-        //
-        // Try the long (4-block) prefix first to handle coding modes, then the
-        // short (3-block) prefix for sales/recruiting/team-meet/lecture which
-        // intentionally omit SHARED_CODING_RULES. Fall back to unchanged if
-        // neither matches — safe default for future template drift.
         for (const prefix of [SHARED_MODE_PREFIX, SHARED_MODE_PREFIX_SHORT]) {
             if (full.startsWith(prefix)) {
                 return full.slice(prefix.length).replace(/^\s+/, '');
@@ -652,43 +649,32 @@ export class ModesManager {
         return full;
     }
 
-    // Hard cap for the always-pinned "Real-time prompt" (mode userPrompt).
-    // Roughly 300 tokens — enough for real mode instructions, small enough that
-    // a pasted document can't crowd out the transcript. Anything longer remains
-    // fully available to RETRIEVAL (reference-file path), so nothing is lost.
-    private static readonly PINNED_INSTRUCTIONS_MAX_CHARS = 1_200;
+    /**
+     * The active mode's saved user prompt (the mode author-facing "User
+     * prompt"), returned in full as guarded untrusted context. Empty string
+     * when no mode is active or no prompt is saved.
+     */
+    public getActiveModeUserPrompt(modeId?: string): string {
+        const mode = this.resolveMode(modeId);
+        if (!mode) return '';
+        const snapshot = modeId ? this.getRuntimeSnapshot(modeId) : this.getActiveRuntimeSnapshot();
+        return (snapshot?.prompt.userPrompt || mode.userPrompt || '').trim();
+    }
 
     /**
-     * PI v3 (W2): the active mode's user-authored "Real-time prompt"
-     * (userPrompt), ALWAYS-ON. Previously this text only reached the prompt
-     * when lexical/vector retrieval happened to score it against the live query —
-     * so a custom mode's instructions silently failed to apply on most turns.
-     * This accessor returns it deterministically (subject to the same
-     * answer-type sensitivity scoping as retrieval, so salary/pricing notes
-     * still can't leak into a coding/identity answer) for pinning into the
-     * prompt as a dedicated block.
-     *
-     * Returns '' when no mode is active or nothing survives scoping. For custom
-     * (user-built) modes the mode NAME is prepended so the model knows whose
-     * instructions these are.
+     * The mode's pinned documents as a full prompt context block. Budget
+     * violations (invalid stored data) propagate — callers must surface the
+     * pinned_document_* error to the user; never catch-and-truncate here.
+     * Returns '' when no mode is active, the document store is unavailable,
+     * or nothing is pinned.
      */
-    public getActiveModePinnedInstructions(answerType?: AnswerType, pinnedModeId?: string): string {
-        const mode = this.resolveMode(pinnedModeId);
+    public buildPinnedActiveModeDocumentsBlock(modeId?: string): string {
+        const mode = this.resolveMode(modeId);
         if (!mode) return '';
-        const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
-        const raw = (snapshot?.prompt.userPrompt || mode.userPrompt || '').trim();
-        if (!raw) return '';
-        const scoped = scopeModePromptTextForAnswer(raw, answerType);
-        if (!scoped.trim()) return '';
-        let text = scoped.trim();
-        if (text.length > ModesManager.PINNED_INSTRUCTIONS_MAX_CHARS) {
-            text = text.slice(0, ModesManager.PINNED_INSTRUCTIONS_MAX_CHARS) + ' …[truncated]';
-        }
-        // isCustom is a pure function of (templateType, name) on the resolved
-        // mode — derive it directly so a pinned mode reports correctly even when
-        // it differs from the (possibly switched) live active mode.
-        const isCustom = mode.templateType === 'general' && mode.name !== 'General';
-        return isCustom ? `Mode: ${mode.name}\n${text}` : text;
+        const store = this.modeContextRetriever.getDocumentStore();
+        if (!store) return '';
+        const documents = store.getPinnedDocuments(mode.id);
+        return buildPinnedModeDocumentsBlock({ modeName: mode.name, documents });
     }
 
     /**
@@ -698,7 +684,7 @@ export class ModesManager {
      * with lexical fallback). Callers pass a named options object; the old
      * positional `answerType`/`excludeCustomContext` parameters are gone
      * because custom-context retrieval no longer exists (the mode user prompt
-     * is pinned separately by getActiveModePinnedInstructions).
+     * is pinned separately by getActiveModeUserPrompt()).
      *
      * `params.modeId` pins retrieval to the mode the answer was planned from
      * (audit finding #6); omitted → the live active mode.
@@ -768,15 +754,13 @@ export class ModesManager {
     /**
      * Phase 6 — summary-safe context block for post-call summarization.
      *
-     * Includes the mode's saved user prompt (low-token, user-authored, trusted)
-     * plus up to a small budget of *retrieved* reference snippets. Never
-     * returns full raw reference file bodies, even when retrieval misses —
-     * that data path is covered by `buildActiveModeContextBlock()` and remains
-     * legacy/supporting.
+     * Includes the mode's saved user prompt (as a guarded untrusted block) plus
+     * up to a small budget of *retrieved* document snippets. Never returns full
+     * raw document bodies, even when retrieval misses.
      *
      * Callers can opt out of the retrieved-snippets portion via
-     * `options.includeReferenceSnippets = false` to honor the
-     * `reference_files` provider data scope without losing the mode user prompt.
+     * `options.includeReferenceSnippets = false` to honor the `documents`
+     * provider data scope without losing the mode user prompt.
      */
     public async buildSummarySafeModeContextBlock(
         modeId: string,
@@ -789,9 +773,9 @@ export class ModesManager {
 
         // Summary path is non-negotiation by nature — drop sensitive user-prompt
         // chunks (salary/pricing/strategy) so they can't land in a stored summary.
-        const summaryCustom = dropSensitiveModePromptText(mode.userPrompt);
-        if (summaryCustom) {
-            parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: summaryCustom })}\n</active_mode_custom_instructions>`);
+        const summaryUserPrompt = dropSensitiveModePromptText(mode.userPrompt);
+        if (summaryUserPrompt) {
+            parts.push(buildActiveModeUserPromptBlock(summaryUserPrompt));
         }
 
         const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
@@ -812,68 +796,5 @@ export class ModesManager {
         }
 
         return parts.length > 0 ? '\n' + parts.join('\n\n') + '\n' : '';
-    }
-
-    /**
-     * Builds a context block to inject before the user message for the active mode.
-     * Includes custom context text and reference file contents.
-     *
-     * Limits: each file is capped at MAX_FILE_CHARS to prevent context window overflow.
-     * Total block is capped at MAX_TOTAL_CHARS across all files.
-     */
-    private static readonly MAX_FILE_CHARS = 12_000;
-    private static readonly MAX_TOTAL_CHARS = 40_000;
-
-    public buildActiveModeContextBlock(): string {
-        const mode = this.getActiveMode();
-        if (!mode) return '';
-
-        const parts: string[] = [];
-
-        if (mode.userPrompt.trim()) {
-            parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: mode.userPrompt.trim() })}\n</active_mode_custom_instructions>`);
-        }
-
-        const files = this.getReferenceFiles(mode.id);
-        const MARKER = '[...truncated]';
-        let totalChars = 0;
-
-        for (const file of files) {
-            const raw = file.content.trim();
-            if (!raw) continue;
-
-            const remaining = ModesManager.MAX_TOTAL_CHARS - totalChars;
-            if (remaining <= 0) break;
-
-            // Cap per-file. Only append the truncation marker when there's
-            // headroom for the full marker — never emit a partial '[...truncat'.
-            const fileCap = ModesManager.MAX_FILE_CHARS;
-            let capped: string;
-            if (raw.length > fileCap) {
-                if (fileCap > MARKER.length + 1) {
-                    capped = raw.slice(0, fileCap - MARKER.length - 1) + '\n' + MARKER;
-                } else {
-                    capped = raw.slice(0, fileCap);
-                }
-            } else {
-                capped = raw;
-            }
-
-            // Apply the cross-file budget. If the slice would split the marker, drop it.
-            let content: string;
-            if (capped.length <= remaining) {
-                content = capped;
-            } else if (remaining >= MARKER.length + 1) {
-                content = capped.slice(0, remaining - MARKER.length - 1) + '\n' + MARKER;
-            } else {
-                content = capped.slice(0, remaining);
-            }
-
-            const payload = encodeModeContextPayload({ fileName: file.fileName, content });
-            parts.push(`<reference_file format="json">\n${payload}\n</reference_file>`);
-            totalChars += content.length;
-        }
-
-        return parts.join('\n\n');
     }
 }

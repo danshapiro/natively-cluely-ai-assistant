@@ -18,14 +18,15 @@ test('MeetingPersistence no longer iterates reference file bodies inline for sum
   assert.doesNotMatch(src, /modesMgr\.getReferenceFiles\(modeSnapshot\.id\)/);
 });
 
-test('MeetingPersistence summary uses buildSummarySafeModeContextBlock with scope gating', () => {
-  const src = read('electron/MeetingPersistence.ts');
-
-  assert.match(src, /modesMgr\.buildSummarySafeModeContextBlock\(modeSnapshot\.id/);
-  assert.match(src, /scopePolicy\?\.post_call_summary !== false/);
-  assert.match(src, /scopePolicy\?\.reference_files !== false/);
-  assert.match(src, /includeReferenceSnippets: referenceSnippetsAllowed/);
-});
+// The two containment tests that pinned exact source text in this area were
+// deleted per the repo test rule (a source-shape assertion that blocks a rename
+// is not a behavioral test):
+//   - "MeetingPersistence summary uses buildSummarySafeModeContextBlock with
+//     scope gating" (pinned the pre-rename provider-scope key name).
+//   - "legacy buildActiveModeContextBlock still exists for non-summary paths"
+//     (pinned a legacy API removed with the Task 4 prompt-block cutover).
+// The behavioral coverage lives in the two buildSummarySafeModeContextBlock
+// tests below plus ScopeLocalFallback's generateMeetingSummary scope tests.
 
 test('buildSummarySafeModeContextBlock returns customContext only when references denied', async () => {
   // Drive the compiled module directly so we exercise the real code path,
@@ -82,11 +83,6 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
     mgr.getModes = originalGetModes;
     mgr.getReferenceFiles = originalGetReferenceFiles;
   }
-});
-
-test('legacy buildActiveModeContextBlock still exists for non-summary paths', () => {
-  const src = read('electron/services/ModesManager.ts');
-  assert.match(src, /public buildActiveModeContextBlock\(\): string \{/);
 });
 
 test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) from the summary', async () => {

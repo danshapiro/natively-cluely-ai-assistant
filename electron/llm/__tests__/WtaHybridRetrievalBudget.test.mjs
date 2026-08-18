@@ -27,11 +27,20 @@ const makeLLMHelper = (calls) => ({
   getCapabilities: () => ({ outputBudgetTokens: 2000 }),
   getPromptTier: () => 'full',
   fitContextForCurrentModel: text => text,
+  thinkingBudgetForAnswerType: () => 0,
+  canUseLocalFallback: async () => false,
   async *streamChat(...args) {
     calls.push(args);
     yield 'answer';
   },
 });
+
+// Task 4: the required, non-optional ModesManager prompt/document accessors.
+const modePromptAccessors = {
+  getActiveModeSystemPrompt: () => '',
+  getActiveModeUserPrompt: () => '',
+  buildPinnedActiveModeDocumentsBlock: () => '',
+};
 
 test('a hanging mode retrieval does NOT block the WTA stream (budget race)', async () => {
   const { WhatToAnswerLLM } = require(distWhatToAnswerPath);
@@ -39,10 +48,9 @@ test('a hanging mode retrieval does NOT block the WTA stream (budget race)', asy
   let retrievalCalls = 0;
 
   const modesManager = {
-    getActiveModeSystemPromptSuffix: () => '',
+    ...modePromptAccessors,
     // Retrieval hangs "forever" (simulates a cold/rate-limited embedder ~30s).
     buildRetrievedActiveModeContextBlock: (params) => { retrievalCalls++; assert.equal(typeof params, 'object'); return new Promise(() => {}); },
-    buildActiveModeContextBlock: () => '',
   };
 
   const answerer = new WhatToAnswerLLM(makeLLMHelper(calls), modesManager);
@@ -77,9 +85,8 @@ test('a fast retrieval result is used directly (no premature fallback)', async (
   let retrievalCalls = 0;
 
   const modesManager = {
-    getActiveModeSystemPromptSuffix: () => '',
+    ...modePromptAccessors,
     buildRetrievedActiveModeContextBlock: async () => { retrievalCalls++; return 'HYBRID_CONTEXT_FAST'; },
-    buildActiveModeContextBlock: () => '',
   };
 
   const answerer = new WhatToAnswerLLM(makeLLMHelper(calls), modesManager);

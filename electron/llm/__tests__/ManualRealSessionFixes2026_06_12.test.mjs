@@ -259,7 +259,6 @@ describe('intro variants + grammar', () => {
 // ── Wiring pins (source-level) ───────────────────────────────────────────────
 describe('wiring pins', () => {
     const ipcSrc = readFileSync(path.resolve(__dirname, '../../ipcHandlers.ts'), 'utf8');
-    const llmHelperSrc = readFileSync(path.resolve(__dirname, '../../LLMHelper.ts'), 'utf8');
     const orchSrc = readFileSync(path.resolve(__dirname, '../../../premium/electron/knowledge/KnowledgeOrchestrator.ts'), 'utf8');
 
     test('ipcHandlers uses resolveIdentityProbe (old inline regex gone)', () => {
@@ -269,10 +268,11 @@ describe('wiring pins', () => {
     test('sales/lecture are contract-injected on the manual path', () => {
         assert.match(ipcSrc, /'sales_answer', 'product_candidate_mix_answer', 'lecture_answer',\s*\n\s*\]\);/);
     });
-    test('mode injection is NOT skipped for mode-scoped answers under CHAT_MODE_PROMPT', () => {
-        assert.match(llmHelperSrc, /isModeScopedAnswer/);
-        assert.match(llmHelperSrc, /isUniversalOverride && !isModeScopedAnswer/);
-    });
+    // Deleted per the repo test rule: 'mode injection is NOT skipped for mode-scoped
+    // answers under CHAT_MODE_PROMPT' pinned the exact `isModeScopedAnswer` whitelist
+    // mechanism whose removal Task 4 mandates (mode grounding now runs for every
+    // non-safety/non-coding answer). The behavioral replacement coverage is
+    // LiveAnswerPromptShape2026_06_15's manual-mode grounding tests.
     test('bare-followup gate respects the rolling context snapshot + active-mode surface', () => {
         assert.match(ipcSrc, /!context && !autoContextSnapshot && isBareFollowUp\(message\)/);
         assert.match(ipcSrc, /buildContextFreeClarification\(clarSurface\)/);

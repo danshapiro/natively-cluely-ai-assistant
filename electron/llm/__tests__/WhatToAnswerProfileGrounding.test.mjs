@@ -30,9 +30,11 @@ function makeStubHelper() {
   };
 }
 // Stub ModesManager (no active mode) so retrieval is a no-op.
+// Task 4: required, non-optional prompt/document accessors.
 const stubModes = {
-  getActiveModeSystemPromptSuffix: () => '',
-  buildActiveModeContextBlock: () => '',
+  getActiveModeSystemPrompt: () => '',
+  getActiveModeUserPrompt: () => '',
+  buildPinnedActiveModeDocumentsBlock: () => '',
   buildRetrievedActiveModeContextBlock: () => '',
 };
 

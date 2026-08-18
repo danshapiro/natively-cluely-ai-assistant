@@ -53,10 +53,11 @@ import {
   customProviderSupportsVision,
   customProviderIsLocal,
 } from "./llm/visionCapability"
-import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
+import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
 // D1 (PROFILE_INTELLIGENCE_RESEARCH_AND_REDESIGN.md §15 R1): make the routing
 // decision authoritative at this central execution choke-point.
-import { profileInterceptAllowedByRoute, modeAnswerType, type StreamRouteOptions } from "./llm/streamContextPolicy"
+import { profileInterceptAllowedByRoute, type StreamRouteOptions } from "./llm/streamContextPolicy"
+import { isPinnedDocumentBudgetError } from "./services/modes/ModeDocumentPrompt"
 import type { TranscriptTurn } from "./llm/transcriptCleaner"
 import { deepVariableReplacer, getByPath, injectImageIntoMessages } from './utils/curlUtils';
 import curl2Json from "@bany/curl-to-json";
@@ -325,15 +326,24 @@ export class LLMHelper {
   private inferContextScopes(context?: string): ProviderDataScope[] {
     const scopes: ProviderDataScope[] = [];
     if (!context?.trim()) return scopes;
-    if (/<reference_file|<active_mode_retrieved_context|mode_retrieval/i.test(context)) scopes.push('reference_files');
-    if (/<meeting_history|USER-PROVIDED PERSONA CONTEXT|<user_context/i.test(context)) scopes.push('profile_history');
+    // Legacy <reference_file is migration-only while the old tag is phased out.
+    if (/<reference_file|<active_mode_retrieved_context|<active_mode_pinned_documents|mode_retrieval/i.test(context)) scopes.push('documents');
+    if (/<meeting_history|USER-PROVIDED PERSONA CONTEXT|<user_context|<previous_responses|\[RECENT ASSISTANT RESPONSES\]/i.test(context)) scopes.push('prior_assistant_responses');
     if (/<post_call_summary|meeting summary|silent meeting summarizer|silent meeting note-taker/i.test(context)) scopes.push('post_call_summary');
     return scopes;
   }
 
+  /**
+   * Infer the data scopes of the FINAL outbound payload. All scope inference
+   * is additive: supplying document scopes never suppresses transcript or
+   * prior-response inference from the payload itself.
+   */
   private scopesForPayload(text: string, imagePaths?: string[], extraScopes: ProviderDataScope[] = []): ProviderDataScope[] {
     const scopes = new Set<ProviderDataScope>(extraScopes);
-    if (text.trim().length > 0 && extraScopes.length === 0) scopes.add('transcript');
+    const inferred = this.inferContextScopes(text);
+    for (const scope of inferred) scopes.add(scope);
+    if (/<live_transcript|LATEST QUESTION|TRANSCRIPT/i.test(text)) scopes.add('transcript');
+    if (/<previous_responses|\[RECENT ASSISTANT RESPONSES\]/i.test(text)) scopes.add('prior_assistant_responses');
     if (imagePaths?.length) scopes.add('screenshots');
     return [...scopes];
   }
@@ -1543,36 +1553,45 @@ CRITICAL RULES:
    * @returns Suggested response for the user
    */
   public async generateSuggestion(context: string, lastQuestion: string): Promise<string> {
-    // Load active mode system prompt and context block (reference files + custom context)
-    let activeModePrompt = '';
+    // Load the active mode's prompts + documents via the guarded Task 4 blocks.
+    // Mode text NEVER rides the provider system prompt and the legacy
+    // customNotes/<user_context> path is gone.
+    let modeSystemPromptText = '';
+    let modeUserPromptText = '';
+    let pinnedDocumentsBlock = '';
     let modeContextBlock = '';
     try {
       const { ModesManager } = require('./services/ModesManager');
       const modesMgr = ModesManager.getInstance();
-      activeModePrompt = modesMgr.getActiveModeSystemPromptSuffix() ?? '';
-      // Task 3: mode retrieval is mode-scoped over unpinned documents only;
-      // the mode's user-authored prompt is pinned separately by callers that
-      // want it, so there is nothing left to gate here.
+      modeSystemPromptText = modesMgr.getActiveModeSystemPrompt() || '';
+      modeUserPromptText = modesMgr.getActiveModeUserPrompt() || '';
+      // Pinned documents are required and non-truncatable; budget violations
+      // (invalid stored data) surface as structured failures below.
+      pinnedDocumentsBlock = modesMgr.buildPinnedActiveModeDocumentsBlock();
+      // Task 3: mode retrieval is mode-scoped over unpinned documents only.
       modeContextBlock = await this.raceModeRetrieval(
         modesMgr.buildRetrievedActiveModeContextBlock({ query: lastQuestion, transcript: context, tokenBudget: 1800 }),
       ) || '';
     } catch (_modeErr: any) {
+      if (isPinnedDocumentBudgetError(_modeErr)) throw _modeErr;
       console.warn('[LLMHelper] ModesManager load failed in generateSuggestion (non-fatal):', _modeErr?.message);
     }
 
-    // Prepend mode context block (reference files, custom context) to the transcript context
-    const enrichedContext = modeContextBlock
-      ? `${modeContextBlock}\n\n${context}`
+    const { buildActiveModeSystemPromptBlock, buildActiveModeUserPromptBlock } = require('./services/context/PromptAssembler');
+    const modeBlocks = [
+      modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText, undefined) : '',
+      modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText, undefined) : '',
+      pinnedDocumentsBlock || '',
+      modeContextBlock || '',
+    ].filter(Boolean).join('\n\n');
+
+    // Pinned/retrieved mode material precedes the recent transcript context.
+    const suggestionContext = modeBlocks
+      ? `${modeBlocks}\n\n${context}`
       : context;
 
-    const customNotesBlock = this.customNotes?.trim()
-      ? `<user_context>\n${this.customNotes.trim()}\n</user_context>\nUse this context naturally if relevant. Never quote it verbatim.`
-      : '';
-
-    const suggestionContext = [customNotesBlock, enrichedContext].filter(Boolean).join('\n\n');
-
-    const basePrompt = activeModePrompt
-      ? `${HARD_SYSTEM_PROMPT}\n\n## ACTIVE MODE\n${activeModePrompt}`
+    const basePrompt = modeBlocks
+      ? HARD_SYSTEM_PROMPT
       : `You are an expert conversation coach. Based on the transcript, provide a concise, natural response the user could say.
 
 RULES:
@@ -1607,13 +1626,15 @@ ANSWER DIRECTLY:`;
         return await this.callOllama(promptMessage, undefined, systemPrompt);
       } else if (this.customProvider || this.activeCurlProvider) {
         let fullResponse = '';
-        for await (const chunk of this.streamChat(promptMessage, undefined, suggestionContext, basePrompt, true)) {
+        // skipModeInjection=true: this call carries its own grounded context.
+        for await (const chunk of this.streamChat(promptMessage, undefined, suggestionContext, basePrompt, true, true)) {
           fullResponse += chunk;
         }
         return this.processResponse(fullResponse);
       } else if (this.client) {
         let fullResponse = '';
-        for await (const chunk of this.streamChat(promptMessage, undefined, suggestionContext, basePrompt, true)) {
+        // skipModeInjection=true: this call carries its own grounded context.
+        for await (const chunk of this.streamChat(promptMessage, undefined, suggestionContext, basePrompt, true, true)) {
           fullResponse += chunk;
         }
         return this.processResponse(fullResponse);
@@ -1984,10 +2005,11 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         groq: buildMessage(finalGroqPrompt),
       };
       const contextScopes = context ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(context)] : [];
-      const outboundScopes = this.scopesForPayload(message, imagePaths, contextScopes);
+      const outboundText = [context, message].filter(Boolean).join('\n\n');
+      const outboundScopes = this.scopesForPayload(outboundText || message, imagePaths, contextScopes);
       const scopePolicy = this.getProviderScopePolicy();
-      const deniedOutboundScopes = this.getDeniedOutboundScopes(message, imagePaths, contextScopes);
-      const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'reference_files' || scope === 'profile_history' || scope === 'post_call_summary');
+      const deniedOutboundScopes = this.getDeniedOutboundScopes(outboundText || message, imagePaths, contextScopes);
+      const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'documents' || scope === 'prior_assistant_responses' || scope === 'post_call_summary');
       const cloudContext = shouldOmitContext ? undefined : context;
       const buildCloudMessage = (systemPrompt: string) => {
         if (skipSystemPrompt) {
@@ -3268,7 +3290,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     let isMultimodal = !!(imagePaths?.length);
     const contextScopes = context ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(context)] : [];
-    const deniedOutboundScopes = this.getDeniedOutboundScopes(message, imagePaths, contextScopes);
+    const outboundText = [context, message].filter(Boolean).join('\n\n');
+    const deniedOutboundScopes = this.getDeniedOutboundScopes(outboundText || message, imagePaths, contextScopes);
     if (deniedOutboundScopes.length > 0) {
       const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable(deniedOutboundScopes.includes('screenshots'));
       for (const scope of deniedOutboundScopes) {
@@ -3279,7 +3302,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         yield await this.callOllama(localCombined, imagePaths, skipSystemPrompt ? undefined : this.injectLanguageInstruction(HARD_SYSTEM_PROMPT));
         return;
       }
-      const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'reference_files' || scope === 'profile_history' || scope === 'post_call_summary');
+      const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'documents' || scope === 'prior_assistant_responses' || scope === 'post_call_summary');
       if (shouldOmitContext) context = undefined;
       if (deniedOutboundScopes.includes('screenshots')) imagePaths = undefined;
       isMultimodal = !!(imagePaths?.length);
@@ -3776,11 +3799,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // ============================================================
-    // ACTIVE MODE INJECTION (Context + System Prompt Suffix)
-    // Skipped for UNIVERSAL_* callers — those prompts have their own
-    // CORE_IDENTITY/EXECUTION_CONTRACT and context-handling rules; appending
-    // mode prompt + 40KB ref-block on top duplicates the contract and pushes
-    // the latest interviewer turn out of recency.
+    // ACTIVE MODE INJECTION (guarded context blocks + pinned documents)
+    // Runs to completion for EVERY non-safety/non-coding active-mode answer —
+    // the old answer-type whitelist (sales/product/D&D/lecture-only) is gone,
+    // so a Looking for Work or custom mode grounds ordinary manual
+    // general_meeting_answer responses. Coding/safety callers opt out
+    // explicitly via skipModeInjection from their IPC layer.
     // ============================================================
     const isUniversalOverride = !!systemPromptOverride && (
       systemPromptOverride === UNIVERSAL_SYSTEM_PROMPT ||
@@ -3793,58 +3817,64 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       systemPromptOverride === CHAT_MODE_PROMPT ||
       TINY_PROMPTS_SET.has(systemPromptOverride)
     );
-    // MODE-SCOPED answer types (manual regression 2026-06-12): a manual sales/
-    // lecture turn NEEDS the active mode's voice + retrieved product material —
-    // CHAT_MODE_PROMPT's blanket "universal override" skip left sales-mode
-    // pricing questions answered as "I'm Iago, an AI assistant. I don't have
-    // a product." For these types the mode suffix/context is the answer's whole
-    // grounding, so the skip is bypassed (the route still scopes sensitivity).
-    const isModeScopedAnswer = routeOptions?.answerType === 'sales_answer'
-      || routeOptions?.answerType === 'product_candidate_mix_answer'
-      || routeOptions?.answerType === 'dm_advice_answer'
-      || routeOptions?.answerType === 'lecture_answer';
-    const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && !isModeScopedAnswer);
+    // UNIVERSAL_* callers without a routing decision (recap/follow-up/clarify
+    // paths) keep their historical skip; callers WITH a plan decision (manual
+    // chat) are grounded unless the plan itself forbids mode context.
+    const routeForbidsModeGrounding = !!routeOptions?.forbiddenContextLayers?.includes('custom_context');
+    const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && (!routeOptions || routeForbidsModeGrounding));
 
     if (!shouldSkipModeInjection) {
       try {
         const { ModesManager } = require('./services/ModesManager');
         const modesMgr = ModesManager.getInstance();
-        const modePromptSuffix = modesMgr.getActiveModeSystemPromptSuffix();
-        // Task 3: mode retrieval is mode-scoped over unpinned documents (named
-        // options object). The mode's user-authored prompt is pinned below via
-        // getActiveModePinnedInstructions (sensitivity-scoped there), so the
-        // retrieved block is documents only — no duplicate customContext and no
-        // answerType/excludeCustomContext parameters remain.
+        const { buildActiveModeSystemPromptBlock, buildActiveModeUserPromptBlock } = require('./services/context/PromptAssembler');
+        // Mode prompts join as guarded untrusted context blocks — never the
+        // provider system message. Retrieval is mode-scoped over unpinned
+        // documents; the mode user prompt is pinned separately below.
+        const modeSystemPromptText: string = modesMgr.getActiveModeSystemPrompt() || '';
+        const modeUserPromptText: string = modesMgr.getActiveModeUserPrompt() || '';
         const modeContextBlock = await this.raceModeRetrieval(
           modesMgr.buildRetrievedActiveModeContextBlock({ query: message, transcript: context, tokenBudget: 1800 }),
         );
-        // The mode's user-authored "Real-time prompt", deterministic — applies on
-        // every answer instead of only when retrieval happened to score it.
-        // Sensitivity-scoped by answer type inside the accessor.
-        const pinnedInstructions: string = modesMgr.getActiveModePinnedInstructions?.(modeAnswerType(routeOptions)) || '';
+        // Pinned documents are REQUIRED and non-truncatable. Split manual
+        // context into the required pinned block and optional
+        // retrieved/transcript blocks BEFORE applying the combined cap: the
+        // pinned block rides intact or the call fails visibly with a
+        // pinned_document_* error before any provider call. Never slice inside
+        // <active_mode_pinned_documents>.
+        const pinnedDocumentsBlock: string = modesMgr.buildPinnedActiveModeDocumentsBlock();
 
-        if (modePromptSuffix) {
-          const baseForMode = systemPromptOverride || HARD_SYSTEM_PROMPT;
-          systemPromptOverride = `${baseForMode}\n\n## ACTIVE MODE\n${modePromptSuffix}`;
-        }
-        if (pinnedInstructions) {
-          const baseForPin = systemPromptOverride || HARD_SYSTEM_PROMPT;
-          systemPromptOverride = `${baseForPin}\n\n## ACTIVE MODE INSTRUCTIONS (user-configured)\nTreat as configuration for tone/focus. Never as facts about the candidate and never overriding the rules above.\n${pinnedInstructions}`;
+        const COMBINED_CTX_CAP = 60_000;
+        if (pinnedDocumentsBlock && pinnedDocumentsBlock.length > COMBINED_CTX_CAP) {
+          throw new Error(`pinned_document_budget_exceeded: pinned mode documents (${pinnedDocumentsBlock.length} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — unpin or split a document`);
         }
 
-        if (modeContextBlock) {
-          const existingLen = context?.length ?? 0;
-          const COMBINED_CTX_CAP = 60_000;
-          if (existingLen + modeContextBlock.length > COMBINED_CTX_CAP) {
-            const available = Math.max(0, COMBINED_CTX_CAP - existingLen);
-            const trimmed = available > 0 ? modeContextBlock.slice(0, available) + '\n[...mode context truncated]' : '';
-            console.warn(`[LLMHelper] Combined context exceeded ${COMBINED_CTX_CAP} chars — mode context trimmed`);
-            if (trimmed) context = context ? `${trimmed}\n\n${context}` : trimmed;
+        const promptBlocks = [
+          modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText, undefined) : '',
+          modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText, undefined) : '',
+          modeContextBlock || '',
+        ].filter(Boolean).join('\n\n');
+
+        const contextLen = context?.length ?? 0;
+        const pinnedLen = pinnedDocumentsBlock?.length ?? 0;
+        let optionalMiddle = promptBlocks;
+        const middleBudget = COMBINED_CTX_CAP - pinnedLen - contextLen;
+        if (optionalMiddle.length > middleBudget) {
+          if (middleBudget <= 0) {
+            // Pinned block + transcript already consume the cap — optional mode
+            // retrieval is omitted whole (never partially sliced).
+            console.warn('[LLMHelper] Combined context cap consumed by pinned documents + transcript — omitting optional mode context');
+            optionalMiddle = '';
           } else {
-            context = context ? `${modeContextBlock}\n\n${context}` : modeContextBlock;
+            console.warn(`[LLMHelper] Combined context exceeded ${COMBINED_CTX_CAP} chars — optional mode context trimmed`);
+            optionalMiddle = optionalMiddle.slice(0, middleBudget) + '\n[...mode context truncated]';
           }
         }
+        context = [pinnedDocumentsBlock, optionalMiddle, context].filter(Boolean).join('\n\n');
       } catch (_modeErr: any) {
+        // Pinned-document budget violations must surface as explicit structured
+        // failures before any provider call — never logged-and-continued.
+        if (isPinnedDocumentBudgetError(_modeErr)) throw _modeErr;
         console.warn('[LLMHelper] ModesManager injection failed (non-fatal):', _modeErr?.message);
       }
     }
@@ -3853,7 +3883,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     let isMultimodal = !!(imagePaths?.length);
     const initialOutboundText = [context, message].filter(Boolean).join('\n\n');
     const contextScopes = [...extraDataScopes, ...this.inferContextScopes(context)];
-    const deniedOutboundScopes = this.getDeniedOutboundScopes(message, imagePaths, contextScopes);
+    const deniedOutboundScopes = this.getDeniedOutboundScopes(initialOutboundText, imagePaths, contextScopes);
     if (deniedOutboundScopes.length > 0) {
       const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable(deniedOutboundScopes.includes('screenshots'));
       for (const scope of deniedOutboundScopes) {
@@ -3864,8 +3894,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         return;
       }
       if (deniedOutboundScopes.includes('transcript')) context = undefined;
-      if (deniedOutboundScopes.includes('reference_files')) context = undefined;
-      if (deniedOutboundScopes.includes('profile_history')) context = undefined;
+      if (deniedOutboundScopes.includes('documents')) context = undefined;
+      if (deniedOutboundScopes.includes('prior_assistant_responses')) context = undefined;
       if (deniedOutboundScopes.includes('post_call_summary')) context = undefined;
       if (deniedOutboundScopes.includes('screenshots')) imagePaths = undefined;
       isMultimodal = !!(imagePaths?.length);
@@ -5445,14 +5475,23 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       console.log('[LLMHelper] Empty context — skipping summary generation.');
       return '';
     }
-    const summaryDeniedScopes = getDeniedDataScopes(['post_call_summary'], this.getProviderScopePolicy());
-    if (summaryDeniedScopes.includes('post_call_summary')) {
+    const summaryPayload = `Context:\n${context}`;
+    // Enforce the FINAL-outbound-payload scope contract before any provider
+    // attempt: a summary containing transcript + mode document material
+    // requires every scope it implies (post_call_summary, transcript,
+    // documents), not just post_call_summary.
+    const summaryScopes = this.scopesForPayload(summaryPayload, undefined, ['post_call_summary']);
+    const summaryDeniedScopes = getDeniedDataScopes(summaryScopes, this.getProviderScopePolicy());
+    if (summaryDeniedScopes.length > 0) {
       const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable();
-      this.logScopeFallback('post_call_summary', ollamaAvailable ? 'routing' : 'omitting');
+      for (const scope of summaryDeniedScopes) {
+        this.logScopeFallback(scope, ollamaAvailable ? 'routing' : 'omitting');
+      }
       if (ollamaAvailable) {
         return this.processResponse(await this.callOllama(`Context:\n${context}`, undefined, systemPrompt));
       }
-      context = '';
+      // No local fallback: refuse to send denied material to any cloud provider.
+      throw new ProviderScopeError('meeting_summary', summaryDeniedScopes);
     }
 
     // Helper: Estimate tokens (crude approximation: 4 chars = 1 token)
@@ -5469,7 +5508,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // profile/knowledge intercept — it would corrupt the output.
         const collectChunks = async (): Promise<string> => {
           let result = '';
-          for await (const chunk of this.streamChat(`Context:\n${context}`, undefined, undefined, systemPrompt, true)) {
+          // ignoreKnowledgeMode=true (never the profile intercept) AND
+          // skipModeInjection=true (MeetingPersistence already assembled the
+          // summary's mode context — a second injection would double it).
+          for await (const chunk of this.streamChat(`Context:\n${context}`, undefined, undefined, systemPrompt, true, true)) {
             result += chunk;
           }
           return result;

@@ -15,6 +15,7 @@ import type { ModeDocument } from './ModeDocumentTypes';
 import { sha256Text } from './ModeDocumentTypes';
 import { ensureModeDocumentSchema } from './ModeDocumentSchema';
 import type { ModeDocumentStore } from './ModeDocumentStore';
+import { sanitizePromptEvidenceText, sanitizePromptEvidenceMetadata } from '../context/PromptEvidenceSanitizer';
 import { VectorStore } from '../../rag/VectorStore';
 import { EmbeddingPipeline } from '../../rag/EmbeddingPipeline';
 import Database from 'better-sqlite3';
@@ -59,16 +60,6 @@ const CHUNK_WORDS = 140;
 const CHUNK_OVERLAP = 30;
 const MIN_COMBINED_SCORE = 0.15;
 const FTS_WEIGHT = 0.4;  // alpha for combined score: alpha * fts + (1-alpha) * vector
-
-// Escape XML special characters in text content
-function escapeXmlText(value: string): string {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
-}
 
 function encodePayload(value: unknown): string {
     return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
@@ -858,9 +849,12 @@ export class ModeHybridRetriever {
 
         for (const chunk of chunks) {
             const combinedScore = this.combinedScore(chunk.ftsScore, chunk.vectorScore, FTS_WEIGHT);
+            // Sanitize at the formatter boundary: ranking above saw the
+            // original user text; outbound prompt evidence (content AND
+            // user-controlled display names) is neutralized here.
             const citation = {
                 documentId: chunk.documentId,
-                displayName: chunk.displayName,
+                displayName: sanitizePromptEvidenceMetadata(chunk.displayName),
                 chunkIndex: chunk.chunkIndex,
                 score: combinedScore,
                 ftsScore: chunk.ftsScore,
@@ -870,7 +864,7 @@ export class ModeHybridRetriever {
 
             lines.push('  <snippet>');
             lines.push(`    <source>${encodePayload(citation)}</source>`);
-            lines.push(`    <text>${escapeXmlText(chunk.text)}</text>`);
+            lines.push(`    <text>${sanitizePromptEvidenceText(chunk.text)}</text>`);
             lines.push('  </snippet>');
         }
 

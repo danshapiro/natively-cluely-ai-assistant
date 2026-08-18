@@ -80,9 +80,10 @@ describe('W5: behavior through the real WhatToAnswerLLM', () => {
     }
 
     const modesManagerStub = {
-        getActiveModeSystemPromptSuffix: () => '',
-        getActiveModePinnedInstructions: () => '',
-        buildActiveModeContextBlock: () => '',
+        // Task 4: required, non-optional prompt/document accessors.
+        getActiveModeSystemPrompt: () => '',
+        getActiveModeUserPrompt: () => '',
+        buildPinnedActiveModeDocumentsBlock: () => '',
         buildRetrievedActiveModeContextBlock: () => '',
     };
 
@@ -101,7 +102,7 @@ describe('W5: behavior through the real WhatToAnswerLLM', () => {
             plan, prefetched,
         ));
         assert.match(helper.seen.userMessage, /PREFETCHED-EVIDENCE/);
-        assert.ok(helper.seen.scopes.includes('reference_files'));
+        assert.ok(helper.seen.scopes.includes('documents'), 'documents scope rides the provider contract');
     });
 
     test('prefetched mode context is DISCARDED when the route forbids reference_files', async () => {
@@ -117,7 +118,7 @@ describe('W5: behavior through the real WhatToAnswerLLM', () => {
             plan, prefetched,
         ));
         assert.doesNotMatch(helper.seen.userMessage, /PREFETCHED-EVIDENCE/);
-        assert.ok(!helper.seen.scopes.includes('reference_files'));
+        assert.ok(!helper.seen.scopes.includes('documents'), 'documents scope is absent when the route forbids mode documents');
     });
 
     test('a hung prefetch promise cannot stall first-token past the budget', async () => {

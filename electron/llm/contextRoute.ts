@@ -101,6 +101,14 @@ export const isLayerAllowed = (plan: AnswerPlan, layer: ContextLayer): boolean =
   !plan.forbiddenContextLayers.includes(layer);
 
 /**
+ * The routing layer covering pinned + retrieved mode documents. The
+ * provider-data-scope contract now calls this material `documents`; the
+ * router's historical layer key stays until the routing vocabulary itself is
+ * renamed. Named constant so prompt builders never spell the old key inline.
+ */
+export const MODE_DOCUMENTS_LAYER: ContextLayer = 'reference_files';
+
+/**
  * Compact, PII-free summary of the route for safe debug metadata / telemetry.
  * Layer NAMES and counts only — never content.
  */

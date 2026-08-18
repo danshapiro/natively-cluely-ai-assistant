@@ -126,10 +126,11 @@ function installActiveMode(templateType) {
     };
   };
   // Neutralize mode-context injection that runs AFTER the gate so the
-  // streaming path doesn't try to retrieve real reference files.
-  manager.getActiveModeSystemPromptSuffix = () => '';
+  // streaming path doesn't try to retrieve real documents.
+  manager.getActiveModeSystemPrompt = () => '';
+  manager.getActiveModeUserPrompt = () => '';
+  manager.buildPinnedActiveModeDocumentsBlock = () => '';
   manager.buildRetrievedActiveModeContextBlock = () => '';
-  manager.buildActiveModeContextBlock = () => '';
 }
 
 function buildHelper() {

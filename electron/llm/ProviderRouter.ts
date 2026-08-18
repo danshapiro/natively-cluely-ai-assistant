@@ -2,8 +2,28 @@ export type LLMProviderId = 'groq' | 'codex' | 'gemini_flash' | 'gemini_pro' | '
 export type ProviderCapability = 'chat' | 'stream_chat' | 'structured' | 'vision';
 export type ProviderAttemptStatus = 'available' | 'unavailable';
 export type ProviderUnavailableReason = 'missing_api_key' | 'missing_config' | 'unsupported_capability' | 'disabled';
-export type ProviderDataScope = 'transcript' | 'screenshots' | 'reference_files' | 'profile_history' | 'embeddings' | 'post_call_summary';
+export type ProviderDataScope = 'transcript' | 'screenshots' | 'documents' | 'prior_assistant_responses' | 'embeddings' | 'post_call_summary';
 export type ProviderDataScopePolicy = Partial<Record<ProviderDataScope, boolean>>;
+
+const VALID_PROVIDER_DATA_SCOPES: ReadonlySet<string> = new Set([
+    'transcript',
+    'screenshots',
+    'documents',
+    'prior_assistant_responses',
+    'embeddings',
+    'post_call_summary',
+]);
+
+/**
+ * Throws when a scope key is not part of the provider data-scope contract.
+ * Used at IPC validation boundaries so legacy pre-unification scope keys can
+ * never be persisted.
+ */
+export function assertValidProviderDataScope(scope: string): asserts scope is ProviderDataScope {
+    if (!VALID_PROVIDER_DATA_SCOPES.has(scope)) {
+        throw new Error(`Unsupported provider data scope: ${scope}`);
+    }
+}
 
 export class ProviderScopeError extends Error {
     constructor(
