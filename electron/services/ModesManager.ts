@@ -1,22 +1,17 @@
 import * as crypto from 'crypto';
 import { DatabaseManager } from '../db/DatabaseManager';
-import { ModeContextRetriever } from './ModeContextRetriever';
+import { ModeContextRetriever, scopeModePromptTextForAnswer } from './ModeContextRetriever';
 import type { AnswerType } from '../llm/AnswerPlanner';
 import type { ActiveModeInfo } from '../llm/modeProfiles';
-import { classifyCustomContext, selectCustomContextForAnswer } from '../llm/customContextClassifier';
 
 /**
- * Drop sensitive (salary/pricing/strategy) chunks from a raw customContext blob
- * for a non-negotiation context. Used by the summary path so sensitive notes
- * don't end up in a stored meeting summary. Returns the original blob unchanged
- * when there is nothing sensitive.
+ * Drop sensitive (salary/pricing/strategy) chunks from a raw mode user-prompt
+ * blob for a non-negotiation context. Used by the summary path so sensitive
+ * notes don't end up in a stored meeting summary. Returns the original blob
+ * unchanged when there is nothing sensitive.
  */
-function dropSensitiveCustomContext(raw: string, answerType: AnswerType = 'general_meeting_answer'): string {
-    const trimmed = raw.trim();
-    if (!trimmed) return '';
-    const classified = classifyCustomContext(trimmed);
-    if (classified.sensitive.length === 0) return trimmed;
-    return selectCustomContextForAnswer(classified, answerType).included.map(c => c.text).join('\n');
+function dropSensitiveModePromptText(raw: string, answerType: AnswerType = 'general_meeting_answer'): string {
+    return scopeModePromptTextForAnswer(raw, answerType);
 }
 import {
     MODE_GENERAL_PROMPT,
@@ -30,7 +25,7 @@ import {
     SHARED_MODE_PREFIX_SHORT,
 } from '../llm/prompts';
 import { ModePresetService } from './modes/ModePresetService';
-import { FACTORY_MODE_PRESETS, FACTORY_NOTE_SECTIONS } from './modes/factoryModePresets';
+import { FACTORY_MODE_PRESETS } from './modes/factoryModePresets';
 import type { ModeRuntimeSnapshot } from './modes/ModeRuntimeAdapter';
 import { compileSavedDynamicActionTriggers, normalizeModeSettings, type ModeSettings } from './modes/ModeSettings';
 import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
@@ -49,7 +44,8 @@ export interface Mode {
     id: string;
     name: string;
     templateType: ModeTemplateType;
-    customContext: string;
+    /** The mode's saved user prompt (the always-pinned "Real-time prompt"). */
+    userPrompt: string;
     isActive: boolean;
     createdAt: string;
     modeKind?: ModeKind;
@@ -76,85 +72,6 @@ export interface ModeNoteSection {
     /** AI-compiled extraction instruction for this section (cached). Empty = use title+description. */
     compiledPrompt?: string;
 }
-
-export const MODE_TEMPLATES: Array<{
-    type: ModeTemplateType;
-    label: string;
-    description: string;
-}> = FACTORY_MODE_PRESETS.map(preset => ({
-    type: preset.templateType as ModeTemplateType,
-    label: preset.label,
-    description: preset.description,
-}));
-
-// Default note sections seeded when a mode is created from a template
-export const TEMPLATE_NOTE_SECTIONS: Record<ModeTemplateType, Array<{ title: string; description: string }>> = {
-    general: [
-        { title: 'What changed', description: 'Concrete outcomes, updates, or shifts from the meeting — not generic discussion.' },
-        { title: 'Decisions', description: 'Confirmed decisions only. Do not include options that were merely discussed.' },
-        { title: 'Action items', description: 'Follow-ups with owner/deadline when present. Mark unknown owner/deadline as absent.' },
-        { title: 'Open questions', description: 'Questions that remain unresolved, deferred, or need follow-up.' },
-        { title: 'Risks / blockers', description: 'Blockers, dependencies, privacy concerns, timeline risks, or unresolved constraints.' },
-        { title: 'Notes', description: 'Useful supporting context that does not fit a stronger outcome section.' },
-    ],
-    'team-meet': [
-        { title: 'Progress since last sync', description: 'Team member progress, shipped work, changed status, and notable updates.' },
-        { title: 'Decisions', description: 'Decisions and agreements reached by the team.' },
-        { title: 'Owners and next steps', description: 'Concrete next steps, owners, dependencies, and deadlines if stated.' },
-        { title: 'Blockers', description: 'Anything blocked, delayed, at risk, or requiring escalation.' },
-        { title: 'Dependencies', description: 'Cross-team handoffs, external dependencies, or sequencing constraints.' },
-        { title: 'Follow-up needed', description: 'Follow-ups that should happen after the meeting even if not assigned.' },
-    ],
-    sales: [
-        { title: 'Account context', description: 'Company, stakeholders, use case, team size, current workflow, and business context.' },
-        { title: 'Pain points', description: 'Customer pain, needs, current gaps, and why the problem matters.' },
-        { title: 'Buying signals', description: 'Positive intent, urgency, evaluation signals, pilot/trial interest, or expansion signals.' },
-        { title: 'Objections', description: 'Concerns about price, competitors, timing, security, procurement, or fit.' },
-        { title: 'Budget / timeline / authority', description: 'Budget, approval process, economic buyer, timeline, procurement, or decision criteria.' },
-        { title: 'Next steps', description: 'Specific sales follow-ups, owners, deadlines, and promised materials.' },
-        { title: 'Follow-up email', description: 'Facts that should be included in a concise customer follow-up email.' },
-    ],
-    recruiting: [
-        { title: 'Candidate profile', description: 'Candidate background, experience, current role, motivations, and logistics.' },
-        { title: 'Role fit', description: 'Evidence for or against fit with the role, team, and level.' },
-        { title: 'Strengths', description: 'Concrete strengths shown in answers or experience.' },
-        { title: 'Concerns', description: 'Risks, gaps, inconsistencies, or follow-up areas.' },
-        { title: 'Compensation / logistics', description: 'Compensation, notice period, availability, location, visa, timeline, or constraints.' },
-        { title: 'Next steps', description: 'Recruiting follow-ups, owners, deadlines, next interview stage, or materials.' },
-        { title: 'Follow-up draft', description: 'Information that should appear in the recruiter or candidate follow-up.' },
-    ],
-    'technical-interview': [
-        { title: 'Problem discussed', description: 'Problem statement, constraints, clarifications, and target outcome.' },
-        { title: 'Approach', description: 'Candidate approach, algorithm, system design, alternatives, and tradeoffs.' },
-        { title: 'Correctness', description: 'Correctness reasoning, edge cases, bugs found, or unresolved correctness issues.' },
-        { title: 'Complexity', description: 'Time/space complexity, scaling assumptions, and performance tradeoffs.' },
-        { title: 'Code quality', description: 'Implementation quality, readability, structure, testing, and maintainability.' },
-        { title: 'Communication', description: 'How clearly the candidate explained reasoning and handled feedback.' },
-        { title: 'Strengths', description: 'Concrete positive signals from the interview.' },
-        { title: 'Weaknesses', description: 'Concrete gaps, missed cases, or areas to improve.' },
-        { title: 'Hiring signal', description: 'Overall hire/no-hire signal and evidence; avoid inventing a final decision.' },
-        { title: 'Follow-up', description: 'Next steps, additional questions, take-home, or interviewer follow-up.' },
-    ],
-    lecture: [
-        { title: 'Core concepts', description: 'Main concepts, frameworks, and claims from the lecture.' },
-        { title: 'Definitions', description: 'Terms, definitions, formulas, and distinctions introduced.' },
-        { title: 'Examples', description: 'Concrete examples, analogies, demonstrations, or case studies.' },
-        { title: 'Formulas / steps', description: 'Procedures, equations, workflows, or step-by-step methods.' },
-        { title: 'Things to memorize', description: 'Facts, definitions, formulas, or lists that should be memorized.' },
-        { title: 'Confusing points', description: 'Ambiguous or confusing ideas that need review.' },
-        { title: 'Questions to review', description: 'Open questions, exam prep prompts, or self-study questions.' },
-        { title: 'Study summary', description: 'Concise study-focused recap of what matters most.' },
-    ],
-    'looking-for-work': [
-        { title: 'Opportunity summary', description: 'Company, role, team, interview stage, and opportunity context.' },
-        { title: 'Company / role details', description: 'Role responsibilities, compensation, logistics, process, and requirements.' },
-        { title: 'Fit signals', description: 'Evidence that my experience or preferences fit the opportunity.' },
-        { title: 'Concerns', description: 'Risks, gaps, objections, or areas to prepare for.' },
-        { title: 'Referral / follow-up', description: 'Referral requests, thank-you notes, materials to send, or networking follow-up.' },
-        { title: 'Next steps', description: 'Concrete next steps, owners, dates, and preparation items.' },
-    ],
-    'dnd-dm-helper': FACTORY_NOTE_SECTIONS['dnd-dm-helper'],
-};
 
 const TEMPLATE_SYSTEM_PROMPTS: Record<ModeTemplateType, string> = {
     // General = universal adaptive copilot (own prompt, not technical interview)
@@ -194,7 +111,7 @@ function rowToMode(row: any): Mode {
         id: row.id,
         name: row.name,
         templateType: (row.template_type ?? modeKindToTemplateType(modeKind)) as ModeTemplateType,
-        customContext: row.custom_context ?? '',
+        userPrompt: row.user_prompt ?? '',
         isActive: row.is_active === 1,
         createdAt: row.created_at,
         modeKind,
@@ -244,14 +161,7 @@ export class ModesManager {
 
     private getPresetService(): ModePresetService {
         if (!this.presetService) {
-            this.presetService = new ModePresetService(undefined, () => {
-                try {
-                    const { SettingsManager } = require('./SettingsManager');
-                    return SettingsManager.getInstance().get('triggerConfigs');
-                } catch {
-                    return undefined;
-                }
-            });
+            this.presetService = new ModePresetService();
         }
         return this.presetService;
     }
@@ -322,7 +232,7 @@ export class ModesManager {
                 modeKind: snapshot.modeKind,
                 templateType: snapshot.templateType,
                 systemPrompt: snapshot.prompt.systemPrompt,
-                customContext: snapshot.prompt.customContext,
+                userPrompt: snapshot.prompt.userPrompt,
                 triggerConfig: snapshot.triggerConfig,
                 transcriptPolicy: snapshot.transcriptPolicy,
                 dynamicActions: snapshot.dynamicActions,
@@ -338,7 +248,7 @@ export class ModesManager {
         return result;
     }
 
-    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: ModeTemplateType; userPrompt?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
         const result = this.getPresetService().applyLegacyModeUpdate(id, updates);
         if (result.success) this.invalidateActiveModeCache();
         return result;
@@ -480,7 +390,7 @@ export class ModesManager {
         return mode;
     }
 
-    public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string }): void {
+    public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; userPrompt?: string }): void {
         const result = this.applyLegacyModeUpdate(id, updates);
         if (!result.success) DatabaseManager.getInstance().updateMode(id, updates);
         this.invalidateActiveModeCache();
@@ -719,7 +629,7 @@ export class ModesManager {
         return full;
     }
 
-    // Hard cap for the always-pinned "Real-time prompt" (mode customContext).
+    // Hard cap for the always-pinned "Real-time prompt" (mode userPrompt).
     // Roughly 300 tokens — enough for real mode instructions, small enough that
     // a pasted document can't crowd out the transcript. Anything longer remains
     // fully available to RETRIEVAL (reference-file path), so nothing is lost.
@@ -727,7 +637,7 @@ export class ModesManager {
 
     /**
      * PI v3 (W2): the active mode's user-authored "Real-time prompt"
-     * (customContext), ALWAYS-ON. Previously this text only reached the prompt
+     * (userPrompt), ALWAYS-ON. Previously this text only reached the prompt
      * when lexical/vector retrieval happened to score it against the live query —
      * so a custom mode's instructions silently failed to apply on most turns.
      * This accessor returns it deterministically (subject to the same
@@ -743,11 +653,9 @@ export class ModesManager {
         const mode = this.resolveMode(pinnedModeId);
         if (!mode) return '';
         const snapshot = pinnedModeId ? this.getRuntimeSnapshot(pinnedModeId) : this.getActiveRuntimeSnapshot();
-        const raw = (snapshot?.prompt.customContext || mode.customContext || '').trim();
+        const raw = (snapshot?.prompt.userPrompt || mode.userPrompt || '').trim();
         if (!raw) return '';
-        const scoped = answerType
-            ? selectCustomContextForAnswer(classifyCustomContext(raw), answerType).included.map(c => c.text).join('\n')
-            : raw;
+        const scoped = scopeModePromptTextForAnswer(raw, answerType);
         if (!scoped.trim()) return '';
         let text = scoped.trim();
         if (text.length > ModesManager.PINNED_INSTRUCTIONS_MAX_CHARS) {
@@ -851,14 +759,15 @@ export class ModesManager {
     /**
      * Phase 6 — summary-safe context block for post-call summarization.
      *
-     * Includes the mode's `customContext` (low-token, user-authored, trusted) plus
-     * up to a small budget of *retrieved* reference snippets. Never returns full
-     * raw reference file bodies, even when retrieval misses — that data path is
-     * covered by `buildActiveModeContextBlock()` and remains legacy/supporting.
+     * Includes the mode's saved user prompt (low-token, user-authored, trusted)
+     * plus up to a small budget of *retrieved* reference snippets. Never
+     * returns full raw reference file bodies, even when retrieval misses —
+     * that data path is covered by `buildActiveModeContextBlock()` and remains
+     * legacy/supporting.
      *
      * Callers can opt out of the retrieved-snippets portion via
      * `options.includeReferenceSnippets = false` to honor the
-     * `reference_files` provider data scope without losing mode customContext.
+     * `reference_files` provider data scope without losing the mode user prompt.
      */
     public buildSummarySafeModeContextBlock(
         modeId: string,
@@ -869,9 +778,9 @@ export class ModesManager {
 
         const parts: string[] = [];
 
-        // Summary path is non-negotiation by nature — drop sensitive customContext
+        // Summary path is non-negotiation by nature — drop sensitive user-prompt
         // chunks (salary/pricing/strategy) so they can't land in a stored summary.
-        const summaryCustom = dropSensitiveCustomContext(mode.customContext);
+        const summaryCustom = dropSensitiveModePromptText(mode.userPrompt);
         if (summaryCustom) {
             parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: summaryCustom })}\n</active_mode_custom_instructions>`);
         }
@@ -901,8 +810,8 @@ export class ModesManager {
 
         const parts: string[] = [];
 
-        if (mode.customContext.trim()) {
-            parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: mode.customContext.trim() })}\n</active_mode_custom_instructions>`);
+        if (mode.userPrompt.trim()) {
+            parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: mode.userPrompt.trim() })}\n</active_mode_custom_instructions>`);
         }
 
         const files = this.getReferenceFiles(mode.id);

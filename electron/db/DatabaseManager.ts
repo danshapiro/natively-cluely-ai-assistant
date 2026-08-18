@@ -7,6 +7,93 @@ import * as sqliteVec from 'sqlite-vec';
 import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
 import type { ActionItem, DecisionItem, FollowUpDraft, MeetingSummaryGenerationMeta, MeetingSummaryModeMeta, MeetingSummarySectionV3, NoteBlock, PersonMention, QuestionItem, RiskItem, SourceQualityMeta, SpeakerLabelMap, SummaryStatus, TimelineItem } from '../services/meeting/types';
 
+// =====================================================================
+// BEGIN legacy mode prompt migration region (v20 → v21)
+// The helpers below form the ONLY production-code region allowed to mention
+// the legacy persisted prompt fields (the old camelCase settings key and the
+// old snake_case modes column): they read them exactly once as migration
+// input, port values into `modes.user_prompt` + `settings_json.userPrompt`,
+// and retire the removed negotiation mode kind. No runtime code outside the
+// migration chain may read these helpers.
+// =====================================================================
+
+function legacyHasOwn(obj: any, key: string): boolean {
+    return Boolean(obj) && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function parseLegacyModeSettingsJson(raw: unknown): Record<string, any> {
+    if (typeof raw !== 'string' || !raw) return {};
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Legacy per-mode trigger configs lived in the app settings.json (next to the
+ * selected DB/user-data path), NOT in the DB. Read them once here so the v21
+ * migration can port them into each row's complete v2 settings_json — runtime
+ * services never read this file for mode settings again.
+ */
+function readLegacyTriggerConfigsFromSettingsJson(dbPath: string): Record<string, unknown> | undefined {
+    try {
+        const settingsPath = path.join(path.dirname(dbPath), 'settings.json');
+        if (!fs.existsSync(settingsPath)) return undefined;
+        const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        const configs = parsed?.triggerConfigs;
+        return configs && typeof configs === 'object' ? configs : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function findLegacyTriggerConfigForModeRow(
+    configs: Record<string, unknown> | undefined,
+    row: { id?: unknown; name?: unknown; mode_kind?: unknown; template_type?: unknown; preset_id?: unknown },
+    normalizedKind: string,
+    normalizedTemplate: string,
+): unknown | undefined {
+    if (!configs || typeof configs !== 'object') return undefined;
+    const candidates: string[] = [];
+    const push = (key: unknown) => {
+        if (typeof key === 'string' && key.length > 0 && !candidates.some(c => c === key)) candidates.push(key);
+    };
+    push(row.id);
+    push(row.preset_id);
+    push(row.mode_kind);
+    push(row.template_type);
+    push(normalizedKind);
+    push(normalizedTemplate);
+    if (typeof row.name === 'string' && row.name.trim()) {
+        const lower = row.name.trim().toLowerCase();
+        if (!candidates.some(c => c.toLowerCase() === lower)) candidates.push(lower);
+    }
+    for (const key of candidates) {
+        const direct = configs[key];
+        if (direct && typeof direct === 'object') return direct;
+        const ciKey = Object.keys(configs).find(k => k.toLowerCase() === key.toLowerCase());
+        if (ciKey) {
+            const value = configs[ciKey];
+            if (value && typeof value === 'object') return value;
+        }
+    }
+    return undefined;
+}
+
+function transcriptPolicyFromLegacyTriggerConfig(config: any, fallback: any): any {
+    return {
+        ...fallback,
+        fastGateWindowSeconds: Number(config?.fastModelGate?.transcriptWindow) || fallback.fastGateWindowSeconds,
+        answerContextWindowSeconds: Number(config?.bigModel?.transcriptWindow) || fallback.answerContextWindowSeconds,
+    };
+}
+
+// =====================================================================
+// END legacy mode prompt migration region
+// =====================================================================
+
 // Interfaces for our data objects
 export interface Meeting {
     id: string;
@@ -809,6 +896,92 @@ export class DatabaseManager {
             this.db.pragma('user_version = 20');
         }
 
+        // Version 20 → 21: user_prompt becomes the saved mode prompt primitive
+        // and the retired negotiation mode kind is mapped onto custom/general.
+        // ── BEGIN v21 legacy prompt migration arm (same named migration block
+        // ── as the module-level helpers above; legacy-field reads happen here
+        // ── only) ─────────────────────────────────────────────────────────
+        if (version < 21) {
+            console.log('[DatabaseManager] Applying migration v20 → v21: modes.user_prompt + complete v2 settings_json');
+            // Added nullable so existing rows cannot be masked by an
+            // empty-string default while legacy values are being ported.
+            try { this.db.exec("ALTER TABLE modes ADD COLUMN user_prompt TEXT"); } catch (e) { /* column already exists (re-run) — verified below */ }
+            const hasUserPromptColumn = (this.db.prepare("PRAGMA table_info(modes)").all() as Array<{ name: string }>)
+                .some(col => col.name === 'user_prompt');
+            if (!hasUserPromptColumn) {
+                throw new Error('[DatabaseManager] v20 → v21 migration failed: modes.user_prompt is still missing after ALTER TABLE (transient SQLite error?). user_version left at 20 so the migration retries on next startup.');
+            }
+
+            const { normalizeModeKind, normalizeTemplateTypeCompat } = require('../services/modes/ModeKind');
+            const { normalizeModeSettings } = require('../services/modes/ModeSettings');
+            const { getFactoryPreset, getFactoryPresetLibrary } = require('../services/modes/factoryModePresets');
+
+            const legacyTriggerConfigs = readLegacyTriggerConfigsFromSettingsJson(this.dbPath);
+            const library = getFactoryPresetLibrary();
+            const rows = this.db.prepare('SELECT id, name, settings_json, custom_context, user_prompt, mode_kind, template_type, preset_id, preset_version, is_builtin FROM modes').all() as any[];
+            const updateRow = this.db.prepare(`
+                UPDATE modes
+                SET user_prompt = ?, settings_json = ?, mode_kind = ?, template_type = ?,
+                    preset_id = ?, preset_version = ?, is_builtin = ?
+                WHERE id = ?
+            `);
+
+            const tx = this.db.transaction(() => {
+                for (const row of rows) {
+                    const settings = parseLegacyModeSettingsJson(row.settings_json);
+                    const rawKind = settings.modeKind ?? row.mode_kind ?? row.template_type;
+                    const rawTemplate = settings.templateType ?? row.template_type ?? rawKind;
+                    const wasRetiredKind =
+                        rawKind === 'negotiation' ||
+                        rawTemplate === 'negotiation' ||
+                        row.preset_id === 'negotiation' ||
+                        row.id === 'mode_builtin_negotiation';
+                    const normalizedKind = normalizeModeKind(rawKind);
+                    const normalizedTemplate = normalizeTemplateTypeCompat(rawTemplate, normalizedKind);
+                    const fallback = (library.find((p: any) => p.id === normalizedKind || p.modeKind === normalizedKind) ?? getFactoryPreset('general')).settings;
+                    const legacyTriggerConfig = legacyHasOwn(settings, 'triggerConfig')
+                        ? undefined
+                        : findLegacyTriggerConfigForModeRow(legacyTriggerConfigs, row, normalizedKind, normalizedTemplate);
+                    // Property-existence (not truthiness) so an explicitly saved
+                    // empty userPrompt stays empty while a missing field falls
+                    // back to the best available legacy value.
+                    const legacyPrompt = legacyHasOwn(settings, 'userPrompt')
+                        ? settings.userPrompt
+                        : legacyHasOwn(settings, 'customContext')
+                            ? settings.customContext
+                            : row.user_prompt != null
+                                ? row.user_prompt
+                                : row.custom_context ?? '';
+                    delete settings.customContext;
+                    const normalizedSettings = normalizeModeSettings({
+                        ...fallback,
+                        ...settings,
+                        ...(legacyTriggerConfig ? { triggerConfig: legacyTriggerConfig } : {}),
+                        ...(legacyTriggerConfig ? { transcriptPolicy: transcriptPolicyFromLegacyTriggerConfig(legacyTriggerConfig, fallback.transcriptPolicy) } : {}),
+                        userPrompt: String(legacyPrompt ?? ''),
+                        modeKind: normalizedKind,
+                        templateType: normalizedTemplate,
+                    }, fallback);
+                    updateRow.run(
+                        normalizedSettings.userPrompt,
+                        JSON.stringify(normalizedSettings),
+                        normalizedKind,
+                        normalizedSettings.templateType,
+                        wasRetiredKind ? null : row.preset_id ?? null,
+                        wasRetiredKind ? 0 : row.preset_version ?? 0,
+                        wasRetiredKind ? 0 : row.is_builtin ?? 0,
+                        row.id,
+                    );
+                }
+                // Every row ends with a non-null user_prompt so runtime code can
+                // rely on the column being a string.
+                this.db!.prepare("UPDATE modes SET user_prompt = '' WHERE user_prompt IS NULL").run();
+            });
+            tx();
+            this.db.pragma('user_version = 21');
+        }
+        // ── END v21 legacy prompt migration arm ──────────────────────────────
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -893,12 +1066,12 @@ export class DatabaseManager {
         }
     }
 
-    public createMode(mode: { id: string; name: string; templateType: string; customContext: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): void {
+    public createMode(mode: { id: string; name: string; templateType: string; userPrompt: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): void {
         if (!this.db) return;
         try {
             this.db.prepare(`
                 INSERT INTO modes (
-                    id, name, template_type, custom_context, is_active,
+                    id, name, template_type, user_prompt, is_active,
                     settings_json, preset_id, preset_version, is_builtin, mode_kind,
                     description, icon, updated_at, settings_revision
                 )
@@ -907,7 +1080,7 @@ export class DatabaseManager {
                 mode.id,
                 mode.name,
                 mode.templateType,
-                mode.customContext,
+                mode.userPrompt,
                 mode.settingsJson ?? null,
                 mode.presetId ?? null,
                 mode.presetVersion ?? 0,
@@ -921,7 +1094,7 @@ export class DatabaseManager {
         }
     }
 
-    public updateMode(id: string, updates: { name?: string; templateType?: string; customContext?: string }): void {
+    public updateMode(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): void {
         if (!this.db) return;
         try {
             if (updates.name !== undefined) {
@@ -930,8 +1103,8 @@ export class DatabaseManager {
             if (updates.templateType !== undefined) {
                 this.db.prepare('UPDATE modes SET template_type = ? WHERE id = ?').run(updates.templateType, id);
             }
-            if (updates.customContext !== undefined) {
-                this.db.prepare('UPDATE modes SET custom_context = ? WHERE id = ?').run(updates.customContext, id);
+            if (updates.userPrompt !== undefined) {
+                this.db.prepare('UPDATE modes SET user_prompt = ? WHERE id = ?').run(updates.userPrompt, id);
             }
             try { this.db.prepare("UPDATE modes SET updated_at = datetime('now') WHERE id = ?").run(id); } catch { /* older schema */ }
         } catch (e) {
@@ -974,7 +1147,7 @@ export class DatabaseManager {
     public applyModeSettingsMutation(params: {
         modeId: string;
         settingsJson: string;
-        customContext?: string;
+        userPrompt?: string;
         templateType?: string;
         modeKind?: string;
         name?: string;
@@ -998,7 +1171,7 @@ export class DatabaseManager {
                     UPDATE modes
                     SET
                         settings_json = ?,
-                        custom_context = COALESCE(?, custom_context),
+                        user_prompt = COALESCE(?, user_prompt),
                         template_type = COALESCE(?, template_type),
                         mode_kind = COALESCE(?, mode_kind),
                         name = COALESCE(?, name),
@@ -1011,7 +1184,7 @@ export class DatabaseManager {
                     WHERE id = ?
                 `).run(
                     params.settingsJson,
-                    params.customContext ?? null,
+                    params.userPrompt ?? null,
                     params.templateType ?? null,
                     params.modeKind ?? null,
                     params.name ?? null,

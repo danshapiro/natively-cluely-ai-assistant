@@ -11,11 +11,24 @@ const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const dmModulePath = path.resolve(__dirname, '../../../dist-electron/electron/db/DatabaseManager.js');
 const presetServicePath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModePresetService.js');
+const modeKindPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeKind.js');
+
+const { DatabaseManager } = await import(pathToFileURL(dmModulePath).href);
+const { ModePresetService } = await import(pathToFileURL(presetServicePath).href);
+const { classifyLegacyModeRow } = await import(pathToFileURL(modeKindPath).href);
 
 const artifactDir = process.env.TRY_ARTIFACT_DIR
   ? path.resolve(process.env.TRY_ARTIFACT_DIR, 'db')
   : null;
+
+// Self-skip under a runner whose ABI cannot load the native module (plain
+// node): keeps the npm-test failing-name baseline unchanged. Precedent:
+// electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs.
+const sqliteAvailable = (() => {
+  try { new Database(':memory:').close(); return true; } catch { return false; }
+})();
 
 const LEGACY_TRIGGER_CONFIG = {
   enabled: true,
@@ -53,10 +66,11 @@ function safetySnapshot(dbPath) {
       id: row.id,
       name: row.name,
       template_type: row.template_type,
+      mode_kind: row.mode_kind ?? null,
       custom_context_hash: hash(row.custom_context),
+      user_prompt_hash: hash(row.user_prompt),
       is_active: row.is_active,
       has_settings_json: typeof row.settings_json === 'string' && row.settings_json.length > 0,
-      mode_kind: row.mode_kind ?? null,
       is_builtin: row.is_builtin ?? null,
     }));
     return {
@@ -84,13 +98,6 @@ function safetySnapshot(dbPath) {
         metadata_json_hash: hash(row.metadata_json),
       })),
       modes: modeRows,
-      legacyModeIdentity: modeRows.map(({ id, name, template_type, custom_context_hash, is_active }) => ({
-        id,
-        name,
-        template_type,
-        custom_context_hash,
-        is_active,
-      })),
       referenceFiles: stableRows(db, 'mode_reference_files').map((row) => ({
         id: row.id,
         mode_id: row.mode_id,
@@ -267,6 +274,10 @@ function applySavedModeV19Migration(dbPath) {
   }
 }
 
+function writeLegacySettingsJson(userDataDir, settingsJson) {
+  fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify(settingsJson));
+}
+
 function readModeSettings(dbPath, modeId) {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -275,6 +286,82 @@ function readModeSettings(dbPath, modeId) {
   } finally {
     db.close();
   }
+}
+
+// Drives the REAL DatabaseManager.runMigrations on a provisioned handle,
+// without touching the electron app singleton. Precedent:
+// electron/services/__tests__/TranscriptEndTimestampPersistence.test.mjs.
+function newDM(db, dbPath) {
+  const dm = Object.create(DatabaseManager.prototype);
+  dm.db = db;
+  dm.dbPath = dbPath;
+  dm.ensuredDims = new Set();
+  return dm;
+}
+
+const V19_MODE_COLUMNS = `settings_json TEXT, preset_id TEXT, preset_version INTEGER DEFAULT 0,
+  is_builtin INTEGER DEFAULT 0, mode_kind TEXT, description TEXT DEFAULT '',
+  icon TEXT DEFAULT '', updated_at TEXT, settings_revision INTEGER DEFAULT 0`;
+
+// migrateLegacyModeDb: seed a legacy modes-only DB at the given user_version,
+// then run the real migration chain (settings_json legacy trigger configs come
+// from the app settings.json next to the DB path, mirroring production).
+function migrateLegacyModeDb({ schemaVersion = 20, modes = [], settingsJson } = {}) {
+  assert.ok(Number.isInteger(schemaVersion) && schemaVersion >= 11 && schemaVersion <= 20,
+    `migrateLegacyModeDb supports schemaVersion 11..20, got ${schemaVersion}`);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-mode-migration-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
+  if (settingsJson !== undefined) writeLegacySettingsJson(userDataDir, settingsJson);
+
+  const hasV19Columns = schemaVersion >= 19;
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE transcripts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      meeting_id TEXT,
+      speaker TEXT,
+      content TEXT,
+      timestamp_ms INTEGER,
+      end_timestamp_ms INTEGER
+    );
+    CREATE TABLE modes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      template_type TEXT NOT NULL DEFAULT 'general',
+      custom_context TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ${hasV19Columns ? `, ${V19_MODE_COLUMNS}` : ''}
+    );
+    CREATE TABLE mode_note_sections (
+      id TEXT PRIMARY KEY,
+      mode_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      compiled_prompt TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  for (const mode of modes) {
+    const row = {
+      name: mode.id,
+      template_type: 'general',
+      custom_context: '',
+      is_active: 0,
+      ...mode,
+    };
+    const baseKeys = ['id', 'name', 'template_type', 'custom_context', 'is_active'];
+    const extraKeys = hasV19Columns
+      ? ['settings_json', 'preset_id', 'preset_version', 'is_builtin', 'mode_kind'].filter(k => k in row)
+      : [];
+    const keys = [...baseKeys, ...extraKeys];
+    db.prepare(`INSERT INTO modes (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
+      .run(...keys.map(k => row[k] ?? null));
+  }
+  db.pragma(`user_version = ${schemaVersion}`);
+  newDM(db, dbPath).runMigrations();
+  return { db, dbPath, userDataDir };
 }
 
 class FixtureModeDb {
@@ -319,7 +406,7 @@ class FixtureModeDb {
       UPDATE modes
       SET
         settings_json = ?,
-        custom_context = COALESCE(?, custom_context),
+        user_prompt = COALESCE(?, user_prompt),
         template_type = COALESCE(?, template_type),
         mode_kind = COALESCE(?, mode_kind),
         name = COALESCE(?, name),
@@ -332,7 +419,7 @@ class FixtureModeDb {
       WHERE id = ?
     `).run(
       params.settingsJson,
-      params.customContext ?? null,
+      params.userPrompt ?? null,
       params.templateType ?? null,
       params.modeKind ?? null,
       params.name ?? null,
@@ -349,7 +436,7 @@ class FixtureModeDb {
   createMode(mode) {
     this.db.prepare(`
       INSERT INTO modes (
-        id, name, template_type, custom_context, is_active,
+        id, name, template_type, user_prompt, is_active,
         settings_json, preset_id, preset_version, is_builtin, mode_kind,
         description, icon, updated_at, settings_revision
       )
@@ -358,7 +445,7 @@ class FixtureModeDb {
       mode.id,
       mode.name,
       mode.templateType,
-      mode.customContext,
+      mode.userPrompt ?? '',
       mode.settingsJson ?? null,
       mode.presetId ?? null,
       mode.presetVersion ?? 0,
@@ -385,31 +472,42 @@ class FixtureModeDb {
   }
 }
 
-test('saved-mode migration/backfill preserves synthetic user data and active mode', async () => {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-mode-safety-'));
-  const dbPath = path.join(userDataDir, 'iago.db');
-  seedLegacyDb(dbPath, 18);
-  const before = safetySnapshot(dbPath);
-  writeArtifact('data-safety-before.json', before);
-
-  const { ModePresetService } = await import(pathToFileURL(presetServicePath).href);
+// Runs the full upgrade path the way production does: schema migrations first
+// (which port legacy custom_context/user prompts and legacy triggerConfigs),
+// then the idempotent preset/mode seeding.
+function migrateAndSeed(dbPath) {
   applySavedModeV19Migration(dbPath);
-
+  const db = new Database(dbPath);
+  try {
+    newDM(db, dbPath).runMigrations();
+  } finally {
+    db.close();
+  }
   const fixtureDb = new FixtureModeDb(dbPath);
   try {
-    const seedResult = new ModePresetService(fixtureDb, () => ({
-      mode_campaign: LEGACY_TRIGGER_CONFIG,
-    })).ensureSeeded();
+    const seedResult = new ModePresetService(fixtureDb).ensureSeeded();
     assert.equal(seedResult.complete, true);
   } finally {
     fixtureDb.close();
   }
+}
+
+test('mode migration/backfill preserves synthetic user data and ports legacy triggers', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-mode-safety-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
+  seedLegacyDb(dbPath, 18);
+  writeLegacySettingsJson(userDataDir, { triggerConfigs: { mode_campaign: LEGACY_TRIGGER_CONFIG } });
+  const before = safetySnapshot(dbPath);
+  writeArtifact('data-safety-before.json', before);
+
+  migrateAndSeed(dbPath);
 
   const after = safetySnapshot(dbPath);
   const settings = readModeSettings(dbPath, 'mode_campaign');
   writeArtifact('data-safety-after.json', after);
 
-  assert.equal(after.userVersion, 19);
+  assert.equal(after.userVersion, 21);
   assert.deepEqual(after.meetings, before.meetings);
   assert.deepEqual(after.transcripts, before.transcripts);
   assert.deepEqual(after.ai_interactions, before.ai_interactions);
@@ -420,49 +518,47 @@ test('saved-mode migration/backfill preserves synthetic user data and active mod
     before.noteSections,
   );
   assert.deepEqual(after.recordings, before.recordings);
-  assert.deepEqual(
-    after.legacyModeIdentity.filter((row) => row.id === 'mode_campaign' || row.id === 'mode_custom'),
-    before.legacyModeIdentity,
-  );
+  for (const modeId of ['mode_campaign', 'mode_custom']) {
+    const beforeRow = before.modes.find((row) => row.id === modeId);
+    const afterRow = after.modes.find((row) => row.id === modeId);
+    assert.equal(afterRow.name, beforeRow.name, `${modeId} name preserved`);
+    assert.equal(afterRow.custom_context_hash, beforeRow.custom_context_hash, `${modeId} legacy column untouched`);
+    assert.equal(afterRow.user_prompt_hash, afterRow.custom_context_hash, `${modeId} user_prompt carries the legacy prompt`);
+    assert.equal(afterRow.has_settings_json, true, `${modeId} gains complete settings_json`);
+  }
   assert.equal(after.modes.find((row) => row.id === 'mode_campaign')?.is_active, 1);
-  assert.equal(after.modes.find((row) => row.id === 'mode_campaign')?.has_settings_json, true);
+  assert.equal(settings.userPrompt, 'SYNTH_CUSTOM_CONTEXT_SENTINEL');
   assert.equal(settings.triggerConfig.fastModelGate.model, LEGACY_TRIGGER_CONFIG.fastModelGate.model);
   assert.equal(settings.triggerConfig.fastModelGate.transcriptWindow, LEGACY_TRIGGER_CONFIG.fastModelGate.transcriptWindow);
   assert.equal(settings.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
   assert.equal(settings.triggerConfig.debounceMs, LEGACY_TRIGGER_CONFIG.debounceMs);
+  assert.equal(settings.transcriptPolicy.fastGateWindowSeconds, LEGACY_TRIGGER_CONFIG.fastModelGate.transcriptWindow);
+  assert.equal(settings.transcriptPolicy.answerContextWindowSeconds, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
   assert.ok(after.modes.some((row) => row.id === 'mode_builtin_dnd_dm_helper'));
   assert.ok(after.presetCount >= 8);
 });
 
-test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy trigger settings', async () => {
-  const { ModePresetService } = await import(pathToFileURL(presetServicePath).href);
+test('mode migration/backfill preserves v10-v18 fixtures across the full upgrade ladder', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
   const matrix = [];
 
   for (const legacyVersion of [10, 11, 12, 13, 14, 15, 16, 17, 18]) {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `iago-mode-safety-v${legacyVersion}-`));
     const dbPath = path.join(userDataDir, 'iago.db');
     seedLegacyDb(dbPath, legacyVersion);
-    const before = safetySnapshot(dbPath);
-    applySavedModeV19Migration(dbPath);
-
-    const fixtureDb = new FixtureModeDb(dbPath);
-    try {
-      const seedResult = new ModePresetService(fixtureDb, () => ({
+    writeLegacySettingsJson(userDataDir, {
+      triggerConfigs: {
         mode_campaign: LEGACY_TRIGGER_CONFIG,
-        sales: {
-          ...LEGACY_TRIGGER_CONFIG,
-          debounceMs: 222,
-        },
-      })).ensureSeeded();
-      assert.equal(seedResult.complete, true);
-    } finally {
-      fixtureDb.close();
-    }
+        sales: { ...LEGACY_TRIGGER_CONFIG, debounceMs: 222 },
+      },
+    });
+    const before = safetySnapshot(dbPath);
+    migrateAndSeed(dbPath);
 
     const after = safetySnapshot(dbPath);
     const settings = readModeSettings(dbPath, 'mode_campaign');
 
-    assert.equal(after.userVersion, 19, `v${legacyVersion} user_version migrated`);
+    assert.equal(after.userVersion, 21, `v${legacyVersion} user_version migrated`);
     assert.deepEqual(after.meetings, before.meetings, `v${legacyVersion} meetings preserved`);
     assert.deepEqual(after.transcripts, before.transcripts, `v${legacyVersion} transcripts preserved`);
     assert.deepEqual(after.ai_interactions, before.ai_interactions, `v${legacyVersion} interactions preserved`);
@@ -474,11 +570,13 @@ test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy
       `v${legacyVersion} existing note sections preserved`,
     );
     assert.deepEqual(after.recordings, before.recordings, `v${legacyVersion} recordings preserved`);
-    assert.deepEqual(
-      after.legacyModeIdentity.filter((row) => row.id === 'mode_campaign' || row.id === 'mode_custom'),
-      before.legacyModeIdentity,
-      `v${legacyVersion} mode identity preserved`,
-    );
+    const campaign = after.modes.find((row) => row.id === 'mode_campaign');
+    const custom = after.modes.find((row) => row.id === 'mode_custom');
+    assert.equal(campaign.name, 'Renamed Campaign Sales', `v${legacyVersion} mode name preserved`);
+    assert.equal(campaign.custom_context_hash, before.modes.find((row) => row.id === 'mode_campaign').custom_context_hash, `v${legacyVersion} legacy prompt column preserved`);
+    assert.equal(custom.template_type, 'general', `v${legacyVersion} unknown legacy template normalizes to general`);
+    assert.equal(custom.mode_kind, 'custom', `v${legacyVersion} unknown legacy kind normalizes to custom`);
+    assert.equal(settings.userPrompt, 'SYNTH_CUSTOM_CONTEXT_SENTINEL');
     assert.equal(settings.triggerConfig.fastModelGate.gatePrompt, LEGACY_TRIGGER_CONFIG.fastModelGate.gatePrompt);
     assert.equal(settings.triggerConfig.bigModel.transcriptWindow, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
     assert.equal(settings.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
@@ -495,7 +593,7 @@ test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy
         referenceChunks: after.referenceChunks.length,
         noteSections: after.noteSections.filter((row) => row.id === 'note_campaign').length,
         recordings: after.recordings.length,
-        legacyModes: after.legacyModeIdentity.filter((row) => row.id === 'mode_campaign' || row.id === 'mode_custom').length,
+        legacyModes: ['mode_campaign', 'mode_custom'].filter((id) => after.modes.some((row) => row.id === id)).length,
       },
       copiedLegacyTriggerConfig: {
         criterionIds: settings.triggerConfig.criteria.map((criterion) => criterion.id),
@@ -514,4 +612,216 @@ test('saved-mode migration/backfill preserves v10-v18 fixtures and copies legacy
     generatedAt: new Date().toISOString(),
     fixtures: matrix,
   });
+});
+
+test('legacy custom_context is preserved when user_prompt column is introduced', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 18,
+    modes: [{
+      id: 'mode_v18',
+      name: 'Legacy',
+      template_type: 'general',
+      custom_context: 'legacy prompt that must survive',
+      settings_json: null,
+    }],
+  });
+
+  const row = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_v18');
+  assert.equal(row.user_prompt, 'legacy prompt that must survive');
+  assert.equal(JSON.parse(row.settings_json).userPrompt, 'legacy prompt that must survive');
+  db.close();
+});
+
+test('explicitly cleared saved userPrompt is not resurrected from legacy columns', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_cleared',
+      name: 'Cleared',
+      template_type: 'general',
+      custom_context: 'legacy stale value',
+      settings_json: JSON.stringify({ schemaVersion: 2, modeKind: 'custom', templateType: 'general', userPrompt: '' }),
+    }],
+  });
+
+  const row = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_cleared');
+  assert.equal(row.user_prompt, '', 'an intentionally empty saved userPrompt must stay empty');
+  assert.equal(JSON.parse(row.settings_json).userPrompt, '');
+  db.close();
+});
+
+test('mode migration backfills userPrompt, retires negotiation kinds, and runtime CRUD never touches custom_context again', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db, dbPath } = migrateLegacyModeDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_legacy',
+      custom_context: 'legacy prompt',
+      mode_kind: 'negotiation',
+      template_type: 'negotiation',
+      settings_json: JSON.stringify({ customContext: 'legacy prompt', modeKind: 'negotiation' }),
+    }],
+  });
+
+  const row = db.prepare('SELECT user_prompt, custom_context, mode_kind, template_type, settings_json, is_builtin, preset_id, preset_version FROM modes WHERE id = ?').get('mode_legacy');
+  assert.equal(row.user_prompt, 'legacy prompt');
+  assert.equal(row.custom_context, 'legacy prompt', 'legacy column data is preserved (inert), never dropped');
+  const saved = JSON.parse(row.settings_json);
+  assert.equal(saved.userPrompt, 'legacy prompt');
+  assert.equal(saved.customContext, undefined);
+  assert.notEqual(row.mode_kind, 'negotiation');
+  assert.notEqual(row.template_type, 'negotiation');
+  assert.notEqual(saved.modeKind, 'negotiation');
+  assert.notEqual(saved.templateType, 'negotiation');
+  assert.equal(row.is_builtin, 0);
+  assert.equal(row.preset_id, null);
+  assert.equal(row.preset_version, 0);
+
+  const dm = newDM(db, dbPath);
+  dm.createMode({ id: 'mode_new', name: 'New', templateType: 'general', userPrompt: 'new prompt' });
+  dm.updateMode('mode_new', { userPrompt: 'updated prompt' });
+  dm.applyModeSettingsMutation({ modeId: 'mode_new', settingsJson: JSON.stringify(saved), userPrompt: 'mutation prompt' });
+
+  assert.equal(db.prepare('SELECT user_prompt FROM modes WHERE id = ?').get('mode_new').user_prompt, 'mutation prompt');
+  assert.equal(db.prepare('SELECT custom_context FROM modes WHERE id = ?').get('mode_new').custom_context, '');
+  const createdRow = dm.getModes().find((m) => m.id === 'mode_new');
+  assert.equal(createdRow.user_prompt, 'mutation prompt');
+  assert.equal('customContext' in createdRow, false);
+  assert.ok(dm.getModes().every((m) => m.user_prompt !== null && m.user_prompt !== undefined),
+    'no migrated or created row may have user_prompt IS NULL');
+  db.close();
+});
+
+test('legacy builtin negotiation rows become editable ordinary modes', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_builtin_negotiation',
+      name: 'Negotiation',
+      mode_kind: 'negotiation',
+      template_type: 'negotiation',
+      preset_id: 'negotiation',
+      preset_version: 7,
+      is_builtin: 1,
+      custom_context: 'salary prep',
+      settings_json: JSON.stringify({ modeKind: 'negotiation', templateType: 'negotiation', customContext: 'salary prep' }),
+    }],
+  });
+
+  const row = db.prepare('SELECT id, mode_kind, template_type, preset_id, preset_version, is_builtin, user_prompt, settings_json FROM modes WHERE id = ?').get('mode_builtin_negotiation');
+  assert.equal(row.mode_kind, 'custom');
+  assert.equal(row.template_type, 'general');
+  assert.equal(row.preset_id, null);
+  assert.equal(row.preset_version, 0);
+  assert.equal(row.is_builtin, 0);
+  assert.equal(row.user_prompt, 'salary prep');
+  assert.equal(JSON.parse(row.settings_json).userPrompt, 'salary prep');
+
+  const classification = classifyLegacyModeRow(row);
+  assert.equal(classification.ownership, 'user');
+  assert.notEqual(classification.reason, 'stable_builtin_id');
+  db.close();
+});
+
+test('mode migration writes complete normalized settings for every legacy row', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_partial_dnd',
+      name: 'Table DM',
+      mode_kind: 'dnd-dm-helper',
+      template_type: 'dnd-dm-helper',
+      custom_context: 'advise like a DM',
+      settings_json: JSON.stringify({ userPrompt: 'advise like a DM' }),
+    }],
+  });
+
+  const saved = JSON.parse(db.prepare('SELECT settings_json FROM modes WHERE id = ?').get('mode_partial_dnd').settings_json);
+  for (const key of ['systemPrompt', 'userPrompt', 'triggerConfig', 'transcriptPolicy', 'dynamicActions', 'routingProfile', 'summarySections']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(saved, key), `${key} must be persisted`);
+  }
+  assert.equal(saved.userPrompt, 'advise like a DM');
+  assert.ok(Array.isArray(saved.dynamicActions));
+  assert.ok(saved.dynamicActions.some((action) => action.type === 'dm_rules_question'),
+    'D&D jump-in behavior must be saved mode data from the factory fallback, not runtime hard-coding');
+  assert.ok(saved.transcriptPolicy.answerContextWindowSeconds > 0);
+  assert.ok(saved.routingProfile);
+  const layered = [
+    ...(saved.routingProfile.requiredContextLayers ?? []),
+    ...(saved.routingProfile.forbiddenContextLayers ?? []),
+  ];
+  assert.equal(layered.some((layer) => /custom_context|reference_files|resume|jd|negotiation/.test(layer)), false,
+    'migrated routing must use neutral mode and document layers only');
+  assert.ok(saved.routingProfile.requiredContextLayers.includes('documents'));
+  db.close();
+});
+
+test('mode migration preserves legacy trigger configs while completing settings_json', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 18,
+    modes: [{
+      id: 'mode_campaign',
+      name: 'Campaign',
+      mode_kind: 'dnd-dm-helper',
+      template_type: 'dnd-dm-helper',
+      custom_context: '',
+    }],
+    settingsJson: {
+      triggerConfigs: {
+        mode_campaign: LEGACY_TRIGGER_CONFIG,
+      },
+    },
+  });
+
+  const saved = JSON.parse(db.prepare('SELECT settings_json FROM modes WHERE id = ?').get('mode_campaign').settings_json);
+  assert.equal(saved.triggerConfig.fastModelGate.gatePrompt, LEGACY_TRIGGER_CONFIG.fastModelGate.gatePrompt);
+  assert.equal(saved.triggerConfig.bigModel.transcriptWindow, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
+  assert.equal(saved.triggerConfig.bigModel.cooldown, LEGACY_TRIGGER_CONFIG.bigModel.cooldown);
+  assert.equal(saved.transcriptPolicy.fastGateWindowSeconds, LEGACY_TRIGGER_CONFIG.fastModelGate.transcriptWindow);
+  assert.equal(saved.transcriptPolicy.answerContextWindowSeconds, LEGACY_TRIGGER_CONFIG.bigModel.transcriptWindow);
+  assert.equal(saved.schemaVersion, 2);
+  db.close();
+});
+
+test('a real saved v2 triggerConfig wins over legacy settings.json values', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db } = migrateLegacyModeDb({
+    schemaVersion: 20,
+    modes: [{
+      id: 'mode_campaign',
+      name: 'Campaign',
+      mode_kind: 'dnd-dm-helper',
+      template_type: 'dnd-dm-helper',
+      custom_context: '',
+      settings_json: JSON.stringify({
+        schemaVersion: 2,
+        modeKind: 'dnd-dm-helper',
+        templateType: 'dnd-dm-helper',
+        userPrompt: '',
+        triggerConfig: {
+          enabled: true,
+          criteria: [],
+          fastModelGate: { enabled: true, model: 'saved/model', gatePrompt: 'SAVED_GATE_PROMPT', transcriptWindow: 60 },
+          bigModel: { transcriptWindow: 420, cooldown: 5000 },
+          debounceMs: 500,
+        },
+      }),
+    }],
+    settingsJson: {
+      triggerConfigs: {
+        mode_campaign: LEGACY_TRIGGER_CONFIG,
+      },
+    },
+  });
+
+  const saved = JSON.parse(db.prepare('SELECT settings_json FROM modes WHERE id = ?').get('mode_campaign').settings_json);
+  assert.equal(saved.triggerConfig.fastModelGate.gatePrompt, 'SAVED_GATE_PROMPT');
+  assert.equal(saved.triggerConfig.bigModel.transcriptWindow, 420);
+  assert.equal(saved.triggerConfig.fastModelGate.model, 'saved/model');
+  db.close();
 });

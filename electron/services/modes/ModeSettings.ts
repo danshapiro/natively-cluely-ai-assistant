@@ -3,7 +3,7 @@ import type { ActionTrigger } from '../dynamic-actions/DynamicActionDetector';
 import { DEFAULT_TRANSCRIPT_POLICY, normalizeTranscriptPolicy, type TranscriptPolicy } from './TranscriptPolicy';
 import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './ModeKind';
 
-export const MODE_SETTINGS_SCHEMA_VERSION = 1;
+export const MODE_SETTINGS_SCHEMA_VERSION = 2;
 
 export interface ModeTriggerCriterion {
     id: string;
@@ -43,6 +43,8 @@ export interface ModeRoutingProfile {
 }
 
 export interface ModeDynamicActionPattern {
+    /** Stable row id so the renderer can attach validation warnings to the exact edited pattern row. */
+    id: string;
     kind: 'phrase' | 'regex';
     value: string;
 }
@@ -68,7 +70,8 @@ export interface ModeSettings {
     modeKind: ModeKind;
     templateType: string;
     systemPrompt: string;
-    customContext: string;
+    /** The mode's saved user prompt (the always-pinned "Real-time prompt"). */
+    userPrompt: string;
     triggerConfig: ModeTriggerConfig;
     transcriptPolicy: TranscriptPolicy;
     dynamicActions: ModeDynamicActionTrigger[];
@@ -168,15 +171,10 @@ export function normalizeTriggerConfig(input?: Partial<ModeTriggerConfig> | null
     };
 }
 
-export function normalizeRoutingProfile(input?: Partial<ModeRoutingProfile> | null, modeKind: ModeKind = 'custom'): ModeRoutingProfile {
-    if (modeKind === 'dnd-dm-helper') {
-        return {
-            fallbackLiveAnswerType: 'dm_advice_answer',
-            fallbackManualAnswerType: 'dm_advice_answer',
-            requiredContextLayers: ['live_transcript', 'custom_context', 'reference_files', 'active_mode'],
-            forbiddenContextLayers: ['resume', 'jd', 'negotiation'],
-        };
-    }
+export function normalizeRoutingProfile(input?: Partial<ModeRoutingProfile> | null, _modeKind: ModeKind = 'custom'): ModeRoutingProfile {
+    // Routing defaults (including the D&D DM Helper's) come from saved
+    // settings / factory presets via `base` in normalizeModeSettings — there
+    // is no per-kind hard override here anymore.
     return {
         ...NEUTRAL_ROUTING_PROFILE,
         ...input,
@@ -188,21 +186,31 @@ export function normalizeDynamicActions(input: unknown): ModeDynamicActionTrigge
     return input
         .filter((t: any) => t && typeof t.type === 'string' && typeof t.label === 'string')
         .slice(0, 20)
-        .map((t: any) => ({
-            id: asString(t.id, t.type).slice(0, 80),
-            enabled: t.enabled !== false,
-            type: t.type.slice(0, 80),
-            label: t.label.slice(0, 80),
-            priority: clampNumber(t.priority, 0.5, 0, 1),
-            promptInstruction: asString(t.promptInstruction).slice(0, 2000),
-            patterns: Array.isArray(t.patterns)
-                ? t.patterns
-                    .filter((p: any) => p && (p.kind === 'phrase' || p.kind === 'regex') && typeof p.value === 'string')
-                    .slice(0, 20)
-                    .map((p: any) => ({ kind: p.kind, value: p.value.slice(0, 300) }))
-                : [],
-            answerStyle: t.answerStyle,
-        }));
+        .map((t: any) => {
+            const triggerId = asString(t.id, t.type).slice(0, 80);
+            return {
+                id: triggerId,
+                enabled: t.enabled !== false,
+                type: t.type.slice(0, 80),
+                label: t.label.slice(0, 80),
+                priority: clampNumber(t.priority, 0.5, 0, 1),
+                promptInstruction: asString(t.promptInstruction).slice(0, 2000),
+                patterns: Array.isArray(t.patterns)
+                    ? t.patterns
+                        .filter((p: any) => p && (p.kind === 'phrase' || p.kind === 'regex') && typeof p.value === 'string')
+                        .slice(0, 20)
+                        // Preserve given pattern ids so duplicate/export/preset
+                        // round-trips keep them; synthesize a stable id from the
+                        // parent action id + pattern index for legacy rows.
+                        .map((p: any, index: number) => ({
+                            id: asString(p.id, `${triggerId}:pattern:${index}`).slice(0, 120),
+                            kind: p.kind,
+                            value: p.value.slice(0, 300),
+                        }))
+                    : [],
+                answerStyle: t.answerStyle,
+            };
+        });
 }
 
 export function normalizeModeSettings(input: Partial<ModeSettings> | null | undefined, fallback?: Partial<ModeSettings>): ModeSettings {
@@ -213,7 +221,9 @@ export function normalizeModeSettings(input: Partial<ModeSettings> | null | unde
         modeKind,
         templateType: asString(input?.templateType ?? base.templateType, modeKindToTemplateType(modeKind)),
         systemPrompt: asString(input?.systemPrompt ?? base.systemPrompt).slice(0, 60000),
-        customContext: asString(input?.customContext ?? base.customContext).slice(0, 60000),
+        // Only the new userPrompt field is accepted at runtime; conversion of
+        // legacy persisted prompt fields happens once in the DB migration.
+        userPrompt: asString(input?.userPrompt ?? base.userPrompt).slice(0, 60000),
         triggerConfig: normalizeTriggerConfig(input?.triggerConfig ?? base.triggerConfig as any),
         transcriptPolicy: normalizeTranscriptPolicy(input?.transcriptPolicy ?? base.transcriptPolicy ?? DEFAULT_TRANSCRIPT_POLICY),
         dynamicActions: normalizeDynamicActions(input?.dynamicActions ?? base.dynamicActions),
@@ -260,8 +270,16 @@ function escapeRegExp(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function compileSavedDynamicActionTriggers(input: ModeDynamicActionTrigger[]): { triggers: ActionTrigger[]; warnings: Array<{ code: string; triggerId: string; pattern?: string }> } {
-    const warnings: Array<{ code: string; triggerId: string; pattern?: string }> = [];
+export interface DynamicActionCompileWarning {
+    code: string;
+    /** Row-level ids so the renderer can place the warning beside the edited row. */
+    actionId: string;
+    patternId: string | null;
+    message: string;
+}
+
+export function compileSavedDynamicActionTriggers(input: ModeDynamicActionTrigger[]): { triggers: ActionTrigger[]; warnings: DynamicActionCompileWarning[] } {
+    const warnings: DynamicActionCompileWarning[] = [];
     const triggers: ActionTrigger[] = [];
 
     for (const trigger of normalizeDynamicActions(input)) {
@@ -273,11 +291,21 @@ export function compileSavedDynamicActionTriggers(input: ModeDynamicActionTrigge
                 const source = pattern.kind === 'phrase' ? `\\b${escapeRegExp(pattern.value.trim())}\\b` : pattern.value;
                 patterns.push(new RegExp(source, 'i'));
             } catch {
-                warnings.push({ code: 'invalid_dynamic_action_pattern', triggerId: trigger.id, pattern: pattern.kind });
+                warnings.push({
+                    code: 'invalid_dynamic_action_pattern',
+                    actionId: trigger.id,
+                    patternId: pattern.id,
+                    message: `Pattern is not valid ${pattern.kind}: it could not be compiled, so it will never fire.`,
+                });
             }
         }
         if (patterns.length === 0) {
-            warnings.push({ code: 'dynamic_action_no_valid_patterns', triggerId: trigger.id });
+            warnings.push({
+                code: 'dynamic_action_no_valid_patterns',
+                actionId: trigger.id,
+                patternId: null,
+                message: 'Action has no usable patterns, so it will never fire.',
+            });
             continue;
         }
         triggers.push({

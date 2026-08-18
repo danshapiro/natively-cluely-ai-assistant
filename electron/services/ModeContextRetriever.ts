@@ -23,6 +23,15 @@ function scopeCustomContext(raw: string, answerType?: AnswerType): { text: strin
     return { text: selection.included.map(c => c.text).join('\n'), sensitiveDropped };
 }
 
+/**
+ * Answer-type scoping for a mode's saved user-authored prompt text (pinned and
+ * summary paths). Keeps the classifier behind the retrieval boundary so mode
+ * manager code never names the legacy classifier module directly.
+ */
+export function scopeModePromptTextForAnswer(raw: string, answerType?: AnswerType): string {
+    return scopeCustomContext(raw, answerType).text;
+}
+
 export interface ModeKnowledgeSource {
     id: string;
     type: 'custom_context' | 'reference_file';
@@ -156,7 +165,7 @@ export class ModeContextRetriever {
         // unset (backward compatible). Skipped entirely when the caller pins
         // the customContext directly (PI v3 W2 — no duplicate injection).
         if (!options.excludeCustomContext) {
-            const scopedCustom = scopeCustomContext(mode.customContext, options.answerType);
+            const scopedCustom = scopeCustomContext(mode.userPrompt, options.answerType);
             if (scopedCustom.sensitiveDropped) {
                 console.warn('[ModeContextRetriever] dropped sensitive customContext chunk(s) — not relevant to answer type', {
                     answerType: options.answerType,

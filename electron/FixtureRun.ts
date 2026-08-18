@@ -507,9 +507,11 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
         if (modeKindEnv) {
             try {
                 // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const { ModesManager, MODE_TEMPLATES } = require('./services/ModesManager');
+                const { ModesManager } = require('./services/ModesManager');
                 // eslint-disable-next-line @typescript-eslint/no-var-requires
                 const { normalizeModeKind, modeKindToTemplateType } = require('./services/modes/ModeKind');
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                const { FACTORY_MODE_PRESETS } = require('./services/modes/factoryModePresets');
                 const kind = normalizeModeKind(modeKindEnv);
                 const modesManager = ModesManager.getInstance();
                 let match = modesManager.getModes().find(
@@ -520,10 +522,12 @@ export async function initFixtureRun(appState: FixtureRunAppState): Promise<void
                     // Self-sufficiency: create the mode from its factory preset via the
                     // same API the modes:create IPC handler uses — createMode() delegates
                     // to createModeFromPreset({ presetId: templateType, ... }), which
-                    // seeds prompt/settings/sections from FACTORY_MODE_PRESETS.
+                    // seeds prompt/settings/sections from FACTORY_MODE_PRESETS. The
+                    // activation label is resolved from the same factory catalog
+                    // (the retired MODE_TEMPLATES table was a duplicate of it).
                     const templateType = modeKindToTemplateType(kind);
-                    const label = MODE_TEMPLATES.find(
-                        (t: { type: string; label: string }) => t.type === templateType,
+                    const label = FACTORY_MODE_PRESETS.find(
+                        (p: { templateType: string; label: string }) => p.templateType === templateType,
                     )?.label ?? templateType;
                     match = modesManager.createMode({ name: label, templateType });
                     fixtureLog('mode_created', {

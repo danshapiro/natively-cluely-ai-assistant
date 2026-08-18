@@ -48,7 +48,7 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
     id: FAKE_MODE_ID,
     name: 'Fake',
     templateType: 'sales',
-    customContext: 'CUSTOM_CONTEXT_SENTINEL',
+    userPrompt: 'CUSTOM_CONTEXT_SENTINEL',
     isCustom: true,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -110,7 +110,7 @@ test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) fr
     name: 'Fake Sensitive',
     templateType: 'recruiting',
     // Two chunks: one benign style note, one sensitive salary line.
-    customContext: 'Keep answers concise and structured.\n\nMy current CTC is 30 LPA and target is 45 LPA.',
+    userPrompt: 'Keep answers concise and structured.\n\nMy current CTC is 30 LPA and target is 45 LPA.',
     isCustom: true,
     createdAt: Date.now(),
     updatedAt: Date.now(),

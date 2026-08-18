@@ -14,40 +14,51 @@ import { MODE_TRIGGERS } from '../dynamic-actions/DynamicActionDetector';
 
 export const FACTORY_MODE_PRESET_VERSION = 1;
 
+// The note-section catalog for seeded modes. Content moved verbatim (title,
+// description, and order) from the retired ModesManager.TEMPLATE_NOTE_SECTIONS
+// table so existing seeded sections and meeting-summary expectations are
+// unchanged.
 export const FACTORY_NOTE_SECTIONS: Record<string, ModeSummarySection[]> = {
     general: [
-        { title: 'What changed', description: 'Concrete outcomes, updates, or shifts from the meeting.' },
-        { title: 'Decisions', description: 'Confirmed decisions only.' },
-        { title: 'Action items', description: 'Follow-ups with owner/deadline when present.' },
+        { title: 'What changed', description: 'Concrete outcomes, updates, or shifts from the meeting — not generic discussion.' },
+        { title: 'Decisions', description: 'Confirmed decisions only. Do not include options that were merely discussed.' },
+        { title: 'Action items', description: 'Follow-ups with owner/deadline when present. Mark unknown owner/deadline as absent.' },
         { title: 'Open questions', description: 'Questions that remain unresolved, deferred, or need follow-up.' },
         { title: 'Risks / blockers', description: 'Blockers, dependencies, privacy concerns, timeline risks, or unresolved constraints.' },
         { title: 'Notes', description: 'Useful supporting context that does not fit a stronger outcome section.' },
     ],
     sales: [
-        { title: 'Account context', description: 'Company, stakeholders, use case, current workflow, and business context.' },
+        { title: 'Account context', description: 'Company, stakeholders, use case, team size, current workflow, and business context.' },
         { title: 'Pain points', description: 'Customer pain, needs, current gaps, and why the problem matters.' },
         { title: 'Buying signals', description: 'Positive intent, urgency, evaluation signals, pilot/trial interest, or expansion signals.' },
         { title: 'Objections', description: 'Concerns about price, competitors, timing, security, procurement, or fit.' },
+        { title: 'Budget / timeline / authority', description: 'Budget, approval process, economic buyer, timeline, procurement, or decision criteria.' },
         { title: 'Next steps', description: 'Specific sales follow-ups, owners, deadlines, and promised materials.' },
+        { title: 'Follow-up email', description: 'Facts that should be included in a concise customer follow-up email.' },
     ],
     recruiting: [
         { title: 'Candidate profile', description: 'Candidate background, experience, current role, motivations, and logistics.' },
         { title: 'Role fit', description: 'Evidence for or against fit with the role, team, and level.' },
         { title: 'Strengths', description: 'Concrete strengths shown in answers or experience.' },
         { title: 'Concerns', description: 'Risks, gaps, inconsistencies, or follow-up areas.' },
+        { title: 'Compensation / logistics', description: 'Compensation, notice period, availability, location, visa, timeline, or constraints.' },
         { title: 'Next steps', description: 'Recruiting follow-ups, owners, deadlines, next interview stage, or materials.' },
+        { title: 'Follow-up draft', description: 'Information that should appear in the recruiter or candidate follow-up.' },
     ],
     'team-meet': [
         { title: 'Progress since last sync', description: 'Team member progress, shipped work, changed status, and notable updates.' },
         { title: 'Decisions', description: 'Decisions and agreements reached by the team.' },
         { title: 'Owners and next steps', description: 'Concrete next steps, owners, dependencies, and deadlines if stated.' },
         { title: 'Blockers', description: 'Anything blocked, delayed, at risk, or requiring escalation.' },
+        { title: 'Dependencies', description: 'Cross-team handoffs, external dependencies, or sequencing constraints.' },
         { title: 'Follow-up needed', description: 'Follow-ups that should happen after the meeting even if not assigned.' },
     ],
     'looking-for-work': [
         { title: 'Opportunity summary', description: 'Company, role, team, interview stage, and opportunity context.' },
+        { title: 'Company / role details', description: 'Role responsibilities, compensation, logistics, process, and requirements.' },
         { title: 'Fit signals', description: 'Evidence that my experience or preferences fit the opportunity.' },
         { title: 'Concerns', description: 'Risks, gaps, objections, or areas to prepare for.' },
+        { title: 'Referral / follow-up', description: 'Referral requests, thank-you notes, materials to send, or networking follow-up.' },
         { title: 'Next steps', description: 'Concrete next steps, owners, dates, and preparation items.' },
     ],
     'technical-interview': [
@@ -55,13 +66,22 @@ export const FACTORY_NOTE_SECTIONS: Record<string, ModeSummarySection[]> = {
         { title: 'Approach', description: 'Candidate approach, algorithm, system design, alternatives, and tradeoffs.' },
         { title: 'Correctness', description: 'Correctness reasoning, edge cases, bugs found, or unresolved correctness issues.' },
         { title: 'Complexity', description: 'Time/space complexity, scaling assumptions, and performance tradeoffs.' },
-        { title: 'Hiring signal', description: 'Overall hire/no-hire signal and evidence.' },
+        { title: 'Code quality', description: 'Implementation quality, readability, structure, testing, and maintainability.' },
+        { title: 'Communication', description: 'How clearly the candidate explained reasoning and handled feedback.' },
+        { title: 'Strengths', description: 'Concrete positive signals from the interview.' },
+        { title: 'Weaknesses', description: 'Concrete gaps, missed cases, or areas to improve.' },
+        { title: 'Hiring signal', description: 'Overall hire/no-hire signal and evidence; avoid inventing a final decision.' },
+        { title: 'Follow-up', description: 'Next steps, additional questions, take-home, or interviewer follow-up.' },
     ],
     lecture: [
         { title: 'Core concepts', description: 'Main concepts, frameworks, and claims from the lecture.' },
         { title: 'Definitions', description: 'Terms, definitions, formulas, and distinctions introduced.' },
         { title: 'Examples', description: 'Concrete examples, analogies, demonstrations, or case studies.' },
+        { title: 'Formulas / steps', description: 'Procedures, equations, workflows, or step-by-step methods.' },
+        { title: 'Things to memorize', description: 'Facts, definitions, formulas, or lists that should be memorized.' },
+        { title: 'Confusing points', description: 'Ambiguous or confusing ideas that need review.' },
         { title: 'Questions to review', description: 'Open questions, exam prep prompts, or self-study questions.' },
+        { title: 'Study summary', description: 'Concise study-focused recap of what matters most.' },
     ],
     'dnd-dm-helper': [
         { title: 'Scene state', description: 'Where the party is, what is happening, and which NPCs or factions matter.' },
@@ -80,9 +100,9 @@ const DM_DYNAMIC_ACTIONS: ModeDynamicActionTrigger[] = [
         priority: 0.9,
         promptInstruction: 'Advise the DM on a fair, fast table ruling. Keep it concise and offer a consequence if useful.',
         patterns: [
-            { kind: 'phrase', value: 'rules question' },
-            { kind: 'phrase', value: 'can I do that' },
-            { kind: 'regex', value: '\\b(ability check|saving throw|advantage|disadvantage|dc\\s?\\d+|rules as written)\\b' },
+            { id: 'dm-rules-question:pattern:0', kind: 'phrase', value: 'rules question' },
+            { id: 'dm-rules-question:pattern:1', kind: 'phrase', value: 'can I do that' },
+            { id: 'dm-rules-question:pattern:2', kind: 'regex', value: '\\b(ability check|saving throw|advantage|disadvantage|dc\\s?\\d+|rules as written)\\b' },
         ],
         answerStyle: { maxWords: 90, format: 'bullets', tone: 'helpful' },
     },
@@ -94,9 +114,9 @@ const DM_DYNAMIC_ACTIONS: ModeDynamicActionTrigger[] = [
         priority: 0.86,
         promptInstruction: 'Offer a DM-facing scene transition, clue, complication, or NPC move without taking agency from players.',
         patterns: [
-            { kind: 'phrase', value: 'what do I see' },
-            { kind: 'phrase', value: 'what do you do' },
-            { kind: 'regex', value: '\\b(long pause|awkward silence|scene break|where do we go next|roll initiative)\\b' },
+            { id: 'dm-scene-break:pattern:0', kind: 'phrase', value: 'what do I see' },
+            { id: 'dm-scene-break:pattern:1', kind: 'phrase', value: 'what do you do' },
+            { id: 'dm-scene-break:pattern:2', kind: 'regex', value: '\\b(long pause|awkward silence|scene break|where do we go next|roll initiative)\\b' },
         ],
         answerStyle: { maxWords: 110, format: 'bullets', tone: 'evocative' },
     },
@@ -121,7 +141,7 @@ function legacyDynamicActionsFor(modeId: string): ModeDynamicActionTrigger[] {
         label: trigger.label,
         priority: trigger.priority,
         promptInstruction: trigger.promptInstruction,
-        patterns: trigger.patterns.map(pattern => ({ kind: 'regex' as const, value: pattern.source })),
+        patterns: trigger.patterns.map((pattern, index) => ({ id: `${trigger.type}:pattern:${index}`, kind: 'regex' as const, value: pattern.source })),
         answerStyle: trigger.answerStyle,
     }));
 }
@@ -148,7 +168,7 @@ function makePreset(params: {
     icon: string;
     category: string;
     systemPrompt: string;
-    customContext?: string;
+    userPrompt?: string;
     dynamicActions?: ModeDynamicActionTrigger[];
     transcriptPolicy?: any;
     routingProfile?: any;
@@ -168,7 +188,7 @@ function makePreset(params: {
             modeKind: params.id as any,
             templateType: params.id,
             systemPrompt: params.systemPrompt,
-            customContext: params.customContext ?? '',
+            userPrompt: params.userPrompt ?? '',
             triggerConfig: params.triggerConfig ? { ...DEFAULT_MODE_TRIGGER_CONFIG, ...params.triggerConfig } : DEFAULT_MODE_TRIGGER_CONFIG,
             transcriptPolicy: params.transcriptPolicy ?? DEFAULT_TRANSCRIPT_POLICY,
             dynamicActions: params.dynamicActions ?? legacyDynamicActionsFor(params.id),
@@ -202,8 +222,7 @@ export const FACTORY_MODE_PRESETS: ModePreset[] = [
         routingProfile: {
             fallbackLiveAnswerType: 'dm_advice_answer',
             fallbackManualAnswerType: 'dm_advice_answer',
-            requiredContextLayers: ['live_transcript', 'custom_context', 'reference_files', 'active_mode'],
-            forbiddenContextLayers: ['resume', 'jd', 'negotiation'],
+            requiredContextLayers: ['live_transcript', 'documents', 'active_mode'],
         },
     }),
 ];

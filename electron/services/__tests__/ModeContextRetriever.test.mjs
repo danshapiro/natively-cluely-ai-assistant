@@ -14,7 +14,7 @@ const mode = {
   id: 'mode_sales',
   name: 'Sales <Mode>',
   templateType: 'sales',
-  customContext: 'Always connect pricing to implementation risk and procurement timing.',
+  userPrompt: 'Always connect pricing to implementation risk and procurement timing.',
   isActive: true,
   createdAt: 'now',
 };
@@ -112,7 +112,7 @@ const sensitiveCustomMode = {
   // Two chunks: one benign+relevant, one sensitive salary line. Both lexically
   // match a query mentioning "compensation" + "process" so retrieval can't drop
   // the salary line for mere irrelevance — only the answerType gate should.
-  customContext: 'Our interview process emphasizes system design and ownership.\n\nMy current compensation is 30 LPA and my target is 45 LPA.',
+  userPrompt: 'Our interview process emphasizes system design and ownership.\n\nMy current compensation is 30 LPA and my target is 45 LPA.',
   isActive: true,
   createdAt: 'now',
 };

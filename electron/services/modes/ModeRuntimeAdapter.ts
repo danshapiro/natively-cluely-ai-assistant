@@ -15,7 +15,7 @@ export interface ModeRuntimeSnapshot {
     templateType: string;
     prompt: {
         systemPrompt: string;
-        customContext: string;
+        userPrompt: string;
     };
     triggerConfig: ModeSettings['triggerConfig'];
     transcriptPolicy: ModeSettings['transcriptPolicy'];
@@ -30,7 +30,6 @@ export function buildModeRuntimeSnapshot(params: {
     savedSettings?: Partial<ModeSettings> | null;
     noteSections?: any[];
     presetFallback?: ModePreset;
-    legacyTriggerConfig?: Partial<ModeSettings['triggerConfig']> | null;
 }): ModeRuntimeSnapshot {
     const row = params.modeRow ?? {};
     const modeId = String(row.id ?? '');
@@ -43,8 +42,7 @@ export function buildModeRuntimeSnapshot(params: {
         ...fallbackSettings,
         modeKind: normalizeModeKind(row.mode_kind ?? row.template_type ?? fallbackSettings?.modeKind),
         templateType: row.template_type ?? fallbackSettings?.templateType,
-        customContext: row.custom_context ?? fallbackSettings?.customContext ?? '',
-        triggerConfig: (params.legacyTriggerConfig ?? fallbackSettings?.triggerConfig) as any,
+        userPrompt: row.user_prompt ?? fallbackSettings?.userPrompt ?? '',
     });
 
     const modeKind = normalizeModeKind(row.mode_kind ?? normalized.modeKind ?? row.template_type);
@@ -59,7 +57,7 @@ export function buildModeRuntimeSnapshot(params: {
         templateType: row.template_type ?? normalized.templateType ?? modeKindToTemplateType(modeKind),
         prompt: {
             systemPrompt: normalized.systemPrompt,
-            customContext: normalized.customContext || String(row.custom_context ?? ''),
+            userPrompt: normalized.userPrompt,
         },
         triggerConfig: {
             ...normalized.triggerConfig,

@@ -37,15 +37,15 @@ function installActiveMode(mode) {
     return manager;
 }
 
-const makeMode = ({ name = 'Sales Push', templateType = 'sales', customContext = '' } = {}) => ({
-    id: `mode_${templateType}_test`, name, templateType, customContext,
+const makeMode = ({ name = 'Sales Push', templateType = 'sales', userPrompt = '' } = {}) => ({
+    id: `mode_${templateType}_test`, name, templateType, userPrompt,
     isActive: true, createdAt: '2026-05-14T00:00:00.000Z',
 });
 
 describe('W2: getActiveModePinnedInstructions', () => {
     test('returns the customContext deterministically (no retrieval scoring)', () => {
         const mgr = installActiveMode(makeMode({
-            customContext: 'Always position our premium tier first. Mention the Q3 case study.',
+            userPrompt: 'Always position our premium tier first. Mention the Q3 case study.',
         }));
         const pinned = mgr.getActiveModePinnedInstructions('sales_answer');
         assert.match(pinned, /premium tier first/);
@@ -55,14 +55,14 @@ describe('W2: getActiveModePinnedInstructions', () => {
     test('returns empty when no mode is active or customContext is blank', () => {
         const none = installActiveMode(null);
         assert.equal(none.getActiveModePinnedInstructions(), '');
-        const blank = installActiveMode(makeMode({ customContext: '   ' }));
+        const blank = installActiveMode(makeMode({ userPrompt: '   ' }));
         assert.equal(blank.getActiveModePinnedInstructions(), '');
     });
 
     test('sensitive chunks are dropped for non-negotiation answers, kept for negotiation', () => {
         const mgr = installActiveMode(makeMode({
             templateType: 'looking-for-work', name: 'Job Hunt',
-            customContext: 'Prefer concise answers.\nMy salary floor is $180k — never accept less.',
+            userPrompt: 'Prefer concise answers.\nMy salary floor is $180k — never accept less.',
         }));
         const coding = mgr.getActiveModePinnedInstructions('coding_question_answer');
         assert.doesNotMatch(coding, /180k/);
@@ -72,7 +72,7 @@ describe('W2: getActiveModePinnedInstructions', () => {
 
     test('caps at ~1,200 chars', () => {
         const mgr = installActiveMode(makeMode({
-            customContext: 'pitch the integration story. '.repeat(200),
+            userPrompt: 'pitch the integration story. '.repeat(200),
         }));
         const pinned = mgr.getActiveModePinnedInstructions('sales_answer');
         assert.ok(pinned.length <= 1_300, `len=${pinned.length}`);
@@ -82,7 +82,7 @@ describe('W2: getActiveModePinnedInstructions', () => {
     test('custom (user-built) modes surface their name', () => {
         const mgr = installActiveMode(makeMode({
             name: 'Hackathon Judge', templateType: 'general',
-            customContext: 'Score each pitch on novelty and feasibility.',
+            userPrompt: 'Score each pitch on novelty and feasibility.',
         }));
         const pinned = mgr.getActiveModePinnedInstructions();
         assert.match(pinned, /^Mode: Hackathon Judge\n/);
@@ -138,7 +138,7 @@ describe('W2: PromptAssembler pinned block', () => {
 describe('W2: retrieval dedupe (excludeCustomContext)', () => {
     test('retrieve with excludeCustomContext=true returns reference-file snippets only', () => {
         const retriever = new ModeContextRetriever();
-        const mode = makeMode({ customContext: 'premium tier positioning matters most here' });
+        const mode = makeMode({ userPrompt: 'premium tier positioning matters most here' });
         const files = [{
             id: 'f1', modeId: mode.id, fileName: 'pricing.md', createdAt: '',
             content: 'premium tier positioning details: the enterprise plan includes SSO and audit logs.',

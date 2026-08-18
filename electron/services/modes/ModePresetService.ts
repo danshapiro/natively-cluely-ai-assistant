@@ -34,7 +34,6 @@ export interface ModeExportPayload {
 export class ModePresetService {
     constructor(
         private readonly db: DatabaseManager = DatabaseManager.getInstance(),
-        private readonly legacyTriggerConfigsProvider: () => Record<string, unknown> | undefined = () => undefined,
     ) {}
 
     public ensureSeeded(): { complete: boolean; warnings: Array<{ severity: 'warning'; code: string; modeId?: string }> } {
@@ -64,11 +63,10 @@ export class ModePresetService {
             const parsed = safeParseModeSettingsJson(row.settings_json);
             if (parsed.warning) warnings.push({ severity: 'warning', code: parsed.warning, modeId: row.id });
             const hasSavedTriggerConfig = Boolean(parsed.settings && typeof (parsed.settings as any).triggerConfig === 'object' && (parsed.settings as any).triggerConfig);
-            const legacyTriggerConfig = this.getLegacyTriggerConfigForRow(row);
             const fallback = this.findPresetForRow(row);
             const effectiveTriggerConfig = (hasSavedTriggerConfig
                 ? (parsed.settings as any).triggerConfig
-                : legacyTriggerConfig) as ModeTriggerConfig | undefined;
+                : undefined) as ModeTriggerConfig | undefined;
             const transcriptPolicy = effectiveTriggerConfig
                 ? this.mergeTranscriptPolicyFromTriggerConfig((parsed.settings ?? fallback.settings).transcriptPolicy, effectiveTriggerConfig)
                 : undefined;
@@ -87,18 +85,17 @@ export class ModePresetService {
                 hasEmptySavedDynamicActions &&
                 fallback.settings.dynamicActions.length > 0
             );
-            if (!parsed.settings || (!hasSavedTriggerConfig && legacyTriggerConfig) || shouldSyncTranscriptPolicy || shouldBackfillDynamicActions) {
+            if (!parsed.settings || shouldSyncTranscriptPolicy || shouldBackfillDynamicActions) {
                 const settings = normalizeModeSettings({
                     ...(parsed.settings ?? fallback.settings),
-                    customContext: row.custom_context ?? fallback.settings.customContext,
-                    ...(!hasSavedTriggerConfig && legacyTriggerConfig ? { triggerConfig: legacyTriggerConfig as ModeTriggerConfig } : {}),
+                    userPrompt: row.user_prompt ?? fallback.settings.userPrompt,
                     ...(shouldSyncTranscriptPolicy && transcriptPolicy ? { transcriptPolicy } : {}),
                     ...(shouldBackfillDynamicActions ? { dynamicActions: fallback.settings.dynamicActions } : {}),
                 }, fallback.settings);
                 this.db.applyModeSettingsMutation({
                     modeId: row.id,
                     settingsJson: JSON.stringify(settings),
-                    customContext: settings.customContext,
+                    userPrompt: settings.userPrompt,
                     templateType: row.template_type ?? fallback.templateType,
                     modeKind: settings.modeKind,
                     presetId: classification.ownership === 'builtin' ? fallback.id : null,
@@ -114,7 +111,7 @@ export class ModePresetService {
                 id: stableId,
                 name: preset.label,
                 templateType: preset.templateType,
-                customContext: preset.settings.customContext,
+                userPrompt: preset.settings.userPrompt,
                 settingsJson: JSON.stringify(preset.settings),
                 presetId: preset.id,
                 presetVersion: preset.version,
@@ -161,7 +158,7 @@ export class ModePresetService {
             id,
             name: params.name.trim() || preset.label,
             templateType: modeKindToTemplateType(settings.modeKind),
-            customContext: settings.customContext,
+            userPrompt: settings.userPrompt,
             settingsJson: JSON.stringify(settings),
             presetId: preset.id,
             presetVersion: preset.version,
@@ -179,7 +176,7 @@ export class ModePresetService {
                 sortOrder: i,
             });
         });
-        return { id, name: params.name.trim() || preset.label, templateType: modeKindToTemplateType(settings.modeKind), customContext: settings.customContext, isActive: false, createdAt: new Date().toISOString() };
+        return { id, name: params.name.trim() || preset.label, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() };
     }
 
     public getRuntimeSnapshot(modeId: string): ModeRuntimeSnapshot | null {
@@ -190,7 +187,6 @@ export class ModePresetService {
             modeRow: row,
             noteSections: this.db.getNoteSections(modeId),
             presetFallback: preset,
-            legacyTriggerConfig: this.getLegacyTriggerConfigForRow(row),
         });
     }
 
@@ -216,14 +212,14 @@ export class ModePresetService {
         return this.db.applyModeSettingsMutation({
             modeId,
             settingsJson: JSON.stringify(settings),
-            customContext: settings.customContext,
+            userPrompt: settings.userPrompt,
             templateType: modeKindToTemplateType(settings.modeKind),
             modeKind: settings.modeKind,
             expectedRevision,
         });
     }
 
-    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: string; customContext?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+    public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
         const row = this.db.getModes().find((m: any) => m.id === id);
         if (!row) return { success: false, error: 'mode_not_found' };
         const fallback = this.findPresetForRow(row);
@@ -232,17 +228,17 @@ export class ModePresetService {
         const templateChanged = updates.templateType !== undefined && nextKind !== normalizeModeKind(row.mode_kind ?? row.template_type);
         const nextPreset = templateChanged ? this.getPresetForKind(nextKind) : fallback;
         const settings = templateChanged
-            ? clonePresetToModeSettings(nextPreset, updates.customContext !== undefined ? { customContext: updates.customContext } : {})
+            ? clonePresetToModeSettings(nextPreset, updates.userPrompt !== undefined ? { userPrompt: updates.userPrompt } : {})
             : normalizeModeSettings({
                 ...(parsed.settings ?? fallback.settings),
                 modeKind: nextKind,
                 templateType: modeKindToTemplateType(nextKind),
-                customContext: updates.customContext ?? row.custom_context ?? '',
+                userPrompt: updates.userPrompt ?? row.user_prompt ?? '',
             }, fallback.settings);
         const result = this.db.applyModeSettingsMutation({
             modeId: id,
             settingsJson: JSON.stringify(settings),
-            customContext: settings.customContext,
+            userPrompt: settings.userPrompt,
             templateType: settings.templateType,
             modeKind: settings.modeKind,
             name: updates.name,
@@ -265,7 +261,7 @@ export class ModePresetService {
         return this.db.applyModeSettingsMutation({
             modeId,
             settingsJson: JSON.stringify(settings),
-            customContext: settings.customContext,
+            userPrompt: settings.userPrompt,
             templateType: modeKindToTemplateType(settings.modeKind),
             modeKind: settings.modeKind,
             presetId: preset.id,
@@ -297,7 +293,7 @@ export class ModePresetService {
                     modeKind: snapshot.modeKind,
                     templateType: snapshot.templateType,
                     systemPrompt: snapshot.prompt.systemPrompt,
-                    customContext: snapshot.prompt.customContext,
+                    userPrompt: snapshot.prompt.userPrompt,
                     triggerConfig: snapshot.triggerConfig,
                     transcriptPolicy: snapshot.transcriptPolicy,
                     dynamicActions: snapshot.dynamicActions,
@@ -323,7 +319,7 @@ export class ModePresetService {
             id,
             name,
             templateType: modeKindToTemplateType(settings.modeKind),
-            customContext: settings.customContext,
+            userPrompt: settings.userPrompt,
             settingsJson: JSON.stringify(settings),
             presetId: null,
             presetVersion: 0,
@@ -341,7 +337,7 @@ export class ModePresetService {
                 sortOrder: i,
             });
         });
-        const mode = { id, name, templateType: modeKindToTemplateType(settings.modeKind), customContext: settings.customContext, isActive: false, createdAt: new Date().toISOString() };
+        const mode = { id, name, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() };
         return { success: true, mode, referenceFilesIncluded: false };
     }
 
@@ -374,32 +370,5 @@ export class ModePresetService {
                 sortOrder: i,
             });
         });
-    }
-
-    private getLegacyTriggerConfigForRow(row: any): Partial<ModeTriggerConfig> | null {
-        let configs: Record<string, unknown> | undefined;
-        try {
-            configs = this.legacyTriggerConfigsProvider();
-        } catch {
-            return null;
-        }
-        if (!configs || typeof configs !== 'object') return null;
-
-        const normalizedKind = normalizeModeKind(row.mode_kind ?? row.template_type ?? row.id);
-        const candidateKeys = [
-            row.id,
-            row.mode_kind,
-            row.template_type,
-            normalizedKind,
-            modeKindToTemplateType(normalizedKind),
-        ]
-            .filter((key): key is string => typeof key === 'string' && key.length > 0)
-            .filter((key, index, keys) => keys.indexOf(key) === index);
-
-        for (const key of candidateKeys) {
-            const config = configs[key];
-            if (config && typeof config === 'object') return config as Partial<ModeTriggerConfig>;
-        }
-        return null;
     }
 }

@@ -15,7 +15,7 @@ import { ModeContextRetriever } from '../../dist-electron/electron/services/Mode
 
 /**
  * @param {object} params
- * @param {{ id: string, name: string, templateType: string, customContext: string }} params.mode
+ * @param {{ id: string, name: string, templateType: string, userPrompt: string }} params.mode
  * @param {Array<{ id: string, modeId: string, fileName: string, content: string }>} params.files
  * @param {string} params.query
  * @param {string} [params.transcript]
@@ -28,7 +28,7 @@ export function runScenario({ mode, files, query, transcript, tokenBudget }) {
       id: mode.id,
       name: mode.name,
       templateType: mode.templateType,
-      customContext: mode.customContext ?? '',
+      userPrompt: mode.userPrompt ?? '',
       isActive: true,
       createdAt: '2026-05-15T00:00:00.000Z',
     },
@@ -41,12 +41,12 @@ export function runScenario({ mode, files, query, transcript, tokenBudget }) {
 /**
  * Builds a mode object that mimics what ModesManager.getActiveMode returns.
  */
-export function makeMode(id, templateType, customContext = '') {
+export function makeMode(id, templateType, userPrompt = '') {
   return {
     id,
     name: templateType,
     templateType,
-    customContext,
+    userPrompt,
   };
 }
 
