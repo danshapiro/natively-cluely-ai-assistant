@@ -1,0 +1,47 @@
+{
+  "success": true,
+  "nothingToPort": true,
+  "alreadyPorted": false,
+  "alreadyCleaned": true,
+  "dbPath": "C:\\Users\\dan\\AppData\\Roaming\\Iago\\iago.db",
+  "backupPath": "C:\\Users\\dan\\AppData\\Roaming\\Iago\\iago.db.before-modes-profile-unification.2026-08-19T05-43-00-917Z.bak",
+  "modeId": null,
+  "modeName": null,
+  "modeKind": null,
+  "documentsLinked": 0,
+  "pinnedDocuments": 0,
+  "unpinnedDocuments": 0,
+  "sourceCounts": {},
+  "userProfileColumnLengths": {
+    "structured_json": 0,
+    "compact_persona": 0,
+    "intro_short": 0,
+    "intro_interview": 0
+  },
+  "knowledgeDocumentCounts": {},
+  "companyDossierCounts": {
+    "rows": 0,
+    "chars": 0
+  },
+  "negotiationScriptCounts": {
+    "rows": 0,
+    "chars": 0
+  },
+  "knowledgeNodeCounts": {
+    "rows": 0,
+    "chars": 0
+  },
+  "droppedLegacyTables": [
+    "user_profile",
+    "resume_nodes",
+    "profile_custom_notes",
+    "profile_persona",
+    "knowledge_documents",
+    "company_dossiers",
+    "negotiation_scripts",
+    "knowledge_nodes"
+  ],
+  "allNonEmptySourcesPreserved": false,
+  "pinnedBudgetExceeded": false,
+  "overflowPinnedAsUnpinned": []
+}
