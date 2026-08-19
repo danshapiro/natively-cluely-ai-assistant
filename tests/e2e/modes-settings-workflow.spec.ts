@@ -279,13 +279,18 @@ test('duplicate after a pending edit copies latest settings and document links',
 });
 
 test('switch modes after a pending edit never applies it to the other mode', async () => {
+    // Test 9 left the DUPLICATE selected; make the ORIGINAL selected again first
+    // (exact match — 'Curse of Strahd' is a substring of 'Curse of Strahd Copy').
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await page.getByText('User Prompt').first().isVisible();
+
     const textarea = page.locator('textarea').nth(1);
     const marker = `SWITCH-${Date.now()}`;
-    await textarea.fill(`for-dup-only. ${marker}`);
+    await textarea.fill(`for-source-only. ${marker}`);
 
-    // Immediately select the duplicate's list row, then the original again.
+    // Immediately switch to the duplicate.
     await page.getByText('Curse of Strahd Copy').first().click();
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(500);
 
     const dupSettingsAfterSwitch = await page.evaluate(async (id) => (window as any).electronAPI.modesGetSettings(id), duplicateModeId);
     expect(String(dupSettingsAfterSwitch?.settings?.userPrompt)).not.toContain('SWITCH-');
