@@ -163,10 +163,10 @@ test('change transcript windows and they persist', async () => {
 test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, no crash)', async () => {
     await page.getByRole('button', { name: /Add trigger/ }).click();
 
-    const label = page.locator('input[placeholder="Trigger label…"]');
+    const label = page.locator('input[placeholder="Trigger label…"]').last(); // preset ships default triggers; new row is last
     await label.fill('Initiative call');
 
-    const phraseInput = page.locator('input[placeholder="exact phrase…"]');
+    const phraseInput = page.locator('input[placeholder="exact phrase…"]').last();
     await phraseInput.fill('roll for initiative');
 
     await expect
@@ -179,10 +179,11 @@ test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, 
 
     // Add an invalid regex pattern: it must keep the action enabled for other
     // patterns and surface a warning near the row instead of crashing.
-    await page.getByRole('button', { name: /Add pattern/ }).click();
-    const kindToggle = page.getByRole('button', { name: /^Regex$/ }).first();
-    await kindToggle.click();
-    const regexInput = page.locator('input[placeholder="regular expression…"]');
+    await page.getByRole('button', { name: /Add pattern/ }).last().click();
+    // The kind segment pairs "Phrase"/"Regex" per pattern row; the new row is last,
+    // so use the last "Regex" button to flip its kind, then fill its regex input.
+    await page.getByRole('button', { name: 'Regex', exact: true }).last().click();
+    const regexInput = page.locator('input[placeholder="regular expression…"]').last();
     await regexInput.fill('(unclosed-group');
 
     await expect(
