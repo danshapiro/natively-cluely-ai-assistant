@@ -213,9 +213,10 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
     expect(docs.length).toBe(2);
 
     // Pin the Castle document through the UI pin toggle.
-    // Row structure: name span > flex-gap div > min-w-0 div > row div.
-    const castleRow = page.getByText('Castle Ravenloft.md').locator('xpath=../../..');
-    await castleRow.locator('button[title="Pin as permanent context"]').click();
+    // Flat row: span sits directly in the row div; pin toggle is hover-revealed.
+    const castleRow = page.getByText('Castle Ravenloft.md').locator('..');
+    await castleRow.hover();
+    await castleRow.locator('button[title="Pin document"]').click();
 
     await expect
         .poll(async () => {
@@ -225,8 +226,9 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
         .toBe(true);
 
     // Unpin again to prove round-tripping.
-    const pinnedRow = page.getByText('Castle Ravenloft.md').locator('xpath=../../..');
-    await pinnedRow.locator('button[title^="Unpin"]').click();
+    const pinnedRow = page.getByText('Castle Ravenloft.md').locator('..');
+    await pinnedRow.hover();
+    await pinnedRow.locator('button[title="Unpin document"]').click();
     await expect
         .poll(async () => {
             const ds = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
