@@ -56,6 +56,7 @@ const launcherPage = async (a: ElectronApplication): Promise<Page> => {
 
 test.beforeAll(async () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-modes-'));
+    fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ meetingDetectionEnabled: false }));
     app = await electron.launch({
         args: ['.'],
         cwd: process.cwd(),

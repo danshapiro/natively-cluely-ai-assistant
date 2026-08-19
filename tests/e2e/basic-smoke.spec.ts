@@ -23,6 +23,7 @@ test.describe.configure({ mode: 'serial' });
 
 const launchApp = async (): Promise<{ app: ElectronApplication; userDataDir: string }> => {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-smoke-'));
+    fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ meetingDetectionEnabled: false }));
     // Pin NODE_ENV: a user-level NODE_ENV=development (present on this machine) would
     // flip isDev and make windows target the Vite dev server (:5180) which nobody runs here.
     const env = { ...process.env, NODE_ENV: 'production', IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>;
