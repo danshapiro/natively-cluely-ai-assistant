@@ -23,8 +23,6 @@ let userDataDir: string;
 let createdModeId: string;
 let duplicateModeId: string;
 
-const api = () => (window as any).electronAPI;
-
 // Dismisses the first-run permissions toaster (aria-label "Dismiss"; the full
 // onboarding screen uses "Skip for now"). Waits/re-clicks until it's gone —
 // leaving it up silently races the Modes click (it intercepts pointer events).
@@ -119,14 +117,14 @@ test('open Modes settings, create a D&D DM Helper mode, and it selects it', asyn
 
     await expect(page.getByText('User Prompt').first()).toBeVisible();
 
-    const modes = await page.evaluate(() => api().modesGetAll());
+    const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
     const created = modes.find((m: any) => m.name === 'Curse of Strahd');
     expect(created, 'Curse of Strahd mode must exist').toBeTruthy();
     expect(['dnd-dm-helper', 'custom']).toContain(created.modeKind ?? created.templateType);
     createdModeId = created.id;
 
     // The persisted mode list must reflect the creation through IPC.
-    const modesList = await page.evaluate(() => api().modesGetAll());
+    const modesList = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
     expect(modesList.some((m: any) => m.id === createdModeId)).toBe(true);
 });
 
@@ -140,7 +138,7 @@ test('save a User Prompt (past the old 1200-char cap) and it persists with the r
     // Debounced queue flush: poll the persisted value through IPC.
     await expect
         .poll(async () => {
-            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
             return r?.settings?.userPrompt ?? '';
         }, { timeout: 15000 })
         .toBe(longPrompt);
@@ -155,7 +153,7 @@ test('change transcript windows and they persist', async () => {
 
     await expect
         .poll(async () => {
-            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
             const tp = r?.settings?.transcriptPolicy ?? {};
             return [tp.answerContextWindowSeconds, tp.fastGateWindowSeconds, tp.retrievalQueryWindowSeconds];
         }, { timeout: 15000 })
@@ -173,7 +171,7 @@ test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, 
 
     await expect
         .poll(async () => {
-            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
             const da = r?.settings?.dynamicActions ?? [];
             return da.length > 0 && JSON.stringify(da).includes('roll for initiative');
         }, { timeout: 15000 })
@@ -194,23 +192,23 @@ test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, 
     // The valid phrase pattern must still persist (siblings are not blocked).
     await expect
         .poll(async () => {
-            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
             return JSON.stringify(r?.settings?.dynamicActions ?? []).includes('roll for initiative');
         }, { timeout: 15000 })
         .toBe(true);
 });
 
 test('insert two documents via IPC, pin one through the UI, and unpin it', async () => {
-    const r1 = await page.evaluate(async (id) => api().modesAddTextDocument({
+    const r1 = await page.evaluate(async (id) => (window as any).electronAPI.modesAddTextDocument({
         modeId: id, displayName: 'Campaign notes.md', content: 'BAROVIA: The mists. Strahd watches.', pinned: false,
     }), createdModeId);
-    const r2 = await page.evaluate(async (id) => api().modesAddTextDocument({
+    const r2 = await page.evaluate(async (id) => (window as any).electronAPI.modesAddTextDocument({
         modeId: id, displayName: 'Castle Ravenloft.md', content: 'The Tome of Strahd lies in the library.', pinned: false,
     }), createdModeId);
     expect(r1?.success).toBe(true);
     expect(r2?.success).toBe(true);
 
-    const docs = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+    const docs = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
     expect(docs.length).toBe(2);
 
     // Pin the Castle document through the UI pin toggle.
@@ -220,7 +218,7 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
 
     await expect
         .poll(async () => {
-            const ds = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+            const ds = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
             return ds.find((d: any) => d.displayName === 'Castle Ravenloft.md')?.pinned;
         }, { timeout: 15000 })
         .toBe(true);
@@ -230,7 +228,7 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
     await pinnedRow.locator('button[title*="Unpin"]').first().click();
     await expect
         .poll(async () => {
-            const ds = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+            const ds = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
             return ds.find((d: any) => d.displayName === 'Castle Ravenloft.md')?.pinned;
         }, { timeout: 15000 })
         .toBe(false);
@@ -246,7 +244,7 @@ test('duplicate after a pending edit copies latest settings and document links',
 
     await expect
         .poll(async () => {
-            const modes = await page.evaluate(() => api().modesGetAll());
+            const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
             const dup = modes.find((m: any) => m.name === 'Curse of Strahd Copy');
             if (!dup) return false;
             duplicateModeId = dup.id;
@@ -254,13 +252,13 @@ test('duplicate after a pending edit copies latest settings and document links',
         }, { timeout: 15000 })
         .toBe(true);
 
-    const dupSettings = await page.evaluate(async (id) => api().modesGetSettings(id), duplicateModeId);
+    const dupSettings = await page.evaluate(async (id) => (window as any).electronAPI.modesGetSettings(id), duplicateModeId);
     expect(String(dupSettings?.settings?.userPrompt)).toContain(pendingMarker);
 
     // Same document links with the same pin states; identical byte rows (no duplication).
     const [srcDocs, dupDocs] = await page.evaluate(async ([a, b]) => [
-        await api().modesGetDocuments(a),
-        await api().modesGetDocuments(b),
+        await (window as any).electronAPI.modesGetDocuments(a),
+        await (window as any).electronAPI.modesGetDocuments(b),
     ], [createdModeId, duplicateModeId]);
     expect(dupDocs.length).toBe(2);
     const srcDocIds = srcDocs.map((d: any) => d.documentId).sort();
@@ -280,13 +278,13 @@ test('switch modes after a pending edit never applies it to the other mode', asy
     await page.getByText('Curse of Strahd Copy').first().click();
     await page.waitForTimeout(300);
 
-    const dupSettingsAfterSwitch = await page.evaluate(async (id) => api().modesGetSettings(id), duplicateModeId);
+    const dupSettingsAfterSwitch = await page.evaluate(async (id) => (window as any).electronAPI.modesGetSettings(id), duplicateModeId);
     expect(String(dupSettingsAfterSwitch?.settings?.userPrompt)).not.toContain('SWITCH-');
 
     // The pending edit must still belong to the ORIGINAL mode.
     await expect
         .poll(async () => {
-            const src = await page.evaluate(async (id) => api().modesGetSettings(id), createdModeId);
+            const src = await page.evaluate(async (id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
             return String(src?.settings?.userPrompt ?? '');
         }, { timeout: 15000 })
         .toContain(marker);
