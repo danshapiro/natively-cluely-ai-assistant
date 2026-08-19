@@ -45,6 +45,18 @@ const skipOnboardingIfPresent = async (p: Page): Promise<void> => {
     }
 };
 
+// Pre-seed onboarding flags so the first-run permissions toaster / modes onboarding
+// never render in E2E (localStorage is empty on the fresh userData each run).
+const seedOnboardingFlags = async (p: Page): Promise<void> => {
+    await p.addInitScript(() => {
+        try {
+            localStorage.setItem('iago_perms_shown_v1', '1');
+            localStorage.setItem('iago_seen_modes_onboarding_v5', 'true');
+            localStorage.setItem('iago_seen_profile_onboarding_v1', 'true');
+        } catch {}
+    });
+};
+
 const launcherPage = async (a: ElectronApplication): Promise<Page> => {
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
@@ -68,6 +80,9 @@ test.beforeAll(async () => {
         env: { ...process.env, NODE_ENV: 'production', IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
     });
     page = await launcherPage(app);
+    await seedOnboardingFlags(page);
+    await page.reload();
+    await page.waitForLoadState('load');
     await skipOnboardingIfPresent(page);
 });
 
