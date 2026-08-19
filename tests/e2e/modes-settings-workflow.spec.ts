@@ -25,6 +25,17 @@ let duplicateModeId: string;
 
 const api = () => (window as any).electronAPI;
 
+// Dismisses the first-run permissions onboarding overlay if it appears.
+const skipOnboardingIfPresent = async (p: Page): Promise<void> => {
+    const skip = p.getByRole('button', { name: 'Skip for now' });
+    try {
+        await skip.waitFor({ state: 'visible', timeout: 4000 });
+        await skip.click();
+    } catch {
+        // overlay absent — fine on non-fresh userData
+    }
+};
+
 // The app opens several BrowserWindows; pin NODE_ENV so the windows load the
 // built dist renderer (a user-level NODE_ENV=development would otherwise send
 // them to the Vite dev server on :5180). firstWindow() can race into the
@@ -51,6 +62,7 @@ test.beforeAll(async () => {
         env: { ...process.env, NODE_ENV: 'production', IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
     });
     page = await launcherPage(app);
+    await skipOnboardingIfPresent(page);
 });
 
 test.afterAll(async () => {

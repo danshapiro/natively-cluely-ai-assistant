@@ -30,6 +30,17 @@ const launchApp = async (): Promise<{ app: ElectronApplication; userDataDir: str
     return { app, userDataDir };
 };
 
+// Dismisses the first-run permissions onboarding overlay if it appears.
+const skipOnboardingIfPresent = async (p: Page): Promise<void> => {
+    const skip = p.getByRole('button', { name: 'Skip for now' });
+    try {
+        await skip.waitFor({ state: 'visible', timeout: 4000 });
+        await skip.click();
+    } catch {
+        // overlay absent — fine on non-fresh userData
+    }
+};
+
 // The app opens several BrowserWindows (launcher/overlay/cropper/…). firstWindow()
 // can race and return the cropper; select the launcher page explicitly.
 const launcherPage = async (app: ElectronApplication): Promise<Page> => {
@@ -51,6 +62,7 @@ test('app window loads with a working preload bridge, Modes opens via IPC, and t
     let page: Page | null = null;
     try {
         page = await launcherPage(app);
+        await skipOnboardingIfPresent(page);
 
         // Preload proof: window.electronAPI must exist with modes channels.
         const bridge = await page.evaluate(() => {
@@ -101,6 +113,7 @@ test('modes settings panel opens and closes through real IPC', async () => {
     const { app } = await launchApp();
     try {
         const page = await launcherPage(app);
+        await skipOnboardingIfPresent(page);
 
         const modesButton = page.locator('button[title="Modes"]').first();
         await expect(modesButton).toBeVisible({ timeout: 15000 });
