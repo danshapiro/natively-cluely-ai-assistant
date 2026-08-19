@@ -537,7 +537,7 @@ test('mode migration/backfill preserves synthetic user data and ports legacy tri
   const settings = readModeSettings(dbPath, 'mode_campaign');
   writeArtifact('data-safety-after.json', after);
 
-  assert.equal(after.userVersion, 23);
+  assert.equal(after.userVersion, 24);
   assert.deepEqual(after.meetings, before.meetings);
   assert.deepEqual(after.transcripts, before.transcripts);
   assert.deepEqual(after.ai_interactions, before.ai_interactions);
@@ -612,7 +612,7 @@ test('mode migration/backfill preserves v10-v18 fixtures across the full upgrade
     const after = safetySnapshot(dbPath);
     const settings = readModeSettings(dbPath, 'mode_campaign');
 
-    assert.equal(after.userVersion, 23, `v${legacyVersion} user_version migrated`);
+    assert.equal(after.userVersion, 24, `v${legacyVersion} user_version migrated`);
     assert.deepEqual(after.meetings, before.meetings, `v${legacyVersion} meetings preserved`);
     assert.deepEqual(after.transcripts, before.transcripts, `v${legacyVersion} transcripts preserved`);
     assert.deepEqual(after.ai_interactions, before.ai_interactions, `v${legacyVersion} interactions preserved`);
@@ -1023,7 +1023,7 @@ test('legacy mode_reference_files backfill into deduped documents as unpinned li
 
   const db = new Database(dbPath, { readonly: true });
   try {
-    assert.equal(db.pragma('user_version', { simple: true }), 23);
+    assert.equal(db.pragma('user_version', { simple: true }), 24);
     const docs = db.prepare('SELECT * FROM documents').all();
     assert.equal(docs.length, 1);
     assert.equal(docs[0].content, 'SYNTH_CAMPAIGN_DOC_SENTINEL');
@@ -1076,7 +1076,7 @@ test('document migration prunes orphaned legacy reference files before linking, 
     withIndexStateTable: false,
   });
 
-  assert.equal(db.pragma('user_version', { simple: true }), 23,
+  assert.equal(db.pragma('user_version', { simple: true }), 24,
     'foreign-key enforcement cannot abort the migration once orphans are pruned');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents').get().n, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents').get().n, 1);
@@ -1126,7 +1126,7 @@ test('duplicate legacy index rows collapse onto one shared document without uniq
   const state = db.prepare('SELECT * FROM mode_document_index_state WHERE document_id = ?').get(docs[0].id);
   assert.equal(state.status, 'pending');
   assert.equal(state.chunk_count, 0);
-  assert.equal(db.pragma('user_version', { simple: true }), 23);
+  assert.equal(db.pragma('user_version', { simple: true }), 24);
   db.close();
 });
 
@@ -1202,7 +1202,7 @@ test('v22 chunk backfill is retry-safe when user_version fails to advance', (t) 
   db.pragma('user_version = 21');
   newDM(db, dbPath).runMigrations();
 
-  assert.equal(db.pragma('user_version', { simple: true }), 23, 'retry completes and re-advances the version');
+  assert.equal(db.pragma('user_version', { simple: true }), 24, 'retry completes and re-advances the version');
   assert.deepEqual(snapshot(), first, 'retry re-encountering migrated chunks leaves identical rows');
   db.close();
 });
@@ -1275,7 +1275,7 @@ test('document migration preserves Task 1 prompt outcomes when the fixture start
     withChunkTable: false,
   });
 
-  assert.equal(db.pragma('user_version', { simple: true }), 23);
+  assert.equal(db.pragma('user_version', { simple: true }), 24);
   const row = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_v20');
   assert.equal(row.user_prompt, 'v20 legacy prompt');
   const saved = JSON.parse(row.settings_json);
@@ -1289,7 +1289,7 @@ test('document migration preserves Task 1 prompt outcomes when the fixture start
 
 // ── Task 6: E2E user-data override + final legacy-table drop ───────────────
 
-test('IAGO_E2E_USER_DATA redirects the app DB into the E2E temp user-data dir; a fresh DB ends at v23 with only document tables', async (t) => {
+test('IAGO_E2E_USER_DATA redirects the app DB into the E2E temp user-data dir; a fresh DB ends at v24 with only document tables', async (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
 
   const defaultUserData = electronSetPaths.get('userData') ?? electronDefaults.userData;
@@ -1318,14 +1318,103 @@ test('IAGO_E2E_USER_DATA redirects the app DB into the E2E temp user-data dir; a
 
   const db = new Database(dbPath, { readonly: true });
   try {
-    assert.equal(db.pragma('user_version', { simple: true }), 23);
+    assert.equal(db.pragma('user_version', { simple: true }), 24);
     const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
     assert.equal(tableExists('mode_reference_files'), false);
     assert.equal(tableExists('mode_reference_chunks'), false);
     assert.equal(tableExists('mode_reference_index_state'), false);
     assert.equal(tableExists('documents'), true);
     assert.equal(tableExists('mode_documents'), true);
+    // Task 7: legacy profile storage is never created on a fresh install.
+    for (const legacy of [
+      'user_profile', 'resume_nodes', 'profile_custom_notes', 'profile_persona',
+      'knowledge_documents', 'company_dossiers', 'negotiation_scripts', 'knowledge_nodes',
+    ]) {
+      assert.equal(tableExists(legacy), false, `fresh DB must not create legacy table ${legacy}`);
+    }
   } finally {
     db.close();
   }
+});
+
+// ── Task 7: v23 → v24 legacy profile-table cleanup ──────────────────────────
+// The one-time local port (Task 9, committed audit) already moved useful
+// profile material into ordinary mode documents. v24 is pure cleanup: DROP
+// TABLE IF EXISTS, no reads, no transforms, no recreation.
+
+const LEGACY_PROFILE_TABLES = [
+  'user_profile',
+  'resume_nodes',
+  'profile_custom_notes',
+  'profile_persona',
+  'knowledge_documents',
+  'company_dossiers',
+  'negotiation_scripts',
+  'knowledge_nodes',
+];
+
+test('v24 cleanup migration drops legacy profile tables (content unported, never recreated) and leaves ordinary data intact', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-profile-table-cleanup-'));
+  const dbPath = path.join(userDataDir, 'iago.db');
+  const db = new Database(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE meetings (id TEXT PRIMARY KEY, title TEXT);
+      INSERT INTO meetings (id, title) VALUES ('meeting_keep', 'must survive cleanup');
+      CREATE TABLE user_profile (id INTEGER PRIMARY KEY, structured_json TEXT, compact_persona TEXT);
+      INSERT INTO user_profile (id, structured_json, compact_persona) VALUES (1, '{"v":1}', 'LEGACY_PERSONA_CONTENT');
+      CREATE TABLE resume_nodes (id INTEGER PRIMARY KEY, title TEXT);
+      INSERT INTO resume_nodes (id, title) VALUES (1, 'LEGACY_RESUME_NODE');
+      CREATE TABLE profile_custom_notes (id INTEGER PRIMARY KEY, content TEXT, updated_at TEXT);
+      INSERT INTO profile_custom_notes (id, content) VALUES (1, 'LEGACY_CUSTOM_NOTES');
+      CREATE TABLE profile_persona (id INTEGER PRIMARY KEY, content TEXT, updated_at TEXT);
+      INSERT INTO profile_persona (id, content) VALUES (1, 'LEGACY_PERSONA_NOTES');
+      CREATE TABLE knowledge_documents (id TEXT PRIMARY KEY);
+      INSERT INTO knowledge_documents (id) VALUES ('LEGACY_KNOWLEDGE_DOC');
+      CREATE TABLE company_dossiers (id TEXT PRIMARY KEY);
+      INSERT INTO company_dossiers (id) VALUES ('LEGACY_DOSSIER');
+      CREATE TABLE negotiation_scripts (id TEXT PRIMARY KEY);
+      INSERT INTO negotiation_scripts (id) VALUES ('LEGACY_NEGOTIATION');
+      CREATE TABLE knowledge_nodes (id TEXT PRIMARY KEY);
+      INSERT INTO knowledge_nodes (id) VALUES ('LEGACY_KNOWLEDGE_NODE');
+      PRAGMA user_version = 23;
+    `);
+
+    const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    for (const legacy of LEGACY_PROFILE_TABLES) {
+      assert.equal(tableExists(legacy), true, `fixture: ${legacy} present before migration`);
+    }
+
+    newDM(db, dbPath).runMigrations();
+
+    assert.equal(db.pragma('user_version', { simple: true }), 24);
+    for (const legacy of LEGACY_PROFILE_TABLES) {
+      assert.equal(tableExists(legacy), false, `${legacy} must be dropped by the v24 cleanup`);
+    }
+    // Ordinary product data is untouched by the cleanup.
+    assert.deepEqual(db.prepare('SELECT id, title FROM meetings').all(),
+      [{ id: 'meeting_keep', title: 'must survive cleanup' }]);
+  } finally {
+    db.close();
+  }
+});
+
+test('the v24 cleanup migration is DROP-only — it never reads or transforms profile content', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const source = fs.readFileSync(path.resolve(__dirname, '../../db/DatabaseManager.ts'), 'utf8');
+  // Locate the v23 → v24 block and assert its shape.
+  const blockStart = source.indexOf('if (version < 24)');
+  assert.ok(blockStart >= 0, 'v23 → v24 cleanup migration must exist');
+  const blockEnd = source.indexOf('user_version = 24', blockStart);
+  assert.ok(blockEnd > blockStart, 'v24 block must advance user_version');
+  const block = source.slice(blockStart, blockEnd);
+  for (const legacy of LEGACY_PROFILE_TABLES) {
+    assert.ok(block.includes(`DROP TABLE IF EXISTS ${legacy}`), `v24 must drop ${legacy}`);
+  }
+  // It must not read or copy content out of the legacy tables.
+  assert.doesNotMatch(block, /SELECT[\s\S]*?(user_profile|resume_nodes|profile_custom_notes|profile_persona|knowledge_documents|company_dossiers|negotiation_scripts|knowledge_nodes)/,
+    'v24 cleanup must not SELECT from legacy tables');
+  assert.doesNotMatch(block, /INSERT INTO/i, 'v24 cleanup must not copy/transform content — the one-time port already ran');
 });

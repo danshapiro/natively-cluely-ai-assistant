@@ -18,9 +18,11 @@ test('onboarding:get-flags IPC handler exists and maps to SettingsManager', () =
 
   assert.ok(handlerBlock.length > 0, 'onboarding:get-flags handler should exist');
   assert.match(handlerBlock, /sm\.get\('seenStartup'\)/);
-  assert.match(handlerBlock, /sm\.get\('seenProfileOnboarding'\)/);
   assert.match(handlerBlock, /sm\.get\('seenModesOnboarding'\)/);
   assert.match(handlerBlock, /sm\.get\('permsShown'\)/);
+  // Task 7: the Profile Intelligence onboarding flag is gone — the flag set
+  // must not re-grow a profile-specific entry.
+  assert.doesNotMatch(handlerBlock, /seenProfileOnboarding/);
 });
 
 test('onboarding:set-flag IPC handler exists and validates keys', () => {
@@ -29,8 +31,8 @@ test('onboarding:set-flag IPC handler exists and validates keys', () => {
 
   assert.ok(handlerBlock.length > 0, 'onboarding:set-flag handler should exist');
   assert.match(handlerBlock, /seenStartup/);
-  assert.match(handlerBlock, /seenProfileOnboarding/);
   assert.match(handlerBlock, /seenModesOnboarding/);
   assert.match(handlerBlock, /permsShown/);
   assert.match(handlerBlock, /SettingsManager\.getInstance\(\)\.set\(/);
+  assert.doesNotMatch(handlerBlock, /seenProfileOnboarding/);
 });

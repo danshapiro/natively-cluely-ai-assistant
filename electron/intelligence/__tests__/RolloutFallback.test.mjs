@@ -20,9 +20,9 @@ const DEFAULT_ON_KEYS = new Set([
 
 const expectedDefault = (key) => DEFAULT_ON_KEYS.has(key) ? true : false;
 
+// Task 7: profileTreeV2 removed with the Profile Intelligence surface.
 const FLAG_ENV = {
   intelligenceOsEnabled: 'IAGO_INTELLIGENCE_OS',
-  profileTreeV2: 'IAGO_PROFILE_TREE_V2',
   contextRouterV2: 'IAGO_CONTEXT_ROUTER_V2',
   liveTranscriptBrain: 'IAGO_LIVE_TRANSCRIPT_BRAIN',
   promptAssemblerV2: 'IAGO_PROMPT_ASSEMBLER_V2',
@@ -91,10 +91,10 @@ describe('Rollout — enabled mode (per-flag, independent)', () => {
   test('the recommended rollout order is all independently gated (no hard coupling)', () => {
     // Enable the first few in the spec's recommended order; later ones stay off.
     process.env.IAGO_INTELLIGENCE_TRACE = 'on';
-    process.env.IAGO_PROFILE_TREE_V2 = 'on';
+    process.env.IAGO_CONTEXT_ROUTER_V2 = 'on';
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('trace'), true);
-    assert.equal(isIntelligenceFlagEnabled('profileTreeV2'), true);
+    assert.equal(isIntelligenceFlagEnabled('contextRouterV2'), true);
     assert.equal(isIntelligenceFlagEnabled('hindsightLiveRecall'), false, 'last-to-enable stays off');
   });
 });

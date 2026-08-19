@@ -10,6 +10,9 @@ import * as crypto from 'crypto';
 import { deriveFallbackKey, encryptCredentialBlob, decryptCredentialBlob } from './credentialFallbackCrypto';
 import { MODELS } from '../llm/modelRegistry';
 
+/** Credential keys whose product features were removed; purged at load time. */
+const REMOVED_CREDENTIAL_KEYS = ['tavilyApiKey'] as const;
+
 const CREDENTIALS_PATH = path.join(app.getPath('userData'), 'credentials.enc');
 // App-managed AES fallback, used ONLY when the OS keyring (safeStorage) is
 // unavailable so keys still survive a restart. See credentialFallbackCrypto.ts for
@@ -71,8 +74,6 @@ export interface StoredCredentials {
     sonioxApiKey?: string;
     sttLanguage?: string;
     aiResponseLanguage?: string;
-    // Tavily Search
-    tavilyApiKey?: string;
     // Ollama base URL (used by anyLocalVisionProviderConfigured / getFallbackKey material)
     ollamaBaseUrl?: string;
     // Codex CLI path (used by anyLocalVisionProviderConfigured)
@@ -296,10 +297,6 @@ export class CredentialsManager {
         return this.credentials.sonioxApiKey;
     }
 
-    public getTavilyApiKey(): string | undefined {
-        return this.credentials.tavilyApiKey;
-    }
-
     public getSttLanguage(): string {
         return this.credentials.sttLanguage || 'english-us';
     }
@@ -518,13 +515,6 @@ export class CredentialsManager {
         const persisted = this.saveCredentials();
         console.log('[CredentialsManager] Soniox API Key updated');
         return persisted;
-    }
-
-    public setTavilyApiKey(key: string): void {
-        // Store undefined (not empty string) when removing, so hasKey() checks stay consistent
-        this.credentials.tavilyApiKey = key.trim() || undefined;
-        this.saveCredentials();
-        console.log('[CredentialsManager] Tavily API Key updated');
     }
 
     public setSttLanguage(language: string): void {
@@ -840,6 +830,7 @@ export class CredentialsManager {
                         console.error('[CredentialsManager] Failed to parse decrypted credentials — file may be corrupted. Starting fresh:', parseError);
                         this.credentials = {};
                     }
+                    this.purgeRemovedCredentialKeys();
                     // Keyring is authoritative — clean up any stale fallback + plaintext.
                     this.removeFallbackFile();
                     this.removePlaintextFile();
@@ -866,6 +857,7 @@ export class CredentialsManager {
                     console.error('[CredentialsManager] Failed to read app-managed fallback — starting fresh:', fbErr);
                     this.credentials = {};
                 }
+                this.purgeRemovedCredentialKeys();
 
                 // Migrate up: if the keyring is now available, re-persist via safeStorage
                 // (saveCredentials prefers the keyring and deletes the fallback).
@@ -885,6 +877,29 @@ export class CredentialsManager {
         } catch (error) {
             console.error('[CredentialsManager] Failed to load credentials:', error);
             this.credentials = {};
+        }
+    }
+
+    /**
+     * Credential keys deleted from the product whose typed accessors are gone.
+     * Persisted credential blobs are rewritten wholesale on every save, so a
+     * removed key would otherwise ride future saves forever. Purge it at load
+     * time — immediately, on whichever backend just yielded the parsed object —
+     * and persist the sanitized object right away. The legacy plaintext path is
+     * never parsed (removePlaintextFile deletes it without reading), so it
+     * carries nothing forward.
+     */
+    private purgeRemovedCredentialKeys(): void {
+        let removed = false;
+        for (const key of REMOVED_CREDENTIAL_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(this.credentials, key)) {
+                delete (this.credentials as Record<string, unknown>)[key];
+                removed = true;
+            }
+        }
+        if (removed) {
+            console.log('[CredentialsManager] Purged credential keys of removed features from persisted storage:', REMOVED_CREDENTIAL_KEYS.filter((k) => !Object.prototype.hasOwnProperty.call(this.credentials, k)));
+            this.saveCredentials();
         }
     }
 }

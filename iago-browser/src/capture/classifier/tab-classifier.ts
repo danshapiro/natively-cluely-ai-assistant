@@ -264,8 +264,8 @@ export function classifyTab(input: ClassifyInput): TabCandidate {
   }
 
   // 2. Registry platform → category. When no specific platform matches, fall
-  // back to a category rule keyed by host/URL (covers job_description /
-  // developer_docs pages on generic hosts, e.g. linkedin.com/jobs).
+  // back to a category rule keyed by host/URL (covers developer_docs pages on
+  // known docs hosts, e.g. MDN).
   const platform = findPlatform(input.registry, host, url);
   let category: BrowserContextCategory = platform?.category ?? 'unknown';
   if (platform) {

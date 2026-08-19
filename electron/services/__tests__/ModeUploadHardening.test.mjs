@@ -8,7 +8,7 @@
 // empty-result handling were also absent.
 //
 // We test the handler at the source level — same pattern as
-// ModeBleeding.test.mjs and ProfileIntelligenceGate.test.mjs — because the
+// ModeBleeding.test.mjs — because the
 // safeHandle wrapper requires an Electron runtime to invoke directly.
 
 import { test, describe } from 'node:test';
@@ -66,7 +66,10 @@ describe('FIX-009: modes:upload-document hardening', () => {
 
   test('rejects extensions not in the allow-list with a friendly user-facing message', () => {
     assert.ok(/Unsupported file type/.test(body), 'Friendly error message must be present');
-    assert.ok(/Profile Intelligence/.test(body), 'Error must route resume/JD users to Profile Intelligence');
+    // Task 7: the message must NOT route users to the removed Profile
+    // Intelligence surface — no resume/JD referral survives.
+    assert.ok(!/Profile Intelligence/.test(body), 'Error must not reference the removed Profile Intelligence surface');
+    assert.ok(!/resumes and job descriptions/.test(body), 'Error must not refer users to resume/JD uploads');
   });
 
   test('sniffs the first bytes for null-byte to detect renamed binaries on plain-text path', () => {

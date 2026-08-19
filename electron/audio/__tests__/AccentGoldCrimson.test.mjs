@@ -173,7 +173,6 @@ test('small components: no blue accents remain (Google G wordmark allowlisted)',
   assertNoBlueAccents('src/components/FollowUpEmailModal.tsx', [GOOGLE_G_ALLOW]);
   assertNoBlueAccents('src/components/dynamic-actions/DynamicActionCard.tsx');
   assertNoBlueAccents('src/components/Cropper.tsx');
-  assertNoBlueAccents('src/components/ProfileIntelligenceSettings.tsx');
 });
 
 test('iOS-blue inline cluster: no blue accents remain', () => {

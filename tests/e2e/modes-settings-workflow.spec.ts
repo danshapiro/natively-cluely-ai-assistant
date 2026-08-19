@@ -50,7 +50,6 @@ const seedOnboardingFlags = async (p: Page): Promise<void> => {
         try {
             localStorage.setItem('iago_perms_shown_v1', '1');
             localStorage.setItem('iago_seen_modes_onboarding_v5', 'true');
-            localStorage.setItem('iago_seen_profile_onboarding_v1', 'true');
         } catch {}
     });
 };

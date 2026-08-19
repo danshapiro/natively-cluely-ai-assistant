@@ -510,7 +510,7 @@ try {
     KnowledgeDatabaseManagerClass = require('../premium/electron/knowledge/KnowledgeDatabaseManager').KnowledgeDatabaseManager;
     textHasCompEvidence = require('../premium/electron/knowledge/NegotiationConversationTracker').textHasCompEvidence;
 } catch {
-    console.log('[Main] Knowledge modules not available — profile intelligence disabled.');
+    console.log('[Main] Premium knowledge modules not available — running in open-source mode.');
 }
 
 import { CredentialsManager } from "./services/CredentialsManager"
@@ -1034,17 +1034,6 @@ export class AppState {
         this.sttCoverageAnswerDue = true;
         this.evaluateSttOpenAiKeyMissing();
       });
-      // Restore custom notes and persona for non-premium path
-      try {
-        const savedNotes = DatabaseManager.getInstance().getCustomNotes();
-        if (savedNotes) {
-          llmHelper.setCustomNotes(savedNotes);
-        }
-        const savedPersona = DatabaseManager.getInstance().getPersona();
-        if (savedPersona) {
-          llmHelper.setPersonaPrompt(savedPersona);
-        }
-      } catch (_) {}
     }
 
     // Initialize RAGManager (requires database to be ready)
@@ -1450,25 +1439,6 @@ export class AppState {
           if (this.knowledgeOrchestrator.isKnowledgeMode()) {
             llmHelper.prewarmPromptCache().catch((_e: any): void => {});
           }
-        }
-
-        // Restore custom notes so orchestrator has them from first request
-        const savedNotes = DatabaseManager.getInstance().getCustomNotes();
-        if (savedNotes) {
-          this.knowledgeOrchestrator.setCustomNotes(savedNotes);
-          llmHelper.setCustomNotes(savedNotes);
-          console.log('[AppState] Custom notes restored');
-        }
-
-        // Restore persona prompt so it is active from first request (not just after the UI mounts)
-        try {
-          const savedPersona = DatabaseManager.getInstance().getPersona();
-          if (savedPersona) {
-            llmHelper.setPersonaPrompt(savedPersona);
-            console.log('[AppState] Persona prompt restored');
-          }
-        } catch (personaErr: any) {
-          console.warn('[AppState] Persona restore failed, continuing without it:', personaErr?.message);
         }
 
         console.log('[AppState] KnowledgeOrchestrator initialized');
@@ -6706,20 +6676,6 @@ export class AppState {
       flushBatchesBeforeFinal();
       const win = mainWindow()
       if (win) win.webContents.send('intelligence-code-correction', info)
-    })
-
-    // Sprint 7: dedicated negotiation-coaching channel. Engine emits this
-    // INSTEAD of suggested_answer / suggested_answer_token when it detects
-    // the coaching sentinel, so the renderer no longer needs JSON.parse-
-    // every-token detection.
-    this.intelligenceManager.on('negotiation_coaching', (payload: unknown) => {
-      // Sprint 9: flush any pending batched tokens first so the renderer
-      // sees them before the coaching card swap.
-      flushBatchesBeforeFinal();
-      const win = mainWindow()
-      if (win) {
-        win.webContents.send('intelligence-negotiation-coaching', { payload })
-      }
     })
 
     this.intelligenceManager.on('refined_answer_token', (token: string, intent: string) => {

@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import Module from 'node:module';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -184,4 +187,135 @@ test('SettingsManager does not log full settings JSON', () => {
   assert.doesNotMatch(source, /JSON\.stringify\(this\.settings\)/);
   assert.doesNotMatch(source, /console\.(?:log|warn|error)\([^\n]*,\s*this\.settings\s*[),]/);
   assert.doesNotMatch(source, /console\.(?:log|warn|error)\([^\n]*,\s*parsed\s*[),]/);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Task 7 (modes/profile unification): Tavily is removed from the product.
+// A stored `tavilyApiKey` must be PURGED at load time from BOTH persisted
+// backends (OS keyring blob + app-managed encrypted fallback) — immediately,
+// inside load, with no intervening setter. An implementation that only drops
+// the key in memory and waits for a future save FAILS this test (it would
+// carry the removed secret forward indefinitely).
+//
+// Behavioral: drives the COMPILED dist-electron CredentialsManager against a
+// temp userData dir (same harness as CredentialPersistenceBehavior.test.mjs).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SANITIZE_COMPILED = path.resolve(root, 'dist-electron/electron/services/CredentialsManager.js');
+
+function makeSanitizeEnv(kind) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), `cred-tavily-purge-${kind}-`));
+  const state = { keyringAvailable: kind === 'keyring', userData };
+  const fakeElectron = {
+    app: { getPath: () => state.userData, isPackaged: false, getVersion: () => '0.0.0-test' },
+    safeStorage: {
+      isEncryptionAvailable: () => state.keyringAvailable,
+      // Trivial reversible transform so the keyring path is exercisable in tests.
+      encryptString: (s) => Buffer.concat([Buffer.from('KR'), Buffer.from(s, 'utf8')]),
+      decryptString: (b) => Buffer.from(b).subarray(2).toString('utf8'),
+      getSelectedStorageBackend: () => 'basic_text',
+    },
+  };
+  return { state, fakeElectron, userData };
+}
+
+let CURRENT_SANITIZE_ENV = null;
+const originalLoadForSanitize = Module._load;
+Module._load = function patched(request, _p, _m) {
+  if (request === 'electron') {
+    if (!CURRENT_SANITIZE_ENV) throw new Error('no electron env active');
+    return CURRENT_SANITIZE_ENV.fakeElectron;
+  }
+  return originalLoadForSanitize.apply(this, arguments);
+};
+
+// A genuine cold start: cleared module cache + reset singleton → init() → the
+// load path under test. Returns the loaded manager.
+function coldLoadManager(env) {
+  CURRENT_SANITIZE_ENV = env;
+  const req = createRequire(import.meta.url);
+  delete req.cache[req.resolve(SANITIZE_COMPILED)];
+  const mod = req(SANITIZE_COMPILED);
+  if (mod.CredentialsManager.instance) mod.CredentialsManager.instance = undefined;
+  const cm = mod.CredentialsManager.getInstance();
+  cm.init();
+  return cm;
+}
+
+// Read back the PERSISTED credential object for the given backend, using the
+// same crypto the manager used. This is the post-load disk truth the test
+// asserts on — not the in-memory shadow.
+function readPersistedCredentialObject(env, kind) {
+  if (kind === 'keyring') {
+    const encPath = path.join(env.userData, 'credentials.enc');
+    if (!fs.existsSync(encPath)) return null;
+    const decrypted = env.fakeElectron.safeStorage.decryptString(fs.readFileSync(encPath));
+    return JSON.parse(decrypted);
+  }
+  const fallbackPath = path.join(env.userData, 'credentials.fallback.enc');
+  if (!fs.existsSync(fallbackPath)) return null;
+  // Decrypt via the compiled fallback helper + the per-install salt.
+  const req = createRequire(import.meta.url);
+  const cryptoMod = req(path.resolve(root, 'dist-electron/electron/services/credentialFallbackCrypto.js'));
+  const salt = fs.readFileSync(path.join(env.userData, 'credentials.salt'));
+  const key = cryptoMod.deriveFallbackKey(['iago-credential-fallback-v1', process.platform], salt);
+  const plain = cryptoMod.decryptCredentialBlob(fs.readFileSync(fallbackPath), key);
+  return JSON.parse(plain);
+}
+
+function assertTavilyPurgedOnLoad(kind, seedFn) {
+  const env = makeSanitizeEnv(kind);
+  try {
+    // Seed a persisted blob that contains the removed Tavily key PLUS a key
+    // that must survive the purge.
+    seedFn(env);
+
+    const cm = coldLoadManager(env); // load() happens inside init()
+
+    // The removed accessor itself is gone from the class entirely.
+    assert.equal(cm.getTavilyApiKey, undefined, 'getTavilyApiKey accessor must be removed');
+    assert.equal(cm.getOpenaiApiKey(), 'keep-openai', 'unrelated credentials must survive the purge');
+
+    // The persisted backend must ALREADY be rewritten — no setter ran, so this
+    // can only come from the load-time sanitizer persisting the cleaned object.
+    const persisted = readPersistedCredentialObject(env, kind);
+    assert.ok(persisted, `${kind} backend must still hold the surviving credentials`);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(persisted, 'tavilyApiKey'), false,
+      `${kind} persisted blob must not carry tavilyApiKey after load`,
+    );
+    assert.equal(persisted.openaiApiKey, 'keep-openai');
+  } finally {
+    try { fs.rmSync(env.userData, { recursive: true, force: true }); } catch {}
+  }
+}
+
+test('removed Tavily credential is purged from the persisted KEYRING blob on load', () => {
+  assertTavilyPurgedOnLoad('keyring', (env) => {
+    const blob = JSON.stringify({ openaiApiKey: 'keep-openai', tavilyApiKey: 'delete-tavily' });
+    fs.writeFileSync(
+      path.join(env.userData, 'credentials.enc'),
+      env.fakeElectron.safeStorage.encryptString(blob),
+    );
+  });
+});
+
+test('removed Tavily credential is purged from the persisted FALLBACK blob on load', () => {
+  assertTavilyPurgedOnLoad('fallback', (env) => {
+    // Use the manager's own machinery to seed a well-formed fallback blob:
+    // cold-start with no stored creds, set the survivor key (writes the
+    // fallback), then decrypt/inject tavilyApiKey/re-encrypt — exactly what a
+    // pre-removal install would have on disk.
+    const seeder = coldLoadManager(env);
+    seeder.setOpenaiApiKey('keep-openai');
+    const fallbackPath = path.join(env.userData, 'credentials.fallback.enc');
+    assert.ok(fs.existsSync(fallbackPath), 'seed must have written the fallback blob');
+    const persisted = readPersistedCredentialObject(env, 'fallback');
+    persisted.tavilyApiKey = 'delete-tavily';
+    const req = createRequire(import.meta.url);
+    const cryptoMod = req(path.resolve(root, 'dist-electron/electron/services/credentialFallbackCrypto.js'));
+    const salt = fs.readFileSync(path.join(env.userData, 'credentials.salt'));
+    const key = cryptoMod.deriveFallbackKey(['iago-credential-fallback-v1', process.platform], salt);
+    fs.writeFileSync(fallbackPath, cryptoMod.encryptCredentialBlob(JSON.stringify(persisted), key), { mode: 0o600 });
+  });
 });

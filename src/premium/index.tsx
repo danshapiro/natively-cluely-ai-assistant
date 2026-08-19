@@ -12,14 +12,6 @@ import React from 'react';
 const NullComponent: React.FC<any> = () => null;
 
 // ─── Glob-import premium modules (empty {} when premium/ is absent) ──
-const _profileVis = import.meta.glob<any>(
-  '../../premium/src/ProfileVisualizer.tsx',
-  { eager: true }
-);
-const _negotiationCard = import.meta.glob<any>(
-  '../../premium/src/NegotiationCoachingCard.tsx',
-  { eager: true }
-);
 const _modesSettings = import.meta.glob<any>(
   '../../premium/src/ModesSettings.tsx',
   { eager: true }
@@ -32,11 +24,5 @@ function get<T>(mods: Record<string, any>, name: string, fallback: T): T {
 }
 
 // ─── Exports (always safe to import) ─────────────────────────────────
-export const ProfileVisualizer: React.FC<any> =
-  get(_profileVis, 'ProfileVisualizer', NullComponent);
-
-export const NegotiationCoachingCard: React.FC<any> =
-  get(_negotiationCard, 'NegotiationCoachingCard', NullComponent);
-
 export const ModesSettings: React.FC<any> =
   get(_modesSettings, 'default', NullComponent);

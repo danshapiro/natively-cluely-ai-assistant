@@ -21,7 +21,6 @@ export type ExtractorId =
   | 'docsVisible'
   | 'notesEditor'
   | 'article'
-  | 'jobDescription'
   | 'selectionOnly'
   | 'blocked';
 

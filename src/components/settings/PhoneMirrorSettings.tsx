@@ -8,7 +8,6 @@ const EMPTY_BROWSER_CTX: BrowserContextSettings = {
   autoAttachCoding: true,
   askBeforeUnknown: true,
   aiClassifierEnabled: false,
-  autoDetectJobDescriptions: false,
   autoDetectDeveloperDocs: false,
   experimentalFullPageCapture: false,
 };
@@ -103,7 +102,6 @@ export const PhoneMirrorSettings: React.FC = () => {
         | 'browserAutoAttachCoding'
         | 'browserAskBeforeUnknown'
         | 'browserAiClassifierEnabled'
-        | 'browserAutoDetectJobDescriptions'
         | 'browserAutoDetectDeveloperDocs'
         | 'browserExperimentalFullPageCapture',
     ) => {
@@ -580,12 +578,6 @@ export const PhoneMirrorSettings: React.FC = () => {
           onChange={() => onToggleCtx('aiClassifierEnabled', 'browserAiClassifierEnabled')}
         />
         <CtxToggle
-          label="Auto-detect job descriptions"
-          desc="Optional. Recognize job-posting pages so you can attach them when answering."
-          checked={ctx.autoDetectJobDescriptions}
-          onChange={() => onToggleCtx('autoDetectJobDescriptions', 'browserAutoDetectJobDescriptions')}
-        />
-        <CtxToggle
           label="Auto-detect developer docs"
           desc="Optional. Recognize documentation pages so you can attach them when answering."
           checked={ctx.autoDetectDeveloperDocs}
@@ -646,7 +638,7 @@ const CtxToggle: React.FC<{
   /**
    * Mark the control as scaffolding for a not-yet-wired feature: shows a "Coming
    * soon" chip, dims the row, and disables the switch so it can't promise
-   * behavior that doesn't exist yet. (The AI metadata classifier + JD/dev-docs
+   * behavior that doesn't exist yet. (The AI metadata classifier + developer-docs
    * auto-detect are built + tested but not yet wired into the live auto-context
    * path — tracked as a follow-up.)
    */

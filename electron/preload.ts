@@ -356,9 +356,6 @@ interface ElectronAPI {
   ) => () => void;
   onIntelligenceModeChanged: (callback: (data: { mode: string }) => void) => () => void;
   onIntelligenceError: (callback: (data: { error: string; mode: string }) => void) => () => void;
-  // Sprint 7: dedicated negotiation-coaching channel. Replaces the
-  // sentinel-string multiplex through suggested_answer_token / suggested_answer.
-  onIntelligenceNegotiationCoaching: (callback: (data: { payload: any }) => void) => () => void;
   // Sprint 9: time-batched IPC token channel. Carries a batch of streaming
   // tokens for ANY of the 5 streaming kinds in one IPC send. Replaces
   // per-token sends to the 5 individual channels (which still exist as
@@ -640,45 +637,6 @@ interface ElectronAPI {
     cb: (ev: { keyCode: number; chars: string; flags: number; isKeyDown: boolean }) => void,
   ) => () => void;
 
-  // Profile Engine API
-  profileUploadResume: (filePath: string) => Promise<{ success: boolean; error?: string }>;
-  profileGetStatus: () => Promise<{
-    hasProfile: boolean;
-    profileMode: boolean;
-    name?: string;
-    role?: string;
-    totalExperienceYears?: number;
-  }>;
-  profileSetMode: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
-  profileDelete: () => Promise<{ success: boolean; error?: string }>;
-  profileGetProfile: () => Promise<any>;
-  profileSelectFile: () => Promise<{
-    success?: boolean;
-    cancelled?: boolean;
-    filePath?: string;
-    error?: string;
-  }>;
-
-  // JD & Research API
-  profileUploadJD: (filePath: string) => Promise<{ success: boolean; error?: string }>;
-  profileDeleteJD: () => Promise<{ success: boolean; error?: string }>;
-  profileResearchCompany: (
-    companyName: string,
-  ) => Promise<{ success: boolean; dossier?: any; error?: string }>;
-  profileGenerateNegotiation: (
-    force?: boolean,
-  ) => Promise<{ success: boolean; script?: any; error?: string }>;
-  profileGetNegotiationState: () => Promise<{
-    success: boolean;
-    state?: any;
-    isActive?: boolean;
-    error?: string;
-  }>;
-  profileResetNegotiation: () => Promise<{ success: boolean; error?: string }>;
-
-  // Tavily Search API
-  setTavilyApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-
   // Overlay Opacity (Stealth Mode)
   setOverlayOpacity: (opacity: number) => Promise<void>;
   onOverlayOpacityChanged: (callback: (opacity: number) => void) => () => void;
@@ -745,12 +703,11 @@ interface ElectronAPI {
   // Onboarding & gate persistent backup flags
   onboardingGetFlags: () => Promise<{
     seenStartup: boolean;
-    seenProfileOnboarding: boolean;
     seenModesOnboarding: boolean;
     permsShown: boolean;
   }>;
   onboardingSetFlag: (
-    key: 'seenStartup' | 'seenProfileOnboarding' | 'seenModesOnboarding' | 'permsShown',
+    key: 'seenStartup' | 'seenModesOnboarding' | 'permsShown',
     value: boolean,
   ) => Promise<{ success: boolean; error?: string }>;
 
@@ -898,10 +855,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Exposed unconditionally but inert in production: the underlying IPC handlers
   // ('test-inject-transcript') refuse unless NODE_ENV==='test'. Used by the real
   // UI eval (intelligence-eval-real-ui) to feed the production transcript path
-  // and read profile debug metadata WITHOUT bypassing the UI or leaking content.
+  // WITHOUT bypassing the UI or leaking content.
   __evalInjectTranscript: (segment: { speaker: string; text: string; timestamp?: number; final?: boolean }) =>
     ipcRenderer.invoke('test-inject-transcript', segment),
-  __evalProfileDebug: () => ipcRenderer.invoke('profile:get-status'),
   updateContentDimensions: (dimensions: { width: number; height: number }) =>
     ipcRenderer.invoke('update-content-dimensions', dimensions),
   updateContentDimensionsCentered: (dimensions: { width: number; height: number }) =>
@@ -1171,7 +1127,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getLocalTrial: () => ipcRenderer.invoke('trial:get-local'),
   convertTrial: (choice: string) => ipcRenderer.invoke('trial:convert', choice),
   endTrialByok: () => ipcRenderer.invoke('trial:end-byok'),
-  wipeTrialProfileData: () => ipcRenderer.invoke('trial:wipe-profile-data'),
   onTrialEnded: (cb: (data: { choice: string }) => void) => {
     const sub = (_: any, data: any) => cb(data);
     ipcRenderer.on('trial-ended', sub);
@@ -1684,14 +1639,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('intelligence-code-correction', subscription);
     return () => { ipcRenderer.removeListener('intelligence-code-correction', subscription); };
   },
-  // Sprint 7: dedicated negotiation-coaching channel.
-  onIntelligenceNegotiationCoaching: (callback: (data: { payload: any }) => void) => {
-    const subscription = (_: any, data: any) => callback(data);
-    ipcRenderer.on('intelligence-negotiation-coaching', subscription);
-    return () => {
-      ipcRenderer.removeListener('intelligence-negotiation-coaching', subscription);
-    };
-  },
   // Sprint 9: time-batched IPC token channel.
   onIntelligenceTokenBatch: (callback: (data: { kind: string; items: any[] }) => void) => {
     const subscription = (_: any, data: any) => callback(data);
@@ -2164,30 +2111,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     };
   },
 
-  // Profile Engine API
-  profileUploadResume: (filePath: string) => ipcRenderer.invoke('profile:upload-resume', filePath),
-  profileGetStatus: () => ipcRenderer.invoke('profile:get-status'),
-  profileSetMode: (enabled: boolean) => ipcRenderer.invoke('profile:set-mode', enabled),
-  profileDelete: () => ipcRenderer.invoke('profile:delete'),
-  profileGetProfile: () => ipcRenderer.invoke('profile:get-profile'),
-  profileSelectFile: () => ipcRenderer.invoke('profile:select-file'),
-
-  // JD & Research API
-  profileUploadJD: (filePath: string) => ipcRenderer.invoke('profile:upload-jd', filePath),
-  profileDeleteJD: () => ipcRenderer.invoke('profile:delete-jd'),
-  profileResearchCompany: (companyName: string) =>
-    ipcRenderer.invoke('profile:research-company', companyName),
-  profileGenerateNegotiation: (force?: boolean) =>
-    ipcRenderer.invoke('profile:generate-negotiation', force),
-  profileGetNegotiationState: () => ipcRenderer.invoke('profile:get-negotiation-state'),
-  profileResetNegotiation: () => ipcRenderer.invoke('profile:reset-negotiation'),
-  profileGetNotes: () => ipcRenderer.invoke('profile:get-notes'),
-  profileSaveNotes: (content: string) => ipcRenderer.invoke('profile:save-notes', content),
-  profileGetPersona: () => ipcRenderer.invoke('profile:get-persona'),
-  profileSavePersona: (content: string) => ipcRenderer.invoke('profile:save-persona', content),
-
-  // Tavily Search API
-  setTavilyApiKey: (apiKey: string) => ipcRenderer.invoke('set-tavily-api-key', apiKey),
 
   // Dynamic Model Discovery
   fetchProviderModels: (provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek', apiKey: string) =>
@@ -2295,7 +2218,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Onboarding & gate persistent backup flags
   onboardingGetFlags: () => ipcRenderer.invoke('onboarding:get-flags'),
   onboardingSetFlag: (
-    key: 'seenStartup' | 'seenProfileOnboarding' | 'seenModesOnboarding' | 'permsShown',
+    key: 'seenStartup' | 'seenModesOnboarding' | 'permsShown',
     value: boolean
   ) => ipcRenderer.invoke('onboarding:set-flag', key, value),
 

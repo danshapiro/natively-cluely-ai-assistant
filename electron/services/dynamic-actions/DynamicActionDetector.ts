@@ -43,36 +43,6 @@ const GENERAL_TRIGGERS: ActionTrigger[] = [
     },
 ];
 
-const NEGOTIATION_TRIGGERS: ActionTrigger[] = [
-    {
-        type: 'budget_probe',
-        patterns: [/\b(what'?s your budget|budget range|target price|price range|how much can you spend)\b/i],
-        priority: 0.88,
-        label: 'Handle budget probe',
-        promptInstruction:
-            'You are in Negotiation mode. Respond to a budget probe without anchoring too low. Ask a calibrated question and protect leverage.',
-        answerStyle: { maxWords: 90, format: 'short_script', tone: 'calm' },
-    },
-    {
-        type: 'price_pushback',
-        patterns: [/\b(price is too high|too expensive|can you do better|lower the price|discount|cheaper)\b/i],
-        priority: 0.9,
-        label: 'Counter price pushback',
-        promptInstruction:
-            'You are in Negotiation mode. The other side is pushing on price. Defend value, trade concessions for commitments, and avoid unilateral discounting.',
-        answerStyle: { maxWords: 100, format: 'short_script', tone: 'firm' },
-    },
-    {
-        type: 'final_offer',
-        patterns: [/\b(final offer|best and final|take it or leave it|last offer|walk away)\b/i],
-        priority: 0.92,
-        label: 'Respond to final offer',
-        promptInstruction:
-            'You are in Negotiation mode. Respond to a final-offer frame by testing constraints, preserving optionality, and proposing a concrete next move.',
-        answerStyle: { maxWords: 90, format: 'short_script', tone: 'composed' },
-    },
-];
-
 // Sales triggers
 const SALES_TRIGGERS: ActionTrigger[] = [
     {
@@ -297,9 +267,11 @@ const TECHNICAL_TRIGGERS: ActionTrigger[] = [
     },
 ];
 
+// There is no built-in negotiation trigger pack: jump-ins for such sessions are
+// saved as ordinary mode-level dynamicActions (user-authored), not a hidden
+// negotiation flow.
 export const MODE_TRIGGERS: Record<string, ActionTrigger[]> = {
     general: GENERAL_TRIGGERS,
-    negotiation: NEGOTIATION_TRIGGERS,
     sales: SALES_TRIGGERS,
     recruiting: RECRUITING_TRIGGERS,
     team_meeting: TEAM_TRIGGERS,

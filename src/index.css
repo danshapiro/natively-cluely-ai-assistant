@@ -1005,9 +1005,8 @@
 }
 
 /* Yellow gold-glass recipe for bg-yellow-500/10 chips (settings-window
-   surfaces: ProfileIntelligenceSettings, AIProvidersSettings). The overlay
-   warning banners no longer use this — they use .warning-banner-surface
-   (neutral glass). */
+   surfaces, e.g. AIProvidersSettings). The overlay warning banners no longer
+   use this — they use .warning-banner-surface (neutral glass). */
 [data-interface-theme="modern"] [class*="bg-yellow-500/10"] {
   background:
     linear-gradient(160deg,

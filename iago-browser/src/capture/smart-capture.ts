@@ -47,10 +47,10 @@ export interface SmartCaptureDeps {
    */
   fullPageMode?: boolean;
   /**
-   * Extra categories the user opted into auto-detecting (e.g. 'job_description',
-   * 'developer_docs'). A page whose LOCAL category is one of these is treated as
-   * auto-eligible even though its registry policy is 'ask'. Sensitive categories
-   * can never be added here — the blocked floor runs first.
+   * Extra categories the user opted into auto-detecting (e.g. 'developer_docs').
+   * A page whose LOCAL category is one of these is treated as auto-eligible
+   * even though its registry policy is 'ask'. Sensitive categories can never
+   * be added here — the blocked floor runs first.
    */
   extraEligibleCategories?: ReadonlySet<BrowserContextCategory>;
   /**
@@ -70,7 +70,7 @@ export interface SmartCaptureDeps {
   /**
    * Whether high-confidence coding pages count as auto-eligible. Defaults true.
    * When false ("auto-attach coding" off), the coding branch is dropped so a
-   * coding page is NOT captured even if another auto path (JD/docs/AI/full-page)
+   * coding page is NOT captured even if another auto path (docs/AI/full-page)
    * made the request. The other paths are unaffected.
    */
   codingEnabled?: boolean;
@@ -159,7 +159,7 @@ export function smartCapture(deps: SmartCaptureDeps): SmartCaptureResult {
   // regardless (the user explicitly asked). A page is auto-eligible when:
   //   - high-confidence coding (registry policy auto/auto_if_high_confidence) AND
   //     coding auto-attach is enabled, OR
-  //   - its local category is one the user opted into (extraEligibleCategories: JD/docs), OR
+  //   - its local category is one the user opted into (extraEligibleCategories: docs), OR
   //   - the desktop AI classifier approved it (aiApproved), OR
   //   - EXPERIMENTAL full-page mode is on (any non-sensitive page).
   // The sensitive floor above already ran, so none of these can capture a

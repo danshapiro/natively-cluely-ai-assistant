@@ -378,28 +378,6 @@ export class DatabaseManager {
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_chunks_meeting ON chunks(meeting_id);
-
-                CREATE TABLE IF NOT EXISTS user_profile (
-                    id INTEGER PRIMARY KEY,
-                    structured_json TEXT NOT NULL,
-                    compact_persona TEXT NOT NULL,
-                    intro_short TEXT,
-                    intro_interview TEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                );
-
-                CREATE TABLE IF NOT EXISTS resume_nodes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    category TEXT,
-                    title TEXT,
-                    organization TEXT,
-                    start_date TEXT,
-                    end_date TEXT,
-                    duration_months INTEGER,
-                    text_content TEXT,
-                    tags TEXT,
-                    embedding BLOB
-                );
             `);
             this.db.pragma('user_version = 1');
         }
@@ -755,31 +733,16 @@ export class DatabaseManager {
             this.db.pragma('user_version = 13');
         }
 
-        // Version 13 → 14: Add profile_custom_notes table
+        // Version 13 → 14: (was: add profile_custom_notes table — removed with the
+        // Profile Intelligence surface in v24; the version bump is retained so the
+        // linear migration chain stays aligned for existing installs)
         if (version < 14) {
-            console.log('[DatabaseManager] Applying migration v13 → v14: Add profile_custom_notes table');
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS profile_custom_notes (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    content TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                INSERT OR IGNORE INTO profile_custom_notes (id, content) VALUES (1, '');
-            `);
             this.db.pragma('user_version = 14');
         }
 
-        // Version 14 → 15: Add profile_persona table
+        // Version 14 → 15: (was: add profile_persona table — removed with the
+        // Profile Intelligence surface in v24; version bump retained as above)
         if (version < 15) {
-            console.log('[DatabaseManager] Applying migration v14 → v15: Add profile_persona table');
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS profile_persona (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    content TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                INSERT OR IGNORE INTO profile_persona (id, content) VALUES (1, '');
-            `);
             this.db.pragma('user_version = 15');
         }
 
@@ -1190,64 +1153,28 @@ export class DatabaseManager {
             this.db.pragma('user_version = 23');
         }
 
+        // Version 23 → 24: Drop the legacy Profile Intelligence storage tables.
+        // The one-time local port (profile → ordinary mode documents) has already
+        // run via the committed Task 9 tooling BEFORE this version shipped, so this
+        // migration is cleanup, not compatibility: it must not read, transform, or
+        // recreate any of the dropped content. DROP-only, IF EXISTS, idempotent —
+        // databases that never had the tables (or already cleaned them) no-op here.
+        if (version < 24) {
+            console.log('[DatabaseManager] Applying migration v23 → v24: Drop legacy profile storage tables');
+            this.db.exec(`
+                DROP TABLE IF EXISTS user_profile;
+                DROP TABLE IF EXISTS resume_nodes;
+                DROP TABLE IF EXISTS profile_custom_notes;
+                DROP TABLE IF EXISTS profile_persona;
+                DROP TABLE IF EXISTS knowledge_documents;
+                DROP TABLE IF EXISTS company_dossiers;
+                DROP TABLE IF EXISTS negotiation_scripts;
+                DROP TABLE IF EXISTS knowledge_nodes;
+            `);
+            this.db.pragma('user_version = 24');
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
-    }
-
-    // ============================================
-    // Profile Custom Notes
-    // ============================================
-
-    public getCustomNotes(): string {
-        if (!this.db) return '';
-        try {
-            const row = this.db.prepare('SELECT content FROM profile_custom_notes WHERE id = 1').get() as { content: string } | undefined;
-            return row?.content ?? '';
-        } catch (e) {
-            console.error('[DatabaseManager] getCustomNotes failed:', e);
-            return '';
-        }
-    }
-
-    public saveCustomNotes(content: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare(
-                'INSERT INTO profile_custom_notes (id, content, updated_at) VALUES (1, ?, datetime(\'now\')) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at'
-            ).run(content);
-        } catch (e) {
-            console.error('[DatabaseManager] saveCustomNotes failed:', e);
-        }
-    }
-
-    public getPersona(): string {
-        if (!this.db) return '';
-        try {
-            const row = this.db.prepare('SELECT content FROM profile_persona WHERE id = 1').get() as { content: string } | undefined;
-            return row?.content ?? '';
-        } catch (e) {
-            console.error('[DatabaseManager] getPersona failed:', e);
-            return '';
-        }
-    }
-
-    public savePersona(content: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare(
-                'INSERT INTO profile_persona (id, content, updated_at) VALUES (1, ?, datetime(\'now\')) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at'
-            ).run(content);
-        } catch (e) {
-            console.error('[DatabaseManager] savePersona failed:', e);
-        }
-    }
-
-    public clearProfilePersona(): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare('UPDATE profile_persona SET content = \'\', updated_at = datetime(\'now\') WHERE id = 1').run();
-        } catch (e) {
-            console.error('[DatabaseManager] clearProfilePersona failed:', e);
-        }
     }
 
     // ============================================
@@ -1792,7 +1719,7 @@ export class DatabaseManager {
     // ============================================
 
     /**
-     * Expose the raw database instance for external managers (e.g. ProfileDatabaseManager).
+     * Expose the raw database instance for external managers (e.g. the modes stores).
      */
     public getDb(): Database.Database | null {
         return this.db;
@@ -2326,8 +2253,8 @@ Click **Live Insights** during a call to view:
 
 # Making the Most of Iago
 
-### Custom Context
-Upload resumes, project briefs, sales scripts, or other documents to tailor responses to your workflow. (coming soon).
+### Modes & Documents
+Create a Mode for the session you're in and add its documents (specs, briefs, notes) so answers stay grounded in that material. Open the **Modes** panel in the launcher to set one up.
 
 ### Language Preferences
 Go to **Settings → Language Preferences** to:

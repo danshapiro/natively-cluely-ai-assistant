@@ -38,7 +38,6 @@ export type IntelligenceFlagKey =
   // ── Full Intelligence OS rollout set (Phase 3). Every entry default OFF so the
   //    current behavior is preserved until a caller is wired AND the flag is on.
   | 'intelligenceOsEnabled'        // umbrella (Phase 19 rollout)
-  | 'profileTreeV2'                // Phase 4 — route identity through ProfileTreeService
   | 'contextRouterV2'              // Phase 6 — consult the consolidated ContextRouter
   | 'liveTranscriptBrain'          // Phase 7 — consult LiveTranscriptBrain
   | 'promptAssemblerV2'            // Phase 9
@@ -81,7 +80,6 @@ const FLAGS: Record<IntelligenceFlagKey, FlagSpec> = {
     default: false,
   },
   intelligenceOsEnabled: { env: 'IAGO_INTELLIGENCE_OS', setting: 'intelligenceOsEnabled', default: false },
-  profileTreeV2: { env: 'IAGO_PROFILE_TREE_V2', setting: 'profileTreeV2Enabled', default: false },
   contextRouterV2: { env: 'IAGO_CONTEXT_ROUTER_V2', setting: 'contextRouterV2Enabled', default: false },
   liveTranscriptBrain: { env: 'IAGO_LIVE_TRANSCRIPT_BRAIN', setting: 'liveTranscriptBrainEnabled', default: false },
   promptAssemblerV2: { env: 'IAGO_PROMPT_ASSEMBLER_V2', setting: 'promptAssemblerV2Enabled', default: false },

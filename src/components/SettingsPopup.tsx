@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { MessageSquare, Camera, Zap, User } from 'lucide-react';
+import { MessageSquare, Camera, Zap } from 'lucide-react';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { isMac } from '../utils/platformUtils';
@@ -13,10 +13,6 @@ const SettingsPopup = () => {
     const [useGroqFastText, setUseGroqFastText] = useState(() => {
         return localStorage.getItem('iago_groq_fast_text') === 'true';
     });
-    const [profileMode, setProfileMode] = useState(false);
-    const [hasProfile, setHasProfile] = useState(false);
-    const isPremium = true;
-
     const isFirstRender = React.useRef(true);
 
     const [hasStoredKey, setHasStoredKey] = useState<Record<string, boolean>>({});
@@ -48,20 +44,6 @@ const SettingsPopup = () => {
         loadCredentials();
         const handleFocus = () => loadCredentials();
         window.addEventListener('focus', handleFocus);
-
-        // Load profile status
-        const loadProfile = async () => {
-            try {
-                // @ts-ignore
-                const status = await window.electronAPI?.profileGetStatus?.();
-                if (status) {
-                    setHasProfile(status.hasProfile);
-                    setProfileMode(status.profileMode);
-                }
-            } catch (e) { console.warn('[SettingsPopup] Failed to load profile/premium status:', e); }
-
-        };
-        loadProfile();
 
         return () => window.removeEventListener('focus', handleFocus);
     }, []);
@@ -360,32 +342,6 @@ const SettingsPopup = () => {
                         <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${actionButtonMode === 'brainstorm' ? 'translate-x-[12px]' : 'translate-x-0'}`} />
                     </button>
                 </div>
-
-                {/* Profile Mode Toggle */}
-                {hasProfile && (
-                    <div className={`flex items-center justify-between px-2.5 py-1.5 rounded-md transition-colors duration-200 group ${itemHoverClass} ${glassRowClass} cursor-default`}>
-                        <div className="flex items-center gap-2.5">
-                            <User
-                                className={`w-3.5 h-3.5 transition-colors ${profileMode && isPremium ? 'text-accent-primary' : inactiveIconColorClass}`}
-                                fill={profileMode && isPremium ? "currentColor" : "none"}
-                            />
-                            <span className={`text-[12px] font-medium transition-colors ${labelColorClass}`}>Profile Mode</span>
-                        </div>
-                        <button
-                            onClick={async () => {
-                                const newState = !profileMode;
-                                setProfileMode(newState);
-                                try {
-                                    // @ts-ignore
-                                    await window.electronAPI?.profileSetMode?.(newState);
-                                } catch (e) { console.error(e); }
-                            }}
-                            className={`w-[30px] h-[18px] rounded-full p-[1.5px] transition-all duration-300 ease-spring active:scale-[0.92] ${profileMode && isPremium ? 'bg-accent-primary shadow-[0_2px_10px_rgba(var(--color-accent-primary),0.3)]' : defaultToggleTrackClass}`}
-                        >
-                            <div className={`w-[15px] h-[15px] rounded-full transition-transform duration-300 ease-spring ${toggleKnobClass} ${profileMode && isPremium ? 'translate-x-[12px]' : 'translate-x-0'}`} />
-                        </button>
-                    </div>
-                )}
 
                 <div className={`h-px my-0.5 mx-1.5 ${dividerClass}`} />
 

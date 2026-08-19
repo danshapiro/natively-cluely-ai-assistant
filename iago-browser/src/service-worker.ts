@@ -569,7 +569,7 @@ interface AutoContextOpts {
   fullPage?: boolean;
   /** The desktop AI metadata classifier is enabled (opt-in). */
   aiClassify?: boolean;
-  /** Extra opted-in categories (e.g. job_description, developer_docs). */
+  /** Extra opted-in categories (e.g. developer_docs). */
   extraCategories?: string[];
   /**
    * Whether high-confidence coding pages auto-attach. Defaults true; when the
@@ -610,7 +610,7 @@ async function postSmartCapture(
  * Just-in-time auto-context capture. Picks the best tab, classifies it IN the
  * page, and only posts when the page is auto-eligible:
  *   - local high-confidence coding (auto / auto_if_high_confidence), OR
- *   - an opted-in extra category (job_description / developer_docs), OR
+ *   - an opted-in extra category (developer_docs), OR
  *   - EXPERIMENTAL full-page mode (any non-sensitive page), OR
  *   - the DESKTOP AI metadata classifier approves it (opt-in).
  * Sensitive pages return `blocked` and capture NOTHING in every path. The body is

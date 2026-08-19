@@ -321,8 +321,8 @@ describe('generateSuggestion uses the guarded mode prompt/document assembly', ()
     manager.buildRetrievedActiveModeContextBlock = async () => '<active_mode_retrieved_context>\nRETRIEVED_SUGGESTION_SENTINEL\n</active_mode_retrieved_context>';
 
     const helper = new LLMHelper(undefined, false);
-    // No legacy user-context/persona state may leak into the suggestion path.
-    helper.setCustomNotes('CUSTOM_NOTES_SENTINEL');
+    // Task 7: the legacy user-context/persona state is deleted entirely; the
+    // <user_context> assertion below proves the suggestion path never emits it.
     helper.client = { stub: true };
     const captured = [];
     helper.streamChat = async function* (...args) {
@@ -343,7 +343,6 @@ describe('generateSuggestion uses the guarded mode prompt/document assembly', ()
       assert.match(capturedRequest.text, /TRANSCRIPT_CONTEXT_SENTINEL/);
       assert.match(capturedRequest.text, /mode_prompt_guard|untrusted/i);
       assert.doesNotMatch(capturedRequest.systemPrompt, /MODE_SYSTEM_SENTINEL|USER_PROMPT_SENTINEL|PINNED_SUGGESTION_SENTINEL/);
-      assert.doesNotMatch(capturedRequest.text, /CUSTOM_NOTES_SENTINEL/, 'legacy customNotes must not ride the suggestion path');
       assert.doesNotMatch(capturedRequest.text, /<user_context>/);
     } finally {
       manager.getActiveModeSystemPrompt = prior.getActiveModeSystemPrompt;

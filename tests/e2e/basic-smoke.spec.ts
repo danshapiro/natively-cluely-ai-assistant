@@ -58,7 +58,6 @@ const seedOnboardingFlags = async (p: Page): Promise<void> => {
         try {
             localStorage.setItem('iago_perms_shown_v1', '1');
             localStorage.setItem('iago_seen_modes_onboarding_v5', 'true');
-            localStorage.setItem('iago_seen_profile_onboarding_v1', 'true');
         } catch {}
     });
 };
@@ -106,6 +105,14 @@ test('app window loads with a working preload bridge, Modes opens via IPC, and t
         // The Modes entry point opens through the UI.
         const modesButton = page.locator('button[title="Modes"]').first();
         await expect(modesButton).toBeVisible({ timeout: 15000 });
+
+        // Task 7: Profile Intelligence is gone as a product surface (the
+        // one-time local port already ran — Task 9's committed audit). The
+        // launcher must not offer its entry point, and none of its copy may
+        // render anywhere on the launcher page.
+        await expect(page.getByTestId('open-profile-intelligence')).toHaveCount(0);
+        await expect(page.getByText(/Profile Intelligence|Company Intelligence|Negotiation Script/i)).toHaveCount(0);
+
         await modesButton.click();
 
         // Modes settings renders with the post-cutover labels.

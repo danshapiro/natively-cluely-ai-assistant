@@ -67,7 +67,7 @@ function sensitivityFor(category: BrowserContextCategory): BrowserContextSensiti
  *   1. local sensitive flag  → blocked
  *   2. sensitive category    → blocked
  *   3. coding category       → auto (≥0.9) / auto_if_high_confidence / ask
- *   4. docs / job_description→ ask
+ *   4. developer_docs        → ask
  *   5. google_docs / notes   → manual
  *   6. unknown / anything else → manual
  */
@@ -112,8 +112,8 @@ export function decideFinalPolicy(input: PolicyInput): PolicyDecision {
     };
   }
 
-  // 4. Docs / job description → ask.
-  if (aiCategory === 'developer_docs' || aiCategory === 'job_description') {
+  // 4. Developer docs → ask.
+  if (aiCategory === 'developer_docs') {
     return { category: aiCategory, autoPolicy: 'ask', sensitivity: 'low', reason: `${aiCategory} → ask` };
   }
 

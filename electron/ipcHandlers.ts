@@ -26,7 +26,6 @@ import { isCodeVerificationEnabled } from './llm/codeVerification/verificationEn
 import { CodingStreamGate } from './llm/codingStreamGate';
 import { PiLatencyTrace } from './services/telemetry/PiLatencyTracer';
 import { beginTrace, commitTrace } from './intelligence/IntelligenceTrace';
-import { ProfileTreeService } from './intelligence/ProfileTreeService';
 import { isIntelligenceFlagEnabled } from './intelligence/intelligenceFlags';
 import { recordAttribution, hindsightModeFor, type AttributionInput } from './intelligence/IntelligenceAttribution';
 import { routeContext, isBackwardLookingQuery } from './intelligence/ContextRouter';
@@ -86,9 +85,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { DatabaseManager } = require('./db/DatabaseManager');
       const db = DatabaseManager.getInstance();
       db.setActiveMode(null);
-      db.clearProfilePersona?.();
-      const llmHelper = appState.processingHelper?.getLLMHelper?.();
-      llmHelper?.setPersonaPrompt?.('');
       BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) win.webContents.send('modes-active-cleared');
       });
@@ -1638,21 +1634,8 @@ export function initializeIpcHandlers(appState: AppState): void {
           // such a sentence to an otherwise-valid answer. Strip it deterministically;
           // if stripping empties the answer, fall back to the deterministic profile
           // backend so the user never gets a broken/empty answer.
-          // ProfileTree V2 perspective guard (Phase 3 wiring, behind profile_tree_v2_enabled):
-          // the existing sanitizer triggers on ANSWER TYPE. But a candidate-identity ask in
-          // an interview/looking-for-work mode that gets MISCLASSIFIED to a non-candidate
-          // answerType (e.g. general_meeting_answer) would skip the assistant-meta strip and
-          // could leak "I'm Iago". The mode-based guard is independent of answerType, so
-          // it widens the trigger to catch that gap. Flag OFF → original answerType-only trigger.
-          let _perspectiveExpectsCandidate = false;
-          try {
-            if (isIntelligenceFlagEnabled('profileTreeV2')) {
-              const guard = ProfileTreeService.getCandidatePerspectiveGuard(manualActiveMode?.templateType, message);
-              _perspectiveExpectsCandidate = guard.assistantIdentityWouldLeak;
-              _attr.profile_tree_used = true; // ProfileTreeService guard consulted on this answer
-            }
-          } catch { /* guard never blocks the answer */ }
-          if (CANDIDATE_VOICE_ANSWER_TYPES.has(answerPlan.answerType) || _perspectiveExpectsCandidate) {
+          // The sanitizer triggers on ANSWER TYPE (candidate-identity asks).
+          if (CANDIDATE_VOICE_ANSWER_TYPES.has(answerPlan.answerType)) {
             try {
               const sani = sanitizeCandidateAnswer(fullResponse);
               if (sani.repaired && !sani.needsFallback) {
@@ -2449,14 +2432,13 @@ export function initializeIpcHandlers(appState: AppState): void {
     const sm = SettingsManager.getInstance();
     return {
       seenStartup: sm.get('seenStartup') ?? false,
-      seenProfileOnboarding: sm.get('seenProfileOnboarding') ?? false,
       seenModesOnboarding: sm.get('seenModesOnboarding') ?? false,
       permsShown: sm.get('permsShown') ?? false,
     };
   });
 
   safeHandle('onboarding:set-flag', async (_, key: string, value: boolean) => {
-    if (['seenStartup', 'seenProfileOnboarding', 'seenModesOnboarding', 'permsShown'].includes(key)) {
+    if (['seenStartup', 'seenModesOnboarding', 'permsShown'].includes(key)) {
       if (typeof value !== 'boolean') {
         return { success: false, error: 'invalid_value_type' };
       }
@@ -3075,7 +3057,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         sttIbmKey: creds.ibmWatsonApiKey ? `sk-...${creds.ibmWatsonApiKey.slice(-4)}` : '',
         sttSonioxKey: creds.sonioxApiKey ? `sk-...${creds.sonioxApiKey.slice(-4)}` : '',
         openAiSttBaseUrl: creds.openAiSttBaseUrl || '',
-        hasTavilyKey: hasKey(creds.tavilyApiKey),
         // Dynamic Model Discovery - preferred models
         geminiPreferredModel: creds.geminiPreferredModel || undefined,
         groqPreferredModel: creds.groqPreferredModel || undefined,
@@ -3106,7 +3087,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         hasIbmWatsonKey: false,
         ibmWatsonRegion: 'us-south',
         hasSonioxKey: false,
-        hasTavilyKey: false,
         sttGroqKey: '',
         sttOpenaiKey: '',
         sttDeepgramKey: '',
@@ -5708,458 +5688,6 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   // ==========================================
-  // Profile Engine IPC Handlers
-  // ==========================================
-
-  // Allowlist of file paths the user explicitly selected via profile:select-file.
-  // Without this, a compromised renderer could pass arbitrary filesystem paths
-  // (e.g. /etc/passwd, ~/.ssh/id_rsa) to the upload handlers and exfiltrate
-  // their contents through the knowledge index. Entries expire after 60s.
-  const PROFILE_SELECTED_PATH_TTL_MS = 60_000;
-  const profileSelectedPaths = new Map<string, number>();
-  const normalizeProfilePath = (p: string): string => path.resolve(p);
-  const sweepExpiredProfilePaths = (now: number): void => {
-    for (const [key, expiresAt] of profileSelectedPaths) {
-      if (now > expiresAt) profileSelectedPaths.delete(key);
-    }
-  };
-  const registerSelectedProfilePath = (filePath: string): void => {
-    const now = Date.now();
-    sweepExpiredProfilePaths(now);
-    profileSelectedPaths.set(normalizeProfilePath(filePath), now + PROFILE_SELECTED_PATH_TTL_MS);
-  };
-  const consumeSelectedProfilePath = (filePath: unknown): string | null => {
-    if (typeof filePath !== 'string' || filePath.length === 0) return null;
-    const key = normalizeProfilePath(filePath);
-    const expiresAt = profileSelectedPaths.get(key);
-    if (!expiresAt) return null;
-    if (Date.now() > expiresAt) {
-      profileSelectedPaths.delete(key);
-      return null;
-    }
-    profileSelectedPaths.delete(key);
-    return key;
-  };
-
-  safeHandle('profile:upload-resume', async (_, filePath: string) => {
-    try {
-      // Premium gate: require active license or free trial for profile features
-      if (!isProOrTrialActive()) {
-        return {
-          success: false,
-          error:
-            'Pro license required. Please activate a license key to use Profile Intelligence features.',
-        };
-      }
-      const resolvedPath = consumeSelectedProfilePath(filePath);
-      if (!resolvedPath) {
-        console.warn('[IPC] profile:upload-resume rejected: path was not produced by profile:select-file or has expired.');
-        return { success: false, error: 'Please re-select the resume file.' };
-      }
-      console.log(`[IPC] profile:upload-resume called with: ${resolvedPath}`);
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return {
-          success: false,
-          error: 'Knowledge engine not initialized. Please ensure API keys are configured.',
-        };
-      }
-      const { DocType } = require('../premium/electron/knowledge/types');
-      const result = await orchestrator.ingestDocument(resolvedPath, DocType.RESUME);
-      if (result?.success) {
-        // RC-8 fix: uploading a resume must make it immediately usable. Previously
-        // knowledge mode was a SEPARATE manual toggle, so a freshly-uploaded resume
-        // sat inert until the user found the switch — every question fell through to
-        // the bare chat prompt and got "I don't have access to your information".
-        // Enable + persist so it survives restart (main.ts:1113 restores the setting).
-        try {
-          orchestrator.setKnowledgeMode(true);
-          const { SettingsManager } = require('./services/SettingsManager');
-          SettingsManager.getInstance().set('knowledgeMode', true);
-        } catch (e) {
-          console.warn('[IPC] profile:upload-resume: failed to auto-enable knowledge mode', e);
-        }
-        const activeResume = (orchestrator as any)?.activeResume?.structured_data ?? null;
-        const factsReady = profileFactsReady(activeResume);
-        console.log('[ProfileIntelligence] profileFactsReady', {
-          profileFactsReady: factsReady,
-          hasName: Boolean(activeResume?.identity?.name),
-          experienceCount: Array.isArray(activeResume?.experience) ? activeResume.experience.length : 0,
-          projectCount: Array.isArray(activeResume?.projects) ? activeResume.projects.length : 0,
-          skillsCount: Array.isArray(activeResume?.skills)
-            ? activeResume.skills.length
-            : (activeResume?.skills && typeof activeResume.skills === 'object'
-                ? Object.values(activeResume.skills).reduce((n: number, v: any) => n + (Array.isArray(v) ? v.length : 0), 0)
-                : 0),
-        });
-      }
-      return result;
-    } catch (error: any) {
-      console.error('[IPC] profile:upload-resume error:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:get-status', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { hasProfile: false, profileMode: false };
-      }
-      // Map new KnowledgeStatus back to legacy UI shape temporarily, plus explicit
-      // readiness flags used by eval/UI polling. profileFactsReady is true as soon
-      // as structured resume extraction is saved; it does NOT wait for embeddings
-      // or the JD AOT pipeline.
-      const status = orchestrator.getStatus();
-      const activeResume = (orchestrator as any)?.activeResume?.structured_data ?? null;
-      const activeJD = (orchestrator as any)?.activeJD?.structured_data ?? null;
-      return {
-        hasProfile: status.hasResume,
-        profileMode: status.activeMode,
-        name: status.resumeSummary?.name,
-        role: status.resumeSummary?.role,
-        totalExperienceYears: status.resumeSummary?.totalExperienceYears,
-        resume_structured_extraction_complete: Boolean(activeResume),
-        resume_profile_facts_ready: profileFactsReady(activeResume),
-        profileFactsReady: profileFactsReady(activeResume),
-        jd_structured_extraction_complete: Boolean(activeJD),
-        jdFactsReady: Boolean(activeJD),
-        aot_pipeline_running: Boolean((orchestrator as any)?.getAOTPipeline?.()?.isRunning?.()),
-        // D3: surface how the resume was parsed so the UI can hint that a
-        // heuristic (LLM-down) profile may be re-extracted for richer facts.
-        extractionMode: activeResume
-          ? ((activeResume as any)?._extraction_mode === 'heuristic' ? 'heuristic' : 'llm')
-          : 'none',
-      };
-    } catch (error: any) {
-      return { hasProfile: false, profileMode: false };
-    }
-  });
-
-  safeHandle('profile:set-mode', async (_, enabled: boolean) => {
-    try {
-      // Premium gate: only allow enabling profile mode with active license or free trial
-      if (enabled && !isProOrTrialActive()) {
-        return {
-          success: false,
-          error:
-            'Pro license required. Please activate a license key to use Profile Intelligence features.',
-        };
-      }
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { success: false, error: 'Knowledge engine not initialized' };
-      }
-      orchestrator.setKnowledgeMode(enabled);
-
-      const { SettingsManager } = require('./services/SettingsManager');
-      SettingsManager.getInstance().set('knowledgeMode', enabled);
-
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:delete', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { success: false, error: 'Knowledge engine not initialized' };
-      }
-      const { DocType } = require('../premium/electron/knowledge/types');
-      orchestrator.deleteDocumentsByType(DocType.RESUME);
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:get-profile', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) return null;
-      return orchestrator.getProfileData();
-    } catch (error: any) {
-      return null;
-    }
-  });
-
-  safeHandle('profile:select-file', async () => {
-    try {
-      const result: any = await dialog.showOpenDialog({
-        properties: ['openFile'],
-        filters: [{ name: 'Resume Files', extensions: ['pdf', 'docx', 'txt'] }],
-      });
-
-      if (result.canceled || result.filePaths.length === 0) {
-        return { cancelled: true };
-      }
-
-      const selected = result.filePaths[0];
-      registerSelectedProfilePath(selected);
-      return { success: true, filePath: selected };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  // ==========================================
-  // JD & Research IPC Handlers
-  // ==========================================
-
-  safeHandle('profile:upload-jd', async (_, filePath: string) => {
-    try {
-      // Premium gate
-      if (!isProOrTrialActive()) {
-        return {
-          success: false,
-          error:
-            'Pro license required. Please activate a license key to use Profile Intelligence features.',
-        };
-      }
-      const resolvedPath = consumeSelectedProfilePath(filePath);
-      if (!resolvedPath) {
-        console.warn('[IPC] profile:upload-jd rejected: path was not produced by profile:select-file or has expired.');
-        return { success: false, error: 'Please re-select the JD file.' };
-      }
-      console.log(`[IPC] profile:upload-jd called with: ${resolvedPath}`);
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return {
-          success: false,
-          error: 'Knowledge engine not initialized. Please ensure API keys are configured.',
-        };
-      }
-      const { DocType } = require('../premium/electron/knowledge/types');
-      const result = await orchestrator.ingestDocument(resolvedPath, DocType.JD);
-      if (result?.success) {
-        // RC-8 fix: a JD is only useful with knowledge mode on. If a resume is already
-        // loaded, setKnowledgeMode(true) takes effect immediately; if not, it no-ops
-        // safely (the gate still requires a resume) but we persist the intent so the
-        // JD becomes active as soon as a resume is uploaded.
-        try {
-          orchestrator.setKnowledgeMode(true);
-          const { SettingsManager } = require('./services/SettingsManager');
-          SettingsManager.getInstance().set('knowledgeMode', true);
-        } catch (e) {
-          console.warn('[IPC] profile:upload-jd: failed to auto-enable knowledge mode', e);
-        }
-      }
-      return result;
-    } catch (error: any) {
-      console.error('[IPC] profile:upload-jd error:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:delete-jd', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { success: false, error: 'Knowledge engine not initialized' };
-      }
-      const { DocType } = require('../premium/electron/knowledge/types');
-      orchestrator.deleteDocumentsByType(DocType.JD);
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:research-company', async (_, companyName: string) => {
-    try {
-      // Premium gate
-      if (!isProOrTrialActive()) {
-        return {
-          success: false,
-          error:
-            'Pro license required. Please activate a license key to use Profile Intelligence features.',
-        };
-      }
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { success: false, error: 'Knowledge engine not initialized' };
-      }
-      const engine = orchestrator.getCompanyResearchEngine();
-
-      // Wire search provider: Tavily (user key) -> none (LLM-only)
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const cm = CredentialsManager.getInstance();
-      const tavilyApiKey = cm.getTavilyApiKey();
-      if (tavilyApiKey) {
-        const {
-          TavilySearchProvider,
-        } = require('../premium/electron/knowledge/TavilySearchProvider');
-        engine.setSearchProvider(new TavilySearchProvider(tavilyApiKey));
-      }
-
-      // Build full JD context so the dossier is tailored to the exact role
-      const profileData = orchestrator.getProfileData();
-      const activeJD = profileData?.activeJD;
-      const jdCtx = activeJD
-        ? {
-            title: activeJD.title,
-            location: activeJD.location,
-            level: activeJD.level,
-            technologies: activeJD.technologies,
-            requirements: activeJD.requirements,
-            keywords: activeJD.keywords,
-            compensation_hint: activeJD.compensation_hint,
-            min_years_experience: activeJD.min_years_experience,
-          }
-        : {};
-      const dossier = await engine.researchCompany(companyName, jdCtx, true);
-      const searchQuotaExhausted = (engine.searchProvider as any)?.quotaExhausted === true;
-      return { success: true, dossier, searchQuotaExhausted };
-    } catch (error: any) {
-      console.error('[IPC] profile:research-company error:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:generate-negotiation', async (_, force: boolean = false) => {
-    try {
-      // Premium gate
-      if (!isProOrTrialActive()) {
-        return {
-          success: false,
-          error:
-            'Pro license required. Please activate a license key to use Profile Intelligence features.',
-        };
-      }
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) {
-        return { success: false, error: 'Knowledge engine not initialized' };
-      }
-      const status = orchestrator.getStatus();
-      if (!status.hasResume) {
-        return { success: false, error: 'No resume loaded' };
-      }
-
-      // Use cache unless force-regenerating
-      let script = force ? null : orchestrator.getNegotiationScript();
-      if (!script) {
-        script = await orchestrator.generateNegotiationScriptOnDemand();
-      }
-      if (!script) {
-        return {
-          success: false,
-          error:
-            'Could not generate negotiation script. Ensure a resume and job description are uploaded.',
-        };
-      }
-      return { success: true, script };
-    } catch (error: any) {
-      console.error('[IPC] profile:generate-negotiation error:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:get-negotiation-state', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) return { success: false, error: 'Engine not ready' };
-      const tracker = orchestrator.getNegotiationTracker();
-      return {
-        success: true,
-        state: tracker.getState(),
-        isActive: tracker.isActive(),
-      };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:reset-negotiation', async () => {
-    try {
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (!orchestrator) return { success: false };
-      orchestrator.resetNegotiationSession();
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  // ==========================================
-  // Profile Custom Notes
-  // ==========================================
-
-  safeHandle('profile:get-notes', async () => {
-    try {
-      const content = DatabaseManager.getInstance().getCustomNotes();
-      return { success: true, content };
-    } catch (error: any) {
-      return { success: false, content: '', error: error.message };
-    }
-  });
-
-  safeHandle('profile:save-notes', async (_, content: string) => {
-    try {
-      // Enforce a max length of 4000 chars to prevent prompt bloat
-      const trimmed = typeof content === 'string' ? content.slice(0, 4000) : '';
-      DatabaseManager.getInstance().saveCustomNotes(trimmed);
-
-      // Propagate to orchestrator (premium path) and LLMHelper (all-provider path)
-      const orchestrator = appState.getKnowledgeOrchestrator();
-      if (orchestrator?.setCustomNotes) orchestrator.setCustomNotes(trimmed);
-
-      const llmHelper = appState.processingHelper?.getLLMHelper?.();
-      if (llmHelper?.setCustomNotes) llmHelper.setCustomNotes(trimmed);
-
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('profile:get-persona', async () => {
-    try {
-      if (!isProOrTrialActive()) return { success: false, content: '', error: 'pro_required' };
-      const content = DatabaseManager.getInstance().getPersona();
-      const llmHelper = appState.processingHelper?.getLLMHelper?.();
-      if (llmHelper?.setPersonaPrompt) llmHelper.setPersonaPrompt(content);
-      return { success: true, content };
-    } catch (error: any) {
-      return { success: false, content: '', error: error.message };
-    }
-  });
-
-  safeHandle('profile:save-persona', async (_, content: string) => {
-    try {
-      if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
-      if (typeof content !== 'string') return { success: false, error: 'invalid_persona' };
-      const trimmed = content.trim().slice(0, 4000);
-      DatabaseManager.getInstance().savePersona(trimmed);
-
-      const llmHelper = appState.processingHelper?.getLLMHelper?.();
-      if (llmHelper?.setPersonaPrompt) llmHelper.setPersonaPrompt(trimmed);
-
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  // ==========================================
-  // Tavily Search API Credentials
-  // ==========================================
-
-  safeHandle('set-tavily-api-key', async (_, apiKey: string) => {
-    try {
-      if (apiKey && !apiKey.startsWith('tvly-')) {
-        return { success: false, error: 'Invalid Tavily API key. Keys must start with "tvly-".' };
-      }
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      CredentialsManager.getInstance().setTavilyApiKey(apiKey);
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  // ==========================================
   // Overlay Opacity (Stealth Mode)
   // ==========================================
 
@@ -6634,7 +6162,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // Friendly, actionable message — UI surfaces this to the user.
         return {
           success: false,
-          error: `Unsupported file type "${ext || 'none'}". Supported formats: TXT, MD, JSON, CSV, XML, HTML, LOG, PDF, DOCX, DOC. For resumes and job descriptions, use Profile Intelligence under Settings instead.`,
+          error: `Unsupported file type "${ext || 'none'}". Supported formats: TXT, MD, JSON, CSV, XML, HTML, LOG, PDF, DOCX, DOC.`,
         };
       }
 
@@ -7044,7 +6572,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       // registry policy is 'ask'). The extension treats these as eligible locally
       // (no AI needed) when their toggle is on.
       const extraCategories: BrowserContextCategory[] = [];
-      if (settings.autoDetectJobDescriptions) extraCategories.push('job_description');
       if (settings.autoDetectDeveloperDocs) extraCategories.push('developer_docs');
 
       // Proceed when ANY auto path is enabled: coding auto-attach, an extra
@@ -7115,7 +6642,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         browserAutoAttachCoding: boolean;
         browserAskBeforeUnknown: boolean;
         browserAiClassifierEnabled: boolean;
-        browserAutoDetectJobDescriptions: boolean;
         browserAutoDetectDeveloperDocs: boolean;
         browserExperimentalFullPageCapture: boolean;
       }>,
@@ -7128,7 +6654,6 @@ export function initializeIpcHandlers(appState: AppState): void {
           'browserAutoAttachCoding',
           'browserAskBeforeUnknown',
           'browserAiClassifierEnabled',
-          'browserAutoDetectJobDescriptions',
           'browserAutoDetectDeveloperDocs',
           'browserExperimentalFullPageCapture',
         ] as const;

@@ -283,26 +283,30 @@ describe('smart-capture — AI round-trip + extra categories', () => {
     assert.equal(r.dom, '');
   });
 
-  test('extraEligibleCategories makes a job-description page auto-eligible', () => {
-    // A LinkedIn job page → local category job_description (registry policy 'ask').
+  test('role pages are NOT auto-captured through any local category opt-in', () => {
+    // Task 7: the role-page category and its opt-in sweep are gone. A
+    // role-listing page no longer classifies into a dedicated local category,
+    // and a neutral opt-in (developer_docs) must not sweep role pages into
+    // auto-capture. If a user wants this content, the manual capture path or
+    // the desktop AI round-trip (never a local category opt-in) serves it.
     const doc = makeDoc(
       [el('article', { children: [el('p', { text: 'Responsibilities: build things. Requirements: experience. '.repeat(6) })] })],
-      'Senior Engineer - Jobs',
+      'Senior Engineer - Listing',
     );
     const withoutOptIn = sc.smartCapture({
       ...base(doc, 'linkedin.com', 'https://www.linkedin.com/jobs/view/123'),
       autoEligibleOnly: true,
     });
-    // Without the opt-in, a JD page is NOT auto-eligible → nothing captured.
+    assert.equal(withoutOptIn.candidate.matchedCategory, 'unknown');
     assert.equal(withoutOptIn.dom, '');
 
-    const withOptIn = sc.smartCapture({
+    const withNeutralOptIn = sc.smartCapture({
       ...base(doc, 'linkedin.com', 'https://www.linkedin.com/jobs/view/123'),
       autoEligibleOnly: true,
-      extraEligibleCategories: new Set(['job_description']),
+      extraEligibleCategories: new Set(['developer_docs']),
     });
-    assert.equal(withOptIn.candidate.matchedCategory, 'job_description');
-    assert.ok(withOptIn.dom.length > 0, 'opt-in JD page should be captured');
+    assert.equal(withNeutralOptIn.candidate.matchedCategory, 'unknown');
+    assert.equal(withNeutralOptIn.dom, '', 'a neutral opt-in must not auto-capture role pages');
   });
 });
 
@@ -324,18 +328,18 @@ describe('smart-capture — FINAL-REVIEW MEDIUM fixes', () => {
     assert.equal(off.envelope, null);
   });
 
-  test('codingEnabled:false still lets an opted-in JD page through (other paths unaffected)', () => {
+  test('codingEnabled:false still lets an opted-in developer_docs page through (other paths unaffected)', () => {
     const doc = makeDoc(
-      [el('article', { children: [el('p', { text: 'Responsibilities: build. Requirements: experience. '.repeat(6) })] })],
-      'Engineer - Jobs',
+      [el('article', { children: [el('p', { text: 'The fetch() method... parameters... returns... '.repeat(6) })] })],
+      'fetch - MDN',
     );
     const r = sc.smartCapture({
-      ...base(doc, 'linkedin.com', 'https://www.linkedin.com/jobs/view/123'),
+      ...base(doc, 'developer.mozilla.org', 'https://developer.mozilla.org/en-US/docs/Web/API/fetch'),
       autoEligibleOnly: true,
       codingEnabled: false,
-      extraEligibleCategories: new Set(['job_description']),
+      extraEligibleCategories: new Set(['developer_docs']),
     });
-    assert.equal(r.candidate.matchedCategory, 'job_description');
+    assert.equal(r.candidate.matchedCategory, 'developer_docs');
     assert.ok(r.dom.length > 0);
   });
 

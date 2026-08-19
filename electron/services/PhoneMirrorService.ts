@@ -499,7 +499,7 @@ export class PhoneMirrorService {
     fullPage?: boolean;
     /** Tell the extension the AI metadata classifier is enabled (opt-in). */
     aiClassify?: boolean;
-    /** Opted-in extra categories treated as auto-eligible (e.g. job_description). */
+    /** Opted-in extra categories treated as auto-eligible (e.g. developer_docs). */
     extraCategories?: string[];
     /**
      * Whether high-confidence coding pages should auto-attach. Defaults to true

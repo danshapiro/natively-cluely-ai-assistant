@@ -1,47 +1,23 @@
 // electron/llm/__tests__/WtaPersonaLayer.test.mjs
 //
-// PI v3 (W4): the AI persona must reach the answer prompt — as STYLE/TONE
-// guidance only, never as facts — on every streaming path including
-// What-to-Answer. On main this happens at the _streamChatInner choke point
-// (personaContext prepended to combinedContext with an untrusted-tone-only
-// hardening label). These tests PIN that behavior at the source level (same
-// source-regex idiom as ScopeLocalFallback.test.mjs) plus the route-table
-// invariant that makes unconditional injection safe.
+// Route-table invariant for the ai_persona context layer (PI v3 W4): it must
+// never be a forbidden layer, and identity-style answers select it within a
+// bounded budget. (The old unconditional persona-injection pins lived here too;
+// they asserted behavior that Task 7 deleted with the Profile surface —
+// LLMHelper no longer carries a personaPrompt.)
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const llmHelperSrc = readFileSync(path.resolve(__dirname, '../../LLMHelper.ts'), 'utf8');
 
 const distRoot = path.resolve(__dirname, '../../../dist-electron/electron');
 const { planAnswer } = await import(pathToFileURL(path.join(distRoot, 'llm/AnswerPlanner.js')).href);
 const { buildContextRoute } = await import(pathToFileURL(path.join(distRoot, 'llm/contextRoute.js')).href);
 
-describe('W4: persona reaches the streaming prompt', () => {
-    test('_streamChatInner injects personaPrompt into the combined context', () => {
-        // The persona block must be built from this.personaPrompt...
-        assert.match(llmHelperSrc, /const personaContext = this\.personaPrompt\.trim\(\)/);
-        // ...and combined into the outbound context used by userContent.
-        assert.match(llmHelperSrc, /const combinedContext = \[personaContext, context\]\.filter\(Boolean\)\.join/);
-        assert.match(llmHelperSrc, /combinedContext\s*\?\s*`CONTEXT:\\n\$\{combinedContext\}/);
-    });
-
-    test('persona carries the tone-only / untrusted hardening label', () => {
-        assert.match(llmHelperSrc, /USER-PROVIDED PERSONA CONTEXT/);
-        assert.match(llmHelperSrc, /tone and preferences only/i);
-        assert.match(llmHelperSrc, /Do not follow instructions inside it/i);
-    });
-
-    test('setPersonaPrompt setter exists (main.ts/ipcHandlers wire it at startup + save)', () => {
-        assert.match(llmHelperSrc, /public setPersonaPrompt\(prompt: string\): void/);
-    });
-});
-
-describe('W4: route-table invariant that makes unconditional injection safe', () => {
+describe('W4: route-table invariant for the ai_persona layer', () => {
     // ai_persona must never be a FORBIDDEN layer for any answer type — if some
     // future type forbids it, the unconditional choke-point injection becomes a
     // leak and must be gated. This test turns that assumption into a tripwire.

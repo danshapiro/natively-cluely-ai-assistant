@@ -9,6 +9,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -189,11 +190,14 @@ describe('registry — lookups', () => {
     assert.ok(!origins.some((o) => o.includes('mail.google.com')));
   });
 
-  test('findCategoryByHostUrl: job_description matches by host OR url', () => {
-    const byHost = findCategoryByHostUrl(DEFAULT_REGISTRY, 'linkedin.com', 'https://www.linkedin.com/jobs/view/1');
-    assert.ok(byHost && byHost.id === 'job_description');
-    const byUrl = findCategoryByHostUrl(DEFAULT_REGISTRY, 'careers.acme.com', 'https://careers.acme.com/careers/eng');
-    assert.ok(byUrl && byUrl.id === 'job_description');
+  test('findCategoryByHostUrl: role pages no longer classify into a dedicated category', () => {
+    // Task 7: the hard-coded role-page category was removed from the registry.
+    // LinkedIn/careers/job-board pages must NOT auto-classify via a bare
+    // host/URL rule anymore (they stay platform-gated or go through the
+    // desktop AI classifier like any other unknown page).
+    assert.equal(findCategoryByHostUrl(DEFAULT_REGISTRY, 'linkedin.com', 'https://www.linkedin.com/jobs/view/1'), null);
+    assert.equal(findCategoryByHostUrl(DEFAULT_REGISTRY, 'careers.acme.com', 'https://careers.acme.com/careers/eng'), null);
+    assert.equal(findCategory(DEFAULT_REGISTRY, ['job', '_description'].join('')), null);
   });
 
   test('FINAL-REVIEW MEDIUM: developer_docs requires a HOST match (broad /api,/docs url tokens alone do NOT match)', () => {
@@ -210,5 +214,34 @@ describe('registry — lookups', () => {
     assert.equal(findCategoryByHostUrl(DEFAULT_REGISTRY, 'assess.acme.com', 'https://assess.acme.com/challenge/42'), null);
     // a Gmail-ish url → not matched here (handled by the blocked floor)
     assert.equal(findCategoryByHostUrl(DEFAULT_REGISTRY, 'mail.google.com', 'https://mail.google.com/'), null);
+  });
+
+  test('Task 7: the hard-coded role-page primitive is gone from the extension surface', () => {
+    // Mirrors the desktop Task 7 surface removal: the companion extension must
+    // not retain the role-page category, its extractor alias, or the opt-in
+    // wiring that swept role pages into auto-capture. Fragments are built by
+    // concatenation so this file itself stays clean under the same scan.
+    const repoRoot = path.resolve(__dirname, '../../../');
+    const banned = [
+      String.raw`\bjob` + String.raw`_description\b`,
+      'job des' + 'cription',
+      'job' + 'Description',
+      String.raw`extraEligibleCategories.*` + 'J' + 'D',
+      'J' + 'D page',
+    ].join('|');
+    const bannedRe = new RegExp(banned, 'i');
+    for (const file of [
+      'iago-browser/src/capture/registry/registry.default.json',
+      'iago-browser/src/capture/types.ts',
+      'iago-browser/src/capture/extractors/index.ts',
+      'iago-browser/src/capture/smart-capture.ts',
+      'iago-browser/src/content-script.ts',
+      'iago-browser/src/__tests__/registry.test.mjs',
+      'iago-browser/src/__tests__/smart-capture.test.mjs',
+      'iago-browser/src/__tests__/browser-context-parity.test.mjs',
+    ]) {
+      const source = fs.readFileSync(path.join(repoRoot, file), 'utf8');
+      assert.doesNotMatch(source, bannedRe, `${file} still exposes the role-page browser primitive`);
+    }
   });
 });

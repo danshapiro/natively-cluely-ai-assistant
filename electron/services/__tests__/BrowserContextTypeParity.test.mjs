@@ -59,9 +59,14 @@ function extractEnvelopeFields(source) {
 }
 
 const UNIONS = {
+  // Task 7: the role-page category is removed — the hard-coded role-page
+  // primitive is gone from the extension registry, the desktop
+  // policy/classifier, and the preload/settings stack. If a generic
+  // docs/manual capture remains useful it must ride neutral categories
+  // (developer_docs/article), not a role-page opt-in.
   BrowserContextCategory: [
     'coding_problem', 'coding_editor', 'interview_assessment', 'developer_docs',
-    'job_description', 'google_docs_visible', 'notes', 'article', 'email', 'chat',
+    'google_docs_visible', 'notes', 'article', 'email', 'chat',
     'banking', 'auth', 'unknown',
   ],
   AutoPolicy: ['auto', 'auto_if_high_confidence', 'ask', 'manual', 'blocked'],

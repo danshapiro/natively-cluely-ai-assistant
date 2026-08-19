@@ -2,9 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Command, Monitor, Mic, Settings, Zap, Key, User, Play, Image, ArrowUp, FileText, Sparkles, Search, ChevronUp, Copy,
-    FileJson, MessageSquare, Briefcase, Eye, EyeOff, Ghost, ChevronDown, ChevronRight, HelpCircle, Upload, CheckCircle2,
-    RefreshCw, Trash2, Check, ExternalLink, Volume2, Globe, Brain, Cpu, Calendar, Star, CreditCard, X, Pencil, Lightbulb,
-    SlidersHorizontal, PointerOff, ArrowRight, LayoutGrid, Smartphone, Wifi, Lock, DollarSign, Building2
+    FileJson, MessageSquare, Briefcase, Eye, EyeOff, Ghost, ChevronDown, ChevronRight, HelpCircle, CheckCircle2,
+    RefreshCw, Trash2, Check, ExternalLink, Volume2, Globe, Brain, Cpu, Calendar, Star, X, Pencil, Lightbulb,
+    SlidersHorizontal, PointerOff, ArrowRight, LayoutGrid, Smartphone, Wifi, Lock
 } from 'lucide-react';
 import { SiOpenai, SiGoogle } from 'react-icons/si';
 import { useShortcuts } from '../../hooks/useShortcuts';
@@ -799,7 +799,7 @@ const SetupGuide = () => {
         },
         {
             title: 'Personalize (Optional)',
-            desc: 'Drop your resume + JD in Profile Intelligence, link your Google Calendar, or pick a Mode tailored to your session.',
+            desc: 'Link your Google Calendar for one-click meeting joins, or pick a Mode tailored to your session and add its documents.',
         },
         {
             title: "You're all set.",
@@ -1469,112 +1469,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
 
 
-                <AccordionSection title="7. Pro Intelligence" icon={<Star className="w-4 h-4" />}>
-                    <div className="space-y-6">
-                        {/* Profile */}
-                        <div>
-                            <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl mb-4">
-                                <h4 className="text-[13px] font-semibold text-amber-500 flex items-center gap-2 mb-1">
-                                    <User size={14} /> Profile Intelligence System
-                                </h4>
-                                <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
-                                    Instead of telling the AI who you are during every prompt, Profile Intelligence parses your background and universally injects it into all queries so it responds securely customized to your job role.
-                                </p>
-                            </div>
-
-                            <div className="grid md:grid-cols-2 gap-3">
-                                <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <Globe className="w-4 h-4 text-accent-primary" /> Core Benefits
-                                    </h4>
-                                    <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
-                                        <li><strong>Zero Context Prep:</strong> Model inherits your coding stack, experience, etc.</li>
-                                        <li><strong>Resume Parsing:</strong> Upload your PDF Resume for local extraction.</li>
-                                        <li><strong>Global Toggle:</strong> Enable <span className="text-amber-500 font-semibold">Profile Mode</span> via the Star button.</li>
-                                    </ul>
-                                </div>
-
-                                <div className="p-4 rounded-xl border bg-accent-primary/5 border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <CreditCard className="w-4 h-4 text-accent-primary" /> Profile Mode Setup
-                                    </h4>
-                                    <p className="text-[11px] text-text-secondary mb-2">
-                                        Add your profile once, then enable Profile Mode when you want answers grounded in it.
-                                    </p>
-                                    <ol className="text-[11px] text-text-secondary space-y-1 list-decimal pl-4 mb-0">
-                                        <li>Drop your resume PDF in the UI to extract profile context.</li>
-                                        <li>Use the Profile Mode toggle to control when profile context is included.</li>
-                                    </ol>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="border-t border-border-subtle pt-5 mt-2">
-                            <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl mb-4">
-                                <h4 className="text-[13px] font-semibold text-purple-400 flex items-center gap-2 mb-1">
-                                    <Briefcase size={14} /> Job Description Targeting
-                                </h4>
-                                <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
-                                    Drop a target <strong>JD PDF</strong> alongside your resume. Iago extracts the role title, level, company, and required technologies, then biases every prompt to align your responses with that exact spec — perfect for staying on-message during a final loop.
-                                </p>
-                            </div>
-
-                            <div className="grid md:grid-cols-2 gap-3 mb-5">
-                                <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <Building2 className="w-4 h-4 text-purple-400" /> Company Intelligence
-                                    </h4>
-                                    <p className="text-[11px] text-text-secondary leading-relaxed">
-                                        After uploading a JD, hit <strong>Research Now</strong> to compile a live dossier on the company — recent news, product surface area, culture signals — cached and injected into every reply so you sound briefed without prep.
-                                    </p>
-                                </div>
-                                <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <DollarSign className="w-4 h-4 text-emerald-500" /> Negotiation Script
-                                    </h4>
-                                    <p className="text-[11px] text-text-secondary leading-relaxed">
-                                        Generate a <strong>tailored salary script</strong> calibrated against the active JD's level and your background. Live coaching shows up inline during compensation conversations.
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl mb-4">
-                                <h4 className="text-[13px] font-semibold text-emerald-500 flex items-center gap-2 mb-1">
-                                    <FileText size={14} /> Custom Context Notes
-                                </h4>
-                                <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
-                                    In addition to your Resume and JD, type any free-form context into the <strong>Custom Context</strong> textarea — sales stats, product details, LeetCode solutions, personal preferences. Injected as a <code className="bg-bg-elevated px-1 rounded text-[10px]">&lt;user_context&gt;</code> block into every AI call, across all modes and providers.
-                                </p>
-                            </div>
-                            <div className="grid md:grid-cols-2 gap-3">
-                                <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <Upload className="w-4 h-4 text-emerald-500" /> How to Use
-                                    </h4>
-                                    <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
-                                        <li>Open <strong>Settings → Profile Intelligence</strong></li>
-                                        <li>Scroll to the <strong>Custom Context</strong> textarea</li>
-                                        <li>Type anything — auto-saved after 800 ms</li>
-                                        <li>Up to 4,000 characters with a live counter</li>
-                                    </ul>
-                                </div>
-                                <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary flex items-center gap-2">
-                                        <Sparkles className="w-4 h-4 text-amber-500" /> What to Put Here
-                                    </h4>
-                                    <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
-                                        <li>Your company's product details or pricing</li>
-                                        <li>Candidate pipeline notes for recruiting</li>
-                                        <li>LeetCode / DSA patterns you prefer</li>
-                                        <li>Personal formatting or style preferences</li>
-                                    </ul>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </AccordionSection>
-
-                <AccordionSection title="8. Modes Manager" icon={<LayoutGrid className="w-4 h-4" />}>
+                <AccordionSection title="7. Modes Manager" icon={<LayoutGrid className="w-4 h-4" />}>
                     <div className="space-y-6">
                         <p className="text-[13px]">Modes let you assign a specialized AI persona to your session. Each mode has a tailored system prompt, a personal context area, reference files, and smart note template sections — so Iago behaves differently depending on whether you're in a sales call, a coding interview, or a team standup.</p>
 
@@ -1619,7 +1514,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                     <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
                                         <li>Upload PDF, DOCX, or TXT files per mode</li>
                                         <li>File contents are injected as real-time context</li>
-                                        <li>Great for: resumes, product sheets, job descriptions</li>
+                                        <li>Great for: product sheets, meeting notes, specs</li>
                                         <li>Per-file cap: 12 k chars · total cap: 40 k chars</li>
                                     </ul>
                                 </div>
@@ -1646,7 +1541,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="9. Miscellaneous" icon={<Settings className="w-4 h-4" />}>
+                <AccordionSection title="8. Miscellaneous" icon={<Settings className="w-4 h-4" />}>
                     <div className="space-y-6">
                         {/* Calendar */}
                         <div>
@@ -1713,7 +1608,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="10. Phone Mirror" icon={<Smartphone className="w-4 h-4" />}>
+                <AccordionSection title="9. Phone Mirror" icon={<Smartphone className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-stone-500/10 border border-stone-500/20 rounded-xl mb-2">
                             <h4 className="text-[13px] font-semibold text-stone-400 flex items-center gap-2 mb-1">
@@ -1753,7 +1648,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="11. Stealth & Window Control" icon={<Ghost className="w-4 h-4" />}>
+                <AccordionSection title="10. Stealth & Window Control" icon={<Ghost className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl mb-4">
                             <h4 className="text-[13px] font-semibold text-rose-400 flex items-center gap-2 mb-1">
@@ -1791,14 +1686,14 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="12. Hindsight Long-Term Memory (LTM) Setup" icon={<Brain className="w-4 h-4" />}>
+                <AccordionSection title="11. Hindsight Long-Term Memory (LTM) Setup" icon={<Brain className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl mb-4">
                             <h4 className="text-[13px] font-semibold text-purple-400 flex items-center gap-2 mb-1">
                                 <Brain size={14} /> Cross-Meeting Memory Infrastructure
                             </h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed mb-0">
-                                Hindsight is a local or cloud-based sidecar service that acts as Iago's vector database. It indexes past meeting transcript segments, custom profiles, and documents to make them queryable via semantic vector search.
+                                Hindsight is a local or cloud-based sidecar service that acts as Iago's vector database. It indexes past meeting transcript segments and mode documents to make them queryable via semantic vector search.
                             </p>
                         </div>
 
@@ -1878,7 +1773,7 @@ hindsight-api`}
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="13. Sandboxed Code Verification & Corrector" icon={<Cpu className="w-4 h-4" />}>
+                <AccordionSection title="12. Sandboxed Code Verification & Corrector" icon={<Cpu className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl mb-4">
                             <h4 className="text-[13px] font-semibold text-emerald-500 flex items-center gap-2 mb-1">
@@ -1922,7 +1817,7 @@ hindsight-api`}
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="14. Companion Browser Extension Setup" icon={<Smartphone className="w-4 h-4" />}>
+                <AccordionSection title="13. Companion Browser Extension Setup" icon={<Smartphone className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl mb-4">
                             <h4 className="text-[13px] font-semibold text-rose-400 flex items-center gap-2 mb-1">
@@ -1998,7 +1893,7 @@ hindsight-api`}
                     </div>
                 </AccordionSection>
 
-                <AccordionSection title="15. Session Memory & Spoken Humanizer" icon={<Sparkles className="w-4 h-4" />}>
+                <AccordionSection title="14. Session Memory & Spoken Humanizer" icon={<Sparkles className="w-4 h-4" />}>
                     <div className="space-y-4">
                         <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl mb-4">
                             <h4 className="text-[13px] font-semibold text-amber-500 flex items-center gap-2 mb-1">
@@ -2020,7 +1915,7 @@ hindsight-api`}
                                 <ul className="text-[11px] text-text-secondary space-y-2 list-disc pl-4">
                                     <li><strong>Demonstrative Follow-ups:</strong> If you ask "Tell me more about <em>that project</em>", Iago resolves the pronoun to the specific project name discussed previously (e.g. "Iago").</li>
                                     <li><strong>Time-Decayed Salience:</strong> Entities fade in priority based on a half-life recency calculation (measured in seconds), keeping the AI focused on the most active discussion topic.</li>
-                                    <li><strong>Mode-Aware Routing:</strong> Access is restricted based on mode boundaries (e.g., Coding Mode blocks resume/project history; Negotiation Mode is the only mode permitted to fetch compensation/salary details).</li>
+                                    <li><strong>Mode-Aware Routing:</strong> Access is restricted based on mode boundaries, so only material relevant to the active mode reaches the answer.</li>
                                 </ul>
                             </div>
 

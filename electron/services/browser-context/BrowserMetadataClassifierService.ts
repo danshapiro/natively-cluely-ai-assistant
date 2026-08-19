@@ -34,7 +34,7 @@ export interface StructuredLLM {
 
 const VALID_CATEGORIES: ReadonlySet<string> = new Set<BrowserContextCategory>([
   'coding_problem', 'coding_editor', 'interview_assessment', 'developer_docs',
-  'job_description', 'google_docs_visible', 'notes', 'article', 'email', 'chat',
+  'google_docs_visible', 'notes', 'article', 'email', 'chat',
   'banking', 'auth', 'unknown',
 ]);
 
@@ -54,7 +54,7 @@ const SYSTEM_PROMPT = `You classify browser pages for a desktop assistant. You o
 
 const OUTPUT_SPEC = `Output JSON only (no prose, no markdown fence):
 {
-  "category": "coding_problem | coding_editor | interview_assessment | developer_docs | job_description | google_docs_visible | notes | article | email | chat | banking | auth | unknown",
+  "category": "coding_problem | coding_editor | interview_assessment | developer_docs | google_docs_visible | notes | article | email | chat | banking | auth | unknown",
   "platform": "optional short platform label",
   "confidenceScore": 0.0,
   "autoPolicyRecommendation": "auto | auto_if_high_confidence | ask | manual | blocked",
@@ -64,7 +64,7 @@ const OUTPUT_SPEC = `Output JSON only (no prose, no markdown fence):
 Policy:
 - coding_problem / interview_assessment can be auto only when confidence >= 0.9
 - coding_editor can be auto_if_high_confidence
-- developer_docs / job_description should ask
+- developer_docs should ask
 - google_docs_visible / notes should manual
 - email / chat / banking / auth must blocked
 - unknown must manual`;

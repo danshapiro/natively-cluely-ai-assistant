@@ -17,7 +17,6 @@ import { useResolvedTheme } from "./hooks/useResolvedTheme"
 import { analytics } from "./lib/analytics/analytics.service"
 import { ErrorBoundary } from "./components/ErrorBoundary"
 import ModesSettings from "./components/settings/ModesSettings"
-import { ProfileIntelligenceSettings } from "./components/ProfileIntelligenceSettings"
 import MeetingPromptWindow from './windows/MeetingPromptWindow'
 
 const queryClient = new QueryClient()
@@ -83,20 +82,12 @@ const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
   const [isModesOpen, setIsModesOpen] = useState(false);
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const openSettingsExclusive = useCallback((tab: string = 'general') => {
     setIsModesOpen(false);
-    setIsProfileOpen(false);
     setSettingsInitialTab(tab);
     setIsSettingsOpen(true);
   }, []);
-  const openProfileExclusive = useCallback(() => {
-    setIsModesOpen(false);
-    setIsSettingsOpen(false);
-    setIsProfileOpen(true);
-  }, []);
   const openModesExclusive = useCallback(() => {
-    setIsProfileOpen(false);
     setIsSettingsOpen(false);
     setIsModesOpen(true);
   }, []);
@@ -163,19 +154,7 @@ const App: React.FC = () => {
               } catch {}
             }
 
-            // 3. seenProfileOnboarding
-            if (flags.seenProfileOnboarding) {
-              try { localStorage.setItem('iago_seen_profile_onboarding_v1', 'true'); } catch {}
-            } else {
-              try {
-                const localSeen = localStorage.getItem('iago_seen_profile_onboarding_v1') === 'true';
-                if (localSeen) {
-                  window.electronAPI?.onboardingSetFlag?.('seenProfileOnboarding', true).catch(() => {});
-                }
-              } catch {}
-            }
-
-            // 4. permsShown
+            // 3. permsShown
             if (flags.permsShown) {
               try { localStorage.setItem('iago_perms_shown_v1', '1'); } catch {}
             } else {
@@ -414,13 +393,7 @@ const App: React.FC = () => {
     analytics.trackMeetingEnded();
 
     // Local bookkeeping that does not depend on the main process.
-    const startStr = localStorage.getItem('iago_last_meeting_start');
-    if (startStr) {
-      const duration = Date.now() - parseInt(startStr, 10);
-      const threshold = import.meta.env.DEV ? 10000 : 180000;
-      if (duration >= threshold) {
-        localStorage.setItem('iago_show_profile_toaster', 'true');
-      }
+    if (localStorage.getItem('iago_last_meeting_start')) {
       localStorage.removeItem('iago_last_meeting_start');
     }
 
@@ -548,7 +521,6 @@ const App: React.FC = () => {
                   <Launcher
                     onStartMeeting={handleStartMeeting}
                     onOpenSettings={(tab = 'general') => openSettingsExclusive(tab)}
-                    onOpenProfile={() => openProfileExclusive()}
                     onOpenModes={() => openModesExclusive()}
                     ollamaPullStatus={ollamaPullStatus}
                     ollamaPullPercent={ollamaPullPercent}
@@ -593,41 +565,6 @@ const App: React.FC = () => {
                         className={`w-[860px] h-[620px] max-w-[95vw] max-h-[90vh] rounded-2xl overflow-hidden border ${isLight ? 'border-black/10 bg-bg-primary' : 'border-white/10 bg-[#141414]'}`}
                       >
                         <ModesSettings onClose={() => setIsModesOpen(false)} />
-                      </motion.div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-                <AnimatePresence>
-                  {isProfileOpen && (
-                    <motion.div
-                      key="profile-panel"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.15 }}
-                      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                      onClick={(e) => { if (e.target === e.currentTarget) setIsProfileOpen(false); }}
-                    >
-                      <motion.div
-                        initial={{ opacity: 0, scale: 0.92, y: 18, filter: 'blur(12px)' }}
-                        animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
-                        exit={{ opacity: 0, scale: 0.96, y: 8, filter: 'blur(8px)' }}
-                        transition={{
-                          opacity: { duration: 0.32, ease: [0.23, 1, 0.32, 1] },
-                          filter: { duration: 0.34, ease: [0.23, 1, 0.32, 1] },
-                          scale: { type: 'spring', stiffness: 320, damping: 34, mass: 0.9 },
-                          y: { type: 'spring', stiffness: 320, damping: 34, mass: 0.9 },
-                        }}
-                        style={{
-                          willChange: 'transform, opacity, filter',
-                          transformOrigin: 'center',
-                          boxShadow: '0 30px 80px -20px rgba(0,0,0,0.65), 0 16px 40px -12px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.06)',
-                        }}
-                        className="w-[820px] h-[600px] max-w-[95vw] max-h-[90vh] rounded-2xl overflow-hidden border border-white/10 bg-[#141414]"
-                      >
-                        <ProfileIntelligenceSettings
-                          onClose={() => setIsProfileOpen(false)}
-                        />
                       </motion.div>
                     </motion.div>
                   )}

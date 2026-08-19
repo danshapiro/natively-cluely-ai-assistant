@@ -21,7 +21,7 @@ import type {
 
 const CATEGORIES: ReadonlySet<string> = new Set<BrowserContextCategory>([
   'coding_problem', 'coding_editor', 'interview_assessment', 'developer_docs',
-  'job_description', 'google_docs_visible', 'notes', 'article', 'email', 'chat',
+  'google_docs_visible', 'notes', 'article', 'email', 'chat',
   'banking', 'auth', 'unknown',
 ]);
 const SENSITIVITIES: ReadonlySet<string> = new Set<BrowserContextSensitivity>(['low', 'medium', 'high', 'critical']);

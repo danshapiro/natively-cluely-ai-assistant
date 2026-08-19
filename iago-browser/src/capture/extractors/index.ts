@@ -292,7 +292,7 @@ function assessPartial(
     if (!has(p.visibleCode) && !has(p.starterCode)) missing.push('visible code');
     return { partial: missing.length > 0, missing };
   }
-  if (category === 'developer_docs' || category === 'article' || category === 'job_description') {
+  if (category === 'developer_docs' || category === 'article') {
     if (!has(p.mainText)) missing.push('main text');
     return { partial: missing.length > 0, missing };
   }
@@ -381,7 +381,6 @@ const EXTRACTORS: Record<ExtractorId, ((input: ExtractInput) => ExtractOutput) |
   docsVisible: extractDocsVisible,
   notesEditor: extractNotesEditor,
   article: extractArticle,
-  jobDescription: extractArticle, // JD is article-shaped; reuse the article extractor
   selectionOnly: extractSelectionOnly,
   blocked: null, // sensitive pages produce nothing
 };
@@ -392,7 +391,6 @@ const CATEGORY_EXTRACTOR: Record<string, ExtractorId> = {
   interview_assessment: 'codingProblem',
   coding_editor: 'codingEditor',
   developer_docs: 'docsVisible',
-  job_description: 'jobDescription',
   google_docs_visible: 'docsVisible',
   notes: 'notesEditor',
   article: 'article',

@@ -63,9 +63,11 @@ function extractEnvelopeFields(source) {
 }
 
 const UNIONS = {
+  // Task 7: the role-page category is removed from the shared vocabulary — see
+  // the desktop BrowserContextTypeParity.test.mjs note.
   BrowserContextCategory: [
     'coding_problem', 'coding_editor', 'interview_assessment', 'developer_docs',
-    'job_description', 'google_docs_visible', 'notes', 'article', 'email', 'chat',
+    'google_docs_visible', 'notes', 'article', 'email', 'chat',
     'banking', 'auth', 'unknown',
   ],
   AutoPolicy: ['auto', 'auto_if_high_confidence', 'ask', 'manual', 'blocked'],

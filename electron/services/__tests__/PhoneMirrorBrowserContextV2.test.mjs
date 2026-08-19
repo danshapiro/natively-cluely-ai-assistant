@@ -227,12 +227,14 @@ describe('Smart Browser Context v2 — request-auto-context round-trip', () => {
   test('request-auto-context frame carries aiClassify + extraCategories', async () => {
     const { svc, info } = await freshService();
     const { ws, frames } = await connectExtension(info.port, info.extToken);
-    const p = svc.requestAutoContext({ timeoutMs: 1000, aiClassify: true, extraCategories: ['job_description'] });
+    // Task 7: the extra-categories knob survives only for neutral opt-in
+    // categories (developer_docs) — the job_description opt-in is gone.
+    const p = svc.requestAutoContext({ timeoutMs: 1000, aiClassify: true, extraCategories: ['developer_docs'] });
     await new Promise((r) => setTimeout(r, 80));
     const req = frames.find((f) => f.type === 'request-auto-context');
     assert.ok(req);
     assert.equal(req.aiClassify, true);
-    assert.deepEqual(req.extraCategories, ['job_description']);
+    assert.deepEqual(req.extraCategories, ['developer_docs']);
     ws.send(JSON.stringify({ type: 'capture-ack', reqId: req.reqId, status: 'none', reason: 'x' }));
     await p;
     ws.close();

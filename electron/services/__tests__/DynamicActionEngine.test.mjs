@@ -310,13 +310,12 @@ test('dynamic actions are isolated by session and mode to prevent bleeding', asy
 test('expanded trigger packs cover canonical dynamic phrases across modes', async () => {
   const { DynamicActionEngine } = await loadModules();
 
+  // Task 7: the built-in negotiation trigger pack is removed — negotiation-style
+  // jump-ins are saved per-mode dynamicActions, so no canonical negotiation rows here.
   const cases = [
     ['general', 'Can you help me with what I should say next?', 'general_assistance_request'],
     ['general', 'Summarize this discussion for me.', 'general_summarize'],
     ['general', 'Explain that in simple terms.', 'general_explain'],
-    ['negotiation', "What's your budget range for this deal?", 'budget_probe'],
-    ['negotiation', 'Can you do better on the price?', 'price_pushback'],
-    ['negotiation', 'This is our final offer.', 'final_offer'],
     ['sales', "What's the ROI and payback for this?", 'roi_question'],
     ['sales', 'Can you send me pricing after this call?', 'pricing_request'],
     ['recruiting', 'Tell me about your experience and why this role.', 'candidate_experience_probe'],
@@ -348,7 +347,7 @@ test('expanded trigger packs cover canonical dynamic phrases across modes', asyn
   }
 });
 
-test('expanded trigger packs do not bleed between negotiation, sales, and interview modes', async () => {
+test('expanded trigger packs do not bleed between sales, team-meeting, and interview modes', async () => {
   const { DynamicActionEngine } = await loadModules();
   const engine = new DynamicActionEngine();
 
@@ -359,12 +358,12 @@ test('expanded trigger packs do not bleed between negotiation, sales, and interv
     modeId: 'mode_sales',
     sessionId: 'session_sales_isolation',
   });
-  const negotiationModeActions = engine.detectActions({
+  const teamMeetModeActions = engine.detectActions({
     transcript: 'What does it cost and can you send me pricing?',
-    speaker: 'Counterparty',
-    modeTemplateType: 'negotiation',
-    modeId: 'mode_negotiation',
-    sessionId: 'session_negotiation_isolation',
+    speaker: 'Colleague',
+    modeTemplateType: 'team_meeting',
+    modeId: 'mode_team_meeting',
+    sessionId: 'session_team_meeting_isolation',
   });
   const interviewModeActions = engine.detectActions({
     transcript: 'Tell me about your experience and why this role.',
@@ -375,7 +374,7 @@ test('expanded trigger packs do not bleed between negotiation, sales, and interv
   });
 
   assert.equal(salesModeActions.some(action => action.type === 'final_offer'), false);
-  assert.equal(negotiationModeActions.some(action => action.type === 'pricing_request'), false);
+  assert.equal(teamMeetModeActions.some(action => action.type === 'pricing_request'), false);
   assert.equal(interviewModeActions.some(action => action.type === 'candidate_experience_probe'), false);
 });
 

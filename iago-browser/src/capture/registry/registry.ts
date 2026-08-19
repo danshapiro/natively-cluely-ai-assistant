@@ -28,7 +28,7 @@ export const DEFAULT_REGISTRY: CaptureRegistry = deepFreeze(
 
 const VALID_EXTRACTORS = new Set([
   'codingProblem', 'codingEditor', 'docsVisible', 'notesEditor',
-  'article', 'jobDescription', 'selectionOnly', 'blocked',
+  'article', 'selectionOnly', 'blocked',
 ]);
 
 /* ──────────────────────────── validation ──────────────────────────── */
@@ -201,23 +201,19 @@ export function findCategory(
 // classifier. Also excludes sensitive (handled by the blocked floor), docs/notes
 // (manual-first), article, and unknown.
 //
-//   'host_or_url' — a host match OR a url-pattern match (job_description: its
-//                   hosts + tokens like /jobs,/careers are specific, and JD pages
-//                   are low-sensitivity).
 //   'host_only'   — a HOST match is REQUIRED (developer_docs: its url tokens
 //                   /api,/docs,/reference are far too broad to act on alone — they
 //                   would mislabel internal admin pages like /api/patients. A
 //                   known docs HOST, e.g. MDN, is the trustworthy signal).
 const HOST_URL_MATCHABLE_CATEGORIES: ReadonlyMap<string, 'host_or_url' | 'host_only'> = new Map([
-  ['job_description', 'host_or_url'],
   ['developer_docs', 'host_only'],
 ]);
 
 /**
- * Match a non-coding opt-in category rule (job_description / developer_docs) by
- * host/URL when no specific platform rule applies. developer_docs requires a HOST
- * match (its url tokens are too broad); job_description accepts host OR url.
- * Coding categories are intentionally not matchable here.
+ * Match a non-coding opt-in category rule (developer_docs) by host/URL when no
+ * specific platform rule applies. developer_docs requires a HOST match (its url
+ * tokens are too broad to act on alone). Coding categories are intentionally
+ * not matchable here.
  */
 export function findCategoryByHostUrl(
   registry: CaptureRegistry,

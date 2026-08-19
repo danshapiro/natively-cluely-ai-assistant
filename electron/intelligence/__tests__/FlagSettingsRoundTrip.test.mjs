@@ -48,11 +48,11 @@ import {
 // Every flag key the rollout (and the IPC contract) depends on. If a flag is added/renamed
 // without intent this list forces an explicit update — it pins the public surface the
 // settings UI enumerates.
+// Task 7: profileTreeV2 removed with the Profile Intelligence surface.
 const EXPECTED_KEYS = [
   'trace',
   'durableMemoryWindow',
   'intelligenceOsEnabled',
-  'profileTreeV2',
   'contextRouterV2',
   'liveTranscriptBrain',
   'promptAssemblerV2',
@@ -89,7 +89,6 @@ const ALL_ENV_VARS = [
   'IAGO_INTELLIGENCE_TRACE',
   'IAGO_DURABLE_MEMORY_WINDOW',
   'IAGO_INTELLIGENCE_OS',
-  'IAGO_PROFILE_TREE_V2',
   'IAGO_CONTEXT_ROUTER_V2',
   'IAGO_LIVE_TRANSCRIPT_BRAIN',
   'IAGO_PROMPT_ASSEMBLER_V2',

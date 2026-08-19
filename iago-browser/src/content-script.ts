@@ -24,7 +24,7 @@ export interface SmartExtractOpts {
   fullPage?: boolean;
   /** Classify + build sanitized metadata only; do NOT read the page body. */
   classifyOnly?: boolean;
-  /** Extra opted-in categories treated as auto-eligible (e.g. job_description). */
+  /** Extra opted-in categories treated as auto-eligible (e.g. developer_docs). */
   extraCategories?: BrowserContextCategory[];
   /** The desktop AI classifier approved this page → auto-eligible. */
   aiApproved?: boolean;
@@ -83,7 +83,7 @@ function runSmartCapture(opts: SmartExtractOpts): SmartCaptureResult {
     fullPageMode: opts.fullPage === true,
     // Classify-only first leg of the AI round-trip: build metadata, read no body.
     classifyOnly: opts.classifyOnly === true,
-    // Opted-in extra categories (JD / dev-docs) treated as auto-eligible.
+    // Opted-in extra categories (e.g. dev-docs) treated as auto-eligible.
     extraEligibleCategories: opts.extraCategories ? new Set(opts.extraCategories) : undefined,
     // Desktop AI classifier already approved this page (after the round-trip).
     aiApproved: opts.aiApproved === true,

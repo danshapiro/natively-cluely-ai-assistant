@@ -45,14 +45,13 @@ export interface AppSettings {
     // Manual browser capture is always available (no flag). These control the
     // AUTOMATIC behaviour. Defaults (read at the use sites): coding auto-detect
     // and auto-attach default ON (high-confidence coding only); the AI metadata
-    // classifier is OFF (opt-in); job-desc/dev-docs auto-detect OFF. Sensitive
+    // classifier is OFF (opt-in); dev-docs auto-detect OFF. Sensitive
     // categories (email/chat/banking/auth) are ALWAYS blocked — there is no
     // setting to disable that floor.
     browserAutoDetectCoding?: boolean;        // default true
     browserAutoAttachCoding?: boolean;        // default true
     browserAskBeforeUnknown?: boolean;        // default true
     browserAiClassifierEnabled?: boolean;     // default false (opt-in)
-    browserAutoDetectJobDescriptions?: boolean; // default false
     browserAutoDetectDeveloperDocs?: boolean; // default false
     // EXPERIMENTAL: when true, the auto-capture path attaches the FULL page
     // content (readable text) for ANY non-sensitive page — not just coding — and
@@ -102,7 +101,6 @@ export interface AppSettings {
     technicalInterviewVisionFirst?: boolean;
     // Onboarding and gate flags for persistent settings backup
     seenStartup?: boolean;
-    seenProfileOnboarding?: boolean;
     seenModesOnboarding?: boolean;
     permsShown?: boolean;
     // Live SessionMemory rollout controls (release 2026-06-07c). Env vars take
@@ -275,7 +273,6 @@ export class SettingsManager {
         autoAttachCoding: boolean;
         askBeforeUnknown: boolean;
         aiClassifierEnabled: boolean;
-        autoDetectJobDescriptions: boolean;
         autoDetectDeveloperDocs: boolean;
         experimentalFullPageCapture: boolean;
     } {
@@ -285,7 +282,6 @@ export class SettingsManager {
             autoAttachCoding: s.browserAutoAttachCoding !== false, // default true
             askBeforeUnknown: s.browserAskBeforeUnknown !== false, // default true
             aiClassifierEnabled: s.browserAiClassifierEnabled === true, // default false (opt-in)
-            autoDetectJobDescriptions: s.browserAutoDetectJobDescriptions === true, // default false
             autoDetectDeveloperDocs: s.browserAutoDetectDeveloperDocs === true, // default false
             experimentalFullPageCapture: s.browserExperimentalFullPageCapture === true, // default false (experimental)
         };

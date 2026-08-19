@@ -13,7 +13,7 @@ import {
 
 const ENV_KEYS = [
   'IAGO_INTELLIGENCE_TRACE', 'IAGO_DURABLE_MEMORY_WINDOW', 'IAGO_INTELLIGENCE_OS',
-  'IAGO_PROFILE_TREE_V2', 'IAGO_CONTEXT_ROUTER_V2', 'IAGO_LIVE_TRANSCRIPT_BRAIN',
+  'IAGO_CONTEXT_ROUTER_V2', 'IAGO_LIVE_TRANSCRIPT_BRAIN',
   'IAGO_PROMPT_ASSEMBLER_V2', 'IAGO_ANSWER_DIVERSITY_GUARD', 'IAGO_MEETING_MEMORY_V2',
   'IAGO_MEETING_SUMMARY_V3', 'IAGO_MEETING_MODE_AUTODETECT', 'IAGO_FOLLOWUP_DRAFT_V2',
   'IAGO_SPEAKER_LABELS_V1', 'IAGO_MEETING_NOTES_STRUCTURED_OUTPUT',
@@ -25,8 +25,10 @@ const ENV_KEYS = [
 
 // The full flag set — Meeting Notes V3 product flags intentionally ship default ON;
 // the rest remain additive/opt-in default OFF.
+// Task 7: profileTreeV2 (IAGO_PROFILE_TREE_V2 / profileTreeV2Enabled) is removed
+// with the Profile Intelligence surface.
 const ALL_FLAG_KEYS = [
-  'trace', 'durableMemoryWindow', 'intelligenceOsEnabled', 'profileTreeV2', 'contextRouterV2',
+  'trace', 'durableMemoryWindow', 'intelligenceOsEnabled', 'contextRouterV2',
   'liveTranscriptBrain', 'promptAssemblerV2', 'answerDiversityGuard', 'meetingMemoryV2',
   'meetingSummaryV3', 'meetingModeAutoDetect', 'followUpDraftV2', 'speakerLabelsV1',
   'meetingNotesStructuredOutput', 'meetingSummaryLlmPolish', 'speakerDiarizationV1',
@@ -77,7 +79,7 @@ describe('intelligenceFlags', () => {
     __resetIntelligenceFlagsCache();
     assert.equal(isIntelligenceFlagEnabled('contextRouterV2'), true);
     // Others stay off.
-    assert.equal(isIntelligenceFlagEnabled('profileTreeV2'), false);
+    assert.equal(isIntelligenceFlagEnabled('liveTranscriptBrain'), false);
   });
 
   test('env override turns a flag ON', () => {

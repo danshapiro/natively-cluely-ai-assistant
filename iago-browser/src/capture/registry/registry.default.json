@@ -47,17 +47,6 @@
       "extractor": "docsVisible"
     },
     {
-      "id": "job_description",
-      "label": "Job description",
-      "autoPolicy": "ask",
-      "sensitivity": "low",
-      "urlPatterns": ["/jobs", "/job", "/careers", "/position", "/opening", "/vacancy"],
-      "hostPatterns": ["linkedin.com", "indeed.com", "greenhouse.io", "lever.co", "workday.com", "ashbyhq.com"],
-      "positiveSignals": ["responsibilities", "qualifications", "requirements", "what you'll do", "benefits", "apply now"],
-      "negativeSignals": ["checkout", "payment"],
-      "extractor": "jobDescription"
-    },
-    {
       "id": "google_docs_visible",
       "label": "Google Docs",
       "autoPolicy": "manual",

@@ -25,7 +25,6 @@ export type BrowserContextCategory =
   | 'coding_editor'
   | 'interview_assessment'
   | 'developer_docs'
-  | 'job_description'
   | 'google_docs_visible'
   | 'notes'
   | 'article'
@@ -219,7 +218,6 @@ export const BROWSER_CONTEXT_PARITY = {
     'coding_editor',
     'interview_assessment',
     'developer_docs',
-    'job_description',
     'google_docs_visible',
     'notes',
     'article',

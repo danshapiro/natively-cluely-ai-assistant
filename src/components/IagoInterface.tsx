@@ -217,7 +217,6 @@ import {
   getOverlayAppearance,
   OVERLAY_OPACITY_DEFAULT,
 } from '../lib/overlayAppearance';
-import { NegotiationCoachingCard } from '../premium';
 import type { DynamicActionPayload } from '../types/electron';
 import { getCodexCliModelDisplayName, getStandardCloudModelDisplayName } from '../utils/modelUtils';
 import { MODELS } from '../../electron/llm/modelRegistry';
@@ -261,16 +260,6 @@ interface Message {
   // Marks a message that was posted as a CORRECTION of an earlier wrong answer.
   isCorrection?: boolean;
   correctionNote?: string;
-  isNegotiationCoaching?: boolean;
-  negotiationCoachingData?: {
-    tacticalNote: string;
-    exactScript: string;
-    showSilenceTimer: boolean;
-    phase: string;
-    theirOffer: number | null;
-    yourTarget: number | null;
-    currency: string;
-  };
 }
 
 interface IagoInterfaceProps {
@@ -534,7 +523,6 @@ const CATEGORY_CHIP_LABEL: Record<string, string> = {
   coding_editor: 'Coding editor',
   interview_assessment: 'Coding assessment',
   developer_docs: 'Developer docs',
-  job_description: 'Job description',
   google_docs_visible: 'Google Docs',
   notes: 'Notes',
   article: 'Article',
@@ -2898,7 +2886,7 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   //     the bubble. The bubble's ref-callback wires streamingNodeRef.
   //   • flushToken() resets the imperative refs so the final-answer
   //     setMessages() takes ownership of the rendered row via React.
-  //   • tokenBufRef is kept for the legacy sentinel/negotiation-coaching path
+  //   • tokenBufRef is kept for the legacy sentinel path
   //     and for the cleanup effect above.
   //
   // Tradeoff: marked parses the FULL accumulated text each RAF tick (not
@@ -2907,7 +2895,7 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
   // the RAF to every other frame.
   // ─────────────────────────────────────────────────────────────────────────
 
-  // Legacy buffer kept for sentinel/negotiation-coaching reset path.
+  // Legacy buffer kept for the sentinel reset path.
   const tokenBufRef = useRef<{ intent: string; text: string; raf: number | null }>({
     intent: '',
     text: '',
@@ -3545,8 +3533,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
     cleanups.push(
       window.electronAPI.onIntelligenceSuggestedAnswerToken((data) => {
         pinAnswerPanel();
-        // Coaching now arrives via onIntelligenceNegotiationCoaching only —
-        // sentinel detection on this stream has been removed.
         queueToken('what_to_answer', data.token);
       }),
     );
@@ -3668,51 +3654,6 @@ const IagoInterface: React.FC<IagoInterfaceProps> = ({
         } else if (kind === 'follow_up_questions') {
           for (const it of items) queueToken('follow_up_questions', (it as any).token);
         }
-      }),
-    );
-
-    // Sprint 7: dedicated negotiation-coaching channel.
-    // The engine now intercepts the coaching sentinel server-side and
-    // emits this event INSTEAD of suggested_answer / suggested_answer_token.
-    // Renderer no longer needs JSON.parse-per-token detection (the
-    // existing prefix-gated detection paths above are kept as defense-
-    // in-depth — they are inert because the engine never sends sentinel
-    // tokens through suggested_answer anymore).
-    cleanups.push(
-      window.electronAPI.onIntelligenceNegotiationCoaching((data) => {
-        // Flush any pending streamed tokens before swapping the streaming
-        // row to a coaching card; otherwise rAF-buffered text would be
-        // appended onto the card row's empty text after this setMessages.
-        flushToken();
-        setIsProcessing(false);
-        const coaching = data.payload;
-        setMessages((prev) => {
-          const lastMsg = prev[prev.length - 1];
-          // If a what_to_answer streaming row is in flight, replace it
-          // with the coaching card so the user doesn't see two bubbles.
-          if (lastMsg && lastMsg.isStreaming && lastMsg.intent === 'what_to_answer') {
-            const updated = [...prev];
-            updated[prev.length - 1] = {
-              ...lastMsg,
-              text: '',
-              isStreaming: false,
-              isNegotiationCoaching: true,
-              negotiationCoachingData: coaching,
-            };
-            return updated;
-          }
-          return [
-            ...prev,
-            {
-              id: genMessageId(),
-              role: 'system',
-              text: '',
-              intent: 'what_to_answer',
-              isNegotiationCoaching: true,
-              negotiationCoachingData: coaching,
-            },
-          ];
-        });
       }),
     );
 
@@ -4778,7 +4719,7 @@ Provide only the answer, nothing else.`;
       // next render falls through to the normal intent-specific path below.
       const isActiveReactCodeStream =
         msg.id === streamingMsgIdRef.current && streamingRenderModeRef.current === 'react-code';
-      if (msg.isStreaming && msg.role === 'system' && !msg.isNegotiationCoaching && !isActiveReactCodeStream) {
+      if (msg.isStreaming && msg.role === 'system' && !isActiveReactCodeStream) {
         if (msg.id === streamingMsgIdRef.current) {
           // CRITICAL: key="streaming" forces React to UNMOUNT this div (taking
           // the imperative innerHTML with it) when the row transitions to the
@@ -4852,32 +4793,6 @@ Provide only the answer, nothing else.`;
         }
       }
       // ────────────────────────────────────────────────────────────────────
-
-      // Negotiation coaching card takes priority
-      if (msg.isNegotiationCoaching && msg.negotiationCoachingData) {
-        return (
-          <NegotiationCoachingCard
-            {...msg.negotiationCoachingData}
-            phase={msg.negotiationCoachingData.phase as any}
-            interfaceTheme={interfaceTheme}
-            isLightTheme={isLightTheme}
-            onSilenceTimerEnd={() => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === msg.id
-                    ? {
-                        ...m,
-                        negotiationCoachingData: m.negotiationCoachingData
-                          ? { ...m.negotiationCoachingData, showSilenceTimer: false }
-                          : undefined,
-                      }
-                    : m,
-                ),
-              );
-            }}
-          />
-        );
-      }
 
       // Code-containing messages get special styling
       // We split by code blocks to keep the "Code Solution" UI intact for the code parts
@@ -5082,7 +4997,7 @@ Provide only the answer, nothing else.`;
       }
 
       // Fallback for general system/chat messages to ensure they maintain card structure after streaming ends
-      if (msg.role === 'system' && !msg.isNegotiationCoaching) {
+      if (msg.role === 'system') {
         return (
           <div className={`w-full rounded-[20px] rounded-tl-[4px] p-[14px_18px] ai-response-card ${cardBgBorderClass} my-2.5 transition-all duration-300 relative group`}>
             <div className="absolute top-[-16px] right-[-16px] z-20 opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none group-hover:pointer-events-auto">

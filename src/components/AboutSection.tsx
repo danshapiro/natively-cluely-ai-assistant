@@ -42,7 +42,7 @@ export const AboutSection: React.FC<AboutSectionProps> = () => {
                             <div>
                                 <h5 className="text-sm font-bold text-text-primary mb-1">Hindsight Long-Term Memory</h5>
                                 <p className="text-xs text-text-secondary leading-relaxed">
-                                    Integrates a secure local sidecar vector database that indexes past meetings, custom profiles, and documents, retrieving relevant semantic matches dynamically.
+                                    Integrates a secure local sidecar vector database that indexes past meetings and mode documents, retrieving relevant semantic matches dynamically.
                                 </p>
                             </div>
                         </div>
