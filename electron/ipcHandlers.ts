@@ -1018,19 +1018,13 @@ export function initializeIpcHandlers(appState: AppState): void {
             `[IPC] Auto-injected 100s context for gemini-chat-stream (${context.length} chars)`,
           );
         }
-        // MANUAL REGRESSION FIX (release 2026-06-08): for ANY profile-required
-        // candidate answer type (jd_fit / skill / behavioral / project / experience /
-        // listing), ADDITIVELY prepend the answer-contract — the
-        // answerType + the adaptive STYLE directive + the strict response template —
-        // WITHOUT dropping the rolling profile grounding. Without this the model
-        // received the profile facts as raw context with no instruction and collapsed
-        // EVERY non-fast-path question into the generic self-intro (the exact bug the
-        // user hit: "why should we hire you", "rate your Python", "JD fit", "what gap"
-        // all returned the same intro). The contract makes the model produce the RIGHT
-        // answer type AND honor the requested style (one-line / bullets / detailed).
-        // Task 8: the profile-era answer types are deleted — only the
-        // surviving tools-specific templates (sales/lecture/DM) still inject their
-        // contract additively.
+        // For the mode-templated answer types (sales/lecture/DM-advice),
+        // ADDITIVELY prepend the answer-contract — the answerType + the adaptive
+        // STYLE directive + the strict response template — WITHOUT dropping the
+        // rolling mode-document context. Without this the model received the
+        // retrieved context as raw text with no instruction and collapsed into a
+        // generic reply. The contract makes the model produce the RIGHT answer
+        // type AND honor the requested style (one-line / bullets / detailed).
         const MODE_CONTRACT_TYPES = new Set([
           // Manual regression 2026-06-12: sales/lecture answers ALSO need their
           // contract — without it the model had no voice instruction and fell
@@ -1045,13 +1039,13 @@ export function initializeIpcHandlers(appState: AppState): void {
         if (wantsCandidateContract && !isContractEnforced && !isCodingChat) {
           const candidateContract = formatAnswerPlanForPrompt(answerPlan, false);
           // HUMAN-LIKENESS (task Phase 12): append the anti-corporate-filler directive for
-          // spoken candidate/sales answers so they sound like a person, not a brochure.
+          // spoken sales/lecture answers so they sound like a person, not a brochure.
           // Form-only (never changes grounding/voice). No-op for code/lecture/technical.
           const humanize = humanizeDirectiveFor(answerPlan.answerType);
           const contractWithVoice = humanize ? `${candidateContract}\n\n${humanize}` : candidateContract;
           context = context ? `${contractWithVoice}\n\n${context}` : contractWithVoice;
-          // Task 8: no profile attribution — grounding comes from the mode's own
-          // documents (recorded by IntelligenceAttribution's neutral fields).
+          // Grounding comes from the mode's own documents (recorded by
+          // IntelligenceAttribution's neutral fields).
         }
 
         // HINDSIGHT LIVE RECALL (the deferred last step, behind hindsight_live_recall_enabled).
@@ -1139,13 +1133,13 @@ export function initializeIpcHandlers(appState: AppState): void {
           // is superseded or explicitly cancelled via gemini-chat-stream-stop.
           // The signature accepts a final optional `abortSignal?: AbortSignal`
           // that streamChat extracts from its variadic args.
-          // NOTE: streamChat does its pre-stream work (knowledge intercept /
-          // processQuestion, cache create, provider connect) lazily on the first
+          // NOTE: streamChat does its pre-stream work (mode-document retrieval,
+          // cache create, provider connect) lazily on the first
           // `for await` pull — so the gap between this mark and first_useful_token
           // below is exactly the pre-work + provider TTFT we're hunting.
           // A pure SAFETY answer (stealth/evasion decline) must not run the
-          // knowledge intercept at all — no profile, no intro, no candidate
-          // grounding belongs in a policy redirect (release 2026-06-06b).
+          // mode-document retrieval at all — no mode grounding belongs in a
+          // policy redirect (release 2026-06-06b).
           const isSafetyAnswer = answerPlan.answerType === 'ethical_usage_answer';
           const ignoreKnowledge = isCodingChat || isSafetyAnswer ? true : options?.ignoreKnowledgeMode;
           chatTrace.mark('provider_request_started', { ignoreKnowledgeMode: Boolean(ignoreKnowledge) });
@@ -1162,9 +1156,9 @@ export function initializeIpcHandlers(appState: AppState): void {
             // streams with thinking off (fastest TTFT).
             llmHelper.thinkingBudgetForAnswerType(isCodingChat),
             // D1/R1: thread the deterministic routing decision into the execution
-            // path so the knowledge intercept + active-mode injection HONOR the
-            // answer type's forbidden layers (no profile for coding/technical/
-            // sales/lecture) and scope custom context by the real answer type.
+            // path so active-mode injection HONORS the answer type's forbidden
+            // layers (no mode documents for coding/technical/sales/lecture) and
+            // scopes custom context by the real answer type.
             { answerType: answerPlan.answerType, forbiddenContextLayers: answerPlan.forbiddenContextLayers },
           );
 

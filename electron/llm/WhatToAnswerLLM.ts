@@ -123,12 +123,12 @@ export class WhatToAnswerLLM {
         // blocks above), the transcript, the screen, and prior assistant
         // responses only.
         answerPlan?: AnswerPlan,
-        // PI v3 (W5): a mode-context retrieval PROMISE kicked by the caller in
-        // parallel with intent classification + profile grounding, so retrieval
-        // overlaps the other pre-stream stages instead of adding to them. The
-        // same budget race + scope/route gates below still apply; when the
-        // route forbids mode documents the prefetched result is DISCARDED, so
-        // the leak surface is identical to fetching here.
+        // A mode-context retrieval PROMISE kicked by the caller in parallel
+        // with the other pre-stream stages (intent classification, etc.), so
+        // retrieval overlaps them instead of adding to them. The same budget
+        // race + scope/route gates below still apply; when the route forbids
+        // mode documents the prefetched result is DISCARDED, so the leak
+        // surface is identical to fetching here.
         preFetchedModeContext?: Promise<string>,
         // Audit finding #6: the request snapshot captured at t0 in the engine.
         // When present, the mode TEMPLATE/INFO it carries is the single source of
@@ -251,13 +251,13 @@ ANSWER SHAPE: ${intentResult.answerShape}
                         // lexical fallback inside the retriever). The hybrid method
                         // already falls back to lexical internally when embeddings
                         // are unavailable, so we just need a single await here.
-                        // PI v3 (W5): prefer the caller's PREFETCHED retrieval
-                        // (kicked in parallel with intent classification +
-                        // grounding) — by the time we get here it has usually
-                        // already settled, so this await is ~free. Same budget
-                        // race as the inline path so a cold embedder still can't
-                        // stall first-token. Falls through to inline retrieval
-                        // when no prefetch was supplied (manual path, tests).
+                        // Prefer the caller's PREFETCHED retrieval (kicked in
+                        // parallel with the other pre-stream stages) — by the
+                        // time we get here it has usually already settled, so
+                        // this await is ~free. Same budget race as the inline
+                        // path so a cold embedder still can't stall first-token.
+                        // Falls through to inline retrieval when no prefetch was
+                        // supplied (manual path, tests).
                         if (preFetchedModeContext) {
                             const { value, timedOut } = await raceWithBudget(
                                 preFetchedModeContext, HYBRID_RETRIEVAL_BUDGET_MS, '',

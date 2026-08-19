@@ -1033,7 +1033,7 @@ export class IntelligenceEngine extends EventEmitter {
             // Serial worst case was their SUM (~3s+ before the provider saw the
             // prompt); now it's their MAX. Mode retrieval is kicked here and the
             // PROMISE is handed to WhatToAnswerLLM, which still applies its own
-            // budget race + the reference_files scope/route gates — a forbidden
+            // budget race + the mode-document scope/route gates — a forbidden
             // layer simply discards the prefetched result, so the leak surface
             // is unchanged. Retrieval is document-scoped since Task 3 (custom
             // context is pinned, not retrieved — mode documents only).

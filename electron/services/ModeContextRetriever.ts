@@ -13,7 +13,8 @@ import type { AnswerType } from '../llm/AnswerPlanner';
 /**
  * Gate a raw user-authored context blob by answer type (Phase 3). Returns only
  * the chunks the answer type may see — sensitive chunks (salary/pricing/private
- * strategy) are dropped unless the answer is a negotiation. When `answerType` is
+ * strategy) are dropped unless the answer is a sales or DM-advice answer (see
+ * SENSITIVE_ALLOWED_TYPES in customContextClassifier.ts). When `answerType` is
  * undefined the full blob is returned unchanged (backward compatible). Returns
  * `{ text, sensitiveDropped }` so the caller can record safety telemetry.
  */

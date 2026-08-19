@@ -826,7 +826,7 @@ export const formatAnswerPlanForPrompt = (plan: AnswerPlan, includeVerificationS
       lengthDirective = `\n\nLENGTH: aim for about ${t.seconds}s spoken — roughly ${t.min} to ${t.max} words (${t.guidance}). Use fewer if the question is fully answered in fewer; never pad to reach the number.`;
     }
   }
-  // Speakable-by-default (manual regression 2026-06-12): scaffolded profile
+  // Speakable-by-default (manual regression 2026-06-12): scaffolded
   // templates become internal thinking structure; the rendered answer is
   // natural prose unless the user explicitly asked for structure.
   return `<answer_contract>

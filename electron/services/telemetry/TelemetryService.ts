@@ -45,9 +45,9 @@ export type TelemetryEventName =
   | 'post_call_summary_started'
   | 'post_call_summary_completed'
   | 'post_call_summary_failed'
-  // ── Profile Intelligence live-path latency events (REPORT_TO_CHATGPT §27) ──
+  // ── Answer-runtime live-path latency events (REPORT_TO_CHATGPT §27) ──
   // The full click→render trace. Every event carries timings/sizes/hashes only,
-  // never raw resume/JD/custom/persona/negotiation/transcript content (the
+  // never raw transcript/custom/screen content (the
   // sanitizer below strips those keys; callers must pass metadata, not content).
   | 'question_submitted'
   | 'what_to_answer_clicked'

@@ -2753,14 +2753,6 @@ export class AppState {
       // Display-only send, partial-throttled (finals pass through immediately).
       // The answer path above (handleTranscript / RAG feed) is unaffected.
       this.sendThrottledTranscript(payload);
-
-      // Feed final recruiter (system audio) transcripts to the premium
-      // negotiation tracker. Issue #272: gate by active mode template so the
-      // tracker never accumulates negotiation state in modes where salary is
-      // out of scope (technical-interview, team-meet, lecture). Output gating
-      // in LLMHelper is the primary defense; gating at the source stops state
-      // from carrying over to any future read site. Fails open if ModesManager
-      // is unavailable.
     });
 
     // Consecutive failure counter — reset on any successful final transcript
