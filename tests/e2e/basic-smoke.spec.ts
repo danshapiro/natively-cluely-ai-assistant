@@ -23,20 +23,34 @@ test.describe.configure({ mode: 'serial' });
 
 const launchApp = async (): Promise<{ app: ElectronApplication; userDataDir: string }> => {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-smoke-'));
-    const app = await electron.launch({
-        args: ['.'],
-        cwd: process.cwd(),
-        env: { ...process.env, IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
-    });
+    // Pin NODE_ENV: a user-level NODE_ENV=development (present on this machine) would
+    // flip isDev and make windows target the Vite dev server (:5180) which nobody runs here.
+    const env = { ...process.env, NODE_ENV: 'production', IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>;
+    const app = await electron.launch({ args: ['.'], cwd: process.cwd(), env });
     return { app, userDataDir };
+};
+
+// The app opens several BrowserWindows (launcher/overlay/cropper/…). firstWindow()
+// can race and return the cropper; select the launcher page explicitly.
+const launcherPage = async (app: ElectronApplication): Promise<Page> => {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+        for (const w of app.windows()) {
+            if (w.url().includes('window=launcher')) {
+                await w.waitForLoadState('load');
+                return w;
+            }
+        }
+        await new Promise(r => setTimeout(r, 250));
+    }
+    throw new Error('launcher window (?window=launcher) never appeared');
 };
 
 test('app window loads with a working preload bridge, Modes opens via IPC, and the temp userData DB is created', async () => {
     const { app, userDataDir } = await launchApp();
     let page: Page | null = null;
     try {
-        page = await app.firstWindow();
-        await page.waitForLoadState('load');
+        page = await launcherPage(app);
 
         // Preload proof: window.electronAPI must exist with modes channels.
         const bridge = await page.evaluate(() => {
@@ -86,8 +100,7 @@ test('app window loads with a working preload bridge, Modes opens via IPC, and t
 test('modes settings panel opens and closes through real IPC', async () => {
     const { app } = await launchApp();
     try {
-        const page = await app.firstWindow();
-        await page.waitForLoadState('load');
+        const page = await launcherPage(app);
 
         const modesButton = page.locator('button[title="Modes"]').first();
         await expect(modesButton).toBeVisible({ timeout: 15000 });

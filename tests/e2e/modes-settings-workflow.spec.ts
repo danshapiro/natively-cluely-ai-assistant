@@ -25,15 +25,32 @@ let duplicateModeId: string;
 
 const api = () => (window as any).electronAPI;
 
+// The app opens several BrowserWindows; pin NODE_ENV so the windows load the
+// built dist renderer (a user-level NODE_ENV=development would otherwise send
+// them to the Vite dev server on :5180). firstWindow() can race into the
+// cropper window, so select the launcher page explicitly.
+const launcherPage = async (a: ElectronApplication): Promise<Page> => {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+        for (const w of a.windows()) {
+            if (w.url().includes('window=launcher')) {
+                await w.waitForLoadState('load');
+                return w;
+            }
+        }
+        await new Promise(r => setTimeout(r, 250));
+    }
+    throw new Error('launcher window (?window=launcher) never appeared');
+};
+
 test.beforeAll(async () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-modes-'));
     app = await electron.launch({
         args: ['.'],
         cwd: process.cwd(),
-        env: { ...process.env, IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
+        env: { ...process.env, NODE_ENV: 'production', IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
     });
-    page = await app.firstWindow();
-    await page.waitForLoadState('load');
+    page = await launcherPage(app);
 });
 
 test.afterAll(async () => {
