@@ -27,6 +27,7 @@ import { isCodeVerificationEnabled } from './llm/codeVerification/verificationEn
 import { DynamicActionEngine } from './services/dynamic-actions/DynamicActionEngine';
 import { DynamicActionDetector, MODE_TRIGGERS } from './services/dynamic-actions/DynamicActionDetector';
 import { DynamicAction } from './services/dynamic-actions/DynamicAction';
+import { compileSavedDynamicActionTriggers } from './services/modes/ModeSettings';
 import { ScreenContext } from './services/screen/ScreenContextService';
 import { buildPreparedTranscriptContext as assemblePreparedTranscriptContext } from './utils/preparedTranscriptContext';
 import { TriggerConfig, DEFAULT_TRIGGER_CONFIG } from './services/SettingsManager';
@@ -549,8 +550,14 @@ export class IntelligenceEngine extends EventEmitter {
         try {
             const { ModesManager } = require('./services/ModesManager');
             const snapshot = ModesManager.getInstance().getRuntimeSnapshot?.(modeId);
-            const compiled = ModesManager.getInstance().getActiveDynamicActionTriggers?.();
-            if (compiled?.triggers?.length) {
+            // Task 6: compile the saved trigger pack for the mode this context
+            // binds (read fresh per call — `getRuntimeSnapshot` is a live DB
+            // read, not the cached active-mode snapshot) so a mid-session
+            // settings edit picked up via refreshDynamicActionContextForActiveMode
+            // takes effect immediately, and a non-active bind can never inherit
+            // the globally active mode's triggers.
+            const compiled = compileSavedDynamicActionTriggers(snapshot?.dynamicActions ?? []);
+            if (compiled.triggers.length) {
                 const key = snapshot?.modeKind ?? modeTemplateType;
                 savedDetector = new DynamicActionDetector({
                     [modeTemplateType]: compiled.triggers,
@@ -597,6 +604,26 @@ export class IntelligenceEngine extends EventEmitter {
         this.currentDynamicActionModeId = null;
         this.currentDynamicActionTemplateType = null;
         this.dynamicActionEngine = null;
+    }
+
+    /**
+     * Re-read the bound mode's saved snapshot, recompile its dynamic-action
+     * triggers, and swap the detector used for future transcript segments in
+     * the CURRENT session. Called (via the IntelligenceManager facade) after a
+     * `modes:update-settings` write changed the active mode's dynamic actions.
+     * Preserves the current sessionId, mode id, and mode template type — it
+     * must not require setDynamicActionContext() to be called by a mode switch.
+     * No-op when no dynamic-action context is bound.
+     */
+    refreshDynamicActionContextForActiveMode(): void {
+        if (!this.currentSessionId || !this.currentDynamicActionModeId || !this.currentDynamicActionTemplateType) {
+            return;
+        }
+        this.setDynamicActionContext({
+            sessionId: this.currentSessionId,
+            modeId: this.currentDynamicActionModeId,
+            modeTemplateType: this.currentDynamicActionTemplateType,
+        });
     }
 
     acceptDynamicAction(actionId: string): DynamicAction | null {

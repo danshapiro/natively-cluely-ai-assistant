@@ -234,7 +234,7 @@ export class ModesManager {
         };
     }
 
-    public updateModeSettings(modeId: string, settings: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+    public updateModeSettings(modeId: string, settings: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string; dynamicActionWarnings?: Array<{ actionId: string; patternId: string | null; message: string }> } {
         const result = this.getPresetService().updateSettings(modeId, settings, expectedRevision);
         if (result.success) this.invalidateActiveModeCache();
         return result;

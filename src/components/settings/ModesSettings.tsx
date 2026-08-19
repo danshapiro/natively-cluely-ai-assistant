@@ -1,21 +1,29 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
     X, Plus, Trash2, Upload, FileText, Check, Settings2,
     LayoutGrid, Briefcase, ShoppingCart, Users, Presentation,
     GraduationCap, Code2, Sparkles, ChevronRight, Loader2, FileUp,
     Zap, Clock, Type, Activity, HelpCircle, Cpu, ToggleLeft, ToggleRight,
-    Castle, RotateCcw, Download
+    Castle, RotateCcw, Download, Copy, Pin, PinOff
 } from 'lucide-react';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
+import {
+    createModeSettingsSaveQueue,
+    type ModeDynamicActionWarning,
+    type ModeSettingsPatch,
+    type ModeSettingsSaveQueue,
+} from './modeSettingsSaveQueue';
+
+const API = () => window.electronAPI;
 
 interface Mode {
     id: string;
     name: string;
     templateType: string;
-    customContext: string;
+    userPrompt: string;
     isActive: boolean;
     createdAt: string;
-    referenceFileCount: number;
+    documentCount: number;
     modeKind?: string;
     description?: string;
     icon?: string;
@@ -31,13 +39,50 @@ interface ModePreset {
     settings?: any;
 }
 
-interface ReferenceFile {
+interface ModeDocument {
+    /** Row id in mode_documents (used for delete/pin). */
     id: string;
+    /** Shared documents table id. */
+    documentId: string;
     modeId: string;
-    fileName: string;
+    displayName: string;
     content: string;
+    byteSize: number;
+    pinned: boolean;
+    sortOrder: number;
     createdAt: string;
 }
+
+/** Saved jump-in trigger pattern row (mirrors ModeDynamicActionPattern in electron/services/modes/ModeSettings.ts). */
+interface DynamicActionPattern {
+    id: string;
+    kind: 'phrase' | 'regex';
+    value: string;
+}
+
+/** Saved jump-in trigger row (mirrors ModeDynamicActionTrigger in electron/services/modes/ModeSettings.ts). */
+interface DynamicActionTrigger {
+    id: string;
+    enabled: boolean;
+    type: string;
+    label: string;
+    priority: number;
+    promptInstruction: string;
+    patterns: DynamicActionPattern[];
+    answerStyle?: string;
+}
+
+interface TranscriptPolicyState {
+    fastGateWindowSeconds: number;
+    answerContextWindowSeconds: number;
+    retrievalQueryWindowSeconds: number;
+}
+
+const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicyState = {
+    fastGateWindowSeconds: 120,
+    answerContextWindowSeconds: 300,
+    retrievalQueryWindowSeconds: 600,
+};
 
 interface NoteSection {
     id: string;
@@ -129,14 +174,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [loading, setLoading] = useState(true);
     const [editName, setEditName] = useState('');
     const [editTemplate, setEditTemplate] = useState('general');
-    const [editCustomContext, setEditCustomContext] = useState('');
+    const [editUserPrompt, setEditUserPrompt] = useState('');
     const [editSystemPrompt, setEditSystemPrompt] = useState('');
     const [settingsRevision, setSettingsRevision] = useState<number | undefined>(undefined);
     const [savingSystemPrompt, setSavingSystemPrompt] = useState(false);
-    const [savingContext, setSavingContext] = useState(false);
-    const [referenceFiles, setReferenceFiles] = useState<ReferenceFile[]>([]);
+    const [savingUserPrompt, setSavingUserPrompt] = useState(false);
+    const [documents, setDocuments] = useState<ModeDocument[]>([]);
     const [noteSections, setNoteSections] = useState<NoteSection[]>([]);
     const [uploadingFile, setUploadingFile] = useState(false);
+    const [duplicateBusy, setDuplicateBusy] = useState(false);
     const [newSectionTitle, setNewSectionTitle] = useState('');
     const [newSectionDesc, setNewSectionDesc] = useState('');
     const [showCreateForm, setShowCreateForm] = useState(false);
@@ -145,8 +191,30 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [creating, setCreating] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
-    const triggerSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [transcriptPolicy, setTranscriptPolicy] = useState<TranscriptPolicyState>(DEFAULT_TRANSCRIPT_POLICY);
+    const [dynamicActions, setDynamicActions] = useState<DynamicActionTrigger[]>([]);
+    const [dynamicActionWarnings, setDynamicActionWarnings] = useState<ModeDynamicActionWarning[]>([]);
+    const [docIndexStatus, setDocIndexStatus] = useState<Record<string, string>>({});
+    const selectedModeRef = useRef<Mode | null>(null);
     const selectOptionClass = resolvedTheme === 'light' ? 'bg-white text-slate-950' : 'bg-[#1a1a1a] text-white';
+
+    // The single merged, revision-checked settings-save path for every
+    // settings field (User Prompt, system prompt, transcript windows, trigger
+    // policy, jump-in actions). No unrevisioned writer remains.
+    const saveQueue: ModeSettingsSaveQueue = useMemo(() => createModeSettingsSaveQueue({
+        updateSettings: (modeId, patch: ModeSettingsPatch, expectedRevision?: number) =>
+            API().modesUpdateSettings(modeId, patch, expectedRevision),
+        getSettings: (modeId) => API().modesGetSettings(modeId),
+        onApplied: (modeId, result) => {
+            if (selectedModeRef.current?.id === modeId) {
+                if (result.revision !== undefined) setSettingsRevision(result.revision);
+                setDynamicActionWarnings(result.dynamicActionWarnings ?? []);
+            }
+        },
+        onError: (modeId, message) => {
+            if (selectedModeRef.current?.id === modeId) setError(message);
+        },
+    }), []);
 
     const templateOptions = modePresets.length > 0
         ? modePresets.map(preset => ({
@@ -173,8 +241,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const fetchModes = useCallback(async () => {
         try {
-            const result = await window.electronAPI?.modesGetAll?.();
-            const presetsResult = await window.electronAPI?.modesGetPresets?.().catch(() => null);
+            const result = await API()?.modesGetAll?.();
+            const presetsResult = await API()?.modesGetPresets?.().catch(() => null);
             if (presetsResult?.success && presetsResult.presets) {
                 setModePresets(presetsResult.presets as ModePreset[]);
             }
@@ -196,14 +264,24 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     }, [fetchModes]);
 
     useEffect(() => {
-        const unsubscribe = window.electronAPI?.onModeChanged?.(() => {
+        const unsubscribe = API()?.onModeChanged?.(() => {
             fetchModes();
         });
         return unsubscribe;
     }, [fetchModes]);
 
     useEffect(() => {
-        const unsubscribe = window.electronAPI?.onModeSettingsChanged?.((event) => {
+        const unsubscribe = API()?.onModeDocumentIndexStatus?.((data) => {
+            if (data?.modeId && data?.modeId === selectedModeRef.current?.id && (data.modeDocumentId || data.documentId)) {
+                const key = data.modeDocumentId ?? data.documentId ?? '';
+                setDocIndexStatus(prev => ({ ...prev, [key]: data.status ?? prev[key] }));
+            }
+        });
+        return unsubscribe;
+    }, []);
+
+    useEffect(() => {
+        const unsubscribe = API()?.onModeSettingsChanged?.((event) => {
             if (!event?.modeId || event.modeId === selectedModeId) {
                 fetchModes();
             }
@@ -211,49 +289,56 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         return unsubscribe;
     }, [fetchModes, selectedModeId]);
 
-    const selectedMode = modes.find(m => m.id === selectedModeId);
+    const selectedMode = modes.find(m => m.id === selectedModeId) ?? null;
+    selectedModeRef.current = selectedMode;
 
-    useEffect(() => {
-        if (!selectedMode) return;
-        setEditName(selectedMode.name);
-        setEditTemplate(selectedMode.templateType);
-        setEditCustomContext(selectedMode.customContext || '');
+    const queueSettingsPatch = useCallback((modeId: string, patch: ModeSettingsPatch) => {
+        saveQueue.queuePatch(modeId, patch);
+    }, [saveQueue]);
+
+    const loadModeState = useCallback((mode: Mode) => {
+        setEditName(mode.name);
+        setEditTemplate(mode.templateType);
+        setEditUserPrompt(String(mode.userPrompt ?? ''));
         setError(null);
-        setTriggerConfig(null);
 
-        window.electronAPI?.modesGetReferenceFiles?.(selectedMode.id).then(files => {
-            setReferenceFiles((files || []) as ReferenceFile[]);
+        API()?.modesGetDocuments?.(mode.id).then(files => {
+            setDocuments((files || []) as ModeDocument[]);
         }).catch(() => {});
 
-        window.electronAPI?.modesGetNoteSections?.(selectedMode.id).then(sections => {
+        API()?.modesGetNoteSections?.(mode.id).then(sections => {
             setNoteSections((sections || []) as NoteSection[]);
         }).catch(() => {});
 
-        window.electronAPI?.triggerGetConfig?.(selectedMode.id).then(result => {
-            if (result?.success && result.config) {
-                setTriggerConfig(result.config as TriggerConfig);
-            }
-        }).catch(() => {});
-
-        window.electronAPI?.modesGetSettings?.(selectedMode.id).then(result => {
+        API()?.modesGetSettings?.(mode.id).then(result => {
             if (result?.success && result.settings) {
-                setEditSystemPrompt(String(result.settings.systemPrompt ?? ''));
+                const s = result.settings as any;
+                setEditSystemPrompt(String(s.systemPrompt ?? ''));
                 setSettingsRevision(result.revision);
-                if (typeof result.settings.customContext === 'string') {
-                    setEditCustomContext(result.settings.customContext);
+                saveQueue.setKnownRevision(mode.id, result.revision);
+                setTriggerConfig((s.triggerConfig ?? null) as TriggerConfig | null);
+                setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(s.transcriptPolicy ?? {}) });
+                setDynamicActions(Array.isArray(s.dynamicActions) ? s.dynamicActions : []);
+                setDynamicActionWarnings([]);
+                if (typeof s.userPrompt === 'string') {
+                    setEditUserPrompt(s.userPrompt);
                 }
             }
         }).catch(() => {});
-    }, [selectedModeId, selectedMode]);
+    }, [saveQueue]);
+
+    useEffect(() => {
+        if (!selectedMode) return;
+        loadModeState(selectedMode);
+    }, [selectedModeId]);
 
     const updateTriggerConfig = (updates: Partial<TriggerConfig>) => {
         if (!triggerConfig || !selectedMode) return;
         const newConfig = { ...triggerConfig, ...updates };
         setTriggerConfig(newConfig);
-        if (triggerSaveRef.current) clearTimeout(triggerSaveRef.current);
-        triggerSaveRef.current = setTimeout(() => {
-            window.electronAPI?.triggerSetConfig?.(selectedMode.id, newConfig).catch(() => {});
-        }, 600);
+        // Trigger policy persists through the same revision-checked settings
+        // queue as every other settings field (no trigger:get/set-config).
+        queueSettingsPatch(selectedMode.id, { triggerConfig: newConfig as unknown as Record<string, unknown> });
     };
 
     const updateCriterion = (id: string, updates: Partial<TriggerCriterion>) => {
@@ -305,38 +390,31 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         }
     };
 
-    const debouncedSaveSystemPrompt = useRef<ReturnType<typeof setTimeout> | null>(null);
     const handleSystemPromptChange = (value: string) => {
+        if (!selectedModeRef.current) return;
         setEditSystemPrompt(value);
-        if (debouncedSaveSystemPrompt.current) clearTimeout(debouncedSaveSystemPrompt.current);
         setSavingSystemPrompt(true);
-        debouncedSaveSystemPrompt.current = setTimeout(async () => {
-            if (!selectedMode) return;
-            try {
-                const result = await window.electronAPI?.modesUpdateSettings?.(
-                    selectedMode.id,
-                    { systemPrompt: value, customContext: editCustomContext },
-                    settingsRevision,
-                );
-                if (result?.success) setSettingsRevision(result.revision);
-            } catch (e) {
-                console.error('Failed to save system prompt:', e);
-            } finally {
-                setSavingSystemPrompt(false);
-            }
-        }, 800);
+        const modeId = selectedModeRef.current.id;
+        queueSettingsPatch(modeId, { systemPrompt: value });
+        // The debounced queue settles shortly after; clear the indicator on it.
+        void saveQueue.flushModeSettingsPatch(modeId).then(() => {
+            if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false);
+        });
     };
 
     const handleResetMode = async () => {
         if (!selectedMode) return;
         try {
-            const result = await window.electronAPI?.modesResetToPreset?.(selectedMode.id, selectedMode.modeKind || selectedMode.templateType);
+            const result = await API()?.modesResetToPreset?.(selectedMode.id, selectedMode.modeKind || selectedMode.templateType);
             if (result?.success) {
-                const settings = await window.electronAPI?.modesGetSettings?.(selectedMode.id);
+                const settings = await API()?.modesGetSettings?.(selectedMode.id);
                 if (settings?.success && settings.settings) {
                     setEditSystemPrompt(String(settings.settings.systemPrompt ?? ''));
-                    setEditCustomContext(String(settings.settings.customContext ?? ''));
+                    setEditUserPrompt(String(settings.settings.userPrompt ?? ''));
                     setSettingsRevision(settings.revision);
+                    saveQueue.setKnownRevision(selectedMode.id, settings.revision);
+                    setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(settings.settings.transcriptPolicy ?? {}) });
+                    setDynamicActions(Array.isArray(settings.settings.dynamicActions) ? settings.settings.dynamicActions : []);
                 }
                 await fetchModes();
             }
@@ -399,49 +477,156 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         }
     };
 
-    const debouncedSaveContext = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const handleCustomContextChange = (value: string) => {
-        setEditCustomContext(value);
-        if (debouncedSaveContext.current) clearTimeout(debouncedSaveContext.current);
-        setSavingContext(true);
-        debouncedSaveContext.current = setTimeout(async () => {
-            if (!selectedMode) return;
-            try {
-                await window.electronAPI?.modesUpdate?.(selectedMode.id, { customContext: value });
-            } catch (e) {
-                console.error('Failed to save custom context:', e);
-            } finally {
-                setSavingContext(false);
+    const handleUserPromptChange = (value: string) => {
+        if (!selectedModeRef.current) return;
+        setEditUserPrompt(value);
+        setSavingUserPrompt(true);
+        const modeId = selectedModeRef.current.id;
+        queueSettingsPatch(modeId, { userPrompt: value });
+        void saveQueue.flushModeSettingsPatch(modeId).then(() => {
+            if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false);
+        });
+    };
+
+    /** Flush the pending queue for the previous mode BEFORE switching, so a queued patch for mode A can never land on mode B. */
+    const handleSelectMode = (nextModeId: string | null) => {
+        const previousId = selectedModeRef.current?.id;
+        if (previousId && nextModeId && previousId !== nextModeId) {
+            void saveQueue.flushAllModeSettingsPatches(previousId);
+        }
+        setSelectedModeId(nextModeId);
+    };
+
+    const handleDuplicateMode = async () => {
+        if (!selectedMode || duplicateBusy) return;
+        setDuplicateBusy(true);
+        setError(null);
+        try {
+            const sourceId = selectedMode.id;
+            // Flush pending edits and refetch so the duplicate copies the LATEST saved state.
+            await saveQueue.flushAllModeSettingsPatches(sourceId);
+            await API()?.modesGetSettings?.(sourceId).then(result => {
+                if (result?.success && result.revision !== undefined) {
+                    saveQueue.setKnownRevision(sourceId, result.revision);
+                }
+            }).catch(() => {});
+            await API()?.modesGetDocuments?.(sourceId).catch(() => {});
+            const result = await API()?.modesDuplicate?.(sourceId, `${selectedMode.name} Copy`);
+            if (result?.success && result.mode) {
+                await fetchModes();
+                setSelectedModeId(result.mode.id);
+            } else if (result?.error) {
+                setError(result.error);
             }
-        }, 800);
+        } catch (e) {
+            setError('Failed to duplicate mode');
+        } finally {
+            setDuplicateBusy(false);
+        }
     };
 
     const handleUploadFile = async () => {
         if (!selectedMode) return;
         setUploadingFile(true);
         try {
-            const result = await window.electronAPI?.modesUploadReferenceFile?.(selectedMode.id);
+            const result = await API()?.modesUploadDocument?.(selectedMode.id);
             if (result?.success) {
-                const files = await window.electronAPI?.modesGetReferenceFiles?.(selectedMode.id);
-                setReferenceFiles((files || []) as ReferenceFile[]);
+                const indexStatus = result.indexStatus;
+                if (indexStatus?.modeDocumentId && indexStatus.status) {
+                    setDocIndexStatus(prev => ({ ...prev, [indexStatus.modeDocumentId]: indexStatus.status }));
+                }
+                const files = await API()?.modesGetDocuments?.(selectedMode.id);
+                setDocuments((files || []) as ModeDocument[]);
+            } else if (result?.error) {
+                setError(result.error);
             }
         } catch (e) {
-            console.error('Failed to upload file:', e);
+            console.error('Failed to upload document:', e);
         } finally {
             setUploadingFile(false);
         }
     };
 
-    const handleDeleteFile = async (fileId: string) => {
+    const handleDeleteDocument = async (modeDocumentId: string) => {
         try {
-            await window.electronAPI?.modesDeleteReferenceFile?.(fileId);
+            await API()?.modesDeleteDocument?.(modeDocumentId);
             if (selectedMode) {
-                const files = await window.electronAPI?.modesGetReferenceFiles?.(selectedMode.id);
-                setReferenceFiles((files || []) as ReferenceFile[]);
+                const files = await API()?.modesGetDocuments?.(selectedMode.id);
+                setDocuments((files || []) as ModeDocument[]);
             }
         } catch (e) {
-            console.error('Failed to delete file:', e);
+            console.error('Failed to delete document:', e);
         }
+    };
+
+    const handleToggleDocumentPinned = async (doc: ModeDocument) => {
+        try {
+            const result = await API()?.modesSetDocumentPinned?.(doc.id, !doc.pinned);
+            if (result?.success && selectedMode) {
+                const files = await API()?.modesGetDocuments?.(selectedMode.id);
+                setDocuments((files || []) as ModeDocument[]);
+            } else if (result?.error) {
+                setError(result.error);
+            }
+        } catch (e) {
+            console.error('Failed to toggle document pin:', e);
+        }
+    };
+
+    const updateTranscriptPolicy = (updates: Partial<TranscriptPolicyState>) => {
+        if (!selectedMode) return;
+        const next = { ...transcriptPolicy, ...updates };
+        setTranscriptPolicy(next);
+        queueSettingsPatch(selectedMode.id, { transcriptPolicy: next });
+    };
+
+    const updateDynamicActions = (next: DynamicActionTrigger[]) => {
+        if (!selectedMode) return;
+        setDynamicActions(next);
+        queueSettingsPatch(selectedMode.id, { dynamicActions: next as unknown as unknown[] });
+    };
+
+    const updateDynamicAction = (actionId: string, updates: Partial<DynamicActionTrigger>) => {
+        updateDynamicActions(dynamicActions.map(a => a.id === actionId ? { ...a, ...updates } : a));
+    };
+
+    const updateDynamicActionPattern = (actionId: string, patternId: string, updates: Partial<DynamicActionPattern>) => {
+        const action = dynamicActions.find(a => a.id === actionId);
+        if (!action) return;
+        updateDynamicAction(actionId, {
+            patterns: action.patterns.map(p => p.id === patternId ? { ...p, ...updates } : p),
+        });
+    };
+
+    const addDynamicAction = () => {
+        const now = Date.now();
+        updateDynamicActions([...dynamicActions, {
+            id: `da_${now}`,
+            enabled: true,
+            type: 'phrase',
+            label: 'New jump-in trigger',
+            priority: 0,
+            promptInstruction: '',
+            patterns: [{ id: `dap_${now}`, kind: 'phrase', value: '' }],
+        }]);
+    };
+
+    const addDynamicActionPattern = (actionId: string) => {
+        const action = dynamicActions.find(a => a.id === actionId);
+        if (!action) return;
+        updateDynamicAction(actionId, {
+            patterns: [...action.patterns, { id: `dap_${Date.now()}`, kind: 'phrase', value: '' }],
+        });
+    };
+
+    const removeDynamicActionPattern = (actionId: string, patternId: string) => {
+        const action = dynamicActions.find(a => a.id === actionId);
+        if (!action) return;
+        updateDynamicAction(actionId, { patterns: action.patterns.filter(p => p.id !== patternId) });
+    };
+
+    const removeDynamicAction = (actionId: string) => {
+        updateDynamicActions(dynamicActions.filter(a => a.id !== actionId));
     };
 
     const handleAddSection = async () => {
@@ -504,7 +689,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         return (
                             <button
                                 key={mode.id}
-                                onClick={() => setSelectedModeId(mode.id)}
+                                onClick={() => handleSelectMode(mode.id)}
                                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors group ${
                                     selectedModeId === mode.id
                                         ? 'bg-bg-item-active text-text-primary'
@@ -598,6 +783,14 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 />
                             </div>
                             <div className="flex gap-2">
+                                <button
+                                    onClick={handleDuplicateMode}
+                                    disabled={duplicateBusy}
+                                    title="Duplicate mode"
+                                    className="p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors disabled:opacity-40"
+                                >
+                                    {duplicateBusy ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
+                                </button>
                                 {selectedMode.isActive ? (
                                     <button
                                         onClick={() => handleSetActive(null)}
@@ -669,31 +862,31 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             />
                         </div>
 
-                        {/* Custom Context */}
+                        {/* User Prompt */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Real-time Prompt</label>
-                                {savingContext && (
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">User Prompt</label>
+                                {savingUserPrompt && (
                                     <span className="text-[10px] text-text-tertiary flex items-center gap-1">
                                         <Loader2 size={10} className="animate-spin" /> saving…
                                     </span>
                                 )}
                             </div>
                             <textarea
-                                value={editCustomContext}
-                                onChange={e => handleCustomContextChange(e.target.value)}
+                                value={editUserPrompt}
+                                onChange={e => handleUserPromptChange(e.target.value)}
                                 placeholder="Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
                                 rows={4}
-                                maxLength={1200}
+                                maxLength={60000}
                                 className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-none leading-relaxed"
                             />
-                            <p className="text-[10px] text-text-tertiary mt-1">{editCustomContext.length}/1200 chars · Auto-saved</p>
+                            <p className="text-[10px] text-text-tertiary mt-1">{editUserPrompt.length}/60000 chars · Auto-saved</p>
                         </div>
 
-                        {/* Reference Files */}
+                        {/* Documents */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Reference Documents</label>
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Documents</label>
                                 <button
                                     onClick={handleUploadFile}
                                     disabled={uploadingFile}
@@ -703,24 +896,206 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     Upload
                                 </button>
                             </div>
-                            {referenceFiles.length === 0 ? (
+                            {documents.length === 0 ? (
                                 <p className="text-[12px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
-                                    No documents uploaded. PDF, DOCX, TXT, MD supported.
+                                    No documents yet. PDF, DOCX, TXT, MD supported. Pinned documents load in full; unpinned are retrieved as needed.
                                 </p>
                             ) : (
                                 <div className="space-y-1">
-                                    {referenceFiles.map(file => (
-                                        <div key={file.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
-                                            <FileText size={14} className="text-text-tertiary shrink-0" />
-                                            <span className="flex-1 text-[12px] text-text-secondary truncate">{file.fileName}</span>
-                                            <button
-                                                onClick={() => handleDeleteFile(file.id)}
-                                                className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
-                                            >
-                                                <Trash2 size={13} />
-                                            </button>
-                                        </div>
-                                    ))}
+                                    {documents.map(doc => {
+                                        const status = docIndexStatus[doc.id];
+                                        return (
+                                            <div key={doc.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
+                                                <FileText size={14} className="text-text-tertiary shrink-0" />
+                                                <span className="flex-1 text-[12px] text-text-secondary truncate">{doc.displayName}</span>
+                                                {status && status !== 'ready' && (
+                                                    <span className="text-[10px] text-text-tertiary shrink-0">{status}</span>
+                                                )}
+                                                <button
+                                                    onClick={() => handleToggleDocumentPinned(doc)}
+                                                    title={doc.pinned ? 'Unpin document' : 'Pin document'}
+                                                    className={`transition-all ${doc.pinned ? 'text-accent-primary' : 'opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-text-primary'}`}
+                                                >
+                                                    {doc.pinned ? <Pin size={13} /> : <PinOff size={13} />}
+                                                </button>
+                                                <button
+                                                    onClick={() => handleDeleteDocument(doc.id)}
+                                                    className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
+                                                >
+                                                    <Trash2 size={13} />
+                                                </button>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Transcript settings */}
+                        <div>
+                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Transcript Settings</label>
+                            <div className="space-y-3 p-3 rounded-lg bg-bg-card border border-border-subtle">
+                                <div>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-[11px] font-medium text-text-secondary">Recent transcript</span>
+                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.answerContextWindowSeconds}s</span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={30}
+                                        max={600}
+                                        value={transcriptPolicy.answerContextWindowSeconds}
+                                        onChange={e => updateTranscriptPolicy({ answerContextWindowSeconds: parseInt(e.target.value) })}
+                                        className="w-full"
+                                    />
+                                    <p className="text-[10px] text-text-tertiary mt-0.5">How far back answers consider the conversation.</p>
+                                </div>
+                                <div>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-[11px] font-medium text-text-secondary">Quick check window</span>
+                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.fastGateWindowSeconds}s</span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={10}
+                                        max={300}
+                                        value={transcriptPolicy.fastGateWindowSeconds}
+                                        onChange={e => updateTranscriptPolicy({ fastGateWindowSeconds: parseInt(e.target.value) })}
+                                        className="w-full"
+                                    />
+                                    <p className="text-[10px] text-text-tertiary mt-0.5">Window used by the fast gate before answering.</p>
+                                </div>
+                                <div>
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-[11px] font-medium text-text-secondary">Retrieval query window</span>
+                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.retrievalQueryWindowSeconds}s</span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min={60}
+                                        max={900}
+                                        value={transcriptPolicy.retrievalQueryWindowSeconds}
+                                        onChange={e => updateTranscriptPolicy({ retrievalQueryWindowSeconds: parseInt(e.target.value) })}
+                                        className="w-full"
+                                    />
+                                    <p className="text-[10px] text-text-tertiary mt-0.5">How far back document retrieval looks for context.</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Jump-in triggers */}
+                        <div>
+                            <div className="flex items-center justify-between mb-2">
+                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                    <Zap size={12} /> Jump-in triggers
+                                </label>
+                                <button
+                                    onClick={addDynamicAction}
+                                    className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary transition-colors"
+                                >
+                                    <Plus size={11} /> Add trigger
+                                </button>
+                            </div>
+                            {dynamicActions.length === 0 ? (
+                                <p className="text-[12px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
+                                    No jump-in triggers. Add one to make the assistant chime in when a phrase or regex matches the transcript.
+                                </p>
+                            ) : (
+                                <div className="space-y-2">
+                                    {dynamicActions.map(action => {
+                                        const warnings = dynamicActionWarnings.filter(w => w.actionId === action.id);
+                                        return (
+                                            <div key={action.id} className="p-2.5 rounded-lg bg-bg-card border border-border-subtle space-y-2">
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        onClick={() => updateDynamicAction(action.id, { enabled: !action.enabled })}
+                                                        className="shrink-0"
+                                                        title={action.enabled ? 'Disable trigger' : 'Enable trigger'}
+                                                    >
+                                                        {action.enabled ? (
+                                                            <ToggleRight size={18} className="text-emerald-400" />
+                                                        ) : (
+                                                            <ToggleLeft size={18} className="text-text-tertiary" />
+                                                        )}
+                                                    </button>
+                                                    <input
+                                                        type="text"
+                                                        value={action.label}
+                                                        onChange={e => updateDynamicAction(action.id, { label: e.target.value })}
+                                                        placeholder="Trigger label…"
+                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[12px] text-text-primary focus:outline-none focus:border-accent-primary"
+                                                    />
+                                                    <input
+                                                        type="number"
+                                                        value={action.priority}
+                                                        onChange={e => updateDynamicAction(action.id, { priority: parseInt(e.target.value) || 0 })}
+                                                        title="Priority"
+                                                        className="w-14 bg-bg-input border border-border-muted rounded-md px-1.5 py-1 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary"
+                                                    />
+                                                    <button
+                                                        onClick={() => removeDynamicAction(action.id)}
+                                                        className="text-text-tertiary hover:text-red-400 transition-all"
+                                                    >
+                                                        <Trash2 size={12} />
+                                                    </button>
+                                                </div>
+                                                <textarea
+                                                    value={action.promptInstruction}
+                                                    onChange={e => updateDynamicAction(action.id, { promptInstruction: e.target.value })}
+                                                    placeholder="What the assistant should do when this trigger fires…"
+                                                    rows={2}
+                                                    className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
+                                                />
+                                                <div className="space-y-1">
+                                                    {action.patterns.map(pattern => {
+                                                        const patternWarnings = warnings.filter(w => !w.patternId || w.patternId === pattern.id);
+                                                        return (
+                                                            <div key={pattern.id}>
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <div className="flex rounded-md overflow-hidden border border-border-muted shrink-0">
+                                                                        <button
+                                                                            onClick={() => updateDynamicActionPattern(action.id, pattern.id, { kind: 'phrase' })}
+                                                                            className={`px-2 py-0.5 text-[10px] ${pattern.kind === 'phrase' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
+                                                                        >
+                                                                            Phrase
+                                                                        </button>
+                                                                        <button
+                                                                            onClick={() => updateDynamicActionPattern(action.id, pattern.id, { kind: 'regex' })}
+                                                                            className={`px-2 py-0.5 text-[10px] ${pattern.kind === 'regex' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
+                                                                        >
+                                                                            Regex
+                                                                        </button>
+                                                                    </div>
+                                                                    <input
+                                                                        type="text"
+                                                                        value={pattern.value}
+                                                                        onChange={e => updateDynamicActionPattern(action.id, pattern.id, { value: e.target.value })}
+                                                                        placeholder={pattern.kind === 'regex' ? 'regular expression…' : 'exact phrase…'}
+                                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
+                                                                    />
+                                                                    <button
+                                                                        onClick={() => removeDynamicActionPattern(action.id, pattern.id)}
+                                                                        className="text-text-tertiary hover:text-red-400 transition-all"
+                                                                    >
+                                                                        <Trash2 size={11} />
+                                                                    </button>
+                                                                </div>
+                                                                {patternWarnings.map((w, i) => (
+                                                                    <p key={i} className="text-[10px] text-amber-400 mt-0.5">{w.message}</p>
+                                                                ))}
+                                                            </div>
+                                                        );
+                                                    })}
+                                                    <button
+                                                        onClick={() => addDynamicActionPattern(action.id)}
+                                                        className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-primary transition-all"
+                                                    >
+                                                        <Plus size={10} /> Add pattern
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             )}
                         </div>

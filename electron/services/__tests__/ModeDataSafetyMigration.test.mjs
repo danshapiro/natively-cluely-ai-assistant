@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import Module from 'node:module';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,34 @@ const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Stub `electron` in the CJS cache BEFORE importing any dist bundle below so
+// the DatabaseManager constructor (lazily run in the Task 6
+// IAGO_E2E_USER_DATA test) lands on a throwaway temp userData dir — and so
+// appIdentity's userData setPath can be observed. Precedent:
+// ModesManager.test.mjs.
+const electronSetPaths = new Map();
+const electronDefaults = {
+  appData: fs.mkdtempSync(path.join(os.tmpdir(), 'iago-task6-appdata-')),
+  userData: fs.mkdtempSync(path.join(os.tmpdir(), 'iago-task6-userdata-')),
+};
+const electronStub = {
+  app: {
+    isPackaged: false,
+    getPath: (name) => electronSetPaths.get(name) ?? electronDefaults[name] ?? os.tmpdir(),
+    setPath: (name, value) => { electronSetPaths.set(name, value); },
+    getName: () => 'iago-test',
+    getVersion: () => '0.0.0-test',
+  },
+  shell: { openPath: async () => '' },
+  ipcMain: { on: () => {}, handle: () => {}, removeAllListeners: () => {} },
+  BrowserWindow: { getAllWindows: () => [] },
+};
+const electronStubModule = new Module('electron');
+electronStubModule.exports = electronStub;
+electronStubModule.loaded = true;
+require.cache.electron = electronStubModule;
+try { require.cache[require.resolve('electron')] = electronStubModule; } catch { /* no on-disk electron in this env */ }
 const dmModulePath = path.resolve(__dirname, '../../../dist-electron/electron/db/DatabaseManager.js');
 const presetServicePath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModePresetService.js');
 const modeKindPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModeKind.js');
@@ -471,10 +500,6 @@ class FixtureModeDb {
   getNoteSections(modeId) {
     return this.db.prepare('SELECT * FROM mode_note_sections WHERE mode_id = ? ORDER BY sort_order ASC, created_at ASC').all(modeId);
   }
-
-  getReferenceFiles(modeId) {
-    return this.db.prepare('SELECT * FROM mode_reference_files WHERE mode_id = ? ORDER BY created_at ASC').all(modeId);
-  }
 }
 
 // Runs the full upgrade path the way production does: schema migrations first
@@ -512,12 +537,36 @@ test('mode migration/backfill preserves synthetic user data and ports legacy tri
   const settings = readModeSettings(dbPath, 'mode_campaign');
   writeArtifact('data-safety-after.json', after);
 
-  assert.equal(after.userVersion, 22);
+  assert.equal(after.userVersion, 23);
   assert.deepEqual(after.meetings, before.meetings);
   assert.deepEqual(after.transcripts, before.transcripts);
   assert.deepEqual(after.ai_interactions, before.ai_interactions);
-  assert.deepEqual(after.referenceFiles, before.referenceFiles);
-  assert.deepEqual(after.referenceChunks, before.referenceChunks);
+  // Task 6: the legacy reference tables are DROPPED by the v23 migration —
+  // their content now lives only in the shared document tables (asserted
+  // below by content hash).
+  assert.equal(before.referenceFiles.length, 1, 'fixture seeded a legacy reference file');
+  assert.equal(before.referenceChunks.length, 1, 'fixture seeded a legacy reference chunk');
+  assert.equal(after.referenceFiles.length, 0, 'mode_reference_files is gone after v23');
+  assert.equal(after.referenceChunks.length, 0, 'mode_reference_chunks is gone after v23');
+  {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+      assert.equal(tableExists('mode_reference_files'), false);
+      assert.equal(tableExists('mode_reference_chunks'), false);
+      assert.equal(tableExists('mode_reference_index_state'), false);
+      assert.equal(tableExists('documents'), true);
+      assert.equal(tableExists('mode_documents'), true);
+      const migratedDocs = db.prepare('SELECT content FROM documents').all();
+      assert.ok(migratedDocs.some((doc) => hash(doc.content) === hash('SYNTH_CAMPAIGN_DOC_SENTINEL')),
+        'legacy reference content survives the drop inside the documents table');
+      const migratedLinks = db.prepare('SELECT * FROM mode_documents').all();
+      assert.ok(migratedLinks.some((link) => link.mode_id === 'mode_campaign'),
+        'the campaign mode keeps its document link');
+    } finally {
+      db.close();
+    }
+  }
   assert.deepEqual(
     after.noteSections.filter((row) => row.id === 'note_campaign'),
     before.noteSections,
@@ -563,12 +612,27 @@ test('mode migration/backfill preserves v10-v18 fixtures across the full upgrade
     const after = safetySnapshot(dbPath);
     const settings = readModeSettings(dbPath, 'mode_campaign');
 
-    assert.equal(after.userVersion, 22, `v${legacyVersion} user_version migrated`);
+    assert.equal(after.userVersion, 23, `v${legacyVersion} user_version migrated`);
     assert.deepEqual(after.meetings, before.meetings, `v${legacyVersion} meetings preserved`);
     assert.deepEqual(after.transcripts, before.transcripts, `v${legacyVersion} transcripts preserved`);
     assert.deepEqual(after.ai_interactions, before.ai_interactions, `v${legacyVersion} interactions preserved`);
-    assert.deepEqual(after.referenceFiles, before.referenceFiles, `v${legacyVersion} reference files preserved`);
-    assert.deepEqual(after.referenceChunks, before.referenceChunks, `v${legacyVersion} reference chunks preserved`);
+    // Task 6: legacy reference tables are dropped at v23; their content lives
+    // on in the shared document tables.
+    assert.equal(after.referenceFiles.length, 0, `v${legacyVersion} mode_reference_files dropped`);
+    assert.equal(after.referenceChunks.length, 0, `v${legacyVersion} mode_reference_chunks dropped`);
+    {
+      const docDb = new Database(dbPath, { readonly: true });
+      try {
+        const docs = docDb.prepare('SELECT content FROM documents').all();
+        assert.ok(docs.some((doc) => hash(doc.content) === hash('SYNTH_CAMPAIGN_DOC_SENTINEL')),
+          `v${legacyVersion} legacy reference content preserved inside documents`);
+        const chunks = docDb.prepare('SELECT text FROM mode_document_chunks').all();
+        assert.ok(chunks.some((chunk) => hash(chunk.text) === hash('SYNTH_CAMPAIGN_CHUNK_SENTINEL')),
+          `v${legacyVersion} legacy reference chunks preserved inside mode_document_chunks`);
+      } finally {
+        docDb.close();
+      }
+    }
     assert.deepEqual(
       after.noteSections.filter((row) => row.id === 'note_campaign'),
       before.noteSections,
@@ -959,7 +1023,7 @@ test('legacy mode_reference_files backfill into deduped documents as unpinned li
 
   const db = new Database(dbPath, { readonly: true });
   try {
-    assert.equal(db.pragma('user_version', { simple: true }), 22);
+    assert.equal(db.pragma('user_version', { simple: true }), 23);
     const docs = db.prepare('SELECT * FROM documents').all();
     assert.equal(docs.length, 1);
     assert.equal(docs[0].content, 'SYNTH_CAMPAIGN_DOC_SENTINEL');
@@ -985,8 +1049,14 @@ test('legacy mode_reference_files backfill into deduped documents as unpinned li
     const modeRow = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_campaign');
     assert.equal(modeRow.user_prompt, 'SYNTH_CUSTOM_CONTEXT_SENTINEL');
     assert.equal(JSON.parse(modeRow.settings_json).customContext, undefined);
-    // The legacy tables are migration sources until Task 6: rows are NOT dropped here.
-    assert.ok(db.prepare("SELECT 1 FROM mode_reference_files WHERE id = 'file_campaign'").get());
+    // Task 6: the legacy tables served their purpose as v22 migration sources
+    // and are dropped by the v23 arm in the same runMigrations pass.
+    const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    assert.equal(tableExists('mode_reference_files'), false, 'mode_reference_files dropped after the backfill');
+    assert.equal(tableExists('mode_reference_chunks'), false, 'mode_reference_chunks dropped after the backfill');
+    assert.equal(tableExists('mode_reference_index_state'), false, 'mode_reference_index_state dropped after the backfill');
+    assert.equal(tableExists('documents'), true);
+    assert.equal(tableExists('mode_documents'), true);
   } finally {
     db.close();
   }
@@ -1006,12 +1076,19 @@ test('document migration prunes orphaned legacy reference files before linking, 
     withIndexStateTable: false,
   });
 
-  assert.equal(db.pragma('user_version', { simple: true }), 22,
+  assert.equal(db.pragma('user_version', { simple: true }), 23,
     'foreign-key enforcement cannot abort the migration once orphans are pruned');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents').get().n, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents').get().n, 1);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_reference_files WHERE id = ?').get('rf_orphan').n, 0,
-    'orphaned legacy file rows are pruned before any mode_documents insert');
+  // The orphaned legacy file was pruned before any mode_documents insert
+  // proved here by exclusion: only rf_ok's content made it into documents —
+  // and the legacy table itself is dropped by the v23 arm.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE content = ?').get('ORPHAN').n, 0,
+    'orphaned legacy file content never lands in documents');
+  const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  assert.equal(tableExists('mode_reference_files'), false);
+  assert.equal(tableExists('mode_reference_chunks'), false);
+  assert.equal(tableExists('mode_reference_index_state'), false);
   const link = db.prepare('SELECT * FROM mode_documents').get();
   assert.equal(link.id, 'mdoc_rf_ok');
   assert.equal(link.mode_id, 'mode_a');
@@ -1049,7 +1126,7 @@ test('duplicate legacy index rows collapse onto one shared document without uniq
   const state = db.prepare('SELECT * FROM mode_document_index_state WHERE document_id = ?').get(docs[0].id);
   assert.equal(state.status, 'pending');
   assert.equal(state.chunk_count, 0);
-  assert.equal(db.pragma('user_version', { simple: true }), 22);
+  assert.equal(db.pragma('user_version', { simple: true }), 23);
   db.close();
 });
 
@@ -1125,7 +1202,7 @@ test('v22 chunk backfill is retry-safe when user_version fails to advance', (t) 
   db.pragma('user_version = 21');
   newDM(db, dbPath).runMigrations();
 
-  assert.equal(db.pragma('user_version', { simple: true }), 22, 'retry completes and re-advances the version');
+  assert.equal(db.pragma('user_version', { simple: true }), 23, 'retry completes and re-advances the version');
   assert.deepEqual(snapshot(), first, 'retry re-encountering migrated chunks leaves identical rows');
   db.close();
 });
@@ -1198,7 +1275,7 @@ test('document migration preserves Task 1 prompt outcomes when the fixture start
     withChunkTable: false,
   });
 
-  assert.equal(db.pragma('user_version', { simple: true }), 22);
+  assert.equal(db.pragma('user_version', { simple: true }), 23);
   const row = db.prepare('SELECT user_prompt, settings_json FROM modes WHERE id = ?').get('mode_v20');
   assert.equal(row.user_prompt, 'v20 legacy prompt');
   const saved = JSON.parse(row.settings_json);
@@ -1208,4 +1285,47 @@ test('document migration preserves Task 1 prompt outcomes when the fixture start
   assert.ok(link);
   assert.equal(link.pinned, 0);
   db.close();
+});
+
+// ── Task 6: E2E user-data override + final legacy-table drop ───────────────
+
+test('IAGO_E2E_USER_DATA redirects the app DB into the E2E temp user-data dir; a fresh DB ends at v23 with only document tables', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+
+  const defaultUserData = electronSetPaths.get('userData') ?? electronDefaults.userData;
+  const e2eDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-userdata-'));
+  assert.notEqual(path.resolve(e2eDir), path.resolve(defaultUserData),
+    'fixture: the E2E temp dir must differ from the normal userData dir');
+
+  process.env.IAGO_E2E_USER_DATA = e2eDir;
+  try {
+    await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/appIdentity.js')).href);
+  } finally {
+    delete process.env.IAGO_E2E_USER_DATA;
+  }
+
+  assert.equal(electronSetPaths.get('userData'), e2eDir,
+    'appIdentity must rebind userData to the IAGO_E2E_USER_DATA override');
+
+  // DatabaseManager reads userData at construction — this is the moment the
+  // override proves it ran before any DB initialization.
+  const dm = DatabaseManager.getInstance();
+  assert.equal(dm.isAvailable(), true, 'DatabaseManager opened a real DB under the override dir');
+  const dbPath = path.join(e2eDir, 'iago.db');
+  assert.equal(fs.existsSync(dbPath), true, 'iago.db is created under the E2E temp user-data dir');
+  assert.equal(fs.existsSync(path.join(defaultUserData, 'iago.db')), false,
+    'the normal userData dir was NOT touched');
+
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    assert.equal(db.pragma('user_version', { simple: true }), 23);
+    const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    assert.equal(tableExists('mode_reference_files'), false);
+    assert.equal(tableExists('mode_reference_chunks'), false);
+    assert.equal(tableExists('mode_reference_index_state'), false);
+    assert.equal(tableExists('documents'), true);
+    assert.equal(tableExists('mode_documents'), true);
+  } finally {
+    db.close();
+  }
 });

@@ -236,7 +236,7 @@ export const AIProvidersSettings: React.FC = () => {
     const [technicalInterviewVisionFirst, setTechnicalInterviewVisionFirst] = useState<boolean>(true);
 
     // --- Cloud Provider Data Scopes (fail-closed cloud share controls) ---
-    const [providerDataScopes, setProviderDataScopes] = useState<{ transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }>({});
+    const [providerDataScopes, setProviderDataScopes] = useState<{ transcript?: boolean; screenshots?: boolean; documents?: boolean; prior_assistant_responses?: boolean; embeddings?: boolean; post_call_summary?: boolean }>({});
 
     // Load Initial Data
     useEffect(() => {
@@ -1503,8 +1503,8 @@ export const AIProvidersSettings: React.FC = () => {
                     {([
                         { key: 'transcript', label: 'Transcripts' },
                         { key: 'screenshots', label: 'Screenshots' },
-                        { key: 'reference_files', label: 'Reference files' },
-                        { key: 'profile_history', label: 'Profile history' },
+                        { key: 'documents', label: 'Documents' },
+                        { key: 'prior_assistant_responses', label: 'Prior assistant responses' },
                         { key: 'embeddings', label: 'Cloud embeddings' },
                         { key: 'post_call_summary', label: 'Post-call summaries' },
                     ] as const).map(({ key, label }) => {

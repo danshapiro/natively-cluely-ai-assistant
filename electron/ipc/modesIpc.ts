@@ -20,6 +20,14 @@ type ModesIpcDeps = {
         mimeType?: string;
         error?: string;
     }>;
+    /**
+     * Task 6: after a `modes:update-settings` write that changed the ACTIVE
+     * mode's dynamicActions, the seam asks the host to re-read the active mode
+     * snapshot and swap the running session's detector (production routes this
+     * to IntelligenceManager.refreshDynamicActionContextForActiveMode — the
+     * unrevisioned trigger:set-config → reloadTriggerConfig bypass is gone).
+     */
+    refreshDynamicActionContextForActiveMode?: (modeId: string) => void;
 };
 
 export function registerModePresetIpcHandlers(params: {
@@ -68,7 +76,20 @@ export function registerModePresetIpcHandlers(params: {
         if (blocked) return blocked;
         try {
             const result = deps.getModesManager().updateModeSettings(modeId, settings, expectedRevision);
-            if (result.success) notifySettings(modeId, 'settings-updated');
+            if (result.success) {
+                notifySettings(modeId, 'settings-updated');
+                // Trigger policy and dynamic actions now flow exclusively
+                // through this revision-checked path; refreshing the running
+                // detector here replaces the retired trigger:set-config bypass.
+                if (settings && typeof settings === 'object' && Object.prototype.hasOwnProperty.call(settings, 'dynamicActions')) {
+                    try {
+                        const active = deps.getModesManager().getActiveMode?.();
+                        if (active && active.id === modeId) {
+                            deps.refreshDynamicActionContextForActiveMode?.(modeId);
+                        }
+                    } catch { /* non-fatal — refresh must not break the save ack */ }
+                }
+            }
             return result;
         } catch (e: any) {
             return { success: false, error: e?.message ?? 'mode_settings_update_failed' };
@@ -109,7 +130,10 @@ export function registerModePresetIpcHandlers(params: {
         }
     });
 
-    ipc.handle('modes:update', async (_event: any, modeId: string, updates: any) => {
+    // Task 6: the wire accepts only neutral row fields. Prompt content is
+    // owned by the revisioned `modes:update-settings` path; `customContext`
+    // no longer exists anywhere on the public modes surface.
+    ipc.handle('modes:update', async (_event: any, modeId: string, updates: { name?: string; templateType?: string }) => {
         const blocked = requirePro();
         if (blocked) return blocked;
         try {
@@ -249,26 +273,6 @@ export function registerModePresetIpcHandlers(params: {
                 return { success: false, error: code };
             }
             return { success: false, error: 'mode_duplicate_failed' };
-        }
-    });
-
-    ipc.handle('trigger:get-config', async (_event: any, modeId?: string) => {
-        try {
-            return { success: true, config: deps.getModesManager().getTriggerConfig(modeId) };
-        } catch (e: any) {
-            return { success: false, error: e?.message ?? 'trigger_config_load_failed' };
-        }
-    });
-
-    ipc.handle('trigger:set-config', async (_event: any, modeId: string, config: any) => {
-        const blocked = requirePro();
-        if (blocked) return blocked;
-        try {
-            const result = deps.getModesManager().setTriggerConfig(modeId, config);
-            if (result.success) notifySettings(modeId, 'trigger-config-updated');
-            return result;
-        } catch (e: any) {
-            return { success: false, error: e?.message ?? 'trigger_config_update_failed' };
         }
     });
 }

@@ -276,6 +276,15 @@ export class IntelligenceManager extends EventEmitter {
         this.engine.clearDynamicActionContext();
     }
 
+    /**
+     * Task 6 facade: re-read the bound mode's saved dynamic actions and swap
+     * the running session's detector. Production IPC (`modes:update-settings`)
+     * reaches the engine through here — never directly.
+     */
+    refreshDynamicActionContextForActiveMode(): void {
+        this.engine.refreshDynamicActionContextForActiveMode();
+    }
+
     acceptDynamicAction(actionId: string): import('./services/dynamic-actions/DynamicAction').DynamicAction | null {
         return this.engine.acceptDynamicAction(actionId);
     }

@@ -39,7 +39,7 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
     getModeSettings: (modeId) => ({ id: modeId, settings: { modeKind: 'dnd-dm-helper' }, revision: 2 }),
     updateModeSettings: (modeId, settings, expectedRevision) => {
       managerCalls.push(['updateModeSettings', modeId, settings, expectedRevision]);
-      return { success: true, revision: 3 };
+      return { success: true, revision: 3, dynamicActionWarnings: [] };
     },
     resetModeToPreset: (modeId, presetId) => {
       managerCalls.push(['resetModeToPreset', modeId, presetId]);
@@ -50,11 +50,7 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
     updateMode: (modeId, updates) => {
       managerCalls.push(['updateMode', modeId, updates]);
     },
-    setTriggerConfig: (modeId, config) => {
-      managerCalls.push(['setTriggerConfig', modeId, config]);
-      return { success: true, revision: 5 };
-    },
-    getTriggerConfig: () => ({ enabled: true }),
+    getActiveMode: () => ({ id: 'mode_dnd', name: 'Curse of Strahd' }),
     getModes: () => [{ id: 'mode_dnd', templateType: 'dnd-dm-helper' }],
   };
 
@@ -66,18 +62,46 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
       isProOrTrialActive: () => true,
       refreshActiveMode: (reason, modeId) => refreshCalls.push(`${reason}:${modeId}`),
       sendToWindows: (channel, payload) => events.push([channel, payload]),
+      refreshDynamicActionContextForActiveMode: (modeId) => refreshCalls.push(`refresh-dynamic-actions:${modeId}`),
     },
   });
 
+  // Task 6: the unrevisioned trigger bypass channels are gone from the seam.
+  assert.equal(ipc.handlers.get('trigger:get-config'), undefined, 'trigger:get-config must not be registered');
+  assert.equal(ipc.handlers.get('trigger:set-config'), undefined, 'trigger:set-config must not be registered');
+  // The Task 5 reference-file bridge channels never existed on the seam and
+  // must not reappear.
+  assert.equal(ipc.handlers.get('modes:get-reference-files'), undefined, 'modes:get-reference-files must not be registered');
+  assert.equal(ipc.handlers.get('modes:upload-reference-file'), undefined, 'modes:upload-reference-file must not be registered');
+
   assert.deepEqual(await ipc.handlers.get('modes:get-presets')(), { success: true, presets: [{ id: 'dnd-dm-helper', label: 'D&D DM Helper' }] });
   assert.equal((await ipc.handlers.get('modes:create-from-preset')({}, { presetId: 'dnd-dm-helper', name: 'Curse of Strahd' })).mode.id, 'mode_dnd');
-  assert.equal((await ipc.handlers.get('modes:update-settings')({}, 'mode_dnd', { customContext: 'keep vampire secret' }, 2)).revision, 3);
+  assert.equal((await ipc.handlers.get('modes:update-settings')({}, 'mode_dnd', { userPrompt: 'keep vampire secret' }, 2)).revision, 3);
   assert.equal((await ipc.handlers.get('modes:reset-to-preset')({}, 'mode_dnd', 'dnd-dm-helper')).revision, 4);
-  assert.equal((await ipc.handlers.get('trigger:set-config')({}, 'mode_dnd', { enabled: true })).revision, 5);
+
+  // Task 6: trigger policy + dynamic actions flow through the revisioned
+  // settings path. A dynamicActions patch for the ACTIVE mode triggers the
+  // runtime detector refresh (the modesUpdateSettings patch replaces the old
+  // trigger:set-config → reloadTriggerConfig bypass).
+  const triggerPatch = {
+    triggerConfig: { enabled: true },
+    dynamicActions: [{ id: 'act_1', enabled: true, type: 'dm_rules_question', label: 'Rules', priority: 0.5, promptInstruction: 'Answer.', patterns: [{ id: 'p1', kind: 'phrase', value: 'what is the dc' }] }],
+  };
+  const triggerResult = await ipc.handlers.get('modes:update-settings')({}, 'mode_dnd', triggerPatch, 3);
+  assert.equal(triggerResult.revision, 3);
+  assert.ok(refreshCalls.includes('refresh-dynamic-actions:mode_dnd'),
+    'a dynamicActions patch for the active mode refreshes the running detector');
+
+  // Same patch for a NON-active mode must not touch the running session.
+  refreshCalls.length = 0;
+  modesManager.getActiveMode = () => ({ id: 'mode_other', name: 'Other' });
+  await ipc.handlers.get('modes:update-settings')({}, 'mode_dnd', triggerPatch, 3);
+  assert.ok(!refreshCalls.includes('refresh-dynamic-actions:mode_dnd'),
+    'edits to a non-active mode do not disturb the active session detector');
+  modesManager.getActiveMode = () => ({ id: 'mode_dnd', name: 'Curse of Strahd' });
 
   assert.ok(managerCalls.some(call => call[0] === 'updateModeSettings'));
   assert.ok(refreshCalls.includes('settings-updated:mode_dnd'));
-  assert.ok(refreshCalls.includes('trigger-config-updated:mode_dnd'));
   assert.ok(events.some(([channel, payload]) => channel === 'mode-settings-changed' && payload.modeId === 'mode_dnd'));
   writeArtifact('mode-settings-refresh-evidence.json', {
     managerCalls,
@@ -85,8 +109,9 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
     rendererEvents: events,
     proves: [
       'modes:update-settings refreshes active runtime state',
-      'trigger:set-config refreshes active runtime state',
+      'a dynamicActions patch for the active mode refreshes the running detector via refreshDynamicActionContextForActiveMode',
       'production IPC emits mode-settings-changed with modeId payload for renderer reload',
+      'trigger:get-config / trigger:set-config are no longer registered on the seam',
     ],
   });
 });

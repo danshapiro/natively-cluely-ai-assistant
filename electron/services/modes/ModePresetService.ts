@@ -5,6 +5,7 @@ import { buildModeRuntimeSnapshot, type ModeRuntimeSnapshot } from './ModeRuntim
 import { classifyLegacyModeRow, modeKindToTemplateType, normalizeModeKind } from './ModeKind';
 import {
     clonePresetToModeSettings,
+    compileSavedDynamicActionTriggers,
     normalizeModePreset,
     normalizeModeSettings,
     safeParseModeSettingsJson,
@@ -207,21 +208,26 @@ export class ModePresetService {
         return row ? this.getRuntimeSnapshot(row.id) : null;
     }
 
-    public updateSettings(modeId: string, updates: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+    public updateSettings(modeId: string, updates: Partial<ModeSettings>, expectedRevision?: number): { success: boolean; revision?: number; conflict?: boolean; error?: string; dynamicActionWarnings?: Array<{ actionId: string; patternId: string | null; message: string }> } {
         const row = this.db.getModes().find((m: any) => m.id === modeId);
         if (!row) return { success: false, error: 'mode_not_found' };
         const fallback = this.findPresetForRow(row);
         const parsed = safeParseModeSettingsJson(row.settings_json);
         const current = parsed.settings ?? fallback.settings;
-        const transcriptPolicy = updates.transcriptPolicy ?? (updates.triggerConfig
-            ? {
-                ...(current as any).transcriptPolicy,
-                fastGateWindowSeconds: updates.triggerConfig.fastModelGate?.transcriptWindow,
-                answerContextWindowSeconds: updates.triggerConfig.bigModel?.transcriptWindow,
-            }
-            : undefined);
+        // Partial policy patches compose with the CURRENT windows — a single
+        // slider edit (the renderer sends one key at a time) must not reset
+        // untouched windows to defaults.
+        const transcriptPolicy = updates.transcriptPolicy
+            ? { ...(current as any).transcriptPolicy, ...updates.transcriptPolicy }
+            : (updates.triggerConfig
+                ? {
+                    ...(current as any).transcriptPolicy,
+                    fastGateWindowSeconds: updates.triggerConfig.fastModelGate?.transcriptWindow,
+                    answerContextWindowSeconds: updates.triggerConfig.bigModel?.transcriptWindow,
+                }
+                : undefined);
         const settings = normalizeModeSettings({ ...current, ...updates, ...(transcriptPolicy ? { transcriptPolicy } : {}) }, fallback.settings);
-        return this.db.applyModeSettingsMutation({
+        const result = this.db.applyModeSettingsMutation({
             modeId,
             settingsJson: JSON.stringify(settings),
             userPrompt: settings.userPrompt,
@@ -229,6 +235,13 @@ export class ModePresetService {
             modeKind: settings.modeKind,
             expectedRevision,
         });
+        if (result.success) {
+            // Row-level validation for the persisted action set: invalid regex
+            // rows stay saved but disabled (they never compile into the detector),
+            // and the warning tells the renderer which action/pattern row is broken.
+            return { ...result, dynamicActionWarnings: compileSavedDynamicActionTriggers(settings.dynamicActions).warnings };
+        }
+        return result;
     }
 
     public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {

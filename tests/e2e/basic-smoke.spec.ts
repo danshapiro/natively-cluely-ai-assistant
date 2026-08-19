@@ -1,117 +1,110 @@
 // tests/e2e/basic-smoke.spec.ts
 //
-// FINDING-006: Playwright E2E smoke tests for Iago.
+// E2E smoke for the REAL Electron app (not the Vite dev server).
 //
-// This file exercises the renderer → main-process IPC contract that
-// service-level tests cannot cover. Each test opens the actual Electron
-// window and asserts on real UI state.
+// Runs in the `electron-app` project only (see playwright.config.ts), on
+// Windows per repo AGENTS.md: the app is built/run on Windows. The spec
+// launches the app itself with an isolated temporary userData dir
+// (IAGO_E2E_USER_DATA) and must never touch Dan's real database.
 //
-// Skip conditions (each test is skip_if'd individually so one failure
-// doesn't cascade):
-//   - ELECTRON_APP_PORT not set  → dev server not running
-//   - CI=true                   → no display available in CI containers
+// Run: npm run build && npm run build:electron && npx playwright test tests/e2e/basic-smoke.spec.ts --project=electron-app
 //
-// To run locally against the dev server:
-//   npm run dev  (in terminal 1)
-//   npx playwright test  (in terminal 2, from repo root)
-//
-// To run headless against a built app:
-//   npm run build && npm run start &
-//   sleep 5 && npx playwright test
+// This spec must FAIL rather than skip: a missing preload bridge or a skipped
+// app launch means the IPC/preload contract is broken.
 
-import { test, expect, skip } from '@playwright/test';
+import { test, expect } from '@playwright/test';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const CI = process.env.CI === 'true';
-const APP_PORT = parseInt(process.env.ELECTRON_APP_PORT ?? '0', 10);
+test.describe.configure({ mode: 'serial' });
 
-test.describe('FINDING-006: Iago E2E smoke', () => {
-  test.beforeEach(async ({ page }) => {
-    if (CI) {
-      test.skip();
-      return;
-    }
-    // Guard: if no dev server is running, skip instead of failing
-    if (!APP_PORT) {
-      test.skip('Set ELECTRON_APP_PORT to the dev server port (e.g. 5173) before running E2E tests');
-      return;
-    }
-  });
-
-  test('app window loads without crash', async ({ page }) => {
-    const errors: string[] = [];
-    page.on('pageerror', e => errors.push(e.message));
-    page.on('console', m => {
-      if (m.type() === 'error') errors.push(m.text());
+const launchApp = async (): Promise<{ app: ElectronApplication; userDataDir: string }> => {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-smoke-'));
+    const app = await electron.launch({
+        args: ['.'],
+        cwd: process.cwd(),
+        env: { ...process.env, IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
     });
+    return { app, userDataDir };
+};
 
-    await page.goto(`http://localhost:${APP_PORT}`);
-    // Wait for the main content area — exact selector is app-specific.
-    // We wait for any element with the "app" or "root" identifier.
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000); // allow async init
+test('app window loads with a working preload bridge, Modes opens via IPC, and the temp userData DB is created', async () => {
+    const { app, userDataDir } = await launchApp();
+    let page: Page | null = null;
+    try {
+        page = await app.firstWindow();
+        await page.waitForLoadState('load');
 
-    const crashIndicators = ['is not defined', 'Cannot find module', 'Electron Error'];
-    const criticalErrors = errors.filter(e => crashIndicators.some(ci => e.includes(ci)));
-    expect(criticalErrors, `Critical errors: ${criticalErrors.join(' | ')}`).toHaveLength(0);
-  });
+        // Preload proof: window.electronAPI must exist with modes channels.
+        const bridge = await page.evaluate(() => {
+            const api = (window as any).electronAPI;
+            return {
+                exists: !!api,
+                modesGetAll: typeof api?.modesGetAll === 'function',
+                modesGetSettings: typeof api?.modesGetSettings === 'function',
+                modesUpdateSettings: typeof api?.modesUpdateSettings === 'function',
+            };
+        });
+        expect(bridge).toEqual({ exists: true, modesGetAll: true, modesGetSettings: true, modesUpdateSettings: true });
 
-  test('main IPC channel responds to ping', async ({ page }) => {
-    if (!APP_PORT) test.skip();
-    await page.goto(`http://localhost:${APP_PORT}`);
-    await page.waitForLoadState('networkidle');
+        // The modes list is reachable over the preload bridge (not just DOM):
+        const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+        expect(Array.isArray(modes)).toBe(true);
 
-    // Evaluate a ping through the preload bridge (exposed as window.electronAPI).
-    // If the preload is loaded, window.electronAPI will be truthy.
-    const hasPreload = await page.evaluate(() => {
-      return typeof (window as any).electronAPI?.ping === 'function'
-        || typeof (window as any).electron === 'object';
-    });
+        // The Modes entry point opens through the UI.
+        const modesButton = page.locator('button[title="Modes"]').first();
+        await expect(modesButton).toBeVisible({ timeout: 15000 });
+        await modesButton.click();
 
-    // A missing preload is a failure — the IPC contract is broken.
-    expect(hasPreload).toBe(true);
-  });
+        // Modes settings renders with the post-cutover labels.
+        await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+        await expect(page.getByText('Documents', { exact: false }).first()).toBeVisible({ timeout: 15000 });
 
-  test('modes panel renders with mode list', async ({ page }) => {
-    if (!APP_PORT) test.skip();
-    await page.goto(`http://localhost:${APP_PORT}`);
-    await page.waitForLoadState('networkidle');
+        // The app's database must be materialized under the isolated userData dir.
+        const dbPath = path.join(userDataDir, 'iago.db');
+        await expect
+            .poll(() => fs.existsSync(dbPath), { timeout: 15000 })
+            .toBe(true);
 
-    // Look for the modes panel — searches by text content typical of mode names.
-    // If the UI uses a specific element, update the selector accordingly.
-    const modePanelLocator = page.locator('text=/general|sales|recruiting|team-meet|looking-for-work|technical-interview|lecture/i');
-    const visible = await modePanelLocator.first().isVisible().catch(() => false);
-
-    // The mode list may be lazy; give it more time before declaring missing.
-    if (!visible) {
-      await page.waitForTimeout(3000);
+        // Dan's normal DB must remain untouched (mtime unchanged).
+        const realDb = process.platform === 'win32'
+            ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Iago', 'iago.db')
+            : path.join(os.homedir(), '.config', 'Iago', 'iago.db');
+        if (fs.existsSync(realDb)) {
+            const beforeMtime = fs.statSync(realDb).mtimeMs;
+            await page.waitForTimeout(500);
+            expect(fs.statSync(realDb).mtimeMs).toBe(beforeMtime);
+        }
+    } finally {
+        await app.close();
     }
+});
 
-    expect(visible).toBe(true);
-  });
+test('modes settings panel opens and closes through real IPC', async () => {
+    const { app } = await launchApp();
+    try {
+        const page = await app.firstWindow();
+        await page.waitForLoadState('load');
 
-  test('settings panel opens and closes', async ({ page }) => {
-    if (!APP_PORT) test.skip();
-    await page.goto(`http://localhost:${APP_PORT}`);
-    await page.waitForLoadState('networkidle');
+        const modesButton = page.locator('button[title="Modes"]').first();
+        await expect(modesButton).toBeVisible({ timeout: 15000 });
+        await modesButton.click();
+        await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
 
-    // Click the settings button/icon — placeholder selector.
-    const settingsBtn = page.locator('button[aria-label*="settings" i], button:has-text("Settings")').first();
-    const settingsVisible = await settingsBtn.isVisible().catch(() => false);
+        // Close via the panel's close control, then re-open to prove IPC round-trip stability.
+        const closeBtn = page.locator('div.w-full.h-full.flex > button').first();
+        if (await closeBtn.isVisible().catch(() => false)) {
+            await closeBtn.click();
+            await modesButton.click();
+            await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+        }
 
-    if (settingsVisible) {
-      await settingsBtn.click();
-      await page.waitForTimeout(500);
-
-      // Close again
-      const closeBtn = page.locator('button[aria-label*="close" i], button:has-text("Close")').first();
-      if (await closeBtn.isVisible()) {
-        await closeBtn.click();
-      }
+        const allModes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+        expect(Array.isArray(allModes) && allModes.length > 0).toBe(true);
+    } finally {
+        await app.close();
     }
-
-    // Settings not yet rendered is not a test failure — skip with a note
-    if (!settingsVisible) {
-      test.skip('Settings button not found in this UI layout');
-    }
-  });
 });

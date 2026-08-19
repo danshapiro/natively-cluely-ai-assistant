@@ -14,7 +14,7 @@ import { sanitizeContextEnvelope } from './services/browser-context/sanitize';
 import { formatEnvelopeForPrompt } from './services/browser-context/formatEnvelopeForPrompt';
 import { BrowserMetadataClassifierService } from './services/browser-context/BrowserMetadataClassifierService';
 import type { BrowserContextCategory, SafeWebsiteMetadata } from './services/browser-context/types';
-import { SettingsManager, DEFAULT_TRIGGER_CONFIG } from './services/SettingsManager';
+import { SettingsManager } from './services/SettingsManager';
 import { SkillsManager } from './services/SkillsManager';
 import { MODELS, GEMINI_ROLES } from './llm/modelRegistry';
 
@@ -6282,6 +6282,20 @@ export function initializeIpcHandlers(appState: AppState): void {
       const result = ModesManager.getInstance().updateModeSettings(modeId, settings, expectedRevision);
       if (result.success) {
         try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+        // Task 6: trigger policy and dynamic actions flow through this
+        // revision-checked path only. When the ACTIVE mode's dynamic actions
+        // changed, re-read the snapshot and swap the running session's
+        // detector (replaces the retired trigger:set-config bypass). The
+        // engine is reached through the IntelligenceManager facade, never
+        // directly from IPC.
+        if (settings && typeof settings === 'object' && Object.prototype.hasOwnProperty.call(settings, 'dynamicActions')) {
+          try {
+            const active = ModesManager.getInstance().getActiveMode();
+            if (active && active.id === modeId) {
+              appState.getIntelligenceManager()?.refreshDynamicActionContextForActiveMode?.();
+            }
+          } catch { /* non-fatal — refresh must not break the save ack */ }
+        }
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'settings-updated' });
         });
@@ -6344,7 +6358,10 @@ export function initializeIpcHandlers(appState: AppState): void {
     async (
       _,
       id: string,
-      updates: { name?: string; templateType?: string; customContext?: string },
+      // Task 6: only neutral row fields. Prompt content moved to the
+      // revisioned `modes:update-settings` path (`userPrompt`); the legacy
+      // `customContext` field is gone from the wire entirely.
+      updates: { name?: string; templateType?: string },
     ) => {
       try {
         const { ModesManager } = require('./services/ModesManager');
@@ -6856,34 +6873,12 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   // ==========================================
-  // Trigger Config — configurable auto-suggestion system
+  // Trigger Config — retired in Task 6.
+  // Trigger policy and jump-in triggers are edited exclusively through the
+  // revision-checked `modes:update-settings` path (see the Modes editor's
+  // merged settings-save queue); the unrevisioned trigger:get-config /
+  // trigger:set-config bypass is gone for good.
   // ==========================================
-
-  safeHandle('trigger:get-config', async (_, modeId?: string) => {
-    try {
-      const { ModesManager } = require('./services/ModesManager');
-      const config = ModesManager.getInstance().getTriggerConfig(modeId) || DEFAULT_TRIGGER_CONFIG;
-      return { success: true, config };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  safeHandle('trigger:set-config', async (_, modeId: string, config: any) => {
-    try {
-      const { ModesManager } = require('./services/ModesManager');
-      const result = ModesManager.getInstance().setTriggerConfig(modeId, config);
-      if (result.success) {
-        try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'trigger-config-updated' });
-        });
-      }
-      return result;
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
 
   // -----------------------------------------------------------------------
 

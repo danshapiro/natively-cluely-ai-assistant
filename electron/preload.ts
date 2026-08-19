@@ -774,20 +774,17 @@ interface ElectronAPI {
       id: string;
       name: string;
       templateType: string;
-      customContext: string;
+      userPrompt: string;
       isActive: boolean;
       createdAt: string;
       documentCount: number;
-      // TEMPORARY: removed by Task 6 UI cutover — the still-unconverted
-      // renderer Mode interface declares this old count field as required.
-      referenceFileCount?: number;
     }>
   >;
   modesGetActive: () => Promise<{
     id: string;
     name: string;
     templateType: string;
-    customContext: string;
+    userPrompt: string;
     isActive: boolean;
     createdAt: string;
   } | null>;
@@ -798,13 +795,23 @@ interface ElectronAPI {
   modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>;
   modesCreateFromPreset: (params: { presetId: string; name: string }) => Promise<{ success: boolean; mode?: any; error?: string }>;
   modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string }>;
-  modesUpdateSettings: (modeId: string, settings: any, expectedRevision?: number) => Promise<{ success: boolean; revision?: number; conflict?: boolean; error?: string }>;
+  modesUpdateSettings: (
+    modeId: string,
+    settings: any,
+    expectedRevision?: number,
+  ) => Promise<{
+    success: boolean;
+    revision?: number;
+    conflict?: boolean;
+    error?: string;
+    dynamicActionWarnings?: Array<{ actionId: string; patternId?: string | null; message: string }>;
+  }>;
   modesResetToPreset: (modeId: string, presetId?: string) => Promise<{ success: boolean; revision?: number; error?: string }>;
   modesExport: (modeId: string) => Promise<{ success: boolean; export?: any; error?: string }>;
   modesImport: (payload: any) => Promise<{ success: boolean; mode?: any; documentContentsIncluded?: false; error?: string }>;
   modesUpdate: (
     id: string,
-    updates: { name?: string; templateType?: string; customContext?: string },
+    updates: { name?: string; templateType?: string },
   ) => Promise<{ success: boolean; error?: string }>;
   modesDelete: (id: string) => Promise<{ success: boolean; error?: string }>;
   modesSetActive: (id: string | null) => Promise<{ success: boolean; error?: string }>;
@@ -826,20 +833,6 @@ interface ElectronAPI {
     modeId: string,
   ) => Promise<{ success: boolean; statuses?: Array<{ modeDocumentId: string; documentId: string; status: string; chunkCount: number }>; error?: string }>;
   onModeDocumentIndexStatus: (callback: (data: { modeId: string; modeDocumentId?: string; documentId?: string; status?: string }) => void) => () => void;
-  // TEMPORARY: removed by Task 6 UI cutover — reference-file-named aliases
-  // that delegate to the new document APIs so the still-unconverted
-  // ModesSettings renderer keeps compiling/working until its rewrite.
-  modesGetReferenceFiles: (
-    modeId: string,
-  ) => Promise<
-    Array<{ id: string; modeId: string; fileName: string; content: string; createdAt: string }>
-  >;
-  // TEMPORARY: removed by Task 6 UI cutover.
-  modesUploadReferenceFile: (
-    modeId: string,
-  ) => Promise<{ success: boolean; cancelled?: boolean; file?: any; error?: string }>;
-  // TEMPORARY: removed by Task 6 UI cutover.
-  modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>;
   modesGetNoteSections: (modeId: string) => Promise<
     Array<{
       id: string;
@@ -2344,7 +2337,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesImport: (payload: any) => ipcRenderer.invoke('modes:import', payload),
   modesUpdate: (
     id: string,
-    updates: { name?: string; templateType?: string; customContext?: string },
+    updates: { name?: string; templateType?: string },
   ) => ipcRenderer.invoke('modes:update', id, updates),
   modesDelete: (id: string) => ipcRenderer.invoke('modes:delete', id),
   modesSetActive: (id: string | null) => ipcRenderer.invoke('modes:set-active', id),
@@ -2367,35 +2360,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('mode-document-index-status', subscription);
     };
   },
-  // TEMPORARY: removed by Task 6 UI cutover — reference-file-named aliases
-  // delegating to the new document APIs and mapping back to the old renderer
-  // shape (id → link id, fileName → displayName). No new product behavior.
-  modesGetReferenceFiles: (modeId: string) =>
-    ipcRenderer.invoke('modes:get-documents', modeId).then((docs: any[]) =>
-      (docs ?? []).map((doc: any) => ({
-        id: doc.id,
-        modeId: doc.modeId,
-        fileName: doc.displayName,
-        content: doc.content,
-        createdAt: doc.createdAt,
-      })),
-    ),
-  // TEMPORARY: removed by Task 6 UI cutover.
-  modesUploadReferenceFile: (modeId: string) =>
-    ipcRenderer.invoke('modes:upload-document', modeId).then((result: any) => ({
-      ...result,
-      file: result?.document
-        ? {
-            id: result.document.id,
-            modeId: result.document.modeId,
-            fileName: result.document.displayName,
-            content: result.document.content,
-            createdAt: result.document.createdAt,
-          }
-        : result?.file,
-    })),
-  // TEMPORARY: removed by Task 6 UI cutover.
-  modesDeleteReferenceFile: (id: string) => ipcRenderer.invoke('modes:delete-document', id),
+  // Task 6: the reference-file bridge aliases are gone — the renderer talks
+  // to the document APIs above, and the legacy mode_reference_* tables are
+  // dropped by the v23 migration.
   modesGetNoteSections: (modeId: string) => ipcRenderer.invoke('modes:get-note-sections', modeId),
   modesAddNoteSection: (modeId: string, title: string, description: string) =>
     ipcRenderer.invoke('modes:add-note-section', modeId, title, description),
@@ -2405,11 +2372,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesRemoveAllNoteSections: (modeId: string) =>
     ipcRenderer.invoke('modes:remove-all-note-sections', modeId),
 
-  // Trigger config
-  triggerGetConfig: (modeId?: string) =>
-    ipcRenderer.invoke('trigger:get-config', modeId),
-  triggerSetConfig: (modeId: string, config: any) =>
-    ipcRenderer.invoke('trigger:set-config', modeId, config),
+  // Trigger config — retired in Task 6. Trigger policy and jump-in triggers
+  // are edited through modesUpdateSettings (revision-checked); there is no
+  // unrevisioned trigger:get-config / trigger:set-config renderer path.
 
   // Meeting interface theme — see ElectronAPI interface for rationale.
   setMeetingInterfaceTheme: (theme: string) => {

@@ -1,0 +1,243 @@
+// tests/e2e/modes-settings-workflow.spec.ts
+//
+// Modes settings workflow proof for the REAL Electron app (electron-app
+// project; Windows-only per repo AGENTS.md). Drives the post-cutover Modes
+// settings UI against an isolated temporary userData dir and verifies
+// persisted service state through window.electronAPI after UI actions —
+// never DOM labels alone.
+//
+// Run: npm run build && npm run build:electron && npx playwright test tests/e2e/modes-settings-workflow.spec.ts --project=electron-app
+
+import { test, expect } from '@playwright/test';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+test.describe.configure({ mode: 'serial' });
+
+let app: ElectronApplication;
+let page: Page;
+let userDataDir: string;
+let createdModeId: string;
+let duplicateModeId: string;
+
+const api = () => (window as any).electronAPI;
+
+test.beforeAll(async () => {
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-modes-'));
+    app = await electron.launch({
+        args: ['.'],
+        cwd: process.cwd(),
+        env: { ...process.env, IAGO_E2E_USER_DATA: userDataDir } as Record<string, string>,
+    });
+    page = await app.firstWindow();
+    await page.waitForLoadState('load');
+});
+
+test.afterAll(async () => {
+    await app.close();
+});
+
+test('app launches into isolated userData and creates iago.db there', async () => {
+    await expect
+        .poll(() => fs.existsSync(path.join(userDataDir, 'iago.db')), { timeout: 15000 })
+        .toBe(true);
+
+    const bridge = await page.evaluate(() => {
+        const a = (window as any).electronAPI;
+        return {
+            bridge: !!a,
+            create: typeof a?.modesCreateFromPreset === 'function' || typeof a?.modesCreate === 'function',
+            addDoc: typeof a?.modesAddTextDocument === 'function',
+            duplicate: typeof a?.modesDuplicate === 'function',
+            pin: typeof a?.modesSetDocumentPinned === 'function',
+        };
+    });
+    expect(bridge).toMatchObject({ bridge: true, create: true, addDoc: true, duplicate: true, pin: true });
+});
+
+test('open Modes settings, create a D&D DM Helper mode, and it selects it', async () => {
+    await page.locator('button[title="Modes"]').first().click();
+    await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: /New Mode/ }).click();
+    await page.getByPlaceholder('Mode name…').fill('Curse of Strahd');
+    await page.locator('select').first().selectOption('dnd-dm-helper');
+    await page.getByRole('button', { name: /^Create$/ }).click();
+
+    await expect(page.getByText('User Prompt').first()).toBeVisible();
+
+    const modes = await page.evaluate(() => api().modesGetAll());
+    const created = modes.find((m: any) => m.name === 'Curse of Strahd');
+    expect(created, 'Curse of Strahd mode must exist').toBeTruthy();
+    expect(['dnd-dm-helper', 'custom']).toContain(created.modeKind ?? created.templateType);
+    createdModeId = created.id;
+
+    // The persisted mode list must reflect the creation through IPC.
+    const modesList = await page.evaluate(() => api().modesGetAll());
+    expect(modesList.some((m: any) => m.id === createdModeId)).toBe(true);
+});
+
+test('save a User Prompt (past the old 1200-char cap) and it persists with the revision', async () => {
+    const longPrompt = `TABLE ONLY: ${'Answer like a Dungeon Master. '.repeat(80)}End each answer with a plot hook.`;
+    expect(longPrompt.length).toBeGreaterThan(1200);
+
+    const textarea = page.locator('textarea').nth(1); // index 0 = System Prompt, 1 = User Prompt
+    await textarea.fill(longPrompt);
+
+    // Debounced queue flush: poll the persisted value through IPC.
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            return r?.settings?.userPrompt ?? '';
+        }, { timeout: 15000 })
+        .toBe(longPrompt);
+});
+
+test('change transcript windows and they persist', async () => {
+    const sliders = page.locator('input[type="range"]');
+    // Order in the UI: Recent transcript, Quick check window, Retrieval query window.
+    await sliders.nth(0).fill('420');
+    await sliders.nth(1).fill('90');
+    await sliders.nth(2).fill('700');
+
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const tp = r?.settings?.transcriptPolicy ?? {};
+            return [tp.answerContextWindowSeconds, tp.fastGateWindowSeconds, tp.retrievalQueryWindowSeconds];
+        }, { timeout: 15000 })
+        .toEqual([420, 90, 700]);
+});
+
+test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, no crash)', async () => {
+    await page.getByRole('button', { name: /Add trigger/ }).click();
+
+    const label = page.locator('input[placeholder="Trigger label…"]');
+    await label.fill('Initiative call');
+
+    const phraseInput = page.locator('input[placeholder="exact phrase…"]');
+    await phraseInput.fill('roll for initiative');
+
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            const da = r?.settings?.dynamicActions ?? [];
+            return da.length > 0 && JSON.stringify(da).includes('roll for initiative');
+        }, { timeout: 15000 })
+        .toBe(true);
+
+    // Add an invalid regex pattern: it must keep the action enabled for other
+    // patterns and surface a warning near the row instead of crashing.
+    await page.getByRole('button', { name: /Add pattern/ }).click();
+    const kindToggle = page.getByRole('button', { name: /^Regex$/ }).first();
+    await kindToggle.click();
+    const regexInput = page.locator('input[placeholder="regular expression…"]');
+    await regexInput.fill('(unclosed-group');
+
+    await expect(
+        page.getByText(/invalid|never fire|no usable patterns/i).first()
+    ).toBeVisible({ timeout: 15000 });
+
+    // The valid phrase pattern must still persist (siblings are not blocked).
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => api().modesGetSettings(id), createdModeId);
+            return JSON.stringify(r?.settings?.dynamicActions ?? []).includes('roll for initiative');
+        }, { timeout: 15000 })
+        .toBe(true);
+});
+
+test('insert two documents via IPC, pin one through the UI, and unpin it', async () => {
+    const r1 = await page.evaluate(async (id) => api().modesAddTextDocument({
+        modeId: id, displayName: 'Campaign notes.md', content: 'BAROVIA: The mists. Strahd watches.', pinned: false,
+    }), createdModeId);
+    const r2 = await page.evaluate(async (id) => api().modesAddTextDocument({
+        modeId: id, displayName: 'Castle Ravenloft.md', content: 'The Tome of Strahd lies in the library.', pinned: false,
+    }), createdModeId);
+    expect(r1?.success).toBe(true);
+    expect(r2?.success).toBe(true);
+
+    const docs = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+    expect(docs.length).toBe(2);
+
+    // Pin the Castle document through the UI pin toggle.
+    const row = page.getByText('Castle Ravenloft.md').locator('..');
+    const pinButton = row.locator('button[title*="Pin"]').first();
+    await pinButton.click();
+
+    await expect
+        .poll(async () => {
+            const ds = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+            return ds.find((d: any) => d.displayName === 'Castle Ravenloft.md')?.pinned;
+        }, { timeout: 15000 })
+        .toBe(true);
+
+    // Unpin again to prove round-tripping.
+    const pinnedRow = page.getByText('Castle Ravenloft.md').locator('..');
+    await pinnedRow.locator('button[title*="Unpin"]').first().click();
+    await expect
+        .poll(async () => {
+            const ds = await page.evaluate(async (id) => api().modesGetDocuments(id), createdModeId);
+            return ds.find((d: any) => d.displayName === 'Castle Ravenloft.md')?.pinned;
+        }, { timeout: 15000 })
+        .toBe(false);
+});
+
+test('duplicate after a pending edit copies latest settings and document links', async () => {
+    // Queue a pending User Prompt edit, then immediately duplicate: the flush
+    // must land before the duplicate call.
+    const textarea = page.locator('textarea').nth(1);
+    const pendingMarker = `PENDING-${Date.now()}`;
+    await textarea.fill(`barovia-first. ${pendingMarker}`);
+    await page.locator('button[title="Duplicate mode"]').click();
+
+    await expect
+        .poll(async () => {
+            const modes = await page.evaluate(() => api().modesGetAll());
+            const dup = modes.find((m: any) => m.name === 'Curse of Strahd Copy');
+            if (!dup) return false;
+            duplicateModeId = dup.id;
+            return true;
+        }, { timeout: 15000 })
+        .toBe(true);
+
+    const dupSettings = await page.evaluate(async (id) => api().modesGetSettings(id), duplicateModeId);
+    expect(String(dupSettings?.settings?.userPrompt)).toContain(pendingMarker);
+
+    // Same document links with the same pin states; identical byte rows (no duplication).
+    const [srcDocs, dupDocs] = await page.evaluate(async ([a, b]) => [
+        await api().modesGetDocuments(a),
+        await api().modesGetDocuments(b),
+    ], [createdModeId, duplicateModeId]);
+    expect(dupDocs.length).toBe(2);
+    const srcDocIds = srcDocs.map((d: any) => d.documentId).sort();
+    const dupDocIds = dupDocs.map((d: any) => d.documentId).sort();
+    expect(dupDocIds).toEqual(srcDocIds);
+    const srcPins = srcDocs.map((d: any) => `${d.displayName}:${d.pinned}`).sort();
+    const dupPins = dupDocs.map((d: any) => `${d.displayName}:${d.pinned}`).sort();
+    expect(dupPins).toEqual(srcPins);
+});
+
+test('switch modes after a pending edit never applies it to the other mode', async () => {
+    const textarea = page.locator('textarea').nth(1);
+    const marker = `SWITCH-${Date.now()}`;
+    await textarea.fill(`for-dup-only. ${marker}`);
+
+    // Immediately select the duplicate's list row, then the original again.
+    await page.getByText('Curse of Strahd Copy').first().click();
+    await page.waitForTimeout(300);
+
+    const dupSettingsAfterSwitch = await page.evaluate(async (id) => api().modesGetSettings(id), duplicateModeId);
+    expect(String(dupSettingsAfterSwitch?.settings?.userPrompt)).not.toContain('SWITCH-');
+
+    // The pending edit must still belong to the ORIGINAL mode.
+    await expect
+        .poll(async () => {
+            const src = await page.evaluate(async (id) => api().modesGetSettings(id), createdModeId);
+            return String(src?.settings?.userPrompt ?? '');
+        }, { timeout: 15000 })
+        .toContain(marker);
+});

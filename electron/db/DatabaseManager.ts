@@ -998,12 +998,10 @@ export class DatabaseManager {
         // tables (DDL owned by ensureModeDocumentSchema) and backfills legacy
         // mode_reference_files into unpinned per-mode links.
         //
-        // Task 2 → Task 6 handoff: the legacy mode_reference_files /
-        // mode_reference_chunks / mode_reference_index_state tables are NOT
-        // dropped here — runtime reference-file readers (ModeContextRetriever,
-        // ModeHybridRetriever, ModesManager, IPC/preload, renderer) still read
-        // them until the Task 6 public API/UI cutover, which owns the final
-        // drop/clear so the shipped DB keeps only the new document tables.
+        // The legacy mode_reference_files / mode_reference_chunks /
+        // mode_reference_index_state tables are still READ here as the v22
+        // backfill source; the v23 arm below drops them so the shipped DB
+        // keeps only the new document tables.
         if (version < 22) {
             console.log('[DatabaseManager] Applying migration v21 → v22: shared mode documents schema + reference-file backfill');
             // Foreign-key enforcement is per-connection, so set it here as
@@ -1172,6 +1170,24 @@ export class DatabaseManager {
             });
             tx();
             this.db.pragma('user_version = 22');
+        }
+
+        // Version 22 → 23: Task 6 — drop the legacy per-mode reference storage.
+        // The v22 arm above already backfilled every parented legacy row into
+        // the shared document tables (documents / mode_documents /
+        // mode_document_chunks / mode_document_index_state); with service, IPC,
+        // preload, and renderer callers converted to the document APIs, no
+        // runtime code reads or writes these tables anymore. If the v22 arm
+        // just re-ran below a retried user_version (legacy tables already
+        // dropped), the backfill guard skips it and these DROPs are no-ops.
+        if (version < 23) {
+            console.log('[DatabaseManager] Applying migration v22 → v23: drop legacy mode reference tables (post-backfill)');
+            this.db.exec(`
+                DROP TABLE IF EXISTS mode_reference_chunks;
+                DROP TABLE IF EXISTS mode_reference_index_state;
+                DROP TABLE IF EXISTS mode_reference_files;
+            `);
+            this.db.pragma('user_version = 23');
         }
 
         console.log('[DatabaseManager] Migrations completed.');
@@ -1439,38 +1455,6 @@ export class DatabaseManager {
             txn();
         } catch (e) {
             console.error('[DatabaseManager] setActiveMode failed:', e);
-        }
-    }
-
-    public getReferenceFiles(modeId: string): any[] {
-        if (!this.db) return [];
-        try {
-            return this.db.prepare('SELECT * FROM mode_reference_files WHERE mode_id = ? ORDER BY created_at ASC').all(modeId);
-        } catch (e) {
-            console.error('[DatabaseManager] getReferenceFiles failed:', e);
-            return [];
-        }
-    }
-
-    public addReferenceFile(file: { id: string; modeId: string; fileName: string; content: string }): void {
-        if (!this.db) throw new Error('Database not initialized');
-        try {
-            this.db.prepare(`
-                INSERT INTO mode_reference_files (id, mode_id, file_name, content)
-                VALUES (?, ?, ?, ?)
-            `).run(file.id, file.modeId, file.fileName, file.content);
-        } catch (e) {
-            console.error('[DatabaseManager] addReferenceFile failed:', e);
-            throw e;
-        }
-    }
-
-    public deleteReferenceFile(id: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare('DELETE FROM mode_reference_files WHERE id = ?').run(id);
-        } catch (e) {
-            console.error('[DatabaseManager] deleteReferenceFile failed:', e);
         }
     }
 
