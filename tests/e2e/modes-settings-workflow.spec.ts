@@ -212,6 +212,12 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
     const docs = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
     expect(docs.length).toBe(2);
 
+    // The settings panel only refetches documents when the selected mode reloads;
+    // raw-IPC inserts don't broadcast. Toggle selection to refresh the doc list first.
+    await page.getByText('Looking for Work').first().click();
+    await page.getByText('Curse of Strahd').first().click();
+    await expect(page.getByText('Castle Ravenloft.md')).toBeVisible({ timeout: 10000 });
+
     // Pin the Castle document through the UI pin toggle.
     // Flat row: span sits directly in the row div; pin toggle is hover-revealed.
     const castleRow = page.getByText('Castle Ravenloft.md').locator('..');
