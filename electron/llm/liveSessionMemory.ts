@@ -59,11 +59,11 @@ export function toMemoryMode(modeId: string | undefined): MemoryMode {
   }
 }
 
-// Answer types whose context policy demands the RESTRICTIVE coding/negotiation memory
-// boundary regardless of the ambient ModesManager mode (code-review 2026-06-07c HIGH:
+// Answer types whose context policy demands the RESTRICTIVE coding memory boundary
+// regardless of the ambient ModesManager mode (code-review 2026-06-07c HIGH:
 // a coding/SQL question asked inside a `technical-interview` session must NOT recall
-// the interview project — the ModesManager mode alone can't express that, so derive
-// the memory mode from the QUESTION's intent).
+// the prior session's project context — the ModesManager mode alone can't express
+// that, so derive the memory mode from the QUESTION's intent).
 const CODING_FORBIDDEN_TYPES = new Set<AnswerType>([
   'coding_question_answer', 'dsa_question_answer', 'technical_concept_answer',
   'system_design_answer', 'debugging_question_answer',
@@ -72,12 +72,11 @@ const CODING_FORBIDDEN_TYPES = new Set<AnswerType>([
 /**
  * The EFFECTIVE memory mode for a turn: the ambient ModesManager mode, overridden to
  * the restrictive `coding` boundary when the question is a coding/technical answer
- * (project/skill/profile recall forbidden) or to `negotiation` when it's a comp
- * question (so comp can surface). Falls back to the ambient mode.
+ * (document and ad-hoc context forbidden). Falls back to the ambient mode. There is
+ * no special memory lane anymore (Task 8 removed the compensation lane).
  */
 export function effectiveMemoryMode(modeId: string | undefined, answerType: AnswerType | undefined): MemoryMode {
   if (answerType && CODING_FORBIDDEN_TYPES.has(answerType)) return 'coding';
-  if (answerType === 'negotiation_answer') return 'negotiation';
   return toMemoryMode(modeId);
 }
 
@@ -105,9 +104,9 @@ export function resolveLiveFollowup(input: LiveResolveInput): SessionFollowupRes
   const latestLc = (input.latestQuestion || '').trim().toLowerCase();
 
   // Populate memory from ALL prior meaningful turns (exclude the latest question
-  // itself so a follow-up never references itself). Comp values are auto-promoted to
-  // `comp` inside SessionMemory.add (value-level guard), so a mislabeled salary
-  // cannot leak across modes.
+  // itself so a follow-up never references itself). All extracted values enter as
+  // ordinary memory items of ordinary kinds — mode boundaries (not kind promotion)
+  // are the only leak gate.
   let kindCount = 0;
   for (const turn of turns) {
     if ((turn.text || '').trim().toLowerCase() === latestLc) continue;

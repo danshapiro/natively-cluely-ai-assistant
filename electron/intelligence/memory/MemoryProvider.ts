@@ -23,8 +23,8 @@ export interface MemoryScope {
 }
 
 export type MemorySourceType =
-  | 'meeting_transcript' | 'meeting_summary' | 'chat_history' | 'resume' | 'jd'
-  | 'reference_file' | 'browser_dom' | 'user_preference' | 'feedback'
+  | 'meeting_transcript' | 'meeting_summary' | 'chat_history'
+  | 'documents' | 'browser_dom' | 'user_preference' | 'feedback'
   | 'lecture_transcript' | 'lecture_summary' | 'lecture_diagram' | 'course_memory';
 
 export interface RetainItem {

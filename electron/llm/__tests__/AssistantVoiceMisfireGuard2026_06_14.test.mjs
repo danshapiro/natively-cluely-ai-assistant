@@ -12,8 +12,7 @@ import assert from 'node:assert/strict';
 import {
   detectAssistantVoiceMisfire,
   ASSISTANT_VOICE_ANSWER_TYPES,
-  CANDIDATE_VOICE_ANSWER_TYPES,
-} from '../../../dist-electron/electron/llm/ProfileOutputValidator.js';
+} from '../../../dist-electron/electron/llm/answerPolish.js';
 
 describe('detectAssistantVoiceMisfire — identity misfire', () => {
   test('flags the canned identity reply', () => {
@@ -94,9 +93,14 @@ describe('ASSISTANT_VOICE_ANSWER_TYPES set', () => {
       assert.equal(ASSISTANT_VOICE_ANSWER_TYPES.has(t), true, `${t} should be assistant-voice`);
     }
   });
-  test('is disjoint from CANDIDATE_VOICE_ANSWER_TYPES (no double-sanitize)', () => {
-    for (const t of ASSISTANT_VOICE_ANSWER_TYPES) {
-      assert.equal(CANDIDATE_VOICE_ANSWER_TYPES.has(t), false, `${t} must not be in both sets`);
+  test('assistant-voice set covers only surviving neutral types (Task 8)', () => {
+    const REMOVED = ['identity_answer', 'profile_fact_answer', 'project_answer', 'skills_answer',
+      'skill_experience_answer', 'experience_answer', 'jd_fit_answer', 'gap_analysis_answer',
+      'behavioral_interview_answer', 'project_followup_answer', 'negotiation_answer',
+      'product_candidate_mix_answer', 'project_about_answer', 'project_link_answer',
+      'source_code_evidence_answer'];
+    for (const t of REMOVED) {
+      assert.equal(ASSISTANT_VOICE_ANSWER_TYPES.has(t), false, `${t} was deleted; must not linger here`);
     }
   });
 });

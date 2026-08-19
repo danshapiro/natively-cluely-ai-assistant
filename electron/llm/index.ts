@@ -20,7 +20,7 @@ export {
     prepareTranscriptForWhatToAnswer
 } from "./transcriptCleaner";
 export type { TranscriptTurn } from "./transcriptCleaner";
-export { extractLatestQuestion, toCandidateFraming } from "./transcriptQuestionExtractor";
+export { extractLatestQuestion } from "./transcriptQuestionExtractor";
 export type { ExtractedQuestion, ExtractedQuestionType, DetectedSpeaker } from "./transcriptQuestionExtractor";
 export {
     buildTemporalContext,
@@ -68,8 +68,8 @@ export { extractTranscriptEntities, isCorrectionTurn, isExplicitCrossModeInvite 
 export type { ExtractedEntity } from "./transcriptEntityExtractor";
 export { isLiveSessionMemoryEnabled, liveSessionMemoryMaxItems, liveSessionMemoryDebug, __resetLiveSessionMemoryCache, resolveLiveSessionMemoryConfig, sessionBucket } from "./liveSessionMemoryConfig";
 export type { LiveSessionMemoryRolloutConfig } from "./liveSessionMemoryConfig";
-export { piTelemetry, scrubTelemetry, ageBucket } from "./piTelemetry";
-export type { PiTelemetryEvent, PiTelemetryRecord } from "./piTelemetry";
+export { answerTelemetry, scrubTelemetry, ageBucket } from "./answerTelemetry";
+export type { AnswerTelemetryEvent, AnswerTelemetryRecord } from "./answerTelemetry";
 export { resolveLiveFollowup, isContextFreeBareFollowup, toMemoryMode, toSurface, effectiveMemoryMode } from "./liveSessionMemory";
 export type { LiveTurn, LiveResolveInput } from "./liveSessionMemory";
 export {
@@ -82,12 +82,11 @@ export {
 export type { FollowUpContext, ResolvedFollowUp, FollowUpSurface } from "./FollowUpResolver";
 export { renderCodingAnswerMarkdown, repairCodingAnswer, repairCodingMarkdown, validateAnswerStructure, validateCodingMarkdown, buildCodingScaffold } from "./AnswerValidator";
 export type { AnswerValidationResult, CodingAnswer } from "./AnswerValidator";
-export { validateProfileOutput, buildProfileRepairInstruction, stripProfileTokensFromCoding, sanitizeCandidateAnswer, CANDIDATE_VOICE_ANSWER_TYPES, detectAssistantVoiceMisfire, ASSISTANT_VOICE_ANSWER_TYPES } from "./ProfileOutputValidator";
-export type { ProfileValidationResult, ProfileViolation, ProfileViolationCode, ProfileValidationInput, CandidateSanitizeResult, AssistantVoiceSanitizeResult } from "./ProfileOutputValidator";
-export { validateProfileEvidence } from "./profileEvidenceValidator";
-export type { EvidenceValidationResult, EvidenceViolation, EvidenceViolationCode, EvidenceValidationInput } from "./profileEvidenceValidator";
-export { decideProfileIntelligence } from "./ProfileIntelligenceRouter";
-export type { ProfileIntelligenceDecision, ProfileContextType, AnswerPerspective, DecideProfileInput } from "./ProfileIntelligenceRouter";
+export { detectAssistantVoiceMisfire, ASSISTANT_VOICE_ANSWER_TYPES } from "./answerPolish";
+export type { AssistantVoiceSanitizeResult } from "./answerPolish";
+export { buildGracefulRetry } from "./gracefulRetry";
+export { buildManualModeContextPrefix } from "./manualModeGrounding";
+export type { ManualModeReader } from "./manualModeGrounding";
 export { CODING_CONTRACT, CODING_CONTRACT_TINY, CODING_SECTIONS, CODING_SECTION_HEADINGS, CODING_VERIFICATION_INSTRUCTION, VERIFICATION_SPEC_RE, stripVerificationSpec, StreamingSpecStripper } from "./codingContract";
 export { verifyCodingAnswer } from "./codeVerification/verifyCodingAnswer";
 export type { VerifyCodingOptions, CorrectionFn } from "./codeVerification/verifyCodingAnswer";

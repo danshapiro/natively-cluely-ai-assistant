@@ -2,9 +2,12 @@
  * MixedAuditFixes2026_06_16.test.mjs — regression tests for the confirmed fixes from
  * the mixed-7000 audit. Property-based (no hardcoded answers, no person-specific strings).
  *
- * H6: simple factual profile questions render as speakable prose, not a STAR scaffold.
  * H2: compressToSpeakable strips model-invented markdown headers/tables/bold-labels
  *     from spoken answers while leaving fenced code untouched.
+ *
+ * H6 (speakable rendering of profile-answer scaffolds) was removed in Task 8 of the
+ * modes/profile unification — the profile answer types and their section scaffolds
+ * no longer exist, so the speakable-scaffold machinery was deleted with them.
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,50 +18,14 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const DIST = path.resolve(__dirname, '..', '..', '..', 'dist-electron', 'electron');
-const planner = require(path.join(DIST, 'llm', 'AnswerPlanner.js'));
 const polish = require(path.join(DIST, 'llm', 'answerPolish.js'));
 
-const { planAnswer, formatAnswerPlanForPrompt, isSpeakableOnlyPlan } = planner;
 const { compressToSpeakable } = polish;
 // NOTE: the compressTechnicalConcept tests were removed 2026-06-16 — that function is
 // owned/being-rewritten by a parallel speakability sprint (it now handles header-stripping
 // itself via splitProseSentences + full markdown flattening). H2 header-strip coverage here
 // is via compressToSpeakable (answerPolish), which this audit owns; tech-concept brevity is
 // covered by GenericTechBrevity2026_06_15.test.mjs in that other sprint.
-
-const SPEAKABLE_MARKER = /RENDERING \(overrides the section labels/;
-const plan = (q, source = 'manual_input') => planAnswer({ question: q, source, speakerPerspective: source === 'what_to_answer' ? 'interviewer' : 'user' });
-
-describe('H6: factual profile questions render speakable, not scaffolded', () => {
-  // these are FACTUAL questions — they must NOT ship a STAR / Direct-Answer scaffold
-  const factual = [
-    'What companies have you worked at?',
-    'How many years of experience do you have?',
-    'What is your current role?',
-    'Introduce yourself.',
-    'Tell me about yourself.',
-  ];
-  for (const q of factual) {
-    test(`"${q}" gets the speakable rendering directive on the manual surface`, () => {
-      const p = plan(q);
-      assert.ok(isSpeakableOnlyPlan(p), `${q} → ${p.answerType} should be speakable-only`);
-      const ctx = formatAnswerPlanForPrompt(p, false);
-      assert.match(ctx, SPEAKABLE_MARKER, `${q} (${p.answerType}) must carry the speakable directive`);
-    });
-  }
-
-  test('explicit structure request ("in bullet points") still keeps structure', () => {
-    const p = plan('List in bullet points the companies I worked at');
-    // when the user explicitly asks for bullets, the speakable directive must NOT fire
-    assert.equal(p.answerStyle, 'bullets');
-    assert.ok(!isSpeakableOnlyPlan(p), 'explicit bullets request should keep structure');
-  });
-
-  test('WTA (spoken-aloud) profile answers remain speakable', () => {
-    const p = plan('What companies have you worked at?', 'what_to_answer');
-    assert.ok(isSpeakableOnlyPlan(p), 'WTA profile answers are always speakable');
-  });
-});
 
 describe('H2: compressToSpeakable strips invented markdown from spoken answers', () => {
   const hasHeader = (s) => /^[ \t]{0,3}#{1,6}[ \t]/m.test(s);

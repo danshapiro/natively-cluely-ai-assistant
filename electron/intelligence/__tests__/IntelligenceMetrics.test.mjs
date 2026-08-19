@@ -23,10 +23,10 @@ describe('IntelligenceMetrics', () => {
   });
 
   test('rates track hit/total', () => {
-    intelligenceMetrics.rate('identity_fast_path_hit_rate', true);
-    intelligenceMetrics.rate('identity_fast_path_hit_rate', true);
-    intelligenceMetrics.rate('identity_fast_path_hit_rate', false);
-    const r = intelligenceMetrics.rateOf('identity_fast_path_hit_rate');
+    intelligenceMetrics.rate('memory_recall_empty_rate', true);
+    intelligenceMetrics.rate('memory_recall_empty_rate', true);
+    intelligenceMetrics.rate('memory_recall_empty_rate', false);
+    const r = intelligenceMetrics.rateOf('memory_recall_empty_rate');
     assert.equal(r.hits, 2);
     assert.equal(r.total, 3);
     assert.ok(Math.abs(r.rate - 2 / 3) < 1e-9);

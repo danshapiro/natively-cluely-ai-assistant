@@ -56,8 +56,9 @@ import {
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
 // D1 (PROFILE_INTELLIGENCE_RESEARCH_AND_REDESIGN.md §15 R1): make the routing
 // decision authoritative at this central execution choke-point.
-import { profileInterceptAllowedByRoute, type StreamRouteOptions } from "./llm/streamContextPolicy"
+import type { StreamRouteOptions } from "./llm/streamContextPolicy"
 import { isPinnedDocumentBudgetError } from "./services/modes/ModeDocumentPrompt"
+import { buildManualModeContextPrefix } from "./llm/manualModeGrounding"
 import type { TranscriptTurn } from "./llm/transcriptCleaner"
 import { deepVariableReplacer, getByPath, injectImageIntoMessages } from './utils/curlUtils';
 import curl2Json from "@bany/curl-to-json";
@@ -267,8 +268,7 @@ export class LLMHelper {
   private codexCliConfig: CodexCliConfig = DEFAULT_CODEX_CLI_CONFIG;
   // OneCLI credential gateway (memory-held reference; may be null in tests).
   private oneCliGateway: OneCLIGatewayService | null = null;
-  private knowledgeOrchestrator: any = null;
-  private negotiationCoachingHandler: ((payload: unknown) => void) | null = null;
+
   private aiResponseLanguage: string = 'auto';
   private sttLanguage: string = 'english-us';
 
@@ -1644,45 +1644,7 @@ ANSWER DIRECTLY:`;
     }
   }
 
-  public setKnowledgeOrchestrator(orchestrator: any): void {
-    this.knowledgeOrchestrator = orchestrator;
-    console.log('[LLMHelper] KnowledgeOrchestrator attached');
-  }
 
-  // Dedicated channel for live-negotiation coaching — replaces the in-band
-  // __negotiationCoaching JSON sentinel that used to be yielded through the
-  // streamChat token stream. IntelligenceEngine installs this handler and
-  // re-emits as a 'negotiation_coaching' event.
-  public setNegotiationCoachingHandler(handler: ((payload: unknown) => void) | null): void {
-    this.negotiationCoachingHandler = handler;
-  }
-
-  // Issue #272: gate the ENTIRE premium knowledge intercept by active mode
-  // template so the tracker can never overwrite a technical-interview /
-  // team-meet / lecture answer with premium-flavored content. This closes
-  // three sibling bug vectors at once: (a) negotiation coaching card emission,
-  // (b) intro-question canned response, and (c) premium system-prompt /
-  // context-block injection into a downstream LLM call. Default to true if
-  // ModesManager is unavailable so we never regress modes that legitimately
-  // use the intercept (looking-for-work, sales, recruiting, general).
-  private isPremiumKnowledgeInterceptAllowed(): boolean {
-    let ModesManager: any;
-    try {
-      ({ ModesManager } = require('./services/ModesManager'));
-    } catch (_err) {
-      return true;
-    }
-
-    try {
-      return ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed();
-    } catch (_err) {
-      return false;
-    }
-  }
-
-  public getKnowledgeOrchestrator(): any {
-    return this.knowledgeOrchestrator;
-  }
 
   public setAiResponseLanguage(language: string) {
     this.aiResponseLanguage = language;
@@ -1833,7 +1795,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Safety: best-effort and fully swallowed. Never throws, never blocks the
    * caller. Deduped per (provider|model|prompt) so repeated activations are free.
    * Caller is responsible for the policy gate (only warm when it's worth it —
-   * e.g. knowledge mode active with a resume present).
+   * e.g. a mode with documents is active so the cached system prompt will be
+   * reused for a while).
    */
   public async prewarmPromptCache(): Promise<void> {
     try {
@@ -1899,75 +1862,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
       // ============================================================
       let systemPromptOverride: string | undefined;
-      // ============================================================
-      // KNOWLEDGE MODE INTERCEPT
-      // If knowledge mode is active, check for intro questions and
-      // inject system prompt + relevant context
-      // ============================================================
-      if (this.knowledgeOrchestrator?.isKnowledgeMode()) {
-        try {
-          // Feed only to the depth scorer — NOT feedInterviewerUtterance, which also routes to the
-          // negotiation tracker and would misclassify the user's typed question as a recruiter utterance.
-          // Recruiter utterances reach the tracker exclusively via the STT path in main.ts.
-          this.knowledgeOrchestrator.feedForDepthScoring(message);
-
-          const knowledgeResult = await this.knowledgeOrchestrator.processQuestion(message);
-
-          // Identity recall (intro/name questions) passes through regardless of mode
-          // compatibility — factual retrieval, not persona injection, so mode gating is
-          // inappropriate. Mirrors the same bypass in _streamChatInner.
-          if (knowledgeResult?.isIntroQuestion && knowledgeResult?.introResponse) {
-            console.log('[LLMHelper] Knowledge mode: returning intro response (mode-gate bypassed for identity recall)');
-            return knowledgeResult.introResponse;
-          }
-
-          // Issue #272: gate ALL other premium-intercept side-effects (coaching,
-          // prompt/context injection) by active mode. The depth scorer above stays
-          // unconditional so it keeps getting signal. When the gate blocks, fall
-          // through so the call proceeds as a normal LLM request with no injection.
-          //
-          // EXCEPTION — factual recall: when the user asks about THEMSELVES
-          // (name, projects, skills, experience, education), the result is
-          // direct factual recall, not the premium persona/coaching layer the
-          // gate is meant to suppress in technical-interview/team-meet/lecture
-          // modes. Applying it is always correct — otherwise the candidate
-          // context is dropped and the base assistant answers in third person
-          // ("I don't have access to your resume"). Mirrors the intro-response
-          // bypass above. Coaching/negotiation still requires the mode gate.
-          const knowledgeInterceptAllowed = knowledgeResult
-            && (this.isPremiumKnowledgeInterceptAllowed() || knowledgeResult.factualRecall === true);
-          if (knowledgeResult && knowledgeInterceptAllowed) {
-            // Live negotiation coaching short-circuit — bypass second LLM call.
-            // Coaching payload travels on the dedicated handler channel, NOT
-            // through the chat() return value. We return an empty string so
-            // the caller emits no normal answer.
-            if (knowledgeResult.liveNegotiationResponse) {
-              this.negotiationCoachingHandler?.(knowledgeResult.liveNegotiationResponse);
-              return '';
-            }
-            // Inject knowledge system prompt — prepend CORE_IDENTITY + the
-            // EXECUTION_CONTRACT so the <security>/creator/universal-behavior
-            // rules AND the global NUMBERS DISCIPLINE / anti-fabrication rules
-            // survive. The override REPLACES HARD_SYSTEM_PROMPT, which otherwise
-            // carries those rules — without re-adding EXECUTION_CONTRACT here a
-            // confident persona could induce invented metrics on the candidate
-            // path (the lone remaining defense would be the in-engine block).
-            // The persona block carries the voice instruction and stays dominant
-            // by recency. Keep both LLMHelper override sites identical.
-            if (knowledgeResult.systemPromptInjection) {
-              systemPromptOverride = `${CORE_IDENTITY}\n${EXECUTION_CONTRACT}\n\n${knowledgeResult.systemPromptInjection}`;
-            }
-            // Inject knowledge context
-            if (knowledgeResult.contextBlock) {
-              context = context
-                ? `${knowledgeResult.contextBlock}\n\n${context}`
-                : knowledgeResult.contextBlock;
-            }
-          }
-        } catch (knowledgeError: any) {
-          console.warn('[LLMHelper] Knowledge mode processing failed, falling back to normal:', knowledgeError.message);
-        }
-      }
+      // Task 8: the knowledge-mode intercept is GONE — there is no profile
+      // grounding channel (`processQuestion`/persona/coaching intro shortcuts all
+      // lived in the deleted premium modules). Manual answers ground on the
+      // active mode via _streamChatInner directly.
 
       const isMultimodal = !!(imagePaths?.length);
 
@@ -3696,98 +3594,21 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // problems get a small amount of reasoning without the slow dynamic default.
     // Threaded only to the Gemini streamers (other providers ignore it).
     thinkingBudget: number = INTERACTIVE_THINKING_BUDGET,
-    // D1/R1: optional routing decision from a caller that already computed an
-    // AnswerPlan. When present, the in-stream profile/mode injection below
-    // HONORS it (skip profile for resume-forbidden answers; scope custom context
-    // by the real answer type). Absent → legacy behavior (no change).
+    // Optional routing decision from a caller that already computed an
+    // AnswerPlan. Task 8 removed the profile intercept entirely — this route
+    // info now only tells the mode-document injector which layers the plan
+    // forbids. Absent → legacy behavior (no extra exclusion).
     routeOptions?: StreamRouteOptions
   ): AsyncGenerator<string, void, unknown> {
 
     // Stage timer (gated): isolates pre-stream work (knowledge intercept,
     // cache create) from provider TTFT. Set MEASURE_LATENCY=true to see it.
     const _t0 = Date.now();
-    const _measure = (() => { try { return process.env.MEASURE_LATENCY === 'true' || process.env.PI_LATENCY_TRACE === 'true'; } catch { return false; } })();
+    const _measure = (() => { try { return process.env.MEASURE_LATENCY === 'true' || process.env.ANSWER_LATENCY_TRACE === 'true'; } catch { return false; } })();
     const _stage = (label: string) => { if (_measure) console.log(`[LLMHelper.stream] +${Date.now() - _t0}ms  ${label}`); };
 
-    // ============================================================
-    // KNOWLEDGE MODE INTERCEPT (Streaming)
-    // Skip when fast-text mode is active — intent classification +
-    // hybrid search add 300-800ms that defeat the purpose of fast mode.
-    // ============================================================
-    const shouldRunKnowledge = !ignoreKnowledgeMode &&
-      !this.groqFastTextMode &&
-      this.knowledgeOrchestrator?.isKnowledgeMode();
-
-    // D1/R1: a resume-forbidden answer type (coding/technical/sales/lecture,
-    // spec §8.3) gets NO profile. We still run the depth scorer (kept
-    // unconditional) but SUPPRESS the profile injection (intro shortcut + persona
-    // + contextBlock) below. Defence-in-depth on top of the orchestrator's own
-    // applyFullProfileGrounding gate; absent route options → allowed (legacy).
-    const profileInjectionAllowed = profileInterceptAllowedByRoute(routeOptions);
-
-    if (shouldRunKnowledge) {
-      try {
-        // Feed to depth scorer only (not negotiation tracker) — mirrors non-streaming path fix.
-        this.knowledgeOrchestrator.feedForDepthScoring(message);
-
-        _stage('processQuestion START');
-        const knowledgeResult = await this.knowledgeOrchestrator.processQuestion(message);
-        _stage('processQuestion DONE');
-        // Issue #272: gate ALL premium-intercept side-effects (coaching, intro
-        // shortcut, prompt/context injection) by active mode. The depth scorer
-        // above stays unconditional so it keeps getting signal. When the gate
-        // blocks, fall through entirely so the stream proceeds as a normal LLM
-        // call with no premium-flavored injection.
-        // Identity recall (intro/name questions) passes through regardless of mode compatibility —
-        // the intro shortcut is factual recall, not persona injection, so it is always safe.
-        // D1/R1: but never for a resume-forbidden answer type (a coding/sales/
-        // lecture turn must not be answered with the candidate's intro).
-        if (profileInjectionAllowed && knowledgeResult?.isIntroQuestion && knowledgeResult?.introResponse) {
-          console.log('[LLMHelper] Knowledge mode (stream): returning generated intro response (mode-gate bypassed for identity recall)');
-          yield knowledgeResult.introResponse;
-          return;
-        }
-
-        // Factual recall (the user's own name/projects/skills/experience/
-        // education) bypasses the premium-intercept mode gate — same rationale
-        // as the intro-response bypass above and the non-streaming path. Without
-        // this, candidate context is silently dropped in technical-interview/
-        // team-meet/lecture modes and the base assistant answers in third person.
-        const knowledgeInterceptAllowedStream = knowledgeResult
-          && profileInjectionAllowed
-          && (this.isPremiumKnowledgeInterceptAllowed() || knowledgeResult.factualRecall === true);
-        if (knowledgeResult && knowledgeInterceptAllowedStream) {
-          // Live negotiation coaching short-circuit — bypass second LLM call.
-          // Coaching payload travels on the dedicated handler channel, NOT
-          // through the token stream.
-          if (knowledgeResult.liveNegotiationResponse) {
-            this.negotiationCoachingHandler?.(knowledgeResult.liveNegotiationResponse);
-            return;
-          }
-          // Inject knowledge system prompt — prepend CORE_IDENTITY so the
-          // <security>/creator/universal-behavior rules survive. The persona
-          // block carries the voice instruction and stays dominant due to
-          // recency. Without this prepend, the persona REPLACES the whole
-          // system prompt and the model loses all prompt-leak defenses.
-          if (knowledgeResult.systemPromptInjection) {
-            // Prepend CORE_IDENTITY + EXECUTION_CONTRACT so the
-            // <security>/creator/universal-behavior rules AND the global
-            // NUMBERS DISCIPLINE / anti-fabrication rules survive the override
-            // of HARD_SYSTEM_PROMPT; the persona injection stays dominant by
-            // recency. Identical to the non-streaming override site above.
-            systemPromptOverride = `${CORE_IDENTITY}\n${EXECUTION_CONTRACT}\n\n${knowledgeResult.systemPromptInjection}`;
-          }
-          // Inject knowledge context
-          if (knowledgeResult.contextBlock) {
-            context = context
-              ? `${knowledgeResult.contextBlock}\n\n${context}`
-              : knowledgeResult.contextBlock;
-          }
-        }
-      } catch (knowledgeError: any) {
-        console.warn('[LLMHelper] Knowledge mode (stream) processing failed, falling back:', knowledgeError.message);
-      }
-    }
+    // Task 8: the knowledge-mode intercept is GONE (deleted premium modules).
+    // Grounding happens via ACTIVE MODE INJECTION below only.
 
     // ============================================================
     // ACTIVE MODE INJECTION (guarded context blocks + pinned documents)
@@ -3811,57 +3632,25 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // UNIVERSAL_* callers without a routing decision (recap/follow-up/clarify
     // paths) keep their historical skip; callers WITH a plan decision (manual
     // chat) are grounded unless the plan itself forbids mode context.
-    const routeForbidsModeGrounding = !!routeOptions?.forbiddenContextLayers?.includes('custom_context');
+    const routeForbidsModeGrounding = !!routeOptions?.forbiddenContextLayers?.includes('documents');
     const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && (!routeOptions || routeForbidsModeGrounding));
 
     if (!shouldSkipModeInjection) {
       try {
         const { ModesManager } = require('./services/ModesManager');
         const modesMgr = ModesManager.getInstance();
-        const { buildActiveModeSystemPromptBlock, buildActiveModeUserPromptBlock } = require('./services/context/PromptAssembler');
-        // Mode prompts join as guarded untrusted context blocks — never the
-        // provider system message. Retrieval is mode-scoped over unpinned
-        // documents; the mode user prompt is pinned separately below.
-        const modeSystemPromptText: string = modesMgr.getActiveModeSystemPrompt() || '';
-        const modeUserPromptText: string = modesMgr.getActiveModeUserPrompt() || '';
-        const modeContextBlock = await this.raceModeRetrieval(
-          modesMgr.buildRetrievedActiveModeContextBlock({ query: message, transcript: context, tokenBudget: 1800 }),
-        );
-        // Pinned documents are REQUIRED and non-truncatable. Split manual
-        // context into the required pinned block and optional
-        // retrieved/transcript blocks BEFORE applying the combined cap: the
-        // pinned block rides intact or the call fails visibly with a
-        // pinned_document_* error before any provider call. Never slice inside
-        // <active_mode_pinned_documents>.
-        const pinnedDocumentsBlock: string = modesMgr.buildPinnedActiveModeDocumentsBlock();
-
-        const COMBINED_CTX_CAP = 60_000;
-        if (pinnedDocumentsBlock && pinnedDocumentsBlock.length > COMBINED_CTX_CAP) {
-          throw new Error(`pinned_document_budget_exceeded: pinned mode documents (${pinnedDocumentsBlock.length} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — unpin or split a document`);
-        }
-
-        const promptBlocks = [
-          modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText, undefined) : '',
-          modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText, undefined) : '',
-          modeContextBlock || '',
-        ].filter(Boolean).join('\n\n');
-
-        const contextLen = context?.length ?? 0;
-        const pinnedLen = pinnedDocumentsBlock?.length ?? 0;
-        let optionalMiddle = promptBlocks;
-        const middleBudget = COMBINED_CTX_CAP - pinnedLen - contextLen;
-        if (optionalMiddle.length > middleBudget) {
-          if (middleBudget <= 0) {
-            // Pinned block + transcript already consume the cap — optional mode
-            // retrieval is omitted whole (never partially sliced).
-            console.warn('[LLMHelper] Combined context cap consumed by pinned documents + transcript — omitting optional mode context');
-            optionalMiddle = '';
-          } else {
-            console.warn(`[LLMHelper] Combined context exceeded ${COMBINED_CTX_CAP} chars — optional mode context trimmed`);
-            optionalMiddle = optionalMiddle.slice(0, middleBudget) + '\n[...mode context truncated]';
-          }
-        }
-        context = [pinnedDocumentsBlock, optionalMiddle, context].filter(Boolean).join('\n\n');
+        // Task 8: the seam owns the assembly — mode prompts as GUARDED untrusted
+        // blocks (never the provider system message), then PINNED mode documents
+        // (non-truncatable; a pinned_document_budget_exceeded error propagates),
+        // then query-retrieved unpinned documents (budget-raced so a slow
+        // embedder can never hang a manual answer).
+        const modePrefix = await buildManualModeContextPrefix({
+          modes: modesMgr,
+          query: message,
+          transcript: context,
+          existingContextChars: context?.length ?? 0,
+        });
+        context = [modePrefix, context].filter(Boolean).join('\n\n');
       } catch (_modeErr: any) {
         // Pinned-document budget violations must surface as explicit structured
         // failures before any provider call — never logged-and-continued.
@@ -4529,7 +4318,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Gated stage timing (MEASURE_LATENCY=true) — isolates the cache-create
     // round-trip and provider TTFT, the prime suspects for slow first token.
     const _gt0 = Date.now();
-    const _gmeasure = (() => { try { return process.env.MEASURE_LATENCY === 'true' || process.env.PI_LATENCY_TRACE === 'true'; } catch { return false; } })();
+    const _gmeasure = (() => { try { return process.env.MEASURE_LATENCY === 'true' || process.env.ANSWER_LATENCY_TRACE === 'true'; } catch { return false; } })();
 
     // CACHE BOUNDARY: static system content lives in `config.cachedContent`
     // (or `config.systemInstruction` on fallback); dynamic content stays in `contents`.

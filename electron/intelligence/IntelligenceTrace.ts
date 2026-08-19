@@ -3,8 +3,8 @@
 // The missing structured, per-answer "why did the assistant include this context"
 // record (spec Phase 12 IntelligenceTrace + Phase 13 context-inclusion report).
 //
-// Today, observability is fragmented across PiLatencyTrace (latency), piTelemetry
-// (scrubbed markers), and ad-hoc console.log. There is NO single record that says
+// Today, observability is fragmented across AnswerLatencyTrace (latency),
+// answerTelemetry (scrubbed markers), and ad-hoc console.log. There is NO single record that says
 // "for this answer: the router decided X, requested these sources, included these,
 // dropped these (and why), spent N tokens, TTFT was M ms." This module is that
 // record.
@@ -15,10 +15,10 @@
 //      allocation per call beyond the singleton, no buffer growth.
 //   2. NEVER THROWS. Every method is wrapped so a tracing bug can never break an
 //      answer. Tracing is a side-channel; the hot path must not depend on it.
-//   3. CONTENT-FREE / PRIVACY-SAFE. Like piTelemetry, the trace stores MARKERS, not
+//   3. CONTENT-FREE / PRIVACY-SAFE. Like answerTelemetry, the trace stores MARKERS, not
 //      raw content: the query is stored as a sha256 prefix + length, context blocks
 //      as {source, trustLevel, included, reason, tokenEstimate, confidence} — never
-//      the resume/JD/transcript/answer text. The trace is dev-inspectable and safe to
+//      the documents/transcript/answer text. The trace is dev-inspectable and safe to
 //      ship to telemetry; it cannot leak PII.
 //
 // The trace is OBSERVE-ONLY: building one never changes routing or an answer.
@@ -28,7 +28,7 @@ import { isIntelligenceTraceEnabled, intelligenceFlagSnapshot } from './intellig
 
 /** A single context source's inclusion decision (the Phase 13 report row). */
 export interface ContextInclusionEntry {
-  /** Source name — a fixed vocabulary (profile_tree, live_transcript, hybrid_rag, …). */
+  /** Source name — a fixed vocabulary (documents, live_transcript, hybrid_rag, …). */
   source: string;
   /** Trust level label (high | medium | low | untrusted) — mirrors TrustLevels. */
   trustLevel?: string;
@@ -58,10 +58,10 @@ export interface IntelligenceTraceRecord {
   queryHash: string;
   queryLength: number;
   // ── Correlation ids (audit finding #9) — let one answer be joined across the
-  // IPC boundary, the engine trace, and the PiLatencyTrace. All are short opaque
+  // IPC boundary, the engine trace, and the AnswerLatencyTrace. All are short opaque
   // markers (ids / hashes), never raw content. Optional + additive: a trace that
   // never calls setCorrelation() looks exactly as before.
-  /** Per-answer request id minted at the IPC boundary (e.g. PiLatencyTrace.requestId). */
+  /** Per-answer request id minted at the IPC boundary (e.g. AnswerLatencyTrace.requestId). */
   requestId?: string;
   /** Renderer sender id / session id, when known. */
   sessionId?: string;
@@ -81,10 +81,11 @@ export interface IntelligenceTraceRecord {
   source?: string; // manual | what_to_answer | transcript | system
   answerType?: string;
   answerContract?: string;
-  /** Profile-routing markers (the prompt's "specific bugs to prevent" diagnostics). */
+  /** Routing markers (the prompt's "specific bugs to prevent" diagnostics).
+   *  Task 8: neutral document/context markers only — profile vocabulary removed. */
   deterministicFastPathUsed?: boolean;
-  profileFactsReady?: boolean;
-  promptContainsProfileContext?: boolean;
+  documentsIncluded?: boolean;
+  modeContextIncluded?: boolean;
   /** The ContextRouter's structured decision (marker booleans + reason). */
   routerDecision?: Record<string, unknown>;
   /** Per-source inclusion report (Phase 13). */
@@ -140,8 +141,8 @@ export interface IntelligenceTrace {
     answerType?: string;
     answerContract?: string;
     deterministicFastPathUsed?: boolean;
-    profileFactsReady?: boolean;
-    promptContainsProfileContext?: boolean;
+    documentsIncluded?: boolean;
+    modeContextIncluded?: boolean;
     routerDecision?: Record<string, unknown>;
   }): IntelligenceTrace;
   noteContext(entry: ContextInclusionEntry): IntelligenceTrace;
@@ -202,15 +203,15 @@ class ActiveTrace implements IntelligenceTrace {
     return this;
   }
 
-  setRouting(info: { mode?: string; source?: string; answerType?: string; answerContract?: string; deterministicFastPathUsed?: boolean; profileFactsReady?: boolean; promptContainsProfileContext?: boolean; routerDecision?: Record<string, unknown> }): IntelligenceTrace {
+  setRouting(info: { mode?: string; source?: string; answerType?: string; answerContract?: string; deterministicFastPathUsed?: boolean; documentsIncluded?: boolean; modeContextIncluded?: boolean; routerDecision?: Record<string, unknown> }): IntelligenceTrace {
     try {
       this.rec.mode = marker(info.mode);
       this.rec.source = marker(info.source);
       this.rec.answerType = marker(info.answerType);
       this.rec.answerContract = marker(info.answerContract);
       if (typeof info.deterministicFastPathUsed === 'boolean') this.rec.deterministicFastPathUsed = info.deterministicFastPathUsed;
-      if (typeof info.profileFactsReady === 'boolean') this.rec.profileFactsReady = info.profileFactsReady;
-      if (typeof info.promptContainsProfileContext === 'boolean') this.rec.promptContainsProfileContext = info.promptContainsProfileContext;
+      if (typeof info.documentsIncluded === 'boolean') this.rec.documentsIncluded = info.documentsIncluded;
+      if (typeof info.modeContextIncluded === 'boolean') this.rec.modeContextIncluded = info.modeContextIncluded;
       if (info.routerDecision && typeof info.routerDecision === 'object') {
         // Store only boolean / number / short-string marker fields.
         const d: Record<string, unknown> = {};

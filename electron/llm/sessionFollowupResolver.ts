@@ -81,9 +81,9 @@ function inferKind(input: SessionFollowupInput): MemoryItemKind | null {
   if (/\bwho (owns|is responsible|is taking|has|will (do|own|handle))\b|\bwho'?s (the )?owner\b|\baction items?\b|\bwho owns (that|it|the)\b/.test(q)) return 'decision';
   // "why is it your best?" / "why is that your best project?" → the best PROJECT.
   if (/\b(your|the) best (project|one)\b|\bwhy is (it|that) your best\b|\bis (it|that) your best\b/.test(q)) return 'project';
-  if (PROJECT_REF_RE.test(q) && (prev === 'project_answer' || prev === 'project_followup_answer' || prev === 'project_about_answer' || /project|built|that project|hardest part|tech stack|architecture/.test(q))) return 'project';
+  if (PROJECT_REF_RE.test(q) && (prev === 'follow_up_answer' || /project|built|that project|hardest part|tech stack|architecture/.test(q))) return 'project';
   if (COMPANY_REF_RE.test(q)) return 'company';
-  if (prev === 'skill_experience_answer' || prev === 'skills_answer') return 'skill';
+  if (prev === 'follow_up_answer') return 'skill';
   if (prev === 'technical_concept_answer' || prev === 'lecture_answer') return 'topic';
   // "explain that (with an example)" / "give an example of that" → the lecture/tech
   // TOPIC on the table (covers lecture follow-ups where prev wasn't yet typed).
@@ -136,11 +136,11 @@ export function resolveSessionFollowup(input: SessionFollowupInput): SessionFoll
       : null;
     if (refRe && refRe.test(input.latestQuestion)) {
       const at: AnswerType =
-        kind === 'project' ? 'project_followup_answer'
-        : kind === 'skill' ? 'skill_experience_answer'
+        kind === 'project' ? 'follow_up_answer'
+        : kind === 'skill' ? 'follow_up_answer'
         : kind === 'topic' ? 'technical_concept_answer'
         : kind === 'company' || kind === 'person' || kind === 'decision' ? 'general_meeting_answer'
-        : 'project_followup_answer';
+        : 'follow_up_answer';
       // Replace ONLY THE FIRST demonstrative phrase with the entity, exactly once, so
       // we never double-substitute or mangle grammar (code-review 2026-06-07c). Ordered
       // most-specific-first; the first pattern that matches wins and we stop.

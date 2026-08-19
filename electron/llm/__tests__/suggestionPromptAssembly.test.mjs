@@ -81,7 +81,7 @@ test('WhatToAnswerLLM omits mode material entirely when the context route forbid
   const codingPlan = {
     answerType: 'dsa_question_answer',
     requiredContextLayers: ['live_transcript', 'screen_context'],
-    forbiddenContextLayers: ['resume', 'jd', 'negotiation', 'custom_context', 'reference_files'],
+    forbiddenContextLayers: ['documents', 'user_prompt'],
   };
 
   const answerer = new WhatToAnswerLLM(makeLLMHelper(calls), makeModesManager({
@@ -93,15 +93,14 @@ test('WhatToAnswerLLM omits mode material entirely when the context route forbid
   const chunks = [];
   for await (const chunk of answerer.generateStream(
     'CURRENT_TRANSCRIPT_SENTINEL',
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    codingPlan,
+    undefined, // temporalContext
+    undefined, // intentResult
+    undefined, // imagePaths
+    undefined, // screenContext
+    undefined, // promptInstruction
+    undefined, // activeSkill
+    undefined, // domContext
+    codingPlan, // answerPlan — Task 8: documents+user_prompt forbidden for coding routes
   )) {
     chunks.push(chunk);
   }
@@ -111,7 +110,7 @@ test('WhatToAnswerLLM omits mode material entirely when the context route forbid
   const [message] = calls[0];
   assert.doesNotMatch(message, /PINNED_DOCS_SENTINEL/, 'pinned documents must be omitted when the route forbids the documents layer');
   assert.doesNotMatch(message, /RETRIEVED_SENTINEL/, 'retrieved documents must be omitted when the route forbids the documents layer');
-  assert.doesNotMatch(message, /USER_PROMPT_SENTINEL/, 'mode user prompt is gated by the same route as before (custom_context layer)');
+  assert.doesNotMatch(message, /USER_PROMPT_SENTINEL/, 'mode user prompt is gated by the documents route (Task 8: user_prompt layer)');
   assert.match(message, /MODE_SYSTEM_SENTINEL/, 'mode system prompt is mode configuration — it still applies');
 });
 

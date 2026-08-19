@@ -39,9 +39,10 @@ describe('transcript entity extraction (independent — not from any answer key)
   test('filler "Alright." → no entity', () => {
     assert.equal(extractTranscriptEntities('Alright.', 'user').length, 0);
   });
-  test('a salary value is tagged sensitive (comp)', () => {
-    const e = extractTranscriptEntities('My expected salary is 250k base.', 'user');
-    assert.ok(e.some(x => x.kind === 'comp' && x.sensitive));
+  test('a money-sounding turn extracts no special sensitive entity (Task 8: the comp lane is gone)', () => {
+    const e = extractTranscriptEntities('The renewal quote came in at 250 per seat.', 'user');
+    assert.ok(!e.some(x => x.kind === 'comp'), 'no comp kind exists anymore');
+    assert.ok(!e.some(x => x.sensitive), 'no sensitivity flag exists anymore');
   });
   test('action-item owner "assigned to Mark" → decision Mark', () => {
     assert.ok(extractTranscriptEntities('Action item assigned to Mark.', 'interviewer').some(e => e.kind === 'decision' && e.value === 'Mark'));
@@ -60,7 +61,7 @@ describe('resolveLiveFollowup — the 12 live edge cases (Phase 3)', () => {
   test('1. immediate project follow-up → project_followup, Iago', () => {
     const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'Tell me about Iago.', t: 0 }, { role: 'user', text: 'An AI copilot.', t: 5 }, { role: 'interviewer', text: 'How did you build it?', t: 8 }], latestQuestion: 'How did you build it?', mode: 'technical-interview', surface: 'what_to_answer' });
     assert.equal(r.recalledEntity, 'Iago');
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
   test('2. delayed (8 filler turns) → "tech stack there?" resolves Iago', () => {
     const turns = [{ role: 'interviewer', text: 'Tell me about Iago.', t: 0 }, { role: 'user', text: 'An AI copilot.', t: 5 }];
@@ -75,8 +76,8 @@ describe('resolveLiveFollowup — the 12 live edge cases (Phase 3)', () => {
     assert.match(r.resolvedQuestion, /Iago/);
   });
   test('4. skill follow-up "And SQL?" → SQL', () => {
-    const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'Rate your Python skills.', t: 0 }, { role: 'user', text: 'An 8.', t: 5 }, { role: 'interviewer', text: 'And SQL?', t: 8 }], latestQuestion: 'And SQL?', previousAnswerType: 'skill_experience_answer', mode: 'technical-interview', surface: 'what_to_answer' });
-    assert.equal(r.resolvedAnswerType, 'skill_experience_answer');
+    const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'Rate your Python skills.', t: 0 }, { role: 'user', text: 'An 8.', t: 5 }, { role: 'interviewer', text: 'And SQL?', t: 8 }], latestQuestion: 'And SQL?', previousAnswerType: 'follow_up_answer', mode: 'technical-interview', surface: 'what_to_answer' });
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
     assert.match(r.resolvedQuestion, /SQL/i);
   });
   test('6. correction → TalentScope wins', () => {
@@ -91,11 +92,11 @@ describe('resolveLiveFollowup — the 12 live edge cases (Phase 3)', () => {
     const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'Tell me about Iago.', t: 0 }, { role: 'interviewer', text: 'Solve Two Sum.', t: 60 }], latestQuestion: 'Solve Two Sum.', mode: 'coding', surface: 'coding' });
     assert.equal(r.recalledEntity, undefined);
   });
-  test('9. cross-mode salary boundary → NO comp recall in coding', () => {
-    const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'What salary do you expect?', t: 0 }, { role: 'user', text: 'About 250k base.', t: 5 }, { role: 'interviewer', text: 'Write a SQL query.', t: 60 }], latestQuestion: 'Write a SQL query.', mode: 'coding', surface: 'coding' });
-    // the recalled entity must never be the comp value in coding mode
-    assert.notEqual(r.recalledEntity, '250k');
-    assert.ok(!String(r.recalledEntity || '').match(/250k|salary/i));
+  test('9. cross-mode sensitive-content boundary → a pricing objection never leaks into coding', () => {
+    const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'The prospect objected to the 250 seat price.', t: 0 }, { role: 'user', text: 'Noted, budget cap is tentative.', t: 5 }, { role: 'interviewer', text: 'Write a SQL query.', t: 60 }], latestQuestion: 'Write a SQL query.', mode: 'coding', surface: 'coding' });
+    // Only neutral coding topics may recall in the coding boundary — never a
+    // commercial note.
+    assert.ok(!String(r.recalledEntity || '').match(/250|price|budget/i));
   });
   test('10. meeting action-item recall → Mark', () => {
     const r = resolveLiveFollowup({ turns: [{ role: 'interviewer', text: 'Action item assigned to Mark.', t: 3 * MIN }, { role: 'interviewer', text: 'Who owns that?', t: 60 * MIN }], latestQuestion: 'Who owns that?', mode: 'team-meet', surface: 'meeting' });
@@ -177,19 +178,18 @@ describe('isContextFreeBareFollowup', () => {
   });
 });
 
-describe('effectiveMemoryMode — coding/comp intent overrides ambient mode (code-review HIGH fix)', () => {
+describe('effectiveMemoryMode — coding intent overrides the ambient mode (code-review HIGH fix)', () => {
   const { effectiveMemoryMode } = m;
   test('a coding question inside a technical-interview session → coding boundary', () => {
     assert.equal(effectiveMemoryMode('technical-interview', 'coding_question_answer'), 'coding');
     assert.equal(effectiveMemoryMode('technical-interview', 'dsa_question_answer'), 'coding');
     assert.equal(effectiveMemoryMode('technical-interview', 'technical_concept_answer'), 'coding');
   });
-  test('a comp question → negotiation boundary', () => {
-    assert.equal(effectiveMemoryMode('looking-for-work', 'negotiation_answer'), 'negotiation');
-  });
-  test('a profile question keeps the ambient mode', () => {
-    assert.equal(effectiveMemoryMode('technical-interview', 'project_answer'), 'technical-interview');
-    assert.equal(effectiveMemoryMode('looking-for-work', 'skill_experience_answer'), 'looking-for-work');
+  test('a non-coding question keeps the ambient mode', () => {
+    assert.equal(effectiveMemoryMode('technical-interview', 'follow_up_answer'), 'technical-interview');
+    assert.equal(effectiveMemoryMode('looking-for-work', 'general_meeting_answer'), 'looking-for-work');
+    assert.equal(effectiveMemoryMode('technical-interview', undefined), 'technical-interview');
+    assert.equal(effectiveMemoryMode('sales', 'sales_answer'), 'sales');
   });
   test('REAL coding-in-interview: project NOT recalled (the production gate, not a synthetic coding mode)', () => {
     // Session is a technical-interview; a coding question must use the coding boundary
@@ -199,10 +199,10 @@ describe('effectiveMemoryMode — coding/comp intent overrides ambient mode (cod
     const r = resolveLiveFollowup({ turns, latestQuestion: 'Solve two sum.', mode: effectiveMemoryMode('technical-interview', intentType), surface: 'coding' });
     assert.equal(r.recalledEntity, undefined, 'coding-in-interview must NOT recall the project');
   });
-  test('REAL comp-in-interview: salary NOT recalled into a coding answer', () => {
-    const turns = [{ role: 'interviewer', text: 'What salary do you expect?', t: 0 }, { role: 'user', text: '250k base.', t: 5 }, { role: 'interviewer', text: 'Write a SQL query.', t: 60 }];
+  test('REAL commercial-note-in-project-session: an objection never recalls into a coding answer', () => {
+    const turns = [{ role: 'interviewer', text: 'The customer Globex objected to the seat price.', t: 0 }, { role: 'user', text: 'Understood.', t: 5 }, { role: 'interviewer', text: 'Write a SQL query.', t: 60 }];
     const r = resolveLiveFollowup({ turns, latestQuestion: 'Write a SQL query.', mode: effectiveMemoryMode('technical-interview', 'coding_question_answer'), surface: 'coding' });
-    assert.ok(!String(r.recalledEntity || '').match(/250k|salary/i));
+    assert.ok(!String(r.recalledEntity || '').match(/Globex|price/i));
   });
 });
 

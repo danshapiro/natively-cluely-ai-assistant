@@ -75,15 +75,15 @@ describe('resolveFollowUpOrClarify — clarify only when NO prior context', () =
 });
 
 describe('resolveFollowUpOrClarify — resolve normally WHEN prior context exists', () => {
-  test('"why?" after a project question → project_followup (NOT clarification)', () => {
-    const r = resolveFollowUpOrClarify({ latestQuestion: 'why?', previousQuestion: 'tell me about your best project', lastEntity: 'Iago', previousAnswerType: 'project_answer', surface: 'what_to_answer' });
+  test('"why?" after a project question → follow-up on the project (NOT clarification)', () => {
+    const r = resolveFollowUpOrClarify({ latestQuestion: 'why?', previousQuestion: 'tell me about your best project', lastEntity: 'Iago', previousAnswerType: 'follow_up_answer', surface: 'what_to_answer' });
     assert.notEqual(r.isClarification, true);
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
-  test('"and SQL?" after a Python rating → skill_experience (NOT clarification)', () => {
-    const r = resolveFollowUpOrClarify({ latestQuestion: 'and SQL?', previousQuestion: 'rate your Python out of 10', previousAnswerType: 'skill_experience_answer', surface: 'what_to_answer' });
+  test('"and SQL?" after a Python rating → follow-up naming SQL (NOT clarification)', () => {
+    const r = resolveFollowUpOrClarify({ latestQuestion: 'and SQL?', previousQuestion: 'rate your Python out of 10', previousAnswerType: 'follow_up_answer', surface: 'what_to_answer' });
     assert.notEqual(r.isClarification, true);
-    assert.equal(r.resolvedAnswerType, 'skill_experience_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
   test('"why?" with a previousQuestion but unresolvable type still does NOT clarify (has prior)', () => {
     const r = resolveFollowUpOrClarify({ latestQuestion: 'why?', previousQuestion: 'some prior interviewer turn', surface: 'what_to_answer' });

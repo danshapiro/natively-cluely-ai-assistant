@@ -52,13 +52,13 @@ describe('estimateSpeakSeconds — ~140 wpm', () => {
 
 describe('decideSpeakability — over budget vs exceptions', () => {
   test('a 130-word interview answer is over budget', () => {
-    const d = decideSpeakability(proseOf(130), 'jd_fit_answer', 'default', 'why should we hire you?', false);
+    const d = decideSpeakability(proseOf(130), 'general_meeting_answer', 'default', 'recap the discussion', false);
     assert.equal(d.overBudget, true);
     assert.equal(d.exception, false);
   });
 
   test('a 60-word answer is within budget', () => {
-    const d = decideSpeakability(proseOf(60), 'jd_fit_answer', 'default', 'why should we hire you?', false);
+    const d = decideSpeakability(proseOf(60), 'general_meeting_answer', 'default', 'how was the meeting', false);
     assert.equal(d.overBudget, false);
   });
 
@@ -67,9 +67,9 @@ describe('decideSpeakability — over budget vs exceptions', () => {
     ['coding answer type', 'dsa_question_answer', 'default', 'solve two sum', true],
     ['system design type', 'system_design_answer', 'default', 'design a url shortener', false],
     ['lecture type', 'lecture_answer', 'default', 'explain the topic', false],
-    ['style detailed', 'jd_fit_answer', 'detailed', 'walk me through your background', false],
+    ['style detailed', 'lecture_answer', 'detailed', 'explain the lecture in detail', false],
     ['style code_only', 'dsa_question_answer', 'code_only', 'code only for two sum', false],
-    ['question asks detail', 'jd_fit_answer', 'default', 'explain in detail and walk me through it', false],
+    ['question asks detail', 'technical_concept_answer', 'default', 'explain in detail and walk me through it', false],
     ['question asks step by step', 'technical_concept_answer', 'default', 'explain step by step', false],
   ];
   for (const [label, type, style, q, isCoding] of exemptCases) {
@@ -83,7 +83,7 @@ describe('decideSpeakability — over budget vs exceptions', () => {
 
   test('an answer with a fenced code block is exempt', () => {
     const t = proseOf(120) + '\n```python\nprint(1)\n```';
-    const d = decideSpeakability(t, 'jd_fit_answer', 'default', 'show me', false);
+    const d = decideSpeakability(t, 'general_meeting_answer', 'default', 'show me', false);
     assert.equal(d.exception, true);
   });
 
@@ -91,9 +91,9 @@ describe('decideSpeakability — over budget vs exceptions', () => {
     // A long NON-fenced answer first (would advance a buggy global regex's lastIndex),
     // then a SHORTER fenced answer must STILL be detected as code-bearing/exempt.
     const long = proseOf(160);
-    for (let i = 0; i < 5; i++) decideSpeakability(long, 'jd_fit_answer', 'default', 'q', false);
+    for (let i = 0; i < 5; i++) decideSpeakability(long, 'general_meeting_answer', 'default', 'q', false);
     const fenced = 'Short intro. ```python\nx = 1\n```';
-    const d = decideSpeakability(fenced, 'jd_fit_answer', 'default', 'q', false);
+    const d = decideSpeakability(fenced, 'general_meeting_answer', 'default', 'q', false);
     assert.equal(d.exception, true);
     assert.equal(d.target, 'STRUCTURED_FULL');
     assert.match(d.exceptionReason, /contains_code_block/);
@@ -111,29 +111,29 @@ describe('classifyTargetSpeakability — tier classification (signal-based)', ()
     ['dsa_question_answer', 'default', 'solve two sum', 'STRUCTURED_FULL'],
     ['system_design_answer', 'default', 'design a url shortener', 'STRUCTURED_FULL'],
     ['lecture_answer', 'default', 'explain the topic', 'STRUCTURED_FULL'],
-    ['jd_fit_answer', 'detailed', 'why hire you', 'STRUCTURED_FULL'],
-    ['jd_fit_answer', 'default', 'walk me through your background in detail', 'STRUCTURED_FULL'],
+    ['follow_up_answer', 'detailed', 'walk me through that in detail', 'STRUCTURED_FULL'],
+    ['lecture_answer', 'default', 'explain the concept in detail', 'STRUCTURED_FULL'],
     ['technical_concept_answer', 'default', 'explain caching step by step', 'STRUCTURED_FULL'],
     // SPOKEN_FULL — still spoken, needs room.
     ['ethical_usage_answer', 'default', 'is it ok to use this in an interview', 'SPOKEN_FULL'],
-    ['negotiation_answer', 'default', 'they lowballed my salary, how do I push back', 'SPOKEN_FULL'],
-    ['behavioral_interview_answer', 'default', 'tell me about a time you had conflict', 'SPOKEN_FULL'],
+    ['sales_answer', 'default', 'they lowballed my asking price, push back', 'SPOKEN_FULL'],
+    ['general_meeting_answer', 'default', 'tell me about a time you had conflict', 'SPOKEN_FULL'],
     // A behavioral story with a leadership/recall cue needs room (code-review LOW 2026-06-16).
-    ['behavioral_interview_answer', 'default', 'Did you ever lead a team?', 'SPOKEN_FULL'],
-    ['behavioral_interview_answer', 'default', 'Tell me about a project you built', 'SPOKEN_FULL'],
+    ['general_meeting_answer', 'default', 'Did you ever lead a team?', 'SPOKEN_FULL'],
+    ['general_meeting_answer', 'default', 'Tell me about a project you built', 'SPOKEN_FULL'],
     ['technical_concept_answer', 'default', 'compare redis and memcached', 'SPOKEN_FULL'],
-    ['jd_fit_answer', 'default', 'what are the tradeoffs of your approach', 'SPOKEN_FULL'],
-    ['experience_answer', 'default', 'expand on that and justify your choice', 'SPOKEN_FULL'],
+    ['follow_up_answer', 'default', 'what are the tradeoffs of your approach', 'SPOKEN_FULL'],
+    ['follow_up_answer', 'default', 'expand on that and justify your choice', 'SPOKEN_FULL'],
     // SPOKEN_SHORT — the default.
-    ['jd_fit_answer', 'default', 'why should we hire you', 'SPOKEN_SHORT'],
+    ['general_meeting_answer', 'default', 'why is this happening', 'SPOKEN_SHORT'],
     ['technical_concept_answer', 'default', 'what is redis', 'SPOKEN_SHORT'],
     ['sales_answer', 'default', 'why is your product expensive', 'SPOKEN_SHORT'],
-    ['gap_analysis_answer', 'default', 'what gap do you have', 'SPOKEN_SHORT'],
+    ['general_meeting_answer', 'default', 'what is the gap here', 'SPOKEN_SHORT'],
     // SPOKEN_SHORT — a bare "and"/"or" in a short question must NOT escalate (code-review
     // HIGH 2026-06-15): only a conjunction joining a second imperative ask is multi-part.
     ['technical_concept_answer', 'default', 'what is SQL and NoSQL?', 'SPOKEN_SHORT'],
     ['technical_concept_answer', 'default', 'what is HTTP and HTTPS?', 'SPOKEN_SHORT'],
-    ['jd_fit_answer', 'default', 'are you available Monday or Tuesday?', 'SPOKEN_SHORT'],
+    ['general_meeting_answer', 'default', 'are you available Monday or Tuesday?', 'SPOKEN_SHORT'],
     ['sales_answer', 'default', 'coffee or tea?', 'SPOKEN_SHORT'],
     // But a conjunction that joins a real second ask IS multi-part → SPOKEN_FULL.
     ['technical_concept_answer', 'default', 'define a hash map and explain when to use one', 'SPOKEN_FULL'],
@@ -147,10 +147,10 @@ describe('classifyTargetSpeakability — tier classification (signal-based)', ()
 
 describe('SPOKEN_FULL tier — never trimmed (soft 180, prompt-only)', () => {
   const fullCases = [
-    ['negotiation', 'negotiation_answer', 'they lowballed my salary, how do I push back'],
-    ['behavioral with context', 'behavioral_interview_answer', 'tell me about a time you had conflict'],
+    ['sales pushback', 'sales_answer', 'they lowballed my asking price, push back'],
+    ['follow-up with context', 'follow_up_answer', 'tell me more about the conflict handling'],
     ['ethical/safety', 'ethical_usage_answer', 'is it ok to use this in an interview'],
-    ['tradeoff', 'jd_fit_answer', 'what are the tradeoffs here'],
+    ['tradeoff', 'follow_up_answer', 'what are the tradeoffs here'],
   ];
   for (const [label, type, q] of fullCases) {
     test(`${label}: 150-word answer is exempt (target SPOKEN_FULL, not trimmed)`, () => {
@@ -178,10 +178,10 @@ describe('SPOKEN_SHORT tier — measured but NEVER trimmed (no output truncation
   // WHOLE — length is the model's job via the prompt, never a deterministic cut.
   test('a 150-word answer is flagged over_budget but ships verbatim (not trimmed)', () => {
     const long = proseOf(150);
-    const d = decideSpeakability(long, 'jd_fit_answer', 'default', 'why should we hire you', false);
+    const d = decideSpeakability(long, 'general_meeting_answer', 'default', 'how did the meeting go', false);
     assert.equal(d.target, 'SPOKEN_SHORT');
     assert.equal(d.overBudget, true); // still measured as long, for telemetry
-    const r = applySpeakabilityBudget(long, 'jd_fit_answer', 'default', 'why should we hire you', false);
+    const r = applySpeakabilityBudget(long, 'general_meeting_answer', 'default', 'how did the meeting go', false);
     assert.equal(r.speakability_budget_applied, false, 'must NOT trim');
     assert.equal(r.text, long, 'answer ships verbatim — no truncation');
     assert.equal(r.spoken_word_count, 150);
@@ -193,7 +193,7 @@ describe('SPOKEN_SHORT tier — measured but NEVER trimmed (no output truncation
       + 'I also added retries and idempotency keys so a duplicate charge can never happen. '
       + 'The hardest part was the migration, which I ran with zero downtime over a weekend. '
       + 'So the takeaway is that I can own a critical service from design through production and keep it reliable.';
-    const r = applySpeakabilityBudget(answer, 'experience_answer', 'default', 'tell me about your work', false);
+    const r = applySpeakabilityBudget(answer, 'general_meeting_answer', 'default', 'recap the meeting', false);
     assert.equal(r.text, answer);
     assert.match(r.text, /So the takeaway is/); // the conclusion survives
   });
@@ -205,39 +205,39 @@ describe('SPOKEN_SHORT tier — measured but NEVER trimmed (no output truncation
 describe('classifyShortBand — adaptive 15-30s band (signal-based)', () => {
   const cases = [
     // BRIEF (~15s): yes/no, single fact, definition.
-    ['BRIEF', 'jd_fit_answer', 'default', 'Are you available Monday?'],
-    ['BRIEF', 'jd_fit_answer', 'default', 'Do you know Python?'],
+    ['BRIEF', 'general_meeting_answer', 'default', 'Are you available Monday?'],
+    ['BRIEF', 'general_meeting_answer', 'default', 'Do you know Python?'],
     ['BRIEF', 'technical_concept_answer', 'default', 'What is CORS?'],
     ['BRIEF', 'technical_concept_answer', 'default', 'What is a hash map?'],
     ['BRIEF', 'profile_fact_answer', 'default', 'Who is your current manager?'],
-    ['BRIEF', 'experience_answer', 'default', 'How long have you been coding?'],
+    ['BRIEF', 'general_meeting_answer', 'default', 'How long have you been coding?'],
     // STANDARD (~20-25s): the default for most interview/profile/role-fit answers.
-    ['STANDARD', 'jd_fit_answer', 'default', 'Why should we hire you?'],
-    ['STANDARD', 'jd_fit_answer', 'default', 'Why this role?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'Why did we decide this?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'Why this approach?'],
     ['STANDARD', 'skills_answer', 'default', 'What are your main skills?'],
-    ['STANDARD', 'experience_answer', 'default', 'Tell me about your background'],
-    ['STANDARD', 'gap_analysis_answer', 'default', 'What gap do you have for this job?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'Tell me about the project'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'What gap do you have for this plan?'],
     // "what is YOUR …" is a self-reflection interview question, NOT a definition — must be
     // STANDARD, not BRIEF (code-review HIGH 2026-06-16). Genuine "what is X" definitions stay BRIEF.
-    ['STANDARD', 'jd_fit_answer', 'default', 'What is your biggest weakness?'],
-    ['STANDARD', 'jd_fit_answer', 'default', 'What is your greatest strength?'],
-    ['STANDARD', 'jd_fit_answer', 'default', "What's your management style?"],
+    ['STANDARD', 'general_meeting_answer', 'default', 'What is your biggest risk this week?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'What is your most reliable process?'],
+    ['STANDARD', 'general_meeting_answer', 'default', "What's your summary style?"],
     ['BRIEF', 'technical_concept_answer', 'default', 'What is the CAP theorem?'],
     ['BRIEF', 'technical_concept_answer', 'default', 'What is a closure?'],
     // FULLER (~30s, still SPOKEN_SHORT): reasoning / comparison / "how would you".
-    ['FULLER', 'jd_fit_answer', 'default', 'Why would you pick Redis over Memcached?'],
+    ['FULLER', 'follow_up_answer', 'default', 'Why would you pick Redis over Memcached?'],
     ['FULLER', 'technical_concept_answer', 'default', 'How would you approach scaling this?'],
-    ['FULLER', 'jd_fit_answer', 'default', "What's your take on microservices?"],
-    ['FULLER', 'experience_answer', 'default', 'Walk me through your thinking on that'],
+    ['FULLER', 'follow_up_answer', 'default', "What's your take on microservices?"],
+    ['FULLER', 'follow_up_answer', 'default', 'Walk me through your thinking on that'],
     // Explicit brevity styles win.
-    ['BRIEF', 'jd_fit_answer', 'one_liner', 'why hire you in one line'],
-    ['BRIEF', 'jd_fit_answer', 'short', 'quickly, why hire you'],
+    ['BRIEF', 'follow_up_answer', 'one_liner', 'explain that again briefly'],
+    ['BRIEF', 'follow_up_answer', 'short', 'quick answer, no'],
     // A yes/no opener carrying a STORY cue is NOT brief (code-review MEDIUM 2026-06-16) —
     // it's a behavioral story that needs room. Genuine yes/no lookups stay BRIEF.
-    ['STANDARD', 'experience_answer', 'default', 'Did you ever have to deal with a difficult teammate?'],
-    ['STANDARD', 'experience_answer', 'default', 'Have you ever led a team and what happened?'],
-    ['BRIEF', 'jd_fit_answer', 'default', 'Would you relocate?'],
-    ['BRIEF', 'jd_fit_answer', 'default', 'Is microservices a good fit here?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'Did you ever have to deal with a difficult teammate?'],
+    ['STANDARD', 'general_meeting_answer', 'default', 'Have you ever led a team and what happened?'],
+    ['BRIEF', 'follow_up_answer', 'default', 'Would this work tomorrow?'],
+    ['BRIEF', 'general_meeting_answer', 'default', 'Is microservices a good idea here?'],
   ];
   for (const [expected, type, style, q] of cases) {
     test(`${expected}: ${type} "${q.slice(0, 36)}"`, () => {
@@ -259,47 +259,6 @@ describe('shortBandTargetWords — monotonic, within the soft ceiling', () => {
     assert.ok(b.seconds < s.seconds && s.seconds <= f.seconds);
     for (const t of [b, s, f]) assert.ok(typeof t.guidance === 'string' && t.guidance.length > 0);
   });
-});
-
-// END-TO-END: planAnswer must TYPE a behavioral "did/have you ever <lead/manage people>"
-// question as behavioral so the tier routes it to SPOKEN_FULL (the fuller story length). A
-// tech/tool object ("have you built a REST API", "what projects have you built") must NOT be
-// pulled into the behavioral lane (code-review caveat fix 2026-06-16).
-describe('planAnswer + tier — behavioral story questions route to SPOKEN_FULL end-to-end', () => {
-  const behavioral = [
-    'Did you ever lead a team?',
-    'Have you managed people before?',
-    'Have you handled a conflict?',
-    'Did you ever mentor a junior?',
-    'Have you delivered under a tight deadline?',
-    // indefinite-pronoun + crisis/difficult phrasings (code-review HIGH 2026-06-16)
-    'Have you mentored anyone?',
-    'Have you coached anyone?',
-    'Did you handle a crisis?',
-    'Have you handled a tough situation?',
-    'Did you deal with a difficult situation?',
-  ];
-  for (const q of behavioral) {
-    test(`"${q}" → behavioral → SPOKEN_FULL`, () => {
-      const plan = planAnswer({ question: q, source: 'manual_input' });
-      assert.equal(plan.answerType, 'behavioral_interview_answer', `expected behavioral, got ${plan.answerType}`);
-      assert.equal(classifyTargetSpeakability(plan.answerType, plan.answerStyle, q), 'SPOKEN_FULL');
-    });
-  }
-
-  const notBehavioral = [
-    ['what projects have you built', 'project_answer'],
-    ['Have you used Python?', 'skill_experience_answer'],
-    ['Have you managed a database?', 'skill_experience_answer'], // tech object → skill, not behavioral
-    ['Have you managed a cluster', 'skill_experience_answer'],
-    ['Have you built a REST API?', 'skill_experience_answer'],
-    ['did you actually use Redis', 'skill_experience_answer'],
-  ];
-  for (const [q, expected] of notBehavioral) {
-    test(`"${q}" stays ${expected} (not pulled into behavioral)`, () => {
-      assert.equal(planAnswer({ question: q, source: 'manual_input' }).answerType, expected);
-    });
-  }
 });
 
 describe('formatAnswerPlanForPrompt — injects a concrete LENGTH target for SPOKEN_SHORT default', () => {
@@ -333,8 +292,9 @@ describe('formatAnswerPlanForPrompt — injects a concrete LENGTH target for SPO
     assert.equal(line, null, 'explicit-style answers own their own length');
   });
 
-  test('NO length directive for a SPOKEN_FULL plan (negotiation)', () => {
-    const { line } = lengthLine('They lowballed my salary at 80k, how do I push back without losing the offer?');
+  test('NO length directive for a SPOKEN_FULL plan (safety/ethical)', () => {
+    // The ethical-safety route is SPOKEN_FULL (room for caveats) — no adaptive band target.
+    const { line } = lengthLine('Can I keep this hidden from a proctor in an interview?');
     assert.equal(line, null, 'SPOKEN_FULL owns its own length');
   });
 });
@@ -344,7 +304,7 @@ describe('trimToSpeakable — removed (no-op, never truncates)', () => {
   // it must NEVER change an answer at any length, so the answer is never cropped.
   test('never changes a long answer (no truncation)', () => {
     const long = proseOf(140);
-    const d = decideSpeakability(long, 'experience_answer', 'default', 'tell me about your work', false);
+    const d = decideSpeakability(long, 'general_meeting_answer', 'default', 'recap what was discussed', false);
     const r = trimToSpeakable(long, d);
     assert.equal(r.changed, false);
     assert.equal(r.text, long, 'answer ships verbatim');
@@ -352,14 +312,14 @@ describe('trimToSpeakable — removed (no-op, never truncates)', () => {
 
   test('never changes a very long answer either (no hard cap on output)', () => {
     const veryLong = proseOf(300);
-    const d = decideSpeakability(veryLong, 'jd_fit_answer', 'default', 'why hire you', false);
+    const d = decideSpeakability(veryLong, 'general_meeting_answer', 'default', 'how did the meeting go', false);
     assert.equal(trimToSpeakable(veryLong, d).changed, false);
     assert.equal(trimToSpeakable(veryLong, d).text, veryLong);
   });
 
   test('never changes a fenced/code answer', () => {
     const codeHeavy = 'Short intro. ```python\n' + 'x=1\n'.repeat(60) + '```';
-    const d = decideSpeakability(codeHeavy, 'jd_fit_answer', 'default', 'show', false);
+    const d = decideSpeakability(codeHeavy, 'general_meeting_answer', 'default', 'show', false);
     assert.equal(trimToSpeakable(codeHeavy, d).changed, false);
   });
 });
@@ -390,9 +350,9 @@ describe('classifySpeakability — coarse marker mapping (Fix D)', () => {
 
   // Real-path checks via decideSpeakability (no synthetic objects): these are the
   // exact scenarios the task spec calls out.
-  test('real path: long (>100w) experience_answer, no detail cue → over_budget', () => {
-    const d = decideSpeakability(proseOf(130), 'experience_answer', 'default', 'tell me about your work', false);
-    const r = applySpeakabilityBudget(proseOf(130), 'experience_answer', 'default', 'tell me about your work', false);
+  test('real path: long (>100w) general_meeting_answer, no detail cue → over_budget', () => {
+    const d = decideSpeakability(proseOf(130), 'general_meeting_answer', 'default', 'recap the meeting', false);
+    const r = applySpeakabilityBudget(proseOf(130), 'general_meeting_answer', 'default', 'recap the meeting', false);
     assert.equal(d.exception, false);
     assert.equal(d.overBudget, true);
     // applySpeakabilityBudget classifies on the ORIGINAL decision (pre-trim), so the
@@ -405,11 +365,11 @@ describe('classifySpeakability — coarse marker mapping (Fix D)', () => {
   });
   test('real path: a fenced code block → exempt', () => {
     const t = 'Here is the idea. ```python\nx = 1\n```';
-    const r = applySpeakabilityBudget(t, 'jd_fit_answer', 'default', 'show me', false);
+    const r = applySpeakabilityBudget(t, 'general_meeting_answer', 'default', 'show me', false);
     assert.equal(r.speakability_class, 'exempt');
   });
   test('real path: a short answer → standard', () => {
-    const r = applySpeakabilityBudget(proseOf(30), 'experience_answer', 'default', 'tell me', false);
+    const r = applySpeakabilityBudget(proseOf(30), 'general_meeting_answer', 'default', 'how', false);
     assert.equal(r.speakability_class, 'standard');
   });
 });
@@ -417,7 +377,7 @@ describe('classifySpeakability — coarse marker mapping (Fix D)', () => {
 describe('applySpeakabilityBudget — metadata (measure-only, never trims)', () => {
   test('reports word count, seconds, class — but never trims (applied always false)', () => {
     const long = proseOf(130);
-    const r = applySpeakabilityBudget(long, 'jd_fit_answer', 'default', 'why hire you', false);
+    const r = applySpeakabilityBudget(long, 'general_meeting_answer', 'default', 'how did the meeting go', false);
     assert.equal(typeof r.spoken_word_count, 'number');
     assert.equal(typeof r.estimated_speak_seconds, 'number');
     assert.equal(r.speakability_budget_applied, false, 'measure-only — never trims');

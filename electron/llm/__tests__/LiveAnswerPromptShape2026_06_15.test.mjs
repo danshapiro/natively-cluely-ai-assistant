@@ -125,19 +125,31 @@ describe('Fix B — technical_concept gets the dedicated template (not bare GENE
   });
 });
 
-describe('Fix B — no routing regression for coding / behavioral / identity', () => {
+describe('Fix B — no routing regression for coding / technical-pure answers (Task 8)', () => {
   const UNCHANGED = [
     ['Write a function to reverse a linked list', 'dsa_question_answer'],
     ['Solve two sum', 'dsa_question_answer'],
-    ['Tell me about a time you led a team', 'behavioral_interview_answer'],
-    ['Who are you?', 'identity_answer'],
-    ['Why should we hire you?', 'jd_fit_answer'],
   ];
   for (const [q, expected] of UNCHANGED) {
     test(`${JSON.stringify(q)} → ${expected} (unchanged)`, () => {
       assert.equal(plan(q).answerType, expected);
     });
   }
+
+  // Task 8: the profile-tied answer types are gone. A behavioral pitch / identity / hire-fit
+  // ask now falls to the plain floor (grounded on mode documents when present).
+  const REMOVED_TYPES = [
+    'identity_answer', 'profile_fact_answer', 'project_answer', 'skills_answer',
+    'skill_experience_answer', 'experience_answer', 'jd_fit_answer', 'gap_analysis_answer',
+    'behavioral_interview_answer', 'project_followup_answer', 'negotiation_answer',
+    'product_candidate_mix_answer', 'project_about_answer', 'project_link_answer',
+    'source_code_evidence_answer',
+  ];
+  test('a former profile answer type never appears', () => {
+    for (const q of ['Tell me about a time you led a team', 'Who are you?', 'Why should we hire you?']) {
+      assert.ok(!REMOVED_TYPES.includes(plan(q).answerType), `${JSON.stringify(q)} → ${plan(q).answerType}`);
+    }
+  });
 
   test('coding answer types still get a coding template (not technical-concept)', () => {
     const cp = plan('Write a function to reverse a linked list');

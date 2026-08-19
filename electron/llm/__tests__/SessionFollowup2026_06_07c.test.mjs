@@ -21,7 +21,7 @@ describe('C. One-hour-later follow-ups resolve the remembered entity', () => {
     m.note('project', 'Iago', 1 * MIN, 'technical-interview');
     const r = resolveSessionFollowup({ latestQuestion: 'what was the hardest part of that project?', previousQuestion: 'filler', now: 62 * MIN, mode: 'technical-interview', surface: 'what_to_answer', memory: m });
     assert.equal(r.recalledEntity, 'Iago');
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
     assert.match(r.resolvedQuestion, /Iago/);
     assert.ok((r.recalledAgeSeconds || 0) >= 60 * MIN);
   });
@@ -30,7 +30,7 @@ describe('C. One-hour-later follow-ups resolve the remembered entity', () => {
     m.note('skill', 'SQL', 2 * MIN, 'technical-interview');
     const r = resolveSessionFollowup({ latestQuestion: 'how strong are you in that?', now: 65 * MIN, mode: 'technical-interview', surface: 'what_to_answer', memory: m, expectedKind: 'skill' });
     assert.equal(r.recalledEntity, 'SQL');
-    assert.equal(r.resolvedAnswerType, 'skill_experience_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
   test('C3: 70-min later sales "what were they worried about?" → Acme', () => {
     const m = new SessionMemory();
@@ -70,10 +70,10 @@ describe('D. Cross-mode boundaries — no leak unless explicitly asked', () => {
     const r = resolveSessionFollowup({ latestQuestion: 'have you used that project here?', now: 5 * MIN, mode: 'coding', surface: 'coding', memory: m, explicitCrossMode: true, expectedKind: 'project' });
     assert.equal(r.recalledEntity, 'Iago');
   });
-  test('D4: comp NOT recalled in coding (no salary leak)', () => {
+  test('D4: a commercial objection NOT recalled in coding (no cross-mode leak)', () => {
     const m = new SessionMemory();
-    m.note('comp', '12 LPA', 1 * MIN, 'negotiation');
-    const r = resolveSessionFollowup({ latestQuestion: 'what about that?', now: 5 * MIN, mode: 'coding', surface: 'coding', memory: m, expectedKind: 'comp' });
+    m.note('objection', 'price too high', 1 * MIN, 'sales');
+    const r = resolveSessionFollowup({ latestQuestion: 'what about that?', now: 5 * MIN, mode: 'coding', surface: 'coding', memory: m, expectedKind: 'objection' });
     assert.equal(r.recalledEntity, undefined);
   });
 });

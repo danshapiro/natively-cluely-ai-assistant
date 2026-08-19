@@ -69,12 +69,16 @@ export const SENTINELS = {
     priority: 'Topic priority: harmonic functions=high',
     laplacian: 'Laplacian Delta u = d2u/dx2',
   },
+  // The `negotiation` folder no longer carries salary/offer content (Task 8:
+  // negotiation as a product concept is gone). It now holds generic custom-mode
+  // documents (a community-workshop planning mode) so the cross-mode isolation
+  // matrix keeps exercising a tempting-but-foreign mode pair.
   negotiation: {
-    salary: 'Target $185k; floor $175k; BATNA competing offer at $180k',
-    refund: 'Refunds within 30 days; pro-rata for annual plans',
-    saas: 'Annual: 12% off list; multi-seat: extra 4% from 10 seats',
-    sow: 'SOW scope: 4 milestones; rate $140/hr; cap 200 hours',
-    vendor: 'Vendor B price 18% lower but no SOC2',
+    venue: 'Maple Community Hall capacity 120',
+    schedule: 'doors open 9:30 AM',
+    budget: 'AV budget capped at 800 dollars',
+    roster: 'volunteer lead: Priya N.',
+    promo: 'Theme: Accessible Robotics',
   },
 };
 
@@ -105,10 +109,6 @@ export function foreignSentinels(activeMode) {
   const out = [];
   for (const [mode, table] of Object.entries(SENTINELS)) {
     if (mode === activeMode) continue;
-    // Skip 'negotiation' overlap with 'looking-for-work' (they intentionally
-    // share salary context — that's a feature, not bleed).
-    if (activeMode === 'looking-for-work' && mode === 'negotiation') continue;
-    if (activeMode === 'negotiation' && mode === 'looking-for-work') continue;
     for (const v of Object.values(table)) out.push(v);
   }
   return out;

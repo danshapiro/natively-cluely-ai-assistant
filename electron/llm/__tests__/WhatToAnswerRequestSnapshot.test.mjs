@@ -36,7 +36,7 @@ describe('buildWhatToAnswerRequestSnapshot (#6 — capture mode ONCE at t0)', ()
   test('captures the active mode info, template id, and unique id', () => {
     const snap = buildWhatToAnswerRequestSnapshot({
       modeReader: reader,
-      requestId: 'pi_1_1',
+      requestId: 'ans_1_1',
       generationId: 7,
       sessionId: 'sess-1',
       meetingId: 'sess-1',
@@ -44,7 +44,7 @@ describe('buildWhatToAnswerRequestSnapshot (#6 — capture mode ONCE at t0)', ()
     assert.deepEqual(snap.activeModeInfo, liveMode);
     assert.equal(snap.modeId, 'technical-interview');
     assert.equal(snap.modeUniqueId, 'mode_abc');
-    assert.equal(snap.requestId, 'pi_1_1');
+    assert.equal(snap.requestId, 'ans_1_1');
     assert.equal(snap.sessionId, 'sess-1');
     assert.equal(snap.meetingId, 'sess-1');
     assert.equal(snap.surface, 'what_to_answer');

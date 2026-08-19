@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distRoot = path.resolve(__dirname, '../../../dist-electron/electron');
-const { buildGracefulRetry } = await import(pathToFileURL(path.join(distRoot, 'llm/manualProfileIntelligence.js')).href);
+const { buildGracefulRetry } = await import(pathToFileURL(path.join(distRoot, 'llm/gracefulRetry.js')).href);
 
 const engineSrc = readFileSync(path.resolve(__dirname, '../../IntelligenceEngine.ts'), 'utf8');
 const wtaSrc = readFileSync(path.resolve(__dirname, '../WhatToAnswerLLM.ts'), 'utf8');

@@ -5,10 +5,9 @@
 // PRESERVES the existing typed/trust/sanitization philosophy of
 // electron/services/context/PromptAssembler.ts (which stays the live WTA assembler)
 // and ADDS the V2 capabilities the spec asks for, on top of the Phase 8 fusion output:
-//   • renders fused blocks into trust-tagged XML (<profile_tree trust="high" …>),
+//   • renders fused blocks into trust-tagged XML (<documents trust="low" …>),
 //   • a CONTEXT INCLUSION REPORT (what was included/dropped and why — source tracing),
-//   • candidate-perspective guard + no-assistant-identity guard (reuses
-//     ProfileTreeService.getCandidatePerspectiveGuard),
+//   • mode-specific answer-contract instruction (incl. lecture_notes/revision/diagram),
 //   • mode-specific answer-contract instruction (incl. lecture_notes/revision/diagram),
 //   • token-budget by context type (delegated to the fusion engine already).
 //
@@ -18,7 +17,6 @@
 
 import type { PromptContextContract, FusedContextBlock, FusionSource } from './ContextFusionEngine';
 import { TrustLevel } from '../services/context/TrustLevels';
-import { ProfileTreeService } from './ProfileTreeService';
 import type { AnswerContract } from './ContextRouter';
 
 // Map TrustLevel → a short trust word for the XML attribute.
@@ -28,7 +26,6 @@ function trustWord(level: TrustLevel): 'high' | 'medium' | 'low' {
     case TrustLevel.MODE_POLICY:
     case TrustLevel.DEVELOPER_POLICY:
     case TrustLevel.USER_PREFERENCES:
-    case TrustLevel.TRUSTED_PROFILE:
       return 'high';
     case TrustLevel.ASSISTANT_HISTORY:
       return 'medium';
@@ -37,20 +34,18 @@ function trustWord(level: TrustLevel): 'high' | 'medium' | 'low' {
   }
 }
 
-// XML tag name per fusion source (the spec's block format).
+// XML tag name per fusion source (the block format). Task 8: neutral vocabulary.
 const SOURCE_TAG: Record<FusionSource, string> = {
   system_rules: 'system_rules',
   mode_instructions: 'mode_instructions',
   user_explicit_context: 'user_context',
-  profile_tree: 'profile_tree',
-  active_jd: 'jd',
   live_transcript_current: 'live_transcript',
   conversation_history: 'conversation_history',
   rag_evidence: 'rag_evidence',
   meeting_memory: 'meeting_memory',
   hindsight_memory: 'hindsight_memory',
   lecture_memory: 'lecture_context',
-  reference_files: 'reference_file',
+  documents: 'documents',
   browser_dom: 'browser_dom',
   raw_transcript_overflow: 'transcript_overflow',
   diagram_spec: 'diagram_spec',
@@ -60,15 +55,13 @@ const SOURCE_PROVENANCE: Record<FusionSource, string> = {
   system_rules: 'system',
   mode_instructions: 'mode_template',
   user_explicit_context: 'user',
-  profile_tree: 'structured_profile',
-  active_jd: 'structured_jd',
   live_transcript_current: 'stt',
   conversation_history: 'assistant_history',
-  rag_evidence: 'resume_jd_files',
+  rag_evidence: 'rag_evidence',
   meeting_memory: 'meeting_memory',
   hindsight_memory: 'long_term_memory',
   lecture_memory: 'lecture_transcript',
-  reference_files: 'reference_files',
+  documents: 'mode_documents',
   browser_dom: 'browser_dom',
   raw_transcript_overflow: 'stt',
   diagram_spec: 'diagram_intelligence',
@@ -107,8 +100,6 @@ export interface AssembledPromptV2 {
   contextXml: string;
   /** The answer-contract instruction appended to the system prompt. */
   contractInstruction: string;
-  /** The candidate-perspective guard line (empty when not applicable). */
-  perspectiveGuard: string;
   /** The full inclusion report (source tracing — Phase 9/13). */
   inclusionReport: ContextInclusionReportRow[];
   totalTokenEstimate: number;
@@ -121,18 +112,17 @@ export interface AssemblePromptV2Input {
   query: string;
 }
 
-// Mode-specific answer-contract instructions (the spec's output shapes).
+// Mode-specific answer-contract instructions (the output shapes). Task 8 neutral:
+// no deleted-channel grounding vocabulary.
 const CONTRACT_INSTRUCTIONS: Record<AnswerContract, string> = {
-  interview_short: 'Answer in first person AS the candidate. Concise (2–5 sentences). Ground in the candidate profile. Do not mention hidden context, retrieval, or internal systems.',
-  interview_detailed: 'Answer in first person AS the candidate. Structured but natural; bullets only if asked. Ground every claim in the candidate profile/JD.',
-  coding_answer: 'Pure technical answer. Sections: Approach, Data structures/techniques, Code, Dry run, Complexity, Edge cases. No profile, resume, or product mentions.',
-  sales_reply: 'Answer from the seller/product perspective. Handle the objection. Do not use the candidate resume or JD unless explicitly asked.',
-  dm_advice: 'Advise the Dungeon Master, not the players. Use campaign prompt/context/reference material and live table transcript. Preserve hidden secrets unless the DM asks to reveal them. No candidate, resume, JD, or negotiation framing.',
+  coding_answer: 'Pure technical answer. Sections: Approach, Data structures/techniques, Code, Dry run, Complexity, Edge cases. No user documents or personal context.',
+  sales_reply: 'Answer from the seller/product perspective. Handle the objection. Ground the pitch in the active mode\'s documents.',
+  dm_advice: 'Advise the Dungeon Master, not the players. Use the mode\'s campaign documents and live table transcript. Preserve campaign secrets unless the DM asks to reveal them.',
   lecture_notes: 'Produce clean student lecture notes: headings, key concepts, definitions, examples, and diagrams where useful. Student/learner perspective — no interview or sales framing.',
   lecture_revision: 'Produce revision material: concise concept recap, likely exam questions, and a revision checklist. Student perspective.',
   lecture_diagram: 'Produce a diagram for the concept. Prefer a valid Mermaid spec; label it AI-reconstructed if not copied from a source visual. Student perspective.',
-  team_meeting_summary: 'Summarize from a neutral facilitator perspective: decisions, action items, owners, open questions. No candidate framing.',
-  general_assistant: 'Answer helpfully and directly in a natural voice. Do not invent profile facts.',
+  team_meeting_summary: 'Summarize from a neutral facilitator perspective: decisions, action items, owners, open questions. No first-person interview framing.',
+  general_assistant: 'Answer helpfully and directly in a natural voice. Ground concrete claims in the provided documents/context; never fabricate.',
 };
 
 /**
@@ -149,8 +139,9 @@ export function assemblePromptV2(input: AssemblePromptV2Input): AssembledPromptV
       const trust = trustWord(block.trustLevel);
       const provenance = SOURCE_PROVENANCE[block.source];
       const isUntrusted = trust === 'low';
-      // Untrusted content gets injection-escaped + XML-escaped; trusted structured
-      // blocks (profile/JD/system/mode) are passed through (they're self-authored).
+      // Untrusted content gets injection-escaped + XML-escaped; the system/mode
+      // policy blocks are passed through (they're app-authored). Mode documents
+      // are untrusted reference material even though the user supplied them.
       const body = isUntrusted ? escapeXml(escapeInjection(block.content)) : block.content;
       const currentAttr = block.source === 'live_transcript_current' ? ' current="true"' : '';
       parts.push(`<${tag} trust="${trust}" source="${provenance}"${currentAttr}>\n${body}\n</${tag}>`);
@@ -169,19 +160,9 @@ export function assemblePromptV2(input: AssemblePromptV2Input): AssembledPromptV
 
   const contractInstruction = CONTRACT_INSTRUCTIONS[input.answerContract] || CONTRACT_INSTRUCTIONS.general_assistant;
 
-  // Candidate-perspective / no-assistant-identity guard.
-  let perspectiveGuard = '';
-  try {
-    const v = ProfileTreeService.getCandidatePerspectiveGuard(input.mode, input.query);
-    if (v.assistantIdentityWouldLeak) {
-      perspectiveGuard = 'You are answering AS the candidate/user in first person. Never say "I am Iago", "I am an AI assistant", or otherwise self-identify as the assistant — the user expects their own identity. (Genuine questions about the app itself are exempt.)';
-    }
-  } catch { /* keep empty */ }
-
   return {
     contextXml: parts.join('\n\n'),
     contractInstruction,
-    perspectiveGuard,
     inclusionReport: report,
     totalTokenEstimate: total,
   };

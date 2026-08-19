@@ -26,7 +26,7 @@ describe('IntelligenceTrace', () => {
     const t = beginTrace('what is my name?');
     assert.equal(t.enabled, false);
     // No-op methods are chainable and record nothing.
-    t.setRouting({ answerType: 'identity_answer' }).noteContext({ source: 'profile_tree', requested: true, retrieved: true, included: true });
+    t.setRouting({ answerType: 'general_meeting_answer' }).noteContext({ source: 'documents', requested: true, retrieved: true, included: true });
     assert.equal(t.toRecord(), null);
     commitTrace(t);
     assert.equal(recentTraces().length, 0);
@@ -36,37 +36,40 @@ describe('IntelligenceTrace', () => {
     enableTrace(true);
     const t = beginTrace('introduce yourself');
     assert.equal(t.enabled, true);
-    t.setRouting({ mode: 'technical-interview', source: 'manual_input', answerType: 'identity_answer', answerContract: 'interview_short', routerDecision: { useProfileTree: true, useHybridRag: false, maxLatencyMs: 1200 } });
-    t.noteContext({ source: 'profile_tree', trustLevel: 'high', requested: true, retrieved: true, included: true, reason: 'identity', tokenEstimate: 40 });
+    t.setRouting({ mode: 'technical-interview', source: 'manual_input', answerType: 'general_meeting_answer', answerContract: 'general_assistant', routerDecision: { useModeDocuments: true, useHybridRag: false, maxLatencyMs: 1200 } });
+    t.noteContext({ source: 'documents', trustLevel: 'low', requested: true, retrieved: true, included: true, reason: 'mode_grounding', tokenEstimate: 40 });
     t.noteContext({ source: 'hybrid_rag', trustLevel: 'medium', requested: false, retrieved: false, included: false, reason: 'not_needed' });
     t.stage('routing', 2).setProvider({ provider: 'gemini', model: 'flash-lite' }).setLatency({ firstUsefulMs: 550, totalMs: 1100 });
     const rec = t.toRecord();
     assert.ok(rec);
-    assert.equal(rec.answerType, 'identity_answer');
-    assert.equal(rec.answerContract, 'interview_short');
+    assert.equal(rec.answerType, 'general_meeting_answer');
+    assert.equal(rec.answerContract, 'general_assistant');
     assert.equal(rec.mode, 'technical-interview');
     assert.equal(rec.contextInclusion.length, 2);
-    assert.equal(rec.contextInclusion[0].source, 'profile_tree');
+    assert.equal(rec.contextInclusion[0].source, 'documents');
     assert.equal(rec.contextInclusion[0].included, true);
     assert.equal(rec.contextInclusion[1].included, false);
     assert.equal(rec.firstUsefulMs, 550);
     assert.equal(rec.provider, 'gemini');
-    assert.equal(rec.routerDecision.useProfileTree, true);
+    assert.equal(rec.routerDecision.useModeDocuments, true);
   });
 
-  test('records profile-routing diagnostic markers (Phase 3 bug-prevention fields)', () => {
+  test('records neutral document/mode-context diagnostic markers (Task 8)', () => {
     enableTrace(true);
-    const t = beginTrace('what is my name?');
+    const t = beginTrace('what should I say next?');
     t.setRouting({
-      answerType: 'identity_answer',
+      answerType: 'general_meeting_answer',
       deterministicFastPathUsed: true,
-      profileFactsReady: true,
-      promptContainsProfileContext: true,
+      documentsIncluded: true,
+      modeContextIncluded: true,
     });
     const rec = t.toRecord();
     assert.equal(rec.deterministicFastPathUsed, true);
-    assert.equal(rec.profileFactsReady, true);
-    assert.equal(rec.promptContainsProfileContext, true);
+    assert.equal(rec.documentsIncluded, true);
+    assert.equal(rec.modeContextIncluded, true);
+    // Task 8: profile-routing markers are gone from the record vocabulary.
+    assert.ok(!('profileFactsReady' in rec));
+    assert.ok(!('promptContainsProfileContext' in rec));
   });
 
   test('privacy: stores a query HASH, never the raw query text', () => {

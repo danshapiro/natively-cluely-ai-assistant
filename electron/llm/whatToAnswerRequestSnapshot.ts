@@ -30,7 +30,7 @@
 //   for the already-queued-batch window).
 //
 // WHY (finding #9 — joinable telemetry):
-//   The snapshot carries the `requestId` (shared with the PiLatencyTrace) plus
+//   The snapshot carries the `requestId` (shared with the AnswerLatencyTrace) plus
 //   sessionId / meetingId / surface / modeId so the engine's IntelligenceTrace can
 //   be correlated with the latency trace and joined across IPC → engine →
 //   provider. IDS / MARKERS ONLY — never raw transcript / prompt / profile /
@@ -61,7 +61,7 @@ export interface WhatToAnswerRequestSnapshot {
    *  from `modeId` (templateType): two custom modes can share a templateType but
    *  never an id. */
   readonly modeUniqueId?: string;
-  /** Correlation id shared with the PiLatencyTrace so the engine IntelligenceTrace,
+  /** Correlation id shared with the AnswerLatencyTrace so the engine IntelligenceTrace,
    *  the latency trace, and downstream provider logs can be joined (#9). */
   readonly requestId: string;
   /** Session id (per-meeting) marker for telemetry correlation (#9). */

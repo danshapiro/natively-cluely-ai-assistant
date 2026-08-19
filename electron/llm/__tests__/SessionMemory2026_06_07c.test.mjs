@@ -3,6 +3,11 @@
 // Release 2026-06-07c — structured, time-aware, mode-aware session memory for
 // long-range follow-up resolution. Covers the Phase 2 directive: immediate/short/
 // long memory, time decay, supersession, corrections, and cross-mode boundaries.
+//
+// Task 8 (modes/profile unification): the negotiation/comp memory lane is gone.
+// There is NO special compensation channel — a price/salary-looking string is
+// ordinary memory content and obeys the SAME mode-visibility rules as any other
+// item of its kind.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -128,42 +133,25 @@ describe('Cross-mode boundaries — memory must not leak into the wrong mode', (
   });
 });
 
-describe('Compensation is gated to negotiation mode ONLY', () => {
-  test('comp does NOT recall in coding mode (no salary leak)', () => {
+describe('Sensitive-sounding content has NO special channel (Task 8)', () => {
+  // There is no compensation/negotiation lane anymore: a price/salary-looking
+  // value noted under an ordinary kind is treated like any other content — it
+  // follows the SAME mode boundary table as everything else, and no answer type
+  // can unlock a hidden channel.
+  test('a price-looking value noted as an objection stays in sales, visible nowhere else', () => {
     const m = new SessionMemory();
-    m.note('comp', '12 LPA expected', 1 * MIN, 'negotiation');
-    const r = m.recall({ now: 5 * MIN, kind: 'comp', mode: 'coding' });
-    assert.equal(r.item, null);
+    m.note('objection', 'budget cap is 250 per seat', 1 * MIN, 'sales');
+    assert.equal(m.recall({ now: 5 * MIN, kind: 'objection', mode: 'sales' }).item?.value, 'budget cap is 250 per seat');
+    assert.equal(m.recall({ now: 5 * MIN, kind: 'objection', mode: 'technical-interview' }).item, null);
+    assert.equal(m.recall({ now: 5 * MIN, kind: 'objection', mode: 'coding' }).item, null);
+    assert.equal(m.recall({ now: 5 * MIN, kind: 'objection', mode: 'lecture' }).item, null);
   });
-  test('comp does NOT recall in interview mode even with explicitCrossMode', () => {
+  test('a money-looking value noted as a topic is ordinary content (no hidden gating)', () => {
     const m = new SessionMemory();
-    m.note('comp', '12 LPA expected', 1 * MIN, 'negotiation');
-    const r = m.recall({ now: 5 * MIN, kind: 'comp', mode: 'technical-interview', explicitCrossMode: true });
-    assert.equal(r.item, null, 'salary is its own gated channel — never crosses');
-  });
-  test('comp DOES recall in negotiation mode', () => {
-    const m = new SessionMemory();
-    m.note('comp', '12 LPA expected', 1 * MIN, 'negotiation');
-    const r = m.recall({ now: 5 * MIN, kind: 'comp', mode: 'negotiation' });
-    assert.equal(r.item?.value, '12 LPA expected');
-  });
-  // code-review 2026-06-07c: a salary VALUE mislabeled under another kind must still be
-  // gated — add() auto-promotes it to comp so it can't leak via the wrong kind.
-  test('a salary value mislabeled as "topic" is auto-promoted to comp and blocked outside negotiation', () => {
-    const m = new SessionMemory();
-    m.note('topic', 'targeting 250k base', 1 * MIN, 'lecture');
-    assert.equal(m.recall({ now: 5 * MIN, kind: 'topic', mode: 'lecture' }).item, null, 'must not leak as a topic');
-    assert.equal(m.recall({ now: 5 * MIN, kind: 'comp', mode: 'negotiation' }).item?.value, 'targeting 250k base', 'recallable only as comp in negotiation');
-  });
-  test('a salary value mislabeled as "decision" does not leak into a meeting', () => {
-    const m = new SessionMemory();
-    m.note('decision', 'offer is 250k total comp', 1 * MIN, 'team-meet');
-    assert.equal(m.recall({ now: 5 * MIN, kind: 'decision', mode: 'team-meet' }).item, null);
-  });
-  test('a non-comp value ("ship by Friday") is NOT auto-promoted', () => {
-    const m = new SessionMemory();
-    m.note('decision', 'ship by Friday', 1 * MIN, 'team-meet');
-    assert.equal(m.recall({ now: 5 * MIN, kind: 'decision', mode: 'team-meet' }).item?.value, 'ship by Friday');
+    m.note('topic', 'renewal quote came in at 500', 1 * MIN, 'team-meet');
+    const r = m.recall({ now: 5 * MIN, kind: 'topic', mode: 'team-meet' });
+    assert.equal(r.item?.value, 'renewal quote came in at 500', 'it is a meeting topic like any other');
+    assert.equal(m.recall({ now: 5 * MIN, kind: 'topic', mode: 'sales' }).item, null, 'still bound by the ordinary mode table');
   });
 });
 
@@ -173,10 +161,25 @@ describe('isKindAllowedInMode boundary table', () => {
     assert.equal(isKindAllowedInMode('project', 'coding'), false);
     assert.equal(isKindAllowedInMode('skill', 'coding'), false);
   });
-  test('negotiation allows comp; nothing else does', () => {
-    assert.equal(isKindAllowedInMode('comp', 'negotiation'), true);
-    assert.equal(isKindAllowedInMode('comp', 'looking-for-work'), false);
-    assert.equal(isKindAllowedInMode('comp', 'coding'), false);
+  test('no kind is gated to a special sensitive channel — the ordinary mode table answers all', () => {
+    // The old `comp`/`negotiation` lane is gone: there is no mode in which an
+    // objection/topic magically unlocks. Sales sees its objections; nobody else does.
+    assert.equal(isKindAllowedInMode('objection', 'sales'), true);
+    assert.equal(isKindAllowedInMode('objection', 'technical-interview'), false);
+    assert.equal(isKindAllowedInMode('objection', 'lecture'), false);
+  });
+  test('the removed comp lane opens for NO mode (runtime discriminator for the deleted channel)', () => {
+    // Under the old design, kind 'comp' recalled ONLY in mode 'negotiation' —
+    // a hidden channel. Both that kind and that mode are gone: nothing may
+    // answer "yes" for it anywhere now.
+    for (const mode of ['negotiation', 'sales', 'technical-interview', 'general', 'coding']) {
+      assert.equal(isKindAllowedInMode('comp', mode), false, `comp lane must not exist for ${mode}`);
+    }
+    const m = new SessionMemory();
+    m.note('comp', 'a number someone said out loud', 0, 'sales');
+    for (const mode of ['sales', 'technical-interview', 'general']) {
+      assert.equal(m.recall({ now: 60, kind: 'comp', mode }).item, null, `the deleted comp lane must not recall in ${mode}`);
+    }
   });
 });
 

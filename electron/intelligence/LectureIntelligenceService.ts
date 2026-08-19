@@ -10,7 +10,7 @@
 // so it's fast, testable, and offline-capable; a caller can OPTIONALLY pass richer
 // LLM-generated prose in, but the structure (concepts/definitions/questions/checklist)
 // is derived deterministically from the transcript. Lecture mode is kept SEPARATE from
-// interview/sales (non-negotiable rule #9) — nothing here pulls candidate profile.
+// interview/sales (non-negotiable rule #9) — nothing here pulls user personal-document context.
 //
 // Pure, bounded, never throws.
 

@@ -13,15 +13,17 @@
 //   • TIME-AWARE. Salience decays with age; a fresher item of the same kind
 //     supersedes a stale one. Pinned/entity-linked items survive longer.
 //   • MODE-AWARE BOUNDARIES. Interview memory must not leak into coding; sales
-//     pricing must not leak into interview; negotiation only surfaces for comp.
+//     pricing must not leak into interview; a topic belongs to its mode.
 //   • CORRECTIONS override. "Actually, use TalentScope as my best project" replaces
 //     the earlier "Iago".
 //   • PURE + DETERMINISTIC. No LLM, no I/O. Cheap enough for the live path.
 //   • PRIVACY. Stores short entity/skill TOKENS and turn text the caller already
-//     has — never re-derives or persists raw resume/JD/salary. Callers must NOT place
-//     a compensation value under a non-comp kind: `add()` auto-promotes any salary-
-//     looking value to kind:'comp' (value-level guard) so the negotiation-only
-//     boundary cannot be bypassed by mislabeling.
+//     has — never re-derives or persists sensitive data.
+//
+// Task 8 (modes/profile unification): there is NO special compensation/
+// specific lane anymore. A money-sounding value is ordinary memory content
+// under an ordinary kind, gated by exactly the same mode-boundary table as any
+// other item — no hidden channel, no kind-level promotion.
 //
 // WIRING STATUS (2026-06-07c): this module + `resolveSessionFollowup` are the
 // VALIDATED long-range follow-up MODEL, exercised end-to-end by the follow-up /
@@ -33,7 +35,7 @@
 // store is the resolver — not yet the live default.
 
 export type MemoryMode = 'general' | 'interview' | 'technical-interview' | 'looking-for-work'
-  | 'coding' | 'sales' | 'lecture' | 'team-meet' | 'recruiting' | 'negotiation';
+  | 'coding' | 'sales' | 'lecture' | 'team-meet' | 'recruiting';
 
 export type MemoryItemKind =
   | 'project'     // a named project on the table ("Iago", "TalentScope")
@@ -42,9 +44,7 @@ export type MemoryItemKind =
   | 'person'      // a named person ("Mark", "Rahul")
   | 'topic'       // a concept/topic ("BFS", "amortized analysis", "rate limiting")
   | 'decision'    // a meeting decision / action item
-  | 'objection'   // a sales objection ("price is high")
-  | 'comp'        // a compensation figure/expectation (negotiation only)
-  | 'jd_topic';   // an active JD/role-fit topic ("data analysis")
+  | 'objection';  // a sales objection ("price is high")
 
 export interface MemoryItem {
   kind: MemoryItemKind;
@@ -87,11 +87,11 @@ export interface MemoryRecall {
 // cross-mode request). This is the leak-boundary table. A kind not listed is blocked
 // for that mode unless explicitCrossMode is set.
 const MODE_ALLOWED_KINDS: Record<MemoryMode, Set<MemoryItemKind>> = {
-  general: new Set<MemoryItemKind>(['project', 'skill', 'company', 'person', 'topic', 'decision', 'objection', 'jd_topic']),
-  interview: new Set<MemoryItemKind>(['project', 'skill', 'company', 'jd_topic']),
-  'technical-interview': new Set<MemoryItemKind>(['project', 'skill', 'topic', 'jd_topic']),
-  'looking-for-work': new Set<MemoryItemKind>(['project', 'skill', 'company', 'jd_topic']),
-  // Coding answers are profile-forbidden: NO project/company/skill recall unless the
+  general: new Set<MemoryItemKind>(['project', 'skill', 'company', 'person', 'topic', 'decision', 'objection']),
+  interview: new Set<MemoryItemKind>(['project', 'skill', 'company']),
+  'technical-interview': new Set<MemoryItemKind>(['project', 'skill', 'topic']),
+  'looking-for-work': new Set<MemoryItemKind>(['project', 'skill', 'company']),
+  // Coding answers are document-forbidden: NO project/company/skill recall unless the
   // user explicitly invites it. Only neutral topics (the algorithm at hand).
   coding: new Set<MemoryItemKind>(['topic']),
   // Sales sees its own customer/objection context — NOT meeting decisions/action
@@ -99,9 +99,7 @@ const MODE_ALLOWED_KINDS: Record<MemoryMode, Set<MemoryItemKind>> = {
   sales: new Set<MemoryItemKind>(['company', 'objection', 'person']),
   lecture: new Set<MemoryItemKind>(['topic']),
   'team-meet': new Set<MemoryItemKind>(['decision', 'person', 'company', 'topic']),
-  recruiting: new Set<MemoryItemKind>(['project', 'skill', 'company', 'jd_topic']),
-  // Negotiation is the ONLY mode that may recall comp; it also sees role/jd context.
-  negotiation: new Set<MemoryItemKind>(['comp', 'jd_topic', 'company']),
+  recruiting: new Set<MemoryItemKind>(['project', 'skill', 'company']),
 };
 
 // Half-life (seconds) for salience decay, by kind. Pinned/entity items live longer.
@@ -113,16 +111,7 @@ const HALF_LIFE: Record<MemoryItemKind, number> = {
   topic: 1200,      // concepts ~20m (lectures move on)
   decision: 3600,   // action items persist through the meeting
   objection: 1800,
-  comp: 3600,
-  jd_topic: 2400,
 };
-
-const COMP_KINDS: ReadonlySet<MemoryItemKind> = new Set(['comp']);
-// A value that LOOKS like compensation, regardless of the kind label the caller used.
-// Used to auto-promote a mislabeled salary note to kind:'comp' so the negotiation-only
-// boundary can't be bypassed (code-review 2026-06-07c). Conservative — matches money
-// amounts and explicit comp nouns, not bare numbers.
-const SALARY_VALUE_RE = /\b\d{2,3}\s?k\b|\b\d{1,3}\s?(?:lpa|lakh|lakhs)\b|[$£€]\s?\d|\b\d{3,}\s?(?:per|\/)\s?(?:year|yr|annum|month)\b|\b(?:base salary|expected (?:salary|comp|ctc|package)|total comp(?:ensation)?|equity grant|rsus?|signing bonus|ctc)\b/i;
 
 export class SessionMemory {
   private items: MemoryItem[] = [];
@@ -136,13 +125,7 @@ export class SessionMemory {
   add(item: MemoryItem): void {
     const value = (item.value || '').trim();
     if (!value) return;
-    // VALUE-LEVEL comp guard (code-review 2026-06-07c): the comp boundary keys on the
-    // KIND label, so a salary value mislabeled under another kind ("topic: targeting
-    // 250k base") would bypass the gate. Auto-promote any note whose VALUE looks like
-    // compensation to kind:'comp' so it can only ever be recalled in negotiation mode.
-    let kind = item.kind;
-    if (kind !== 'comp' && SALARY_VALUE_RE.test(value)) kind = 'comp';
-    this.items.push({ ...item, kind, value });
+    this.items.push({ ...item, value });
     // Bound memory: drop the oldest non-pinned items past the cap.
     if (this.items.length > this.maxItems) {
       const pinned = this.items.filter(i => i.pinned);
@@ -158,18 +141,13 @@ export class SessionMemory {
 
   /**
    * Recall the most salient item of `query.kind` that the current mode is allowed to
-   * see. A `corrects` item always wins over earlier same-kind items. Comp is gated to
-   * negotiation mode. Returns `{ item: null }` when nothing is recallable (the caller
-   * then asks for clarification rather than guessing).
+   * see. A `corrects` item always wins over earlier same-kind items. Returns
+   * `{ item: null }` when nothing is recallable (the caller then asks for
+   * clarification rather than guessing).
    */
   recall(query: MemoryQuery): MemoryRecall {
     const allowed = MODE_ALLOWED_KINDS[query.mode] ?? MODE_ALLOWED_KINDS.general;
     const crossOk = query.explicitCrossMode === true;
-    // Comp NEVER surfaces outside negotiation, even with explicitCrossMode — salary
-    // is its own gated channel (hardening rule: no salary leakage outside comp Qs).
-    if (COMP_KINDS.has(query.kind) && query.mode !== 'negotiation') {
-      return { item: null, ageSeconds: 0, salience: 0, reason: 'comp_gated_to_negotiation' };
-    }
     if (!allowed.has(query.kind) && !crossOk) {
       return { item: null, ageSeconds: 0, salience: 0, reason: `kind_blocked_in_mode:${query.mode}` };
     }
@@ -209,7 +187,6 @@ export class SessionMemory {
   /** All items of a kind currently visible in a mode (for diagnostics/tests). */
   visible(kind: MemoryItemKind, mode: MemoryMode, explicitCrossMode = false): MemoryItem[] {
     const allowed = MODE_ALLOWED_KINDS[mode] ?? MODE_ALLOWED_KINDS.general;
-    if (COMP_KINDS.has(kind) && mode !== 'negotiation') return [];
     if (!allowed.has(kind) && !explicitCrossMode) return [];
     return this.items.filter(i => i.kind === kind);
   }
@@ -223,7 +200,6 @@ export class SessionMemory {
 
 /** Is recall of `kind` allowed in `mode` without an explicit cross-mode request? */
 export function isKindAllowedInMode(kind: MemoryItemKind, mode: MemoryMode): boolean {
-  if (COMP_KINDS.has(kind)) return mode === 'negotiation';
   const allowed = MODE_ALLOWED_KINDS[mode] ?? MODE_ALLOWED_KINDS.general;
   return allowed.has(kind);
 }

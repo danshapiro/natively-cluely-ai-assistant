@@ -1,35 +1,28 @@
 // electron/intelligence/ContextRouter.ts
 //
-// Spec Phase 8 — the single, queryable Context Router. The spec wants ONE router
-// that takes {userQuery, mode, sessionId, …} and returns a structured decision:
-//   { useProfileTree, useLiveTranscript, useHybridRag, useHindsightRecall,
-//     useMeetingSummary, useBrowserDom, useReferenceFiles, answerContract,
-//     maxLatencyMs, reason }.
+// The single, queryable Context Router: takes {userQuery, mode, sessionId, …} and
+// returns a structured decision:
+//   { useModeDocuments, useLiveTranscript, useHybridRag, useHindsightRecall,
+//     useMeetingSummary, useBrowserDom, answerContract, maxLatencyMs, reason }.
 //
-// REALITY (from the Phase 0 audit): routing today is CORRECT but SCATTERED across
-// planAnswer (AnswerPlanner), decideProfileIntelligence (ProfileIntelligenceRouter),
-// streamContextPolicy, and premium KnowledgeOrchestrator. This module does NOT
-// replace any of them. It COMPOSES the two deterministic, already-live deciders
-// (planAnswer + decideProfileIntelligence) into the spec's output shape, so a caller
-// has one consultable, testable decision object. Existing paths can adopt it
-// incrementally; nothing is forced to.
-//
-// It is a PURE decision function (no IO, no LLM, no streaming) and emits an optional
+// It COMPOSES the live deterministic planner (planAnswer) into the spec's output
+// shape; the plan's required/forbidden layer tables drive the document/transcript
+// decisions. PURE decision function (no IO, no LLM, no streaming) with an optional
 // IntelligenceTrace row for the inclusion report. Hindsight/MeetingMemory are not
 // built yet (deferred per plan), but the router still EMITS their decision +
 // strict-timeout contract so the integration point is defined and testable.
+//
+// Task 8: the profile-channel inputs/outputs are GONE — no job-match inputs, no
+// policy field, no reference files. Documents are the ONLY mode-grounding channel.
 
 import { planAnswer, isCodingAnswerType, type AnswerType, type AnswerSource } from '../llm/AnswerPlanner';
-import { decideProfileIntelligence, type ProfileIntelligenceDecision } from '../llm/ProfileIntelligenceRouter';
 import { MODE_CONTEXT_PROFILES, type ActiveModeInfo } from '../llm/modeProfiles';
 import { beginTrace, type IntelligenceTrace } from './IntelligenceTrace';
 
 export type LatencyMode = 'fast' | 'balanced' | 'deep';
 
-/** The spec's per-answer answer contract (Phase 9). */
+/** The per-answer answer contract. Task 8: interview/references vocabulary removed. */
 export type AnswerContract =
-  | 'interview_short'
-  | 'interview_detailed'
   | 'coding_answer'
   | 'sales_reply'
   | 'dm_advice'
@@ -44,12 +37,8 @@ export interface ContextRouterInput {
   mode?: string;
   sessionId?: string;
   meetingId?: string;
-  /** Whether a usable candidate profile is loaded. */
-  profileAvailable?: boolean;
-  /** Whether a JD is loaded. */
-  jdAvailable?: boolean;
-  /** Whether reference files are configured for the active mode. */
-  referenceFilesAvailable?: boolean;
+  /** Whether the active mode has documents configured/saved. */
+  modeDocumentsAvailable?: boolean;
   /** Whether a live transcript exists for the session. */
   hasLiveTranscript?: boolean;
   /** Whether browser DOM page context is attached. */
@@ -61,13 +50,12 @@ export interface ContextRouterInput {
 }
 
 export interface ContextRouterDecision {
-  useProfileTree: boolean;
   useLiveTranscript: boolean;
   useHybridRag: boolean;
   useHindsightRecall: boolean;
   useMeetingSummary: boolean;
   useBrowserDom: boolean;
-  useReferenceFiles: boolean;
+  useModeDocuments: boolean;
   /** Phase 6/14 — pull cross-lecture / course memory (lecture mode recall asks). */
   useLectureMemory: boolean;
   /** Phase 6/15 — engage diagram generation for diagram-worthy lecture asks. */
@@ -78,9 +66,8 @@ export interface ContextRouterDecision {
    *  spec mandates 300–800ms in live mode so memory can never block a live answer. */
   hindsightRecallTimeoutMs: number;
   reason: string;
-  // Pass-through of the underlying deterministic decisions for callers/audits.
+  // Pass-through of the underlying deterministic plan for callers/audits.
   answerType: AnswerType;
-  profileContextPolicy: ProfileIntelligenceDecision['profileContextPolicy'];
 }
 
 // Questions that look backward at prior meetings/conversations → long-term memory
@@ -116,7 +103,7 @@ const DIAGRAM_RE = /\b(diagram|flow ?chart|sequence diagram|state (machine|diagr
 // Cross-lecture / course recall ("which lecture mentioned…", "revision plan", "last lecture").
 const LECTURE_RECALL_RE = /\b(which lecture|last lecture|previous lecture|across (all )?lectures|course (memory|so far)|revision (plan|notes|checklist)|flash ?cards?|exam questions?|what did we cover|weak (concepts?|topics?))\b/i;
 
-// Mode template ids planAnswer/decideProfileIntelligence accept as a routing prior.
+// Mode template ids planAnswer accepts as a routing prior.
 const MODE_TEMPLATE_TYPES = new Set([
   'general', 'looking-for-work', 'sales', 'recruiting', 'team-meet', 'lecture', 'technical-interview', 'dnd-dm-helper', 'custom',
 ]);
@@ -149,14 +136,12 @@ function answerContractFor(answerType: AnswerType, templateType?: string): Answe
     isCodingAnswerType(answerType) ||
     answerType === 'technical_concept_answer' ||
     answerType === 'system_design_answer' ||
-    answerType === 'debugging_question_answer' ||
-    answerType === 'source_code_evidence_answer'
+    answerType === 'debugging_question_answer'
   ) {
     return 'coding_answer';
   }
   switch (answerType) {
     case 'sales_answer':
-    case 'product_candidate_mix_answer':
       return 'sales_reply';
     case 'dm_advice_answer':
       return 'dm_advice';
@@ -164,38 +149,16 @@ function answerContractFor(answerType: AnswerType, templateType?: string): Answe
       return 'lecture_notes';
     case 'general_meeting_answer':
       return templateType === 'team-meet' ? 'team_meeting_summary' : 'general_assistant';
-    case 'identity_answer':
-    case 'profile_fact_answer':
-    case 'skills_answer':
-    case 'skill_experience_answer':
-      return 'interview_short';
-    // A follow-up to a profile/interview answer inherits the detailed-interview
-    // contract; a follow-up in a non-interview mode falls to general below.
-    case 'follow_up_answer':
-      return templateType === 'technical-interview' || templateType === 'looking-for-work'
-        ? 'interview_detailed' : 'general_assistant';
-    case 'project_answer':
-    case 'project_followup_answer':
-    case 'experience_answer':
-    case 'jd_fit_answer':
-    case 'behavioral_interview_answer':
-    case 'gap_analysis_answer':
-    case 'negotiation_answer':
-      return 'interview_detailed';
     default:
       return 'general_assistant';
   }
 }
 
 /**
- * Compute the consolidated context-routing decision. Pure + deterministic. When the
- * `trace` flag is on, records the decision + an inclusion report row per source.
- */
-/**
  * Conservative decision used only when a decider throws (should never happen with
- * the current pure deciders): a general-assistant answer that pulls nothing except
- * the live transcript on a live surface. Safe by construction — no profile, no RAG,
- * no Hindsight, generous latency budget.
+ * the current pure decider): a general-assistant answer that pulls nothing except
+ * the live transcript on a live surface. Safe by construction — no documents, no
+ * RAG, no Hindsight, generous latency budget.
  */
 function fallbackDecision(
   input: ContextRouterInput,
@@ -204,13 +167,12 @@ function fallbackDecision(
 ): ContextRouterDecision {
   const liveSurface = source === 'what_to_answer' || source === 'transcript';
   const decision: ContextRouterDecision = {
-    useProfileTree: false,
+    useModeDocuments: false,
     useLiveTranscript: Boolean(input.hasLiveTranscript) && liveSurface,
     useHybridRag: false,
     useHindsightRecall: false,
     useMeetingSummary: false,
     useBrowserDom: false,
-    useReferenceFiles: false,
     useLectureMemory: false,
     useDiagramIntelligence: false,
     answerContract: 'general_assistant',
@@ -218,7 +180,6 @@ function fallbackDecision(
     hindsightRecallTimeoutMs: 800,
     reason: 'fallback:decider_error',
     answerType: 'general_meeting_answer',
-    profileContextPolicy: 'forbidden',
   };
   try { t.setRouting({ source, answerType: decision.answerType, answerContract: decision.answerContract, routerDecision: { fallback: true } }); } catch { /* ignore */ }
   return decision;
@@ -233,29 +194,18 @@ export function routeContext(
   const source: AnswerSource = input.source ?? 'manual_input';
   const activeModeInfo = input.activeModeInfo ?? toActiveModeInfo(input.mode);
 
-  // The two deciders are pure today, but they're large and outside this slice's
-  // control. Wrap them so a future regression in either can NEVER throw out of a
-  // facade and break a consulting caller — the never-break-a-caller contract holds
-  // even if a decider regresses. On failure, return the conservative fallback
-  // decision (general assistant; nothing pulled but the live transcript on a live
+  // planAnswer is pure today, but it's large and outside this slice's control.
+  // Wrap it so a future regression can NEVER throw out of a facade and break a
+  // consulting caller — the never-break-a-caller contract holds even if the
+  // planner regresses. On failure, return the conservative fallback decision
+  // (general assistant; nothing pulled but the live transcript on a live
   // surface) and record the error on the trace. (code-review 2026-06-12 MEDIUM)
   let plan: ReturnType<typeof planAnswer>;
-  let profileDecision: ProfileIntelligenceDecision;
   try {
     plan = planAnswer({
       question: input.userQuery,
       source,
       activeMode: activeModeInfo,
-      hasCandidateProfile: input.profileAvailable,
-      hasJobDescription: input.jdAvailable,
-    });
-    profileDecision = decideProfileIntelligence({
-      question: input.userQuery,
-      source,
-      activeMode: input.mode,
-      activeModeInfo,
-      profileAvailable: input.profileAvailable,
-      jdAvailable: input.jdAvailable,
     });
   } catch (e) {
     try { t.noteError(`router_decider_threw:${e instanceof Error ? e.name : 'unknown'}`); } catch { /* ignore */ }
@@ -266,12 +216,13 @@ export function routeContext(
   const required = new Set(plan.requiredContextLayers);
   const forbidden = new Set(plan.forbiddenContextLayers);
 
-  // PROFILE TREE: use when the deterministic profile decider says so AND the plan's
-  // hard policy isn't `forbidden` (coding/technical/sales/lecture get NO profile).
-  const useProfileTree =
-    profileDecision.profileContextPolicy !== 'forbidden' &&
-    profileDecision.shouldUseProfile &&
-    Boolean(input.profileAvailable);
+  // MODE DOCUMENTS: allowed unless the plan forbids them, and only if a document
+  // exists for the active mode. Coding/DSA/etc. forbid the layer, so a stored
+  // document can never bleed into a pure technical answer.
+  const useModeDocuments =
+    Boolean(input.modeDocumentsAvailable) &&
+    !forbidden.has('documents') &&
+    (required.has('documents') || !isCodingAnswerType(answerType));
 
   // LIVE TRANSCRIPT: required layer, or any live-surface source, when a transcript exists.
   const liveSurface = source === 'what_to_answer' || source === 'transcript';
@@ -279,12 +230,6 @@ export function routeContext(
     Boolean(input.hasLiveTranscript) &&
     !forbidden.has('live_transcript') &&
     (required.has('live_transcript') || liveSurface);
-
-  // REFERENCE FILES: allowed unless the plan forbids them, and only if available.
-  const useReferenceFiles =
-    Boolean(input.referenceFilesAvailable) &&
-    !forbidden.has('reference_files') &&
-    (required.has('reference_files') || (!isCodingAnswerType(answerType) && answerType !== 'identity_answer'));
 
   // BROWSER DOM: only when explicitly attached (it's untrusted, never auto-pulled).
   const useBrowserDom = Boolean(input.hasBrowserDom) && !isCodingAnswerType(answerType);
@@ -294,22 +239,16 @@ export function routeContext(
   const isInMeetingSearch = IN_MEETING_SEARCH_RE.test(input.userQuery);
 
   const useMeetingSummary = isRecallQuery;
-  // Hindsight is for cross-meeting recall — never for identity/profile/coding (the
-  // spec's "do not use Hindsight first for" list). It's a DECISION only here; no
-  // client is built yet (deferred), but the integration point is defined.
+  // Hindsight is for cross-meeting recall — never for coding (the spec's "do not
+  // use Hindsight first for" list). It's a DECISION only here; no client is built
+  // yet (deferred), but the integration point is defined.
   const useHindsightRecall =
     isRecallQuery &&
     !isInMeetingSearch &&
-    profileDecision.profileContextPolicy !== 'required' &&
     !isCodingAnswerType(answerType);
 
-  // HYBRID RAG: in-meeting search, JD-fit evidence, or backward recall. Not for a
-  // pure identity/name ask (ProfileTree answers those deterministically).
-  const useHybridRag =
-    isInMeetingSearch ||
-    isRecallQuery ||
-    answerType === 'jd_fit_answer' ||
-    answerType === 'source_code_evidence_answer';
+  // HYBRID RAG: in-meeting search or backward recall.
+  const useHybridRag = isInMeetingSearch || isRecallQuery;
 
   // LECTURE / DIAGRAM (Phase 6 V2): only meaningful in lecture mode.
   const lectureMode = activeModeInfo?.templateType === 'lecture' || answerType === 'lecture_answer';
@@ -328,26 +267,24 @@ export function routeContext(
 
   const answerContract = answerContractFor(answerType, activeModeInfo?.templateType);
 
-  const reasonParts: string[] = [`answerType=${answerType}`, `policy=${profileDecision.profileContextPolicy}`];
-  if (useProfileTree) reasonParts.push('profileTree');
+  const reasonParts: string[] = [`answerType=${answerType}`];
+  if (useModeDocuments) reasonParts.push('modeDocuments');
   if (useLiveTranscript) reasonParts.push('liveTranscript');
   if (useHybridRag) reasonParts.push('hybridRag');
   if (useHindsightRecall) reasonParts.push('hindsight');
   if (useMeetingSummary) reasonParts.push('meetingSummary');
-  if (useReferenceFiles) reasonParts.push('referenceFiles');
   if (useBrowserDom) reasonParts.push('browserDom');
   if (useLectureMemory) reasonParts.push('lectureMemory');
   if (useDiagramIntelligence) reasonParts.push('diagram');
   const reason = reasonParts.join(' ');
 
   const decision: ContextRouterDecision = {
-    useProfileTree,
+    useModeDocuments,
     useLiveTranscript,
     useHybridRag,
     useHindsightRecall,
     useMeetingSummary,
     useBrowserDom,
-    useReferenceFiles,
     useLectureMemory,
     useDiagramIntelligence,
     answerContract,
@@ -357,7 +294,6 @@ export function routeContext(
     hindsightRecallTimeoutMs: input.latencyMode === 'deep' ? 3000 : 800,
     reason,
     answerType,
-    profileContextPolicy: profileDecision.profileContextPolicy,
   };
 
   // Trace: router decision + one inclusion-report row per source.
@@ -368,18 +304,17 @@ export function routeContext(
       answerType,
       answerContract,
       routerDecision: {
-        useProfileTree, useLiveTranscript, useHybridRag, useHindsightRecall,
-        useMeetingSummary, useBrowserDom, useReferenceFiles, useLectureMemory,
+        useModeDocuments, useLiveTranscript, useHybridRag, useHindsightRecall,
+        useMeetingSummary, useBrowserDom, useLectureMemory,
         useDiagramIntelligence, maxLatencyMs,
       },
     });
     const rows: Array<[string, boolean, string]> = [
-      ['profile_tree', useProfileTree, 'high'],
+      ['documents', useModeDocuments, 'low'],
       ['live_transcript', useLiveTranscript, 'low'],
       ['hybrid_rag', useHybridRag, 'medium'],
       ['hindsight_memory', useHindsightRecall, 'medium'],
       ['meeting_summary', useMeetingSummary, 'medium'],
-      ['reference_files', useReferenceFiles, 'low'],
       ['browser_dom', useBrowserDom, 'low'],
       ['lecture_memory', useLectureMemory, 'medium'],
       ['diagram_intelligence', useDiagramIntelligence, 'medium'],

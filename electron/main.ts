@@ -500,18 +500,9 @@ interface ScreenshotCaptureSession {
   restoreWithoutFocus: boolean;
 }
 
-// Premium: Knowledge modules loaded conditionally
-let KnowledgeOrchestratorClass: any = null;
-let KnowledgeDatabaseManagerClass: any = null;
-// Phase 1: shared comp-evidence detector for transcript-aware intent routing.
-let textHasCompEvidence: ((text: string) => boolean) | null = null;
-try {
-    KnowledgeOrchestratorClass = require('../premium/electron/knowledge/KnowledgeOrchestrator').KnowledgeOrchestrator;
-    KnowledgeDatabaseManagerClass = require('../premium/electron/knowledge/KnowledgeDatabaseManager').KnowledgeDatabaseManager;
-    textHasCompEvidence = require('../premium/electron/knowledge/NegotiationConversationTracker').textHasCompEvidence;
-} catch {
-    console.log('[Main] Premium knowledge modules not available — running in open-source mode.');
-}
+// Task 8: premium knowledge/profile/negotiation modules are DELETED. There is
+// no conditional require anymore — the only premium runtime surface left is
+// LicenseManager (probed by electron/premium/featureGate.ts).
 
 import { CredentialsManager } from "./services/CredentialsManager"
 import { SettingsManager } from "./services/SettingsManager"
@@ -573,7 +564,6 @@ export class AppState {
   private intelligenceManager: IntelligenceManager
   private themeManager: ThemeManager
   private ragManager: RAGManager | null = null
-  private knowledgeOrchestrator: any = null
   private tray: Tray | null = null
   private updateAvailable: boolean = false
   private updateDownloadState: 'idle' | 'available' | 'downloading' | 'downloaded' = 'idle'
@@ -965,9 +955,7 @@ export class AppState {
 
     // Restore toggle states that live in LLMHelper memory.
     // This MUST happen here — not inside initializeRAGManager() — so that
-    // it runs unconditionally regardless of whether premium modules are available.
-    // Previously, groqFastTextMode restore was inside the KnowledgeOrchestrator
-    // block which silently skips when premium modules are absent.
+    // it runs unconditionally regardless of any optional modules.
     {
       const llmHelper = this.processingHelper.getLLMHelper();
       if (settingsManager.get('groqFastTextMode')) {
@@ -1291,161 +1279,6 @@ export class AppState {
       console.error('[AppState] Failed to initialize RAGManager:', error);
     }
 
-    // Initialize Knowledge Orchestrator
-    try {
-      const db = DatabaseManager.getInstance();
-      const sqliteDb = db.getDb();
-
-      if (sqliteDb && KnowledgeDatabaseManagerClass && KnowledgeOrchestratorClass) {
-        const knowledgeDb = new KnowledgeDatabaseManagerClass(sqliteDb);
-        this.knowledgeOrchestrator = new KnowledgeOrchestratorClass(knowledgeDb);
-
-        // Wire up LLM functions
-        const llmHelper = this.processingHelper.getLLMHelper();
-
-        // generateContent function for LLM calls
-        // Join ALL content parts (some callers — e.g. live negotiation coaching —
-        // pass [{text: systemPrefix}, {text: prompt}]; reading only [0] dropped the
-        // prompt). Single-item callers (extraction, script) are unaffected.
-        const joinContents = (contents: any[]) =>
-          (Array.isArray(contents) ? contents : [contents])
-            .map((c: any) => (typeof c === 'string' ? c : c?.text || ''))
-            .filter(Boolean)
-            .join('\n\n');
-        this.knowledgeOrchestrator.setGenerateContentFn(async (contents: any[]) => {
-          return await llmHelper.generateContentStructured(joinContents(contents));
-        });
-
-        // Low-latency generation for LIVE negotiation coaching (spoken in real
-        // time): Flash-first chain so the tactical note appears fast. The AOT
-        // negotiation script + all extraction keep the quality-first fn above.
-        if (typeof this.knowledgeOrchestrator.setLiveCoachingContentFn === 'function') {
-          this.knowledgeOrchestrator.setLiveCoachingContentFn(async (contents: any[]) => {
-            return await llmHelper.generateContentStructured(joinContents(contents), { preferFast: true });
-          });
-        }
-
-        // Embedding function — lazily delegate to the cascaded EmbeddingPipeline
-        // (OpenAI → Gemini → Ollama → Local bundled model).
-        // We await waitForReady() so uploads during boot wait for the pipeline
-        // instead of immediately throwing 'not ready'.
-        const self = this;
-        this.knowledgeOrchestrator.setEmbedFn(async (text: string) => {
-          const pipeline = self.ragManager?.getEmbeddingPipeline();
-          if (!pipeline) throw new Error('RAG pipeline not available');
-          await pipeline.waitForReady();
-          return await pipeline.getEmbedding(text);
-        });
-        // Report the active document-embedder's composite space so the orchestrator
-        // can detect knowledge nodes embedded in an OLD space (e.g. after a
-        // gemini-embedding-001 → -2 upgrade) and re-embed them, instead of silently
-        // comparing v1 node vectors against v2 query vectors (same dims = no dim guard).
-        if (typeof this.knowledgeOrchestrator.setActiveSpaceFn === 'function') {
-          this.knowledgeOrchestrator.setActiveSpaceFn(() => {
-            return self.ragManager?.getEmbeddingPipeline()?.getActiveSpaceKey();
-          });
-        }
-        if (typeof this.knowledgeOrchestrator.setEmbedQueryFn === 'function') {
-          this.knowledgeOrchestrator.setEmbedQueryFn(async (text: string) => {
-            const pipeline = self.ragManager?.getEmbeddingPipeline();
-            if (!pipeline) throw new Error('RAG pipeline not available');
-            await pipeline.waitForReady();
-            return await pipeline.getEmbeddingForQuery(text);
-          });
-        }
-        // Fast on-device query embedder for the latency-critical knowledge path.
-        // The orchestrator dimension-checks `dimensions` against the index and
-        // only uses `embed` (bundled MiniLM, ~10ms) when compatible — otherwise
-        // it falls back to the cloud embedFn above so retrieval stays correct.
-        if (typeof this.knowledgeOrchestrator.setFastQueryEmbedFn === 'function') {
-          this.knowledgeOrchestrator.setFastQueryEmbedFn(() => {
-            const pipeline = self.ragManager?.getEmbeddingPipeline();
-            return {
-              dimensions: pipeline?.localDimensions ?? null,
-              // Composite space of the local embedder — the orchestrator gates the
-              // fast path on space identity (not just dimension), so a same-dim but
-              // different-space collision can't silently produce garbage similarity.
-              space: pipeline?.localSpaceKey ?? null,
-              embed: async (text: string) => {
-                if (!pipeline) return null;
-                // Await readiness so the FIRST cold-session question still gets the
-                // local fast path (the local fallback provider is only assigned
-                // once the pipeline finishes init). Without this, the very query
-                // prewarm targets would silently fall back to the cloud embedder.
-                // Swallow errors — getEmbeddingForQueryLocalOnly returns null on
-                // any failure and the orchestrator falls back to embedFn.
-                try { await pipeline.waitForReady(); } catch { /* fall through */ }
-                return await pipeline.getEmbeddingForQueryLocalOnly(text);
-              },
-            };
-          });
-        }
-
-        // Kick a knowledge re-embed once the embedding pipeline is ready. CRITICAL:
-        // the orchestrator's constructor fires refreshCache()→ensureEmbeddingSpace()
-        // BEFORE setActiveSpaceFn is wired above, so that initial pass no-ops (no active
-        // space yet). Without this explicit kick, a v1→v2 model upgrade would leave the
-        // resume/JD nodes stranded in the old space — _spaceGatedNodes would exclude them
-        // and semantic retrieval would silently return nothing until the user re-uploaded.
-        // This is the knowledge-base analogue of RAGManager.scheduleAutoReindex's self-heal.
-        if (typeof this.knowledgeOrchestrator.ensureEmbeddingSpace === 'function') {
-          const ko = this.knowledgeOrchestrator;
-          (async () => {
-            try {
-              await self.ragManager?.getEmbeddingPipeline()?.waitForReady();
-              await ko.ensureEmbeddingSpace();
-            } catch (e: any) {
-              console.warn('[main] Knowledge ensureEmbeddingSpace kick failed (non-fatal):', e?.message || e);
-            }
-          })();
-        }
-
-        // Phase 1: transcript-aware intent hint. The orchestrator (premium) has
-        // no SessionTracker reference (package boundary), so the app layer reads
-        // the rolling ~180s transcript here and hands back a lightweight verdict.
-        // We inspect only the last 1-2 INTERVIEWER turns for comp evidence — NOT
-        // the whole window (that caused topic-bleed) and NOT the candidate's own
-        // typed question (classified separately). Cheap + synchronous.
-        if (typeof this.knowledgeOrchestrator.setConversationContextProvider === 'function') {
-          this.knowledgeOrchestrator.setConversationContextProvider(() => {
-            if (!textHasCompEvidence) return null;
-            try {
-              const items = self.intelligenceManager?.getContext(180) ?? [];
-              const interviewerTurns = items.filter((i: any) => i.role === 'interviewer');
-              const lastTwo = interviewerTurns.slice(-2);
-              const lastInterviewerTurn = lastTwo.length ? lastTwo[lastTwo.length - 1].text : undefined;
-              const recentInterviewerComp = lastTwo.some((i: any) => textHasCompEvidence!(i.text));
-              return { recentInterviewerComp, lastInterviewerTurn };
-            } catch {
-              return null;
-            }
-          });
-        }
-
-        // Attach KnowledgeOrchestrator to LLMHelper
-        llmHelper.setKnowledgeOrchestrator(this.knowledgeOrchestrator);
-
-        // Restore persisted toggle states so UI reflects what the user left them as.
-        // NOTE: groqFastTextMode is now restored unconditionally in the AppState constructor
-        // so it is not repeated here.
-        const sm = SettingsManager.getInstance();
-        if (sm.get('knowledgeMode')) {
-          this.knowledgeOrchestrator.setKnowledgeMode(true);
-          console.log('[AppState] Knowledge mode restored from settings');
-          // Pre-warm the provider prompt cache off the hot path so the first
-          // question of the session doesn't pay full cold-prefill TTFT. Gated
-          // on knowledge mode being active AND a resume being present (only then
-          // is a session likely imminent). Best-effort, non-blocking.
-          if (this.knowledgeOrchestrator.isKnowledgeMode()) {
-            llmHelper.prewarmPromptCache().catch((_e: any): void => {});
-          }
-        }
-
-        console.log('[AppState] KnowledgeOrchestrator initialized');
-      }
-    } catch (error) {
-      console.error('[AppState] Failed to initialize KnowledgeOrchestrator:', error);
-    }
   }
 
   private setupAutoUpdater(): void {
@@ -2928,18 +2761,6 @@ export class AppState {
       // in LLMHelper is the primary defense; gating at the source stops state
       // from carrying over to any future read site. Fails open if ModesManager
       // is unavailable.
-      if (segment.isFinal && speaker === 'interviewer') {
-        let trackerFeedAllowed = true;
-        try {
-          const { ModesManager } = require('./services/ModesManager');
-          trackerFeedAllowed = ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed();
-        } catch (_err) {
-          // fail open — preserve existing behaviour for modes that need the tracker
-        }
-        if (trackerFeedAllowed) {
-          this.knowledgeOrchestrator?.feedInterviewerUtterance?.(segment.text);
-        }
-      }
     });
 
     // Consecutive failure counter — reset on any successful final transcript
@@ -6819,10 +6640,6 @@ export class AppState {
 
   public getRAGManager(): RAGManager | null {
     return this.ragManager;
-  }
-
-  public getKnowledgeOrchestrator(): any {
-    return this.knowledgeOrchestrator;
   }
 
   public getView(): "queue" | "solutions" {

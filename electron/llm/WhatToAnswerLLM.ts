@@ -118,13 +118,10 @@ export class WhatToAnswerLLM {
         // intent and mixing custom-mode reference docs in just dilutes it.
         activeSkill?: { id: string; name: string; promptBlock: string },
         domContext?: string,
-        // Candidate's own resume facts (already XML-formatted by the
-        // KnowledgeOrchestrator) for grounding interviewer questions like "tell
-        // me about your projects". Supplies FACTS only; the first-person
-        // candidate VOICE is owned by UNIVERSAL_WHAT_TO_ANSWER_PROMPT. Empty/
-        // undefined when knowledge mode is off or the question isn't about the
-        // candidate, so non-profile turns are unaffected.
-        candidateProfile?: string,
+        // Task 8: the user-facts grounding parameter is GONE — the live answer
+        // grounds on the active mode's documents/prompts (pinned + retrieved
+        // blocks above), the transcript, the screen, and prior assistant
+        // responses only.
         answerPlan?: AnswerPlan,
         // PI v3 (W5): a mode-context retrieval PROMISE kicked by the caller in
         // parallel with intent classification + profile grounding, so retrieval
@@ -241,6 +238,9 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 if (answerPlan && !isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER)) {
                     documentsAllowed = false;
                 }
+                // Task 8: the PINNED documents block rides the same documents route —
+                // a coding route must never see any mode material (pinned included).
+                const pinnedAllowed = !answerPlan || isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER);
                 if (documentsAllowed || await this.llmHelper.canUseLocalFallback(false)) {
                     if (!documentsAllowed) {
                         console.warn('[ScopeFallback] documents denied for cloud; routing to Ollama');
@@ -294,14 +294,15 @@ ANSWER SHAPE: ${intentResult.answerShape}
                     } catch (_err: any) {
                         console.warn('[WhatToAnswerLLM] ModesManager retrieval unavailable:', _err?.message);
                     }
-                    // Pinned documents — REQUIRED prompt surface. Budget errors
-                    // from invalid stored data (pinned_document_*) propagate so
-                    // the user is told to unpin/split; never swallowed.
-                    try {
-                        pinnedModeDocuments = this.getModesManager().buildPinnedActiveModeDocumentsBlock(requestSnapshot?.modeUniqueId);
-                    } catch (pinErr: any) {
-                        if (isPinnedDocumentBudgetError(pinErr)) throw pinErr;
-                        console.warn('[WhatToAnswerLLM] pinned mode documents unavailable:', pinErr?.message);
+                    // Pinned documents — required prompt surface whenever the route
+                    // ALLOWS documents; omitted entirely for a forbidden route.
+                    if (pinnedAllowed) {
+                        try {
+                            pinnedModeDocuments = this.getModesManager().buildPinnedActiveModeDocumentsBlock(requestSnapshot?.modeUniqueId);
+                        } catch (pinErr: any) {
+                            if (isPinnedDocumentBudgetError(pinErr)) throw pinErr;
+                            console.warn('[WhatToAnswerLLM] pinned mode documents unavailable:', pinErr?.message);
+                        }
                     }
                 } else {
                     console.warn('[ScopeFallback] documents denied; Ollama unavailable, omitting from context');
@@ -323,16 +324,10 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 // The mode's user prompt is gated on the same context-route
                 // layer as the legacy pinned-instruction path (coding/identity
                 // answers still exclude it).
-                if (!answerPlan || isLayerAllowed(answerPlan, 'custom_context')) {
+                if (!answerPlan || isLayerAllowed(answerPlan, 'user_prompt')) {
                     modeUserPrompt = modesManager.getActiveModeUserPrompt(requestSnapshot?.modeUniqueId);
                 }
             }
-
-            // Resume facts (candidateProfile) are dropped when the route forbids
-            // the resume layer — e.g. coding/DSA must not see resume context.
-            const effectiveCandidateProfile = (answerPlan && !isLayerAllowed(answerPlan, 'resume'))
-                ? undefined
-                : candidateProfile;
 
             let processedDomContext: string | undefined = undefined;
             let domTokenEstimate = 0;
@@ -364,7 +359,6 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 + estimateTokens(pinnedModeDocuments)
                 + estimateTokens(modeSystemPrompt)
                 + estimateTokens(modeUserPrompt)
-                + estimateTokens(effectiveCandidateProfile || '')
                 + estimateTokens(screenContext?.ocrText || '')
                 + domTokenEstimate
                 + estimateTokens((temporalContext?.previousResponses || []).join('\n'));
@@ -402,8 +396,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 modeUserPrompt: modeUserPrompt || undefined,
                 pinnedModeDocuments: pinnedModeDocuments || undefined,
                 retrievedModeContext: modeContextBlock || undefined,
-                candidateProfile: effectiveCandidateProfile || undefined,
-                tokenBudget: Math.max(1000, assemblerBudget),
+                                tokenBudget: Math.max(1000, assemblerBudget),
                 systemPrompt: finalPromptOverride,
             });
 
@@ -423,17 +416,16 @@ ANSWER SHAPE: ${intentResult.answerShape}
                     const fusionInputs = [
                         finalPromptOverride ? { source: 'system_rules' as const, content: String(finalPromptOverride) } : null,
                         modePromptsForShadow ? { source: 'mode_instructions' as const, content: modePromptsForShadow } : null,
-                        effectiveCandidateProfile ? { source: 'profile_tree' as const, content: String(effectiveCandidateProfile) } : null,
                         workingTranscript ? { source: 'live_transcript_current' as const, content: String(workingTranscript) } : null,
                         temporalContext?.hasRecentResponses && temporalContext.previousResponses ? { source: 'conversation_history' as const, content: String(temporalContext.previousResponses) } : null,
-                        documentsForShadow ? { source: 'rag_evidence' as const, content: documentsForShadow } : null,
+                        documentsForShadow ? { source: 'documents' as const, content: documentsForShadow } : null,
                         processedDomContext ? { source: 'browser_dom' as const, content: String(processedDomContext) } : null,
                     ].filter(Boolean) as Array<{ source: any; content: string }>;
                     const contract = toPromptContextContract(fuseContext(fusionInputs, { tokenBudget: Math.max(1000, assemblerBudget) }));
                     const shadowQuery = answerPlan?.question || '';
                     const v2 = assemblePromptV2({
                         contract,
-                        answerContract: isCodingAnswerType(answerPlan?.answerType as AnswerType) ? 'coding_answer' : 'interview_detailed',
+                        answerContract: isCodingAnswerType(answerPlan?.answerType as AnswerType) ? 'coding_answer' : 'general_assistant',
                         query: shadowQuery,
                     });
                     const shadowTrace = beginTrace(shadowQuery);
@@ -457,11 +449,10 @@ ANSWER SHAPE: ${intentResult.answerShape}
             const streamedBuffer: string[] = [];
             const packetScopes: ProviderDataScope[] = [];
             if (pinnedModeDocuments || modeContextBlock) packetScopes.push('documents');
-            // Candidate resume facts AND prior assistant responses both ride the
-            // neutral 'prior_assistant_responses' data scope; push once if either
-            // is present.
+            // Prior assistant responses ride the neutral 'prior_assistant_responses'
+            // data scope.
             const hasPriorAssistantResponses = Boolean(temporalContext?.hasRecentResponses && temporalContext.previousResponses.length > 0);
-            if (candidateProfile || hasPriorAssistantResponses) packetScopes.push('prior_assistant_responses');
+            if (hasPriorAssistantResponses) packetScopes.push('prior_assistant_responses');
             // Coding/DSA answers get a small reasoning budget for correctness;
             // everything else streams with thinking off (fastest TTFT). abortSignal
             // is undefined here (WTA uses generation-id supersession, not a signal).
@@ -551,7 +542,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 yield "I couldn't reach the AI provider — this looks like an API key or rate-limit issue. Check your API keys / plan in Settings and try again.";
             } else {
                 // W6b: topic-aware graceful retry instead of the fixed canned line.
-                const { buildGracefulRetry } = require('./manualProfileIntelligence') as typeof import('./manualProfileIntelligence');
+                const { buildGracefulRetry } = require('./gracefulRetry') as typeof import('./gracefulRetry');
                 yield buildGracefulRetry(cleanedTranscript.split('\n').pop() || '');
             }
         }

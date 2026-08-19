@@ -18,9 +18,6 @@
      // User preferences (settings, not instructions)
      USER_PREFERENCES = 'user_preferences',
 
-     // User's own profile data (resume, JD) — self-authored, high trust
-     TRUSTED_PROFILE = 'trusted_profile',
-
      // Prior AI responses — used for anti-repetition, not as guidance
      ASSISTANT_HISTORY = 'assistant_history',
 
@@ -75,7 +72,6 @@
      TrustLevel.MODE_POLICY,
      TrustLevel.DEVELOPER_POLICY,
      TrustLevel.USER_PREFERENCES,
-     TrustLevel.TRUSTED_PROFILE,
      TrustLevel.ASSISTANT_HISTORY,
      TrustLevel.UNTRUSTED_SCREEN,
      TrustLevel.UNTRUSTED_TRANSCRIPT,

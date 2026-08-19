@@ -16,9 +16,10 @@ export function isPremiumAvailable(): boolean {
     if (_premiumAvailable !== null) return _premiumAvailable;
 
     try {
-        // Probe for the critical premium modules in the premium/ directory
+        // Probe for the critical premium module in the premium/ directory.
+        // Task 8: only the LICENSE layer remains — the profile/knowledge/search
+        // modules have been removed from the tracked import surface.
         require('../../premium/electron/services/LicenseManager');
-        require('../../premium/electron/knowledge/KnowledgeOrchestrator');
         _premiumAvailable = true;
     } catch {
         _premiumAvailable = false;

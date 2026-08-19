@@ -3,10 +3,11 @@
 // A single moment-level router for live answers. This is authoritative for the
 // NEW surface area — the live_moment_action taxonomy, speakability target, and
 // marker-only telemetry — while deliberately delegating the fine-grained
-// AnswerType to the existing, benchmark-green planAnswer cascade so profile
-// grounding, voice, and leak boundaries stay byte-identical.
+// AnswerType to the planAnswer cascade so voice and leak boundaries stay
+// byte-identical.
 //
-// Pure, deterministic, no I/O, no profile strings.
+// Pure, deterministic, no I/O. Task 8: the profile/answer categories are gone —
+// grounded follow-ups route through follow_up_answer and mode documents.
 
 import type { IntentResult } from '../llm/IntentClassifier';
 import {
@@ -31,8 +32,7 @@ export type LiveMomentAction =
   | 'WHAT_TO_SAY'
   | 'CODING_OR_SCREEN_PROBLEM'
   | 'TECHNICAL_EXPLANATION'
-  | 'BEHAVIORAL_OR_PROFILE_ANSWER'
-  | 'OBJECTION_OR_NEGOTIATION'
+  | 'SALES_OR_OBJECTION_ANSWER'
   | 'FOLLOW_UP_OR_REFINEMENT'
   | 'TERM_OR_CONTEXT_CLARIFICATION'
   | 'MEETING_MEMORY_OR_RECAP'
@@ -48,7 +48,6 @@ export interface LiveMomentRouteInput {
   speakerPerspective: SpeakerPerspective;
   extractedQuestion?: ExtractedQuestion;
   intentResult?: IntentResult;
-  hasCandidateProfile?: boolean;
   activeMode?: ActiveModeInfo | null;
 }
 
@@ -70,13 +69,6 @@ export interface LiveMomentDecision {
   answerTypeOverride?: AnswerType;
 }
 
-const PROFILE_ANSWER_TYPES: ReadonlySet<AnswerType> = new Set([
-  'identity_answer', 'profile_fact_answer', 'project_answer', 'skills_answer',
-  'skill_experience_answer', 'experience_answer', 'jd_fit_answer',
-  'gap_analysis_answer', 'behavioral_interview_answer', 'project_followup_answer',
-  'product_candidate_mix_answer', 'project_about_answer',
-]);
-
 const CODING_ANSWER_TYPES: ReadonlySet<AnswerType> = new Set([
   'coding_question_answer', 'dsa_question_answer', 'system_design_answer', 'debugging_question_answer',
 ]);
@@ -90,12 +82,11 @@ function modeLabel(activeMode?: ActiveModeInfo | null): string {
 function actionForAnswerType(answerType: AnswerType, isRefinement: boolean): LiveMomentAction {
   if (CODING_ANSWER_TYPES.has(answerType)) return 'CODING_OR_SCREEN_PROBLEM';
   if (answerType === 'technical_concept_answer') return 'TECHNICAL_EXPLANATION';
-  if (PROFILE_ANSWER_TYPES.has(answerType)) return 'BEHAVIORAL_OR_PROFILE_ANSWER';
-  if (answerType === 'negotiation_answer' || answerType === 'sales_answer') return 'OBJECTION_OR_NEGOTIATION';
+  if (answerType === 'sales_answer') return 'SALES_OR_OBJECTION_ANSWER';
   if (answerType === 'lecture_answer') return 'LECTURE_OR_NOTES';
   if (answerType === 'follow_up_answer') return isRefinement ? 'FOLLOW_UP_OR_REFINEMENT' : 'DIRECT_ANSWER';
   if (answerType === 'general_meeting_answer') return 'MEETING_MEMORY_OR_RECAP';
-  if (answerType === 'project_link_answer' || answerType === 'source_code_evidence_answer' || answerType === 'ethical_usage_answer') return 'DIRECT_ANSWER';
+  if (answerType === 'ethical_usage_answer') return 'DIRECT_ANSWER';
   if (answerType === 'unknown_answer') return 'PASSIVE_OR_UNCLEAR';
   return 'DIRECT_ANSWER';
 }
@@ -116,7 +107,6 @@ export function routeLiveMoment(input: LiveMomentRouteInput): LiveMomentDecision
     speakerPerspective: input.speakerPerspective,
     extractedQuestion: input.extractedQuestion,
     intentResult: input.intentResult,
-    hasCandidateProfile: input.hasCandidateProfile,
     activeMode: input.activeMode || undefined,
   });
   const explicitCodingContract = detectExplicitCodingContract(question);

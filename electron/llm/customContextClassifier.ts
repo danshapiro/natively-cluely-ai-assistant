@@ -111,10 +111,10 @@ export const classifyCustomContext = (raw: string): ClassifiedCustomContext => {
 };
 
 // Which answer types are permitted to see SENSITIVE custom context. Sensitive
-// data (salary/pricing/strategy) is only justified for compensation and sales
-// answers — never for coding, identity, behavioral, JD-fit, etc.
+// data (salary/pricing/strategy) is only justified for sales and DM-advice
+// answers — never for coding or meeting/general answers.
 const SENSITIVE_ALLOWED_TYPES = new Set<AnswerType>([
-  'negotiation_answer',
+  'sales_answer',
   'dm_advice_answer',
 ]);
 
@@ -125,9 +125,9 @@ const SENSITIVE_ALLOWED_TYPES = new Set<AnswerType>([
 const CUSTOM_CONTEXT_FORBIDDEN_TYPES = new Set<AnswerType>([
   'coding_question_answer',
   'dsa_question_answer',
+  'technical_concept_answer',
   'system_design_answer',
   'debugging_question_answer',
-  'identity_answer',
 ]);
 
 export interface CustomContextSelection {

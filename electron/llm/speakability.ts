@@ -75,7 +75,7 @@ export function estimateSpeakSeconds(text: string): number {
 /** Answer TYPES whose output is structured rather than a spoken paragraph. */
 const STRUCTURED_FULL_TYPES: ReadonlySet<AnswerType> = new Set<AnswerType>([
   'coding_question_answer', 'dsa_question_answer', 'system_design_answer',
-  'debugging_question_answer', 'lecture_answer', 'source_code_evidence_answer',
+  'debugging_question_answer', 'lecture_answer',
 ]);
 
 /** Answer STYLES that explicitly requested a longer / structured answer. */
@@ -142,15 +142,16 @@ const MULTI_PART_REQUEST_RE =
   /\b(?:compare|comparison|tradeoffs?|trade[- ]offs?|pros\s+and\s+cons|versus|vs\.?|defend|justify|reconcile|weigh|expand\s+on|elaborate|go\s+deeper|more\s+detail|in\s+more\s+detail|walk\s+(?:me\s+)?through\s+(?:your\s+)?(?:thinking|reasoning|logic)|multiple\s+(?:options|approaches)|several\s+(?:options|approaches))\b|\b(?:and|or)\s+(?:also\s+|then\s+)?(?:explain|describe|walk|justify|compare|list|cover|include|defend|weigh|why|how)\b/i;
 
 // Answer TYPES that, by their nature, usually need caveats / context / nuance to be safe and
-// complete — so they default to SPOKEN_FULL (still spoken, just allowed more room). Behavioral
-// and negotiation only escalate when the question carries a "needs context" signal (below).
+// complete — so they default to SPOKEN_FULL (still spoken, just allowed more room).
 const SPOKEN_FULL_TYPES: ReadonlySet<AnswerType> = new Set<AnswerType>([
   'ethical_usage_answer', // safety/ethics answers need room for caveats — never chop to 100
 ]);
 
-// Behavioral/negotiation question signals that a fuller, contextual answer is needed. Includes
+// Pressure/caveat signals that a fuller, contextual answer is needed. Includes
 // the leadership/ownership verbs ("led a team", "built", "shipped") that mark a real story
 // (code-review LOW 2026-06-16) plus the "ever/tell me about" recall openers.
+// NOTE: 'negotiate|negotiation|salary' are kept — they don't select a removed answer
+// path anymore (there is no such path); they only widen a spoken follow_up/meeting answer.
 const CONTEXTUAL_PRESSURE_RE =
   /\b(?:story|example|situation|time\s+(?:you|when)|ever|tell\s+me\s+about|describe\s+a|pressure|conflict|negotiate|negotiation|salary|comp(?:ensation)?|counter[- ]?offer|lowball|convince|push\s?back|objection|hard|honest|tough|difficult|defend|justify|trade[- ]?off|led|lead|managed|built|shipped|launched|owned|delivered)\b/i;
 
@@ -179,13 +180,13 @@ export function classifyTargetSpeakability(
 
   // Fuller spoken answer needed for reliability/safety → SPOKEN_FULL.
   if (SPOKEN_FULL_TYPES.has(answerType)) return 'SPOKEN_FULL';
-  // A behavioral interview answer is a STAR story by its nature — the planner only types a
-  // question behavioral when it wants a situation/action/result, which never fits a 15s reply.
-  // So the TYPE itself is the signal (2026-06-16): no question-wording gate needed.
-  if (answerType === 'behavioral_interview_answer') return 'SPOKEN_FULL';
   if (MULTI_PART_REQUEST_RE.test(q)) return 'SPOKEN_FULL';
-  // Negotiation can be a quick tactical reply OR a fuller push-back — gate on a pressure cue.
-  if (answerType === 'negotiation_answer' && CONTEXTUAL_PRESSURE_RE.test(q)) {
+  // A contextual "needs a fuller answer" question-type signal (pressure/tradeoff asks).
+  // Includes sales (pushback needs room) and follow-up/meeting contexts.
+  if (CONTEXTUAL_PRESSURE_RE.test(q) && (
+    answerType === 'follow_up_answer' || answerType === 'general_meeting_answer'
+    || answerType === 'sales_answer' || answerType === 'dm_advice_answer'
+  )) {
     return 'SPOKEN_FULL';
   }
 

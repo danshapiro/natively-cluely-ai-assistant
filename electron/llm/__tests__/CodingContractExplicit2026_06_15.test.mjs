@@ -118,11 +118,11 @@ describe('buildCodingContractPrompt — minimal vs six-section', () => {
     assert.match(p, /NO CODE|Do NOT output any code/i);
   });
 
-  test('all explicit contracts forbid profile/Iago leakage', () => {
+  test('all explicit contracts forbid personal-context/Iago leakage', () => {
     for (const c of ['code_only', 'complexity_only', 'dry_run_only', 'explain_only']) {
       const p = buildCodingContractPrompt(c);
       assert.match(p, /NEVER mention "Iago"/);
-      assert.match(p, /Do not include resume, JD/);
+      assert.match(p, /Do not include payment\/salary terms, mode documents/);
     }
   });
 });

@@ -1,5 +1,9 @@
 // electron/llm/__tests__/FollowUpResolver.test.mjs
 // Deterministic follow-up resolution for bare live-transcript fragments.
+// Task 8: resolutions route to NEUTRAL answer types only — the profile/JD/
+// negotiation answer types are gone; a skill/project follow-up resolves to a
+// grounded `follow_up_answer` (mode documents + transcript + prior responses),
+// coding/technical follow-ups keep their technical route.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -10,20 +14,28 @@ const { resolveFollowUp } = await import(
   pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/index.js')).href
 );
 
+const REMOVED_ANSWER_TYPES = new Set([
+  'identity_answer', 'profile_fact_answer', 'project_answer', 'skills_answer',
+  'skill_experience_answer', 'experience_answer', 'jd_fit_answer',
+  'gap_analysis_answer', 'behavioral_interview_answer', 'project_followup_answer',
+  'negotiation_answer', 'product_candidate_mix_answer', 'project_about_answer',
+  'project_link_answer', 'source_code_evidence_answer',
+]);
+
 describe('FollowUpResolver: topic shift to a new skill', () => {
-  test('"And SQL?" after a Python rating → rate SQL', () => {
+  test('"And SQL?" after a Python rating → grounded follow-up naming SQL', () => {
     const r = resolveFollowUp({ latestQuestion: 'And SQL?', previousQuestion: 'Rate your Python skills out of 10.' });
-    assert.equal(r.resolvedAnswerType, 'skill_experience_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
     assert.match(r.resolvedQuestion.toLowerCase(), /sql/);
     assert.ok(r.confidence >= 0.6);
   });
-  test('"and Python frameworks?" after a Python comfort question → skill experience', () => {
+  test('"and Python frameworks?" after a Python comfort question → grounded follow-up', () => {
     const r = resolveFollowUp({ latestQuestion: 'and Python frameworks?', previousQuestion: 'How comfortable are you with Python?' });
-    assert.equal(r.resolvedAnswerType, 'skill_experience_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
 });
 
-describe('FollowUpResolver: coding follow-up keeps profile out', () => {
+describe('FollowUpResolver: coding follow-up keeps mode documents out', () => {
   test('"What about complexity?" after a coding answer → technical_concept', () => {
     const r = resolveFollowUp({ latestQuestion: 'What about complexity?', previousQuestion: 'Solve Two Sum.' });
     assert.equal(r.resolvedAnswerType, 'technical_concept_answer');
@@ -31,45 +43,35 @@ describe('FollowUpResolver: coding follow-up keeps profile out', () => {
   });
 });
 
-describe('FollowUpResolver: expand inherits prior route', () => {
-  test('"Why?" after a JD-fit question → jd_fit expand', () => {
+describe('FollowUpResolver: expand inherits prior route (surviving types only)', () => {
+  test('"Why?" after a fit question → follow-up expand on the prior question', () => {
     const r = resolveFollowUp({ latestQuestion: 'Why?', previousQuestion: 'Why should we hire you?' });
-    assert.equal(r.resolvedAnswerType, 'jd_fit_answer');
+    assert.ok(!REMOVED_ANSWER_TYPES.has(r.resolvedAnswerType), `must not resolve to a removed type, got ${r.resolvedAnswerType}`);
+    assert.ok(r.confidence > 0);
+    assert.match(r.resolvedQuestion, /hire you/i);
   });
-  test('"Can you expand?" after a project answer → project_followup', () => {
-    const r = resolveFollowUp({ latestQuestion: 'Can you expand?', previousQuestion: 'Tell me about Iago.', previousAnswerType: 'project_answer', lastEntity: 'Iago' });
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
+  test('"Can you expand?" after a project answer → follow-up on the entity', () => {
+    const r = resolveFollowUp({ latestQuestion: 'Can you expand?', previousQuestion: 'Tell me about Iago.', previousAnswerType: 'general_meeting_answer', lastEntity: 'Iago' });
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
     assert.equal(r.resolvedEntity, 'Iago');
   });
-  test('"How so?" after a technical concept → technical_concept expand (profile stays out)', () => {
+  test('"How so?" after a technical concept → technical_concept expand', () => {
     const r = resolveFollowUp({ latestQuestion: 'How so?', previousQuestion: 'Explain BFS.' });
     assert.equal(r.resolvedAnswerType, 'technical_concept_answer');
     assert.ok(r.confidence >= 0.6);
   });
 });
 
-describe('Issue 4: project drill-in resolves to project_followup on the entity', () => {
-  test('"How is it developed?" after a project (entity Iago) → project_followup', () => {
+describe('FollowUpResolver: project drill-in resolves to a grounded follow-up on the entity', () => {
+  test('"How is it developed?" after a project (entity Iago) → follow-up on Iago', () => {
     const r = resolveFollowUp({ latestQuestion: 'How is it developed?', previousQuestion: 'Which is your best project?', lastEntity: 'Iago' });
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
     assert.equal(r.resolvedEntity, 'Iago');
     assert.match(r.resolvedQuestion, /Iago/);
   });
-  test('"That project?" → project_followup on the entity', () => {
+  test('"That project?" → follow-up on the entity', () => {
     const r = resolveFollowUp({ latestQuestion: 'That project?', previousQuestion: 'Tell me about Iago.', lastEntity: 'Iago' });
-    assert.equal(r.resolvedAnswerType, 'project_followup_answer');
-  });
-});
-
-describe('Issue 4: "what about data?" must NOT dump full profile', () => {
-  test('after JD-fit → jd_fit_answer (focused on data fit), not a profile list', () => {
-    const r = resolveFollowUp({ latestQuestion: 'What about data?', previousQuestion: 'Why are you fit for this Data Analyst role?' });
-    assert.equal(r.resolvedAnswerType, 'jd_fit_answer');
-    assert.doesNotMatch(r.resolvedQuestion, /list|all (?:my|your) (?:skills|projects)/i);
-  });
-  test('"What about stakeholders?" after JD-fit → jd_fit/skill (not unknown dump)', () => {
-    const r = resolveFollowUp({ latestQuestion: 'What about stakeholders?', previousQuestion: 'Why are you fit for this Data Analyst role?' });
-    assert.ok(['jd_fit_answer', 'skill_experience_answer'].includes(r.resolvedAnswerType));
+    assert.equal(r.resolvedAnswerType, 'follow_up_answer');
   });
 });
 
@@ -90,10 +92,7 @@ describe('FollowUpResolver: not a follow-up', () => {
 
 describe('FollowUpResolver: gate boundaries + safety', () => {
   test('"And SQL?" with NO prior skill question does NOT confidently resolve as a skill rating', () => {
-    // Prior was a project question, not a skill rating — must not inherit "rate SQL".
     const r = resolveFollowUp({ latestQuestion: 'And SQL?', previousQuestion: 'Tell me about your project.' });
-    // Either no resolution, or a weak (<0.7) skill-experience that the engine
-    // gate (>=0.7) would NOT apply. Must never be a rating.
     assert.ok(r.confidence < 0.7 || r.resolvedAnswerType !== undefined);
     if (r.resolvedQuestion) assert.doesNotMatch(r.resolvedQuestion, /rate your sql skills out of 10/i);
   });
@@ -109,5 +108,17 @@ describe('FollowUpResolver: gate boundaries + safety', () => {
   test('a long question (>8 words) is never treated as a bare follow-up', () => {
     const r = resolveFollowUp({ latestQuestion: 'And what about your experience using SQL in real production data pipelines?', previousQuestion: 'Rate Python.' });
     assert.equal(r.confidence, 0);
+  });
+  test('no resolution ever produces a removed profile answer type', () => {
+    const cases = [
+      { latestQuestion: 'And SQL?', previousQuestion: 'Rate your Python skills out of 10.' },
+      { latestQuestion: 'Why?', previousQuestion: 'Why should we hire you?' },
+      { latestQuestion: 'How is it developed?', lastEntity: 'Iago' },
+      { latestQuestion: 'What about compensation?', previousQuestion: 'Tell me about the offer.' },
+    ];
+    for (const c of cases) {
+      const r = resolveFollowUp(c);
+      assert.ok(!REMOVED_ANSWER_TYPES.has(r.resolvedAnswerType), `${c.latestQuestion} resolved to removed type ${r.resolvedAnswerType}`);
+    }
   });
 });

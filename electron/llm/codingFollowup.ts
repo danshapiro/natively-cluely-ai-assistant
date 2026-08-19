@@ -142,8 +142,8 @@ ${fence(a)}`;
 }
 
 const NO_LEAK_RULES = `Additional rules:
-- Do not include resume, JD, salary, negotiation, or unrelated profile context.
-- NEVER mention "Iago", the assistant, the product, or the candidate's profile/projects. This is a pure technical answer about the algorithm only.`;
+- Do not include payment/salary terms, mode documents, or any unrelated personal context.
+- NEVER mention "Iago", the assistant, the product, or the user's personal context/projects. This is a pure technical answer about the algorithm only.`;
 
 /**
  * Build the prompt-ready coding answer contract for a manual coding answer, honoring

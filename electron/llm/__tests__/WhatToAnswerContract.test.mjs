@@ -1,10 +1,12 @@
 // electron/llm/__tests__/WhatToAnswerContract.test.mjs
 //
-// Issue 2 (P0): the what-to-answer candidate-voice contract. For source
-// 'what_to_answer', every profile/identity/JD-fit/behavioral/negotiation answer
-// type must route to first_person_candidate voice, and the ProfileOutputValidator
-// must FLAG (so the live path repairs) a Iago-identity leak, a false refusal
-// when the profile is loaded, and second/third-person voice for a candidate answer.
+// Task 8 (modes/profile unification): the what-to-answer answer CONTRACT no
+// longer has profile-grounded answer types, context policies, or a candidate
+// profile grounding channel. The live + manual answer pipelines ground on the
+// active mode's documents/user prompt, the transcript, the screen, and prior
+// assistant responses only.
+//
+// Runs against compiled dist-electron output (npm run build:electron first).
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,78 +14,133 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const { planAnswer, validateProfileOutput } = await import(
+const { planAnswer, buildContextRoute, isLayerAllowed } = await import(
   pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/index.js')).href
 );
+const { WhatToAnswerLLM } = await import(
+  pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/WhatToAnswerLLM.js')).href
+);
 
-const wtaPlan = (q) => planAnswer({
-  question: null, source: 'what_to_answer', speakerPerspective: 'interviewer',
-  extractedQuestion: { latestQuestion: q, detectedSpeaker: 'interviewer', questionType: 'identity', confidence: 0.9, isFollowUp: false, followUpTarget: '' },
-});
+// The profile/JD/negotiation answer types deleted by Task 8 — none may ever be
+// produced again by the planner (they were product surface, not just strings).
+const REMOVED_ANSWER_TYPES = new Set([
+  'identity_answer', 'profile_fact_answer', 'project_answer', 'skills_answer',
+  'skill_experience_answer', 'experience_answer', 'jd_fit_answer',
+  'gap_analysis_answer', 'behavioral_interview_answer', 'project_followup_answer',
+  'negotiation_answer', 'product_candidate_mix_answer', 'project_about_answer',
+  'project_link_answer', 'source_code_evidence_answer',
+]);
 
-// The 12 required WTA cases — each must plan to first-person candidate voice.
-describe('Issue 2: WTA candidate answer types route to first_person_candidate', () => {
-  const cases = [
-    'What is your name?', 'What is your full name?', 'Who are you?', 'Tell me about yourself.',
-    'Give me a quick introduction.', 'What do you currently do?', 'Where did you study?',
-    'What role are you applying for?', 'What projects have you done?', 'Why should we hire you?',
+// The only context layers the answer pipeline knows after the rename.
+const NEUTRAL_LAYERS = new Set([
+  'user_prompt', 'documents', 'live_transcript', 'prior_assistant_responses',
+  'active_mode', 'screen_context', 'preferred_language',
+]);
+
+describe('Task 8: profile-tied answer types are gone from the planner', () => {
+  // Former profile-grounded asks — they now resolve to neutral types grounded
+  // by the active mode's documents/prompts, never to a profile answer type.
+  const formerProfileQuestions = [
+    'What is your name?', 'Tell me about yourself.', 'What projects have you done?',
     'Rate your Python skills out of 10.', 'What salary are you expecting?',
+    'Why should we hire you?', 'Tell me about a time you learned something quickly.',
+    'Where did you study?', 'Why do you want to work here?',
+    'What gap do you have for this role?', 'walk me through your background',
   ];
-  for (const q of cases) {
-    test(`"${q}" → first_person_candidate voice`, () => {
-      const p = wtaPlan(q);
-      assert.equal(p.voicePerspective, 'first_person_candidate', `${q} → ${p.voicePerspective} (${p.answerType})`);
-    });
+  for (const q of formerProfileQuestions) {
+    for (const source of ['what_to_answer', 'manual_input']) {
+      test(`"${q}" (${source}) → never a removed type`, () => {
+        const p = planAnswer({ question: q, source, speakerPerspective: source === 'what_to_answer' ? 'interviewer' : 'user' });
+        assert.ok(!REMOVED_ANSWER_TYPES.has(p.answerType), `${q} (${source}) → ${p.answerType} must not be a removed profile type`);
+      });
+    }
   }
-});
 
-// The validator must FLAG the contract violations (so the live repair fires).
-describe('Issue 2: ProfileOutputValidator flags WTA contract violations', () => {
-  const plan = wtaPlan('Who are you?'); // identity_answer, first-person required
-  const validate = (answer) => validateProfileOutput({ answer, plan, profileAvailable: true, candidateDirected: true });
-  const errs = (answer) => validate(answer).violations.filter((v) => v.severity === 'error').map((v) => v.code);
-
-  test('"I am Iago, an AI assistant." → assistant_identity_leak', () => {
-    assert.ok(errs('I am Iago, an AI assistant.').includes('assistant_identity_leak'));
-  });
-  test('"I can\'t share that information." → false_no_access_refusal', () => {
-    assert.ok(errs("I can't share that information.").includes('false_no_access_refusal'));
-  });
-  test('"I don\'t have specific past experience loaded right now." → false refusal', () => {
-    const codes = errs("I don't have specific past experience loaded right now.");
-    assert.ok(codes.includes('false_no_experience_refusal') || codes.includes('false_no_access_refusal'));
-  });
-  test('"You are Alex Rivera." (second/third person) → wrong_perspective', () => {
-    assert.ok(errs('Your name is Alex Rivera and your experience includes engineering.').includes('wrong_perspective_not_first_person'));
-  });
-  test('"My name is Alex Rivera." (correct first-person) → no error', () => {
-    assert.equal(errs('My name is Alex Rivera.').length, 0);
-  });
-  test('a legitimate job title "I\'m an AI Engineer" is NOT flagged as a Iago leak', () => {
-    assert.ok(!errs("I'm an AI & Full Stack Engineer with experience in data systems.").includes('assistant_identity_leak'));
+  test('the plan carries no profile context policy at all', () => {
+    const p = planAnswer({ question: 'Tell me about yourself.', source: 'what_to_answer', speakerPerspective: 'interviewer' });
+    assert.equal('profileContextPolicy' in p, false, 'profileContextPolicy field must not exist on an AnswerPlan');
   });
 });
 
-// Issue 6: behavioral never falsely refuses; validator bans the refusal phrases.
-describe('Issue 6: behavioral routing + banned no-experience phrases', () => {
-  for (const q of ['Tell me about a time you learned something quickly.', 'Tell me about handling ambiguity.',
-    'Tell me a time you handled pressure.', 'Give me an example of teamwork.', 'Tell me about a time something went wrong.']) {
-    test(`"${q}" → behavioral, profile required`, () => {
-      const p = planAnswer({ question: q, source: 'manual_input', speakerPerspective: 'user' });
-      assert.equal(p.answerType, 'behavioral_interview_answer', `→ ${p.answerType}`);
-      assert.equal(p.profileContextPolicy, 'required');
-    });
+describe('Task 8: context routes use only neutral layers', () => {
+  const questions = [
+    'Solve Two Sum.',
+    'Explain BFS.',
+    'why is your product so expensive?',
+    'what did we decide in the meeting?',
+    'make notes on this lecture',
+    'tell me a bedtime story about dragons',
+  ];
+  for (const q of questions) {
+    for (const source of ['what_to_answer', 'manual_input']) {
+      test(`"${q}" (${source}) routes on neutral layers only`, () => {
+        const p = planAnswer({ question: q, source, speakerPerspective: source === 'what_to_answer' ? 'interviewer' : 'user' });
+        assert.deepEqual(p.forbiddenContextLayers.filter(x => /resume|jd|profile|negotiation|custom_context|reference_files/.test(x)), []);
+        assert.ok(p.requiredContextLayers.every(x => NEUTRAL_LAYERS.has(x)), `required layers must be neutral: ${p.requiredContextLayers}`);
+        assert.ok(p.forbiddenContextLayers.every(x => NEUTRAL_LAYERS.has(x)), `forbidden layers must be neutral: ${p.forbiddenContextLayers}`);
+        const route = buildContextRoute(p);
+        assert.ok(route.selectedLayers.every(x => NEUTRAL_LAYERS.has(x)), `route layers must be neutral: ${route.selectedLayers}`);
+      });
+    }
   }
-  const bplan = planAnswer({ question: 'Tell me about a time you learned quickly.', source: 'what_to_answer', speakerPerspective: 'interviewer' });
-  const flagged = (a) => validateProfileOutput({ answer: a, plan: bplan, profileAvailable: true, candidateDirected: true }).violations.some((v) => v.severity === 'error');
-  for (const phrase of [
-    "I don't have specific past experience loaded right now.",
-    "I don't have a story loaded.",
-    'Sure, if that matches my background, here is an example.',
-    "I don't have access to your experience.",
-  ]) {
-    test(`validator FLAGS banned phrase: "${phrase.slice(0, 30)}…"`, () => {
-      assert.ok(flagged(phrase), `should flag: ${phrase}`);
-    });
-  }
+
+  test('coding answers still forbid mode documents + user prompt (no leak into coding)', () => {
+    const p = planAnswer({ question: 'Solve Two Sum.', source: 'what_to_answer', speakerPerspective: 'interviewer' });
+    assert.ok(!isLayerAllowed(p, 'documents'), 'coding must not see mode documents');
+    assert.ok(!isLayerAllowed(p, 'user_prompt'), 'coding must not see the mode user prompt');
+    assert.ok(isLayerAllowed(p, 'live_transcript'), 'coding still sees the transcript');
+  });
+});
+
+// ── The WTA prompt path has no knowledge/profile grounding channel ───────────
+// Drives the REAL compiled WhatToAnswerLLM + PromptAssembler with an echo-stub
+// LLMHelper (the single streamed "token" is the assembled userMessage — exactly
+// what the provider would see). There is no orchestrator parameter on the WTA
+// path anymore: profile grounding cannot run because nothing can be injected.
+function makeEchoHelper() {
+  return {
+    getPromptTier: () => 'tiny',
+    getCapabilities: () => ({ outputBudgetTokens: 1000 }),
+    fitContextForCurrentModel: (t) => t,
+    canUseLocalFallback: async () => false,
+    async *streamChat(userMessage) {
+      yield userMessage;
+    },
+  };
+}
+const stubModes = {
+  getActiveModeSystemPrompt: () => 'MODE_SYSTEM_PROMPT_SENTINEL',
+  getActiveModeUserPrompt: () => 'MODE_USER_PROMPT_SENTINEL',
+  buildPinnedActiveModeDocumentsBlock: () => 'PINNED_MODE_DOC_SENTINEL',
+  buildRetrievedActiveModeContextBlock: async () => 'RETRIEVED_MODE_DOC_SENTINEL',
+};
+async function collect(gen) {
+  let out = '';
+  for await (const t of gen) out += t;
+  return out;
+}
+
+describe('Task 8: what-to-answer prompt path grounds on mode context only', () => {
+  test('the prompt carries mode prompts + pinned + retrieved documents and no profile vocabulary', async () => {
+    const llm = new WhatToAnswerLLM(makeEchoHelper(), stubModes);
+    const out = await collect(llm.generateStream(
+      '[INTERVIEWER]: Tell me about your projects.',
+      undefined, { intent: 'general', answerShape: 'x' },
+    ));
+    assert.match(out, /MODE_USER_PROMPT_SENTINEL/, 'mode user prompt must reach the provider-visible prompt');
+    assert.match(out, /PINNED_MODE_DOC_SENTINEL/, 'pinned mode documents must reach the prompt');
+    assert.match(out, /RETRIEVED_MODE_DOC_SENTINEL/, 'retrieved mode documents must reach the prompt');
+    assert.match(out, /active_mode|<active_mode/, 'the active mode block must be present');
+    assert.doesNotMatch(out, /candidate_profile|candidate_identity_fact|<profile_tree|TRUSTED_PROFILE/i, 'no profile grounding channel exists');
+  });
+
+  test('the live request scope still carries documents + prior responses only for the modes it ships', async () => {
+    const llm = new WhatToAnswerLLM(makeEchoHelper(), stubModes);
+    const out = await collect(llm.generateStream(
+      '[INTERVIEWER]: What is the time complexity of quicksort?',
+      undefined, { intent: 'technical', answerShape: 'x' },
+    ));
+    assert.match(out, /quicksort/i, 'transcript still flows through');
+    assert.doesNotMatch(out, /candidate_profile|candidate_identity_fact/i);
+  });
 });

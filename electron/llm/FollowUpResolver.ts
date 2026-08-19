@@ -128,7 +128,7 @@ export function isSameSessionFollowUp(question: string): boolean {
 
 /**
  * A safe, mode-appropriate clarification for a bare follow-up with NO resolvable
- * prior context. NEVER says "I'm Iago / an AI assistant", never dumps profile,
+ * prior context. NEVER says "I'm Iago / an AI assistant", never invents context,
  * never refuses — it asks for the missing topic. Deterministic; no LLM.
  */
 export function buildContextFreeClarification(surface?: FollowUpSurface): string {
@@ -201,23 +201,18 @@ const SKILL_TOKEN_RE = /\b(python|sql|java(?:script)?|typescript|react|node(?:\.
 
 const lc = (s?: string) => (s || '').trim().toLowerCase();
 
-/** Did the previous turn establish a skill rating / skill experience subject? */
+/** Did the previous turn establish a skill rating / skill experience subject? (Task 8:
+ *  no dedicated skill answer type — detect from the question's shape + a follow-up route.) */
 function prevWasSkill(ctx: FollowUpContext): boolean {
   const t = lc(ctx.previousQuestion);
-  return ctx.previousAnswerType === 'skill_experience_answer'
-    || ctx.previousAnswerType === 'skills_answer'
-    || /\b(rate|out of (?:10|ten)|how (?:good|comfortable|proficient)|have you used|experience with|how have you used)\b/.test(t);
+  return /\b(rate|out of (?:10|ten)|how (?:good|comfortable|proficient)|have you used|experience with|how have you used)\b/.test(t);
 }
 function prevWasCoding(ctx: FollowUpContext): boolean {
   return ctx.previousAnswerType === 'coding_question_answer' || ctx.previousAnswerType === 'dsa_question_answer'
     || /\b(solve|implement|write (?:code|a|the)|two sum|binary search|reverse|palindrome|leetcode)\b/.test(lc(ctx.previousQuestion));
 }
 function prevWasProject(ctx: FollowUpContext): boolean {
-  return ctx.previousAnswerType === 'project_answer' || ctx.previousAnswerType === 'project_followup_answer'
-    || !!ctx.lastEntity || /\bproject|built|developed|iago\b/.test(lc(ctx.previousQuestion));
-}
-function prevWasJdFit(ctx: FollowUpContext): boolean {
-  return ctx.previousAnswerType === 'jd_fit_answer' || /\bfit|hire|role|why (?:this|you)|data analyst\b/.test(lc(ctx.previousQuestion));
+  return !!ctx.lastEntity || /\bproject|built|developed|iago\b/.test(lc(ctx.previousQuestion));
 }
 function prevWasTechnicalConcept(ctx: FollowUpContext): boolean {
   return ctx.previousAnswerType === 'technical_concept_answer'
@@ -226,10 +221,10 @@ function prevWasTechnicalConcept(ctx: FollowUpContext): boolean {
     || /\b(explain|what is|how does|difference between|bfs|dfs|deadlock|complexity|rest|graphql|index)\b/.test(lc(ctx.previousQuestion));
 }
 
-// A project DRILL-IN: a short fragment that asks HOW/WHY/WHAT about a project
+// A project drill-in: a short fragment that asks HOW/WHY/WHAT about a project
 // already on the table ("how is it developed?", "how was it built?", "that
-// project?", "what stack?", "your role?"). Resolves to project_followup on the
-// resolved entity (the prior turn's project).
+// project?", "what stack?", "your role?"). Resolves to a grounded `follow_up_answer`
+// on the resolved entity (the prior turn's project).
 const PROJECT_DRILLIN_RE = /^(?:ok(?:ay)?,?\s*|so,?\s*|and,?\s*)*(?:how (?:is|was|are|were) (?:it|that|this)|how (?:is|was) (?:it|that) (?:developed|built|made|designed|implemented)|that project|the project|what (?:stack|backend|database|tech)|your role|why did you build|how did you (?:build|make|optimi[sz]e))\b/i;
 
 export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
@@ -246,30 +241,23 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
     const skillMatch = skillRaw.match(SKILL_TOKEN_RE);
     if (skillMatch && prevWasSkill(ctx)) {
       const skill = skillMatch[0];
-      // Inherit the EXACT prior framing (rating vs experience) with the new skill.
+      // Inherit the prior framing (rating vs experience) with the new skill; routes as
+      // a grounded follow-up (mode documents + transcript + prior responses — no
+      // dedicated skill answer type anymore).
       const wasRating = /\brate|out of (?:10|ten)|scale\b/.test(lc(ctx.previousQuestion));
       return {
         resolvedQuestion: wasRating ? `Rate your ${skill} skills out of 10.` : `What is your experience with ${skill}?`,
-        resolvedAnswerType: 'skill_experience_answer',
+        resolvedAnswerType: 'follow_up_answer',
         resolvedSkill: skill,
         confidence: 0.9,
         reason: 'topic_shift_skill',
       };
     }
-    // "what about data?" after a JD-fit/role discussion → still a fit question.
-    if (/\b(data|analytics|stakeholders?|metrics?)\b/.test(skillRaw) && prevWasJdFit(ctx)) {
-      return {
-        resolvedQuestion: `How does my ${skillRaw} experience fit this role?`,
-        resolvedAnswerType: 'jd_fit_answer',
-        confidence: 0.7,
-        reason: 'topic_shift_jdfit',
-      };
-    }
-    // "what about <skill>?" with a recognised skill but unclear prior → skill experience.
+    // "what about <skill>?" with a recognised skill but unclear prior → grounded follow-up.
     if (skillMatch) {
       return {
         resolvedQuestion: `What is your experience with ${skillMatch[0]}?`,
-        resolvedAnswerType: 'skill_experience_answer',
+        resolvedAnswerType: 'follow_up_answer',
         resolvedSkill: skillMatch[0],
         confidence: 0.6,
         reason: 'topic_shift_skill_weak',
@@ -284,7 +272,7 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
       resolvedQuestion: ctx.lastEntity
         ? `${ctx.latestQuestion.replace(/\b(it|that|this)\b/i, ctx.lastEntity).trim()}`.replace(/\?*$/, '?')
         : 'Can you go deeper on that project?',
-      resolvedAnswerType: 'project_followup_answer',
+      resolvedAnswerType: 'follow_up_answer',
       resolvedEntity: ctx.lastEntity,
       confidence: 0.85,
       reason: 'project_drillin',
@@ -295,7 +283,7 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
   if (EXPAND_RE.test(q)) {
     if (prevWasCoding(ctx)) {
       // "what about complexity?" / "why?" after a coding answer → coding/technical
-      // follow-up, profile STILL forbidden.
+      // follow-up; the coding document boundary still applies at planning time.
       const aboutComplexity = /\bcomplexity\b/.test(q);
       return {
         resolvedQuestion: aboutComplexity
@@ -311,18 +299,15 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
         resolvedQuestion: ctx.lastEntity
           ? `Can you expand on ${ctx.lastEntity}?`
           : `Can you expand on that project?`,
-        resolvedAnswerType: 'project_followup_answer',
+        resolvedAnswerType: 'follow_up_answer',
         resolvedEntity: ctx.lastEntity,
         confidence: 0.75,
         reason: 'expand_project',
       };
     }
-    if (prevWasJdFit(ctx)) {
-      return { resolvedQuestion: `Can you expand on why you fit this role?`, resolvedAnswerType: 'jd_fit_answer', confidence: 0.7, reason: 'expand_jdfit' };
-    }
     if (prevWasTechnicalConcept(ctx)) {
-      // "Explain BFS." → "How so?" / "Why?" — expand the CONCEPT, profile still
-      // forbidden. Use the prior question as the topic.
+      // "Explain BFS." → "How so?" / "Why?" — expand the CONCEPT. Use the prior
+      // question as the topic.
       return {
         resolvedQuestion: ctx.previousQuestion ? `Can you explain that in more detail: ${ctx.previousQuestion}` : 'Can you explain that in more detail?',
         resolvedAnswerType: 'technical_concept_answer',
@@ -332,6 +317,12 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
     }
     if (ctx.previousAnswerType) {
       return { resolvedQuestion: ctx.previousQuestion ? `Can you expand on: ${ctx.previousQuestion}` : `Can you expand on that?`, resolvedAnswerType: ctx.previousAnswerType, confidence: 0.6, reason: 'expand_inherit' };
+    }
+    // Generic expand fallback: a bare expand lead over a prior self-contained question
+    // inherits a grounded follow-up route (Task 8 — the JD/fit-specific branches are
+    // gone; the follow-up route is the neutral carrier for "go deeper on the prior turn").
+    if (ctx.previousQuestion) {
+      return { resolvedQuestion: `Can you expand on: ${ctx.previousQuestion}`, resolvedAnswerType: 'follow_up_answer', confidence: 0.6, reason: 'expand_inherit_generic' };
     }
   }
 
@@ -346,7 +337,7 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
     const skill = ctx.lastSkill;
     return {
       resolvedQuestion: skill ? `Where have you used ${skill}?` : `Where have you applied that?`,
-      resolvedAnswerType: 'skill_experience_answer',
+      resolvedAnswerType: 'follow_up_answer',
       resolvedSkill: skill,
       confidence: 0.8,
       reason: 'where_skill_evidence',
@@ -354,15 +345,14 @@ export function resolveFollowUp(ctx: FollowUpContext): ResolvedFollowUp {
   }
 
   // 5. "how are you improving it?" / "how do you improve that?" after a weakness /
-  //    behavioral turn — continues the behavioral story (self-improvement).
+  //    struggle turn — continues the story as a grounded follow-up.
   if (/^how (?:are|do) (?:you|i) (?:improv|work|address|fix|develop|get better)\w*\b/.test(q)
-    && (ctx.previousAnswerType === 'behavioral_interview_answer'
-        || /\b(weakness|struggle|challenge|difficult|conflict|fail)\b/.test(lc(ctx.previousQuestion)))) {
+    && /\b(weakness|struggle|challenge|difficult|conflict|fail)\b/.test(lc(ctx.previousQuestion))) {
     return {
       resolvedQuestion: `How are you improving on that?`,
-      resolvedAnswerType: 'behavioral_interview_answer',
+      resolvedAnswerType: 'follow_up_answer',
       confidence: 0.75,
-      reason: 'behavioral_improvement_followup',
+      reason: 'improvement_followup',
     };
   }
 

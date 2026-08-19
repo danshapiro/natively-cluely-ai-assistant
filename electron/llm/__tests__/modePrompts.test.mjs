@@ -22,7 +22,7 @@ const MODE_CONTRACT_TERMS = {
   sales: ['seller', 'prospect', 'OBJECTION DETECTED', 'pricing', 'Case study'],
   recruiting: ['interviewer', 'candidate', 'hiring manager', 'lean no', 'rehearsed'],
   'team-meet': ['CAPTURE', 'action items', 'decisions', 'blockers', 'status'],
-  'looking-for-work': ['candidate', 'job interview', 'resume', 'STAR', 'salary'],
+  'looking-for-work': ['candidate', 'job interview', 'STAR', 'salary'],
   'technical-interview': ['technical interview', 'coding', 'system design', 'dry-run', 'complexity', 'edge case'],
   lecture: ['student', 'lecture', 'study-partner', 'concept', 'homework', 'reading'],
 };
@@ -32,7 +32,7 @@ const UNIQUE_MODE_TERMS = {
   sales: ['prospect', 'objection'],
   recruiting: ['hiring manager', 'candidate'],
   'team-meet': ['action items', 'blockers'],
-  'looking-for-work': ['job interview', 'resume'],
+  'looking-for-work': ['job interview'],
   'technical-interview': ['coding', 'system design'],
   lecture: ['lecture', 'study-partner'],
 };

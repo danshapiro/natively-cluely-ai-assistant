@@ -2,10 +2,10 @@
 //
 // Spec Phase 8 — Context Fusion Engine + PromptContextContract.
 //
-// Merges the many context sources (Profile Tree, live transcript, meeting summary,
-// Hindsight memories, RAG evidence, reference files, browser DOM, conversation
-// history, lecture notes, diagram specs) into ONE ordered, de-conflicted list of
-// structured context blocks, ready for Prompt Assembler V2 (Phase 9).
+// Merges the many context sources (mode documents, live transcript, meeting summary,
+// Hindsight memories, RAG evidence, browser DOM, conversation history, lecture notes,
+// diagram specs) into ONE ordered, de-conflicted list of structured context blocks,
+// ready for Prompt Assembler V2 (Phase 9).
 //
 // It does NOT call any model or do IO — it's a pure, deterministic ordering +
 // conflict-resolution + budgeting function over already-retrieved blocks. It REUSES
@@ -13,32 +13,29 @@
 // the fusion order and the PromptAssembler's trust sort can never disagree, and reuses
 // containsPromptInjection so untrusted blocks can never carry an override.
 //
-// Conflict rules (spec):
-//   • Profile Tree beats Hindsight for identity.
-//   • Active JD beats previous JD.
+// Conflict rules (spec, Task-8 neutral):
 //   • Live transcript beats old meeting memory for the current question.
 //   • Explicit user instruction beats inferred memory.
-//   • Trusted structured fields beat raw retrieved chunks.
-//   • Lecture mode does not pull interview profile unless asked.
-//   • Sales mode does not pull JD/resume unless asked.
+//   • Newer retrieved chunks beat older retrieved chunks (recency tie-break).
+//   • Mode documents are ordinary untrusted evidence; they never outrank the
+//     system/mode policy blocks and are never demoted by a profile channel (there
+//     is no profile channel).
 //   • Untrusted DOM/transcript can NEVER override system/developer rules.
 
 import { TrustLevel, containsPromptInjection } from '../services/context/TrustLevels';
 
-/** The spec's richer source vocabulary (maps onto TrustLevel for ordering). */
+/** The source vocabulary (maps onto TrustLevel for ordering). Task 8 neutral. */
 export type FusionSource =
   | 'system_rules'
   | 'mode_instructions'
   | 'user_explicit_context'
-  | 'profile_tree'
-  | 'active_jd'
   | 'live_transcript_current'
   | 'conversation_history'
   | 'rag_evidence'
   | 'meeting_memory'
   | 'hindsight_memory'
   | 'lecture_memory'
-  | 'reference_files'
+  | 'documents'
   | 'browser_dom'
   | 'raw_transcript_overflow'
   | 'diagram_spec';
@@ -76,46 +73,41 @@ export interface FusionResult {
 export interface FusionOptions {
   /** Active mode template id — gates the mode-contamination rules. */
   mode?: string;
-  /** Whether the user EXPLICITLY asked for profile (overrides mode suppression). */
-  profileExplicitlyRequested?: boolean;
   /** Total token budget for the fused context (low-trust trimmed first). */
   tokenBudget?: number;
 }
 
-// Spec priority order (1 = highest). Lower number wins ties / is trimmed last.
+// Priority order (1 = highest). Lower number wins ties / is trimmed last.
 const SOURCE_PRIORITY: Record<FusionSource, number> = {
   system_rules: 1,
   mode_instructions: 2,
   user_explicit_context: 3,
-  profile_tree: 4,
-  active_jd: 5,
   live_transcript_current: 6,
   conversation_history: 7,
   rag_evidence: 8,
   meeting_memory: 9,
   hindsight_memory: 10,
   lecture_memory: 11,
-  reference_files: 12,
+  documents: 12,
   browser_dom: 13,
   raw_transcript_overflow: 14,
   // diagram_spec rides with lecture context.
   diagram_spec: 11,
 };
 
-// Map each source onto the existing TrustLevel vocabulary.
+// Map each source onto the existing TrustLevel vocabulary. Mode documents are
+// USER-PROVIDED but NEVER trusted-channel — they are untrusted reference material.
 const SOURCE_TRUST: Record<FusionSource, TrustLevel> = {
   system_rules: TrustLevel.SYSTEM_POLICY,
   mode_instructions: TrustLevel.MODE_POLICY,
   user_explicit_context: TrustLevel.USER_PREFERENCES,
-  profile_tree: TrustLevel.TRUSTED_PROFILE,
-  active_jd: TrustLevel.TRUSTED_PROFILE,
   conversation_history: TrustLevel.ASSISTANT_HISTORY,
   live_transcript_current: TrustLevel.UNTRUSTED_TRANSCRIPT,
   rag_evidence: TrustLevel.UNTRUSTED_REFERENCE,
   meeting_memory: TrustLevel.UNTRUSTED_MEETING_HISTORY,
   hindsight_memory: TrustLevel.UNTRUSTED_MEETING_HISTORY,
   lecture_memory: TrustLevel.UNTRUSTED_REFERENCE,
-  reference_files: TrustLevel.UNTRUSTED_REFERENCE,
+  documents: TrustLevel.UNTRUSTED_REFERENCE,
   browser_dom: TrustLevel.UNTRUSTED_SCREEN,
   raw_transcript_overflow: TrustLevel.UNTRUSTED_TRANSCRIPT,
   diagram_spec: TrustLevel.UNTRUSTED_REFERENCE,
@@ -126,12 +118,8 @@ const SOURCE_TRUST: Record<FusionSource, TrustLevel> = {
 // defense-in-depth at the fusion layer).
 const UNTRUSTED_SOURCES: ReadonlySet<FusionSource> = new Set<FusionSource>([
   'live_transcript_current', 'rag_evidence', 'meeting_memory', 'hindsight_memory',
-  'lecture_memory', 'reference_files', 'browser_dom', 'raw_transcript_overflow', 'diagram_spec',
+  'lecture_memory', 'documents', 'browser_dom', 'raw_transcript_overflow', 'diagram_spec',
 ]);
-
-// Sources suppressed by mode unless the user explicitly asked (mode-contamination rule).
-const PROFILE_SOURCES: ReadonlySet<FusionSource> = new Set<FusionSource>(['profile_tree', 'active_jd']);
-const MODES_SUPPRESSING_PROFILE: ReadonlySet<string> = new Set(['sales', 'lecture', 'team-meet']);
 
 const estimateTokens = (text: string): number => Math.ceil((text || '').length / 4);
 
@@ -151,41 +139,22 @@ export function fuseContext(inputs: FusionInputBlock[], options: FusionOptions =
     const bySource = new Map<FusionSource, FusionInputBlock[]>();
     for (const b of inputs || []) {
       if (!b || !b.content || !b.content.trim()) continue;
-      // Mode contamination: drop profile/JD in profile-suppressing modes unless asked.
-      if (
-        PROFILE_SOURCES.has(b.source) &&
-        options.mode && MODES_SUPPRESSING_PROFILE.has(options.mode) &&
-        !options.profileExplicitlyRequested
-      ) {
-        dropped.push({ source: b.source, reason: `suppressed_in_mode:${options.mode}` });
-        continue;
-      }
       const arr = bySource.get(b.source) || [];
       arr.push(b);
       bySource.set(b.source, arr);
     }
 
-    // active_jd beats previous JD: keep the most recent active_jd only.
-    // (Inputs are assumed to be the ACTIVE jd; if multiple, newest timestamp wins.)
+    // Recency tie-break: the newest block of a source wins over an older one.
     for (const [source, arr] of bySource) {
       arr.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0) || (b.confidence ?? 0) - (a.confidence ?? 0));
       bySource.set(source, arr);
     }
 
-    // CONFLICT: Profile Tree beats Hindsight for IDENTITY. If a profile_tree block is
-    // present, a hindsight_memory block that looks identity-shaped is demoted/dropped.
-    const hasProfileTree = bySource.has('profile_tree');
-
-    // 2. Flatten in priority order, applying per-source caps.
+    // 2. Flatten in priority order.
     const ordered: FusionInputBlock[] = [];
     const sources = [...bySource.keys()].sort((a, b) => SOURCE_PRIORITY[a] - SOURCE_PRIORITY[b]);
     for (const source of sources) {
-      const arr = bySource.get(source)!;
-      for (const b of arr) {
-        if (source === 'hindsight_memory' && hasProfileTree && looksIdentityShaped(b.content)) {
-          dropped.push({ source, reason: 'profile_tree_wins_identity' });
-          continue;
-        }
+      for (const b of bySource.get(source)!) {
         ordered.push(b);
       }
     }
@@ -235,13 +204,6 @@ export function fuseContext(inputs: FusionInputBlock[], options: FusionOptions =
     // Never throw — return whatever was assembled.
     return { blocks: kept, droppedSources: dropped, totalTokenEstimate: kept.reduce((s, b) => s + b.tokenEstimate, 0) };
   }
-}
-
-// Heuristic: does a memory block read like an IDENTITY statement (name/role)? Used
-// only to let profile_tree win identity over hindsight — never to generate text.
-// Case-insensitive: "My name is …" / "I am …" / "name: …".
-function looksIdentityShaped(text: string): boolean {
-  return /\b(my name is|i am|i'?m)\s+\w/i.test(text) || /\bname\s*[:=]/i.test(text);
 }
 
 // Defense-in-depth injection detector for the fusion layer. Combines the canonical

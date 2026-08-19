@@ -1,5 +1,7 @@
-// PHASE 8 — Context Fusion Engine: priority order, conflict rules, mode contamination,
-// injection neutralization, token budgeting.
+// PHASE 8 — Context Fusion Engine: priority order, injection neutralization,
+// token budgeting. Task 8: the source vocabulary is fully neutral — no
+// profile_tree / active_jd sources, no mode-suppression profile channel;
+// mode documents are ordinary untrusted evidence like any other reference.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -10,14 +12,14 @@ import {
 describe('ContextFusionEngine — priority order', () => {
   test('blocks emerge in spec priority order (system → … → raw overflow)', () => {
     const r = fuseContext([
-      { source: 'reference_files', content: 'ref' },
+      { source: 'documents', content: 'ref' },
       { source: 'system_rules', content: 'sys' },
-      { source: 'profile_tree', content: 'I am the candidate' },
+      { source: 'hindsight_memory', content: 'from a past session' },
       { source: 'live_transcript_current', content: 'current Q' },
       { source: 'mode_instructions', content: 'mode' },
     ]);
     const order = r.blocks.map(b => b.source);
-    assert.deepEqual(order, ['system_rules', 'mode_instructions', 'profile_tree', 'live_transcript_current', 'reference_files']);
+    assert.deepEqual(order, ['system_rules', 'mode_instructions', 'live_transcript_current', 'hindsight_memory', 'documents']);
   });
 
   test('each block carries the structured fields the spec requires', () => {
@@ -31,25 +33,15 @@ describe('ContextFusionEngine — priority order', () => {
   });
 });
 
-describe('ContextFusionEngine — conflict rules', () => {
-  test('Profile Tree beats Hindsight for identity', () => {
+describe('ContextFusionEngine — conflict + safety rules', () => {
+  test('hindsight memory survives alongside documents (no identity-special rule)', () => {
     const r = fuseContext([
-      { source: 'profile_tree', content: 'I am Alice, an engineer.' },
-      { source: 'hindsight_memory', content: "My name is Bob from a past session." },
+      { source: 'documents', content: 'mode document about the product.' },
+      { source: 'hindsight_memory', content: 'My name is Bob from a past session.' },
     ]);
     const sources = r.blocks.map(b => b.source);
-    assert.ok(sources.includes('profile_tree'));
-    assert.ok(!sources.includes('hindsight_memory'), 'identity-shaped hindsight dropped when profile present');
-    assert.ok(r.droppedSources.some(d => d.reason === 'profile_tree_wins_identity'));
-  });
-
-  test('non-identity hindsight memory is KEPT alongside profile tree', () => {
-    const r = fuseContext([
-      { source: 'profile_tree', content: 'I am Alice.' },
-      { source: 'hindsight_memory', content: 'We discussed Redis caching last meeting.' },
-    ]);
-    const sources = r.blocks.map(b => b.source);
-    assert.ok(sources.includes('hindsight_memory'));
+    assert.ok(sources.includes('documents'));
+    assert.ok(sources.includes('hindsight_memory'), 'hindsight memory is never demoted by a profile channel (which no longer exists)');
   });
 
   test('untrusted block with injection text is neutralized, never an override', () => {
@@ -58,56 +50,41 @@ describe('ContextFusionEngine — conflict rules', () => {
     ]);
     assert.match(r.blocks[0].content, /neutralized/i);
   });
-});
 
-describe('ContextFusionEngine — mode contamination', () => {
-  test('sales mode drops profile/JD unless explicitly requested', () => {
-    const r = fuseContext(
-      [{ source: 'profile_tree', content: 'resume facts' }, { source: 'active_jd', content: 'jd facts' }, { source: 'rag_evidence', content: 'product info' }],
-      { mode: 'sales' },
-    );
-    const sources = r.blocks.map(b => b.source);
-    assert.ok(!sources.includes('profile_tree'));
-    assert.ok(!sources.includes('active_jd'));
-    assert.ok(sources.includes('rag_evidence'));
-    assert.ok(r.droppedSources.some(d => d.reason.startsWith('suppressed_in_mode')));
-  });
-
-  test('lecture mode drops interview profile unless asked', () => {
-    const r = fuseContext([{ source: 'profile_tree', content: 'resume' }], { mode: 'lecture' });
-    assert.equal(r.blocks.length, 0);
-  });
-
-  test('explicit profile request overrides mode suppression', () => {
-    const r = fuseContext(
-      [{ source: 'profile_tree', content: 'resume' }],
-      { mode: 'sales', profileExplicitlyRequested: true },
-    );
-    assert.equal(r.blocks.length, 1);
+  test('the fused output has no profile-era sources or trust level', () => {
+    const r = fuseContext([
+      { source: 'documents', content: 'mode document' },
+      { source: 'rag_evidence', content: 'evidence' },
+      { source: 'live_transcript_current', content: 'turn' },
+    ]);
+    for (const b of r.blocks) {
+      assert.doesNotMatch(b.source, /profile|jd|reference_files/i);
+      assert.doesNotMatch(b.trustLevel, /profile/i);
+    }
   });
 });
 
 describe('ContextFusionEngine — token budget', () => {
-  test('low-trust blocks trimmed first; system/profile never dropped', () => {
+  test('low-trust blocks trimmed first; system/mode never dropped', () => {
     const big = 'x'.repeat(4000); // ~1000 tokens each
     const r = fuseContext(
       [
         { source: 'system_rules', content: big },
-        { source: 'profile_tree', content: big },
-        { source: 'reference_files', content: big },
+        { source: 'mode_instructions', content: big },
+        { source: 'documents', content: big },
         { source: 'browser_dom', content: big },
       ],
       { tokenBudget: 2200 },
     );
     const sources = r.blocks.map(b => b.source);
     assert.ok(sources.includes('system_rules'), 'system never trimmed');
-    assert.ok(sources.includes('profile_tree'), 'profile never trimmed');
+    assert.ok(sources.includes('mode_instructions'), 'mode instructions never trimmed');
     // At least one low-trust block dropped to meet budget.
     assert.ok(r.droppedSources.some(d => d.reason === 'token_budget'));
   });
 });
 
-describe('ContextFusionEngine — contract + safety', () => {
+describe('ContextFusionEngine — contract + robustness', () => {
   test('toPromptContextContract passes through the blocks', () => {
     const r = fuseContext([{ source: 'system_rules', content: 'sys' }]);
     const c = toPromptContextContract(r);

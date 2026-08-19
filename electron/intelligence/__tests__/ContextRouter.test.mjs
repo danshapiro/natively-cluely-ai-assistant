@@ -1,30 +1,24 @@
 // node:test — ContextRouter (consolidated routing decision facade).
-// Validates the spec's Phase 8 routing examples + that maxLatencyMs/reason are
-// populated and answerContract is correct.
+// Validates routing decisions over the NEUTRAL mode/document vocabulary
+// (Task 8): no profile tree, no structured-resume/JD inputs — the consolidated
+// decision answers over documents, transcript, prior responses, screen, and
+// long-term memory only.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { routeContext } from '../../../dist-electron/electron/intelligence/ContextRouter.js';
 
-const base = { profileAvailable: true, jdAvailable: true, hasLiveTranscript: true, referenceFilesAvailable: true };
+const base = { hasLiveTranscript: true, modeDocumentsAvailable: true };
 
 describe('ContextRouter', () => {
-  test('"What is my name?" → ProfileTree, not raw RAG/Hindsight', () => {
+  test('an ordinary direct question → no long-term memory, no raw RAG', () => {
     const d = routeContext({ userQuery: 'What is my name?', source: 'manual_input', ...base });
-    assert.equal(d.useProfileTree, true);
     assert.equal(d.useHybridRag, false);
     assert.equal(d.useHindsightRecall, false);
-    assert.equal(d.answerContract, 'interview_short');
     assert.ok(d.reason.length > 0);
     assert.ok(d.maxLatencyMs > 0);
   });
 
-  test('"Introduce yourself" → ProfileTree (interview context)', () => {
-    const d = routeContext({ userQuery: 'Introduce yourself', source: 'manual_input', mode: 'technical-interview', ...base });
-    assert.equal(d.useProfileTree, true);
-    assert.equal(d.useHindsightRecall, false);
-  });
-
-  test('"What should I answer?" live → LiveTranscript + ProfileTree allowed, no Hindsight', () => {
+  test('live surface → live transcript routed', () => {
     const d = routeContext({ userQuery: 'what should I answer?', source: 'what_to_answer', ...base });
     assert.equal(d.useLiveTranscript, true);
     assert.equal(d.useHindsightRecall, false);
@@ -46,18 +40,17 @@ describe('ContextRouter', () => {
     assert.equal(d.useHindsightRecall, false, 'in-meeting search must NOT call Hindsight by default');
   });
 
-  test('"Write code for two sum" → coding contract, NO profile', () => {
+  test('"Write code for two sum" → coding contract, NO mode documents', () => {
     const d = routeContext({ userQuery: 'write code for two sum', source: 'manual_input', ...base });
     assert.equal(d.answerContract, 'coding_answer');
-    assert.equal(d.useProfileTree, false);
-    assert.equal(d.profileContextPolicy, 'forbidden');
+    assert.equal(d.useModeDocuments, false);
   });
 
-  test('"Why am I a fit for this job?" → ProfileTree + RAG evidence', () => {
+  test('a candidate-directed rehearsed question routes like any grounded manual answer', () => {
     const d = routeContext({ userQuery: 'why am I a fit for this job?', source: 'manual_input', ...base });
-    assert.equal(d.useProfileTree, true);
-    assert.equal(d.useHybridRag, true, 'jd-fit pulls evidence');
-    assert.equal(d.answerContract, 'interview_detailed');
+    assert.equal(d.answerContract, 'general_assistant');
+    assert.equal(d.useModeDocuments, true, 'mode documents ground ordinary manual answers');
+    assert.equal(d.useHindsightRecall, false);
   });
 
   test('browser DOM only routed when explicitly attached', () => {
@@ -75,11 +68,11 @@ describe('ContextRouter', () => {
     assert.ok(deep.hindsightRecallTimeoutMs > 800, 'deep mode allows the slow global-search recall budget');
   });
 
-  test('reference files dropped for coding, allowed for general', () => {
+  test('mode documents dropped for coding, allowed for general', () => {
     const coding = routeContext({ userQuery: 'reverse a linked list in python', source: 'manual_input', ...base });
-    assert.equal(coding.useReferenceFiles, false);
+    assert.equal(coding.useModeDocuments, false);
     const general = routeContext({ userQuery: 'help me draft a reply', source: 'manual_input', ...base });
-    assert.equal(general.useReferenceFiles, true);
+    assert.equal(general.useModeDocuments, true);
   });
 
   test('decision is pure/deterministic — same input twice → same output', () => {
@@ -93,10 +86,9 @@ describe('ContextRouter', () => {
     assert.doesNotThrow(() => routeContext({ userQuery: '???', source: 'system' }));
   });
 
-  test('"Create notes from this lecture" in lecture mode → lecture answer, no profile', () => {
+  test('"Create notes from this lecture" in lecture mode → lecture answer', () => {
     const d = routeContext({ userQuery: 'create notes from this lecture', source: 'manual_input', mode: 'lecture', hasLiveTranscript: true });
     assert.equal(d.answerContract, 'lecture_notes');
-    assert.equal(d.useProfileTree, false);
   });
 
   test('"Generate a diagram for the TCP handshake" in lecture mode → useDiagramIntelligence', () => {
@@ -122,12 +114,18 @@ describe('ContextRouter', () => {
   });
 
   test('team-meet contract uses the normalized template type (not raw casing)', () => {
-    // 'team-meet' is a valid template id → general_meeting answer maps to the summary.
+    // 'team-meet' is a valid template id → general meeting answer maps to the summary.
     const d = routeContext({ userQuery: 'recap the discussion', source: 'manual_input', mode: 'team-meet', hasLiveTranscript: true });
-    // The general meeting answer in team-meet mode → team_meeting_summary contract.
     assert.ok(['team_meeting_summary', 'general_assistant'].includes(d.answerContract));
     // An UNKNOWN mode casing must not crash and must not falsely claim team summary.
     const bad = routeContext({ userQuery: 'recap the discussion', source: 'manual_input', mode: 'Team_Meet', hasLiveTranscript: true });
     assert.notEqual(bad.answerContract, undefined);
+  });
+
+  test('the decision carries no profile-era fields', () => {
+    const d = routeContext({ userQuery: 'why am I a fit for this job?', source: 'manual_input', ...base });
+    for (const k of Object.keys(d)) {
+      assert.doesNotMatch(k, /profile|resume|jd|reference/i, `decision field ${k} is profile/references vocabulary`);
+    }
   });
 });

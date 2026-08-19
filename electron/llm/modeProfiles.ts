@@ -1,6 +1,6 @@
 // electron/llm/modeProfiles.ts
 //
-// MODE-AWARE ROUTING PRIOR (Profile Intelligence v3, W1).
+// MODE-AWARE ROUTING PRIOR.
 //
 // The active ModesManager mode ("sales", "lecture", "technical-interview", …)
 // is a strong PRIOR on what an AMBIGUOUS turn is about: an unmatched question
@@ -10,13 +10,14 @@
 // is exactly the "doesn't answer / answers generically" failure mode.
 //
 // DESIGN RULE (leak-safety invariant): the mode is a prior, NEVER an override.
-// Explicit answer-type signals (coding verbs, negotiation words, identity asks,
-// profile probes, …) always win — this module is consulted ONLY on the final
-// classification fallthrough, after every explicit pattern has had its chance.
-// Redirecting the fallthrough TYPE is the whole mechanism: the per-type
-// required/forbidden layer tables in AnswerPlanner then apply automatically
-// (sales_answer already forbids resume/jd/negotiation, lecture_answer already
-// requires reference_files, …), so no layer rule is ever relaxed here.
+// Explicit answer-type signals (coding verbs, sales words, stealth asks, …)
+// always win — this module is consulted ONLY on the final classification
+// fallthrough, after every explicit pattern has had its chance. Redirecting the
+// fallthrough TYPE is the whole mechanism: the per-type required/forbidden layer
+// tables in AnswerPlanner then apply automatically (coding answers forbid
+// documents + user prompt, lecture answers require documents + mode, …), so no
+// layer rule is ever relaxed here. Task 8: the profile-era vocabulary
+// this machinery referenced by name is gone.
 //
 // Pure data + pure functions. No I/O, no LLM, no imports with side effects —
 // trivially testable and safe on the hot path.
@@ -55,12 +56,12 @@ export interface ModeContextProfile {
     /**
      * Where an ambiguous LIVE turn (what_to_answer / transcript) lands when no
      * explicit pattern matched. `null` keeps the planner's existing fallthrough
-     * (the profile-aware fallback → general_meeting_answer floor).
+     * (the plain fallback → general_meeting_answer floor).
      */
     fallbackLiveAnswerType: AnswerType | null;
     /**
      * Where an ambiguous MANUAL question lands when no explicit pattern matched
-     * (and the profile-aware fallback didn't claim it). `null` keeps the
+     * (and the plain fallback didn't claim it). `null` keeps the
      * existing unknown_answer floor.
      */
     fallbackManualAnswerType: AnswerType | null;
@@ -73,18 +74,16 @@ const NEUTRAL: ModeContextProfile = {
 
 /**
  * The priors table. Notes per mode:
- * - sales: ambiguous turns are sales conversation → sales_answer (which already
- *   forbids resume/jd/negotiation and requires custom_context+reference_files —
- *   exactly the "sales call doesn't need the resume" contract).
+ * - sales: ambiguous turns are sales conversation → sales_answer (which grounds
+ *   on the mode's documents — exactly the "sales call grounds on mode material"
+ *   contract).
  * - lecture: ambiguous turns are about the material → lecture_answer (requires
- *   reference_files, forbids resume/jd/negotiation).
+ *   documents + mode prompts by its layer table).
  * - team-meet / recruiting: ambiguous turns stay conversation-scoped →
- *   general_meeting_answer EXPLICITLY for manual too (no profile dump in a
- *   meeting context).
- * - technical-interview / looking-for-work / general: NEUTRAL — the planner's
- *   existing profile-aware fallback already routes candidate-directed questions
- *   to profile types (resume/JD grounded), which is the right behavior in an
- *   interview context; forcing a type here would only lose information.
+ *   general_meeting_answer EXPLICITLY for manual too.
+ * - technical-interview / looking-for-work / general: NEUTRAL — the plain
+ *   fallback already routes unanswered questions to general/meeting, grounded by
+ *   mode documents when an active mode has them.
  */
 export const MODE_CONTEXT_PROFILES: Record<ModeTemplateType, ModeContextProfile> = {
     'general': NEUTRAL,

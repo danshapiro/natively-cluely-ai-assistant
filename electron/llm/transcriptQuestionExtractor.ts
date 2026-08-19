@@ -12,21 +12,20 @@
 // (c) loses the speaker perspective — so an interviewer's "tell me about your
 // projects" could be answered as if the *assistant* were asked about *its* work.
 // Extracting the question deterministically lets us route context correctly
-// (run profile grounding on the real question) and answer in the candidate's
-// first-person voice.
+// (plan the real question, ground on the active mode's documents) and answer in
+// the user's first-person voice.
 //
-// Fully dynamic: no profile-, company-, or fixture-specific strings. Everything
+// Fully dynamic: no persona-, company- or fixture-specific strings. Everything
 // is derived from the transcript turns and generic question/role grammar.
+// Task 8: the question shapes are fully neutral (behavioral / technical /
+// follow_up / general) — there is no profile-era shape for
+// routing anymore.
 
 import { TranscriptTurn, cleanTranscript } from './transcriptCleaner';
 
 export type DetectedSpeaker = 'interviewer' | 'candidate' | 'unknown';
 
 export type ExtractedQuestionType =
-    | 'identity'        // name / who-are-you (about the candidate)
-    | 'profile_detail'  // projects / experience / skills / education / background
-    | 'jd_alignment'    // "why are you a good fit", role-fit
-    | 'negotiation'     // salary / compensation / offer
     | 'behavioral'      // "tell me about a time" / STAR
     | 'technical'       // explain / implement / how does X work
     | 'follow_up'       // "can you explain that in more detail" — depends on prior turn
@@ -39,7 +38,8 @@ export interface ExtractedQuestion {
     latestQuestion: string;
     /** Coarse shape used for context routing + answer framing. */
     questionType: ExtractedQuestionType;
-    /** True when the question refers back to a prior turn rather than standing alone. */
+    /** True when the question refers back to a prior turn rather than standing alone.
+     *  (neutral shapes only — see ExtractedQuestionType) */
     isFollowUp: boolean;
     /** Best-effort noun/topic the follow-up refers to (e.g. a project name said earlier). '' if none. */
     followUpTarget: string;
@@ -65,45 +65,6 @@ const FOLLOW_UP_MARKERS = /\b(that|this|it|those|these|the (project|one|system|a
 
 // Demonstrative-only openers that strongly imply a follow-up ("can you explain that?").
 const DEMONSTRATIVE_FOLLOW_UP = /\b(explain|elaborate on|tell me more about|go deeper into|expand on)\s+(that|this|it|those|these)\b/i;
-
-/**
- * Rewrite an interviewer's second-person question into the candidate's
- * first-person framing, e.g. "What are your projects?" → "What are my projects?".
- *
- * The KnowledgeOrchestrator's intent classifier and identity fast-paths are
- * built around the candidate asking about THEMSELVES ("my name", "my projects").
- * An interviewer says "your", so the same factual question would miss the
- * identity/profile routing. Normalizing the pronouns lets one orchestrator serve
- * both the manual ("what is my name?") and live-transcript ("what is your
- * name?") paths without duplicating routing logic.
- *
- * This is used ONLY to look up grounding facts — never shown to the user. Purely
- * pronoun-level and word-boundary matched; no profile/fixture-specific strings.
- */
-export function toCandidateFraming(question: string): string {
-    // Preserve intro idioms verbatim: "introduce yourself" / "tell me about
-    // yourself" are the exact phrases the orchestrator's INTRO_PATTERNS match to
-    // route a self-introduction. Rewriting "yourself"→"myself" there ("introduce
-    // myself") breaks intro detection and the name never grounds. Detect and
-    // keep these, rewriting only the rest.
-    const INTRO_IDIOM = /\b(introduce yourself|tell me about yourself|describe yourself|about yourself)\b/i;
-    if (INTRO_IDIOM.test(question)) {
-        // Leave the question essentially as-is — it's already a candidate-
-        // directed intro request the orchestrator understands.
-        return question;
-    }
-    return question
-        // possessive: your → my, yours → mine
-        .replace(/\byours\b/gi, 'mine')
-        .replace(/\byour\b/gi, 'my')
-        // subject/object: you → I (best-effort; orchestrator only keys off nouns
-        // + "my", so over-rewriting "you" is harmless and keeps phrasing natural)
-        .replace(/\byou'?ve\b/gi, "I've")
-        .replace(/\byou'?re\b/gi, 'I am')
-        .replace(/\byou\b/gi, 'I')
-        // reflexive
-        .replace(/\byourself\b/gi, 'myself');
-}
 
 // Capitalized words that are NOT meaningful follow-up targets even when they
 // appear capitalized (sentence-initial fillers, pronouns, common openers).
@@ -151,32 +112,9 @@ function pickSalientToken(text: string): string {
 function classifyType(q: string): ExtractedQuestionType {
     const t = q.toLowerCase();
 
-    // Identity: name / who-are-you / introduce-yourself variants.
-    // "your full name", "introduce yourself", "introduce yourself as a <role>" all
-    // require profile grounding — they're identity questions even without the
-    // exact phrase "what is your name".
-    if (/\b(your (full |first |last )?name|who are you|what'?s your name|what is your name)\b/.test(t)) return 'identity';
-    if (/\b(introduce yourself|tell me about yourself|describe yourself|about yourself)\b/.test(t)) return 'identity';
-    if (/\b(who (are|is) (the|this) (candidate|person|interviewee))\b/.test(t)) return 'identity';
-
-    // Negotiation
-    if (/\b(salary|compensation|comp|pay|package|ctc|equity|stock|bonus|offer|expectations? (for|on) (pay|salary|comp)|how much (do|are) you (expect|looking)|what are you (expecting|looking for)|notice period|joining date)\b/.test(t)) {
-        return 'negotiation';
-    }
-
-    // JD / role alignment
-    if (/\b(good fit|right fit|why (should we|do you want|are you interested)|fit for (this|the) (role|position|job)|why this (role|company|position)|what makes you|why you)\b/.test(t)) {
-        return 'jd_alignment';
-    }
-
     // Behavioral / STAR
     if (/\b(tell me about a time|describe a (situation|time)|give me an example of a time|when have you|a time when you|walk me through a (time|situation)|how did you handle|conflict|challenge you faced)\b/.test(t)) {
         return 'behavioral';
-    }
-
-    // Profile detail: projects / experience / skills / education / background
-    if (/\b(your )?(projects?|side projects?|experience|work history|background|skills?|tech stack|education|degree|studied|university|college|achievements?|certifications?|what have you (built|worked on|done))\b/.test(t)) {
-        return 'profile_detail';
     }
 
     // Technical / conceptual

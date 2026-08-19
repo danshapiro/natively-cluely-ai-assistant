@@ -70,7 +70,7 @@ const hasExactMarkdownSectionOrder = (answer: string): boolean => {
 };
 
 const containsForbiddenCodingContext = (answer: string): boolean =>
-  /\b(resume|job description|salary|compensation|negotiation|Iago|as an AI|AI assistant)\b/i.test(answer);
+  /\b(Iago|as an AI|AI assistant)\b/i.test(answer);
 
 /**
  * Deterministic, content-free coding scaffold for IMMEDIATE display while the

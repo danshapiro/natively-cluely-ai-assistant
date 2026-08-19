@@ -61,7 +61,7 @@ describe('#6 — runWhatShouldISay captures ONE mode snapshot at t0 and threads 
   });
 
   test('the parallel mode-context prefetch is pinned to the t0 mode id', () => {
-    assert.match(body, /buildRetrievedActiveModeContextBlockHybrid\(\s*preparedTranscript, preparedTranscript, 1800, undefined, true, snapshotModeInfo\?\.id,/,
+    assert.match(body, /buildRetrievedActiveModeContextBlock\(\{\s*modeId: snapshotModeInfo\?\.id,/,
       'the prefetched retrieval must pin the snapshot mode id');
   });
 });
@@ -74,7 +74,7 @@ describe('#9 — the live IntelligenceTrace is correlated with the latency trace
 
   test('wtaTrace.setCorrelation is called with the shared requestId + ids only', () => {
     assert.match(body, /wtaTrace\.setCorrelation\(\{/, 'the engine trace must be correlated');
-    assert.match(body, /requestId: trace\.requestId/, 'must share the PiLatencyTrace requestId');
+    assert.match(body, /requestId: trace\.requestId/, 'must share the AnswerLatencyTrace requestId');
     assert.match(body, /surface: 'what_to_answer'/, 'must mark the surface');
     assert.match(body, /modeId: snapshotModeId/, 'must carry the mode marker');
     assert.match(body, /meetingId: meetingMarker/, 'must carry the meeting marker');

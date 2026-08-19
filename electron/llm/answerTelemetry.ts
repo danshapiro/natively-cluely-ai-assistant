@@ -1,11 +1,12 @@
-// electron/llm/piTelemetry.ts
+// electron/llm/answerTelemetry.ts
 //
-// Marker-only telemetry for Profile Intelligence + live SessionMemory (release
-// 2026-06-07c). Emits STRUCTURED EVENTS with NON-SENSITIVE markers only — answer
-// types, modes, route sources, recalled KINDS (never values), age buckets, timings,
-// flag/rollout state, provider error classes, validator codes. It NEVER receives or
-// records raw resume / JD / salary / transcript / custom context / answer text / API
-// keys.
+// Marker-only telemetry for the answer pipeline + live SessionMemory (renamed
+// from the profile-era telemetry ring in Task 8 — modes/profile unification removed the Profile
+// Intelligence product, and runtime observability goes neutral with it). Emits
+// STRUCTURED EVENTS with NON-SENSITIVE markers only — answer types, modes, route
+// sources, recalled KINDS (never values), age buckets, timings, flag/rollout
+// state, provider error classes, validator codes. It NEVER receives or records
+// raw document / transcript / answer text / API keys.
 //
 // Privacy is enforced two ways:
 //   1. The PUBLIC event payloads below are typed to marker fields only.
@@ -13,14 +14,14 @@
 //      string value looks like sensitive content (so a careless caller can't leak).
 //
 // By default events are buffered in-memory (bounded ring) and a marker line is logged
-// only when IAGO_PI_TELEMETRY_DEBUG=true. A sink can be registered (e.g. to ship
+// only when IAGO_ANSWER_TELEMETRY_DEBUG=true. A sink can be registered (e.g. to ship
 // to an analytics backend) — the sink only ever sees scrubbed marker payloads.
 
-export type PiTelemetryEvent =
-  | 'pi_answer_plan_created'
-  | 'pi_context_policy_applied'
-  | 'pi_candidate_sanitizer_applied'
-  | 'pi_provider_error_classified'
+export type AnswerTelemetryEvent =
+  | 'answer_plan_created'
+  | 'answer_context_applied'
+  | 'answer_sanitizer_applied'
+  | 'provider_error_classified'
   | 'wta_question_extracted'
   | 'wta_live_session_memory_enabled'
   | 'wta_live_followup_resolved'
@@ -28,37 +29,36 @@ export type PiTelemetryEvent =
   | 'session_memory_recall_attempted'
   | 'session_memory_recall_succeeded'
   | 'session_memory_recall_blocked_by_mode'
-  | 'session_memory_sensitive_comp_blocked'
   | 'session_memory_correction_applied'
   | 'session_memory_stale_context_rejected'
   | 'provider_fallback_used'
   | 'provider_zero_token_empty'
   | 'first_useful_token_recorded'
-  // Manual regression 2026-06-12: final-boundary answer polish markers.
-  | 'pi_scaffold_compressed'
-  | 'pi_answer_repeated'
+  // Final-boundary answer polish markers.
+  | 'answer_scaffold_compressed'
+  | 'answer_repeated'
   // Groq-scout E2E sprint 2026-06-14: assistant-voice identity/refusal misfire guard.
-  | 'pi_assistant_voice_misfire_repaired';
+  | 'assistant_voice_misfire_repaired';
 
-export interface PiTelemetryRecord {
-  event: PiTelemetryEvent;
+export interface AnswerTelemetryRecord {
+  event: AnswerTelemetryEvent;
   /** Marker fields only — no raw content. */
   data: Record<string, unknown>;
 }
 
-type Sink = (rec: PiTelemetryRecord) => void;
+type Sink = (rec: AnswerTelemetryRecord) => void;
 
 // ALLOWLIST of marker keys (code-review 2026-06-07c HIGH: a denylist can't guarantee
 // "a careless caller can't leak" — a new entity/free-text field would slip through).
 // Only these keys are ever emitted; ANYTHING else is dropped, so a future caller that
-// passes `recalledEntity`/`entity`/`jdText`/`question` can never leak raw content.
+// passes `recalledEntity`/`entity`/`question` can never leak raw content.
 const ALLOWED_KEYS = new Set<string>([
   // routing / answer markers
-  'event', 'answerType', 'mode', 'surface', 'routeSource', 'profilePolicy', 'isCoding',
+  'event', 'answerType', 'mode', 'surface', 'routeSource', 'isCoding',
   'reason', 'via', 'resolved', 'questionType', 'detectedSpeaker', 'isFollowUp', 'answerStyle',
   // session-memory markers (KIND/bucket only — never the value)
   'recalledKind', 'memoryKind', 'ageBucket', 'memItemCount', 'memNotes', 'memSize',
-  'resolvedFollowup', 'isClarification', 'blockedByMode', 'compBlocked', 'correctionApplied',
+  'resolvedFollowup', 'isClarification', 'blockedByMode', 'correctionApplied',
   'staleRejected', 'crossMode',
   // flag / rollout markers
   'enabled', 'rolloutPercent', 'bucket', 'killSwitch', 'flagState', 'flagReason',
@@ -73,7 +73,7 @@ const ALLOWED_KEYS = new Set<string>([
   'speakabilityClass',
 ]);
 // Even for an allowed key, a string value is bounded + must look like a marker label
-// (no free-text, no salary/PII numbers). Defense-in-depth on top of the allowlist.
+// (no free-text, no money/PII numbers). Defense-in-depth on top of the allowlist.
 const SENSITIVE_VALUE_RE = /\b\d{2,3}\s?k\b|\b\d{1,3}\s?(?:lpa|lakh)\b|[$£€]\s?\d|\b\d{4,}\b|\b\d{3}[-.\s]\d{2}[-.\s]\d{4}\b/i;
 const MARKER_VALUE_RE = /^[\w .:_/+-]{1,48}$/; // short label shape only
 const MAX_STRING_LEN = 48;
@@ -84,7 +84,7 @@ function safeStringValue(v: string): boolean {
 
 /**
  * Keep ONLY allow-listed marker keys with marker-shaped values. Pure. This is the
- * privacy backstop: raw resume/JD/salary/transcript/answer/PII can never pass because
+ * privacy backstop: raw document/transcript/answer/PII text can never pass because
  * (a) their keys aren't allow-listed and (b) free-text/number values are rejected even
  * under an allowed key.
  */
@@ -107,33 +107,33 @@ export function scrubTelemetry(data: Record<string, unknown>): Record<string, un
 
 const RING_MAX = 500;
 
-class PiTelemetry {
-  private ring: PiTelemetryRecord[] = [];
+class AnswerTelemetry {
+  private ring: AnswerTelemetryRecord[] = [];
   private sink: Sink | null = null;
 
   /** Register a sink (e.g. analytics shipper). Receives only scrubbed marker payloads. */
   setSink(sink: Sink | null): void { this.sink = sink; }
 
-  emit(event: PiTelemetryEvent, data: Record<string, unknown> = {}): void {
-    const rec: PiTelemetryRecord = { event, data: scrubTelemetry(data) };
+  emit(event: AnswerTelemetryEvent, data: Record<string, unknown> = {}): void {
+    const rec: AnswerTelemetryRecord = { event, data: scrubTelemetry(data) };
     this.ring.push(rec);
     if (this.ring.length > RING_MAX) this.ring.shift();
     try { this.sink?.(rec); } catch { /* sink must never break the hot path */ }
     let debug = false;
-    try { debug = (process.env.IAGO_PI_TELEMETRY_DEBUG || '').trim().toLowerCase() === 'true'; } catch { /* ignore */ }
+    try { debug = (process.env.IAGO_ANSWER_TELEMETRY_DEBUG || '').trim().toLowerCase() === 'true'; } catch { /* ignore */ }
     if (debug) {
       // eslint-disable-next-line no-console
-      console.log(`[piTelemetry] ${event}`, rec.data);
+      console.log(`[answerTelemetry] ${event}`, rec.data);
     }
   }
 
   /** Recent buffered events (diagnostics/tests). */
-  recent(n = 50): PiTelemetryRecord[] { return this.ring.slice(-n); }
+  recent(n = 50): AnswerTelemetryRecord[] { return this.ring.slice(-n); }
   /** Clear the buffer (tests). */
   reset(): void { this.ring = []; }
 }
 
-export const piTelemetry = new PiTelemetry();
+export const answerTelemetry = new AnswerTelemetry();
 
 /** Bucket an age (seconds) into a coarse marker — never the raw value. */
 export function ageBucket(seconds: number | null | undefined): string {

@@ -1,0 +1,10 @@
+{
+  "event": "Spring Community Robotics Workshop",
+  "volunteerLead": "Priya N.",
+  "roles": [
+    { "role": "registration", "assignee": "Theo" },
+    { "role": "kit-station-a", "assignee": "Marta" },
+    { "role": "kit-station-b", "assignee": "Jules" },
+    { "role": "photography", "assignee": "Sam" }
+  ]
+}

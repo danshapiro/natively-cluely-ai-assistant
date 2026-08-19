@@ -8,17 +8,15 @@
 // profile-, company-, or fixture-specific strings.
 //
 // PRIVACY: returns short TOKENS only (a name, a skill, an owner) — never the raw
-// turn beyond a decision summary the caller already has. Salary/comp values are
-// detected here so SessionMemory can gate them; the value text is the caller's
-// transcript, not re-derived private data.
+// turn beyond a decision summary the caller already has. There is NO special
+// sensitive-value lane (Task 8 removed the comp lane): every extracted token is an
+// ordinary memory item gated only by the SessionMemory mode-boundary table.
 
 import type { MemoryItemKind } from './SessionMemory';
 
 export interface ExtractedEntity {
   kind: MemoryItemKind;
   value: string;
-  /** True when the value looks like compensation (so the caller gates it). */
-  sensitive?: boolean;
 }
 
 // CamelCase tokens that are actually SKILLS/tech, not project names.
@@ -38,9 +36,6 @@ const STOP_PROPER = new Set([
 ]);
 const SKILL_RE = /\b(Python|SQL|TypeScript|JavaScript|React|Node|Go|Rust|FastAPI|Django|Flask|GraphQL|AWS|GCP|Azure|Docker|Kubernetes|Tableau|Power\s?BI|Excel|Pandas|NumPy|Spark|Hadoop|Kafka|Redis|TensorFlow|PyTorch)\b/i;
 const TOPIC_RE = /\b(amortized analysis|dynamic programming|graph traversal|hashing|BFS|DFS|recursion|big[- ]?o|complexity|rate limiting|caching|consistency|sharding|normalization|oauth|jwt)\b/i;
-// Salary / comp value detector — used to flag sensitive notes so SessionMemory
-// auto-promotes them to `comp` (gated to negotiation).
-const SALARY_VALUE_RE = /\b\d{2,3}\s?k\b|\b\d{1,3}\s?(?:lpa|lakh|lakhs)\b|[$£€]\s?\d|\b\d{3,}\s?(?:per|\/)\s?(?:year|yr|annum|month)\b|\b(?:base salary|expected (?:salary|comp|ctc|package)|total comp(?:ensation)?|equity grant|rsus?|signing bonus|ctc)\b/i;
 
 /**
  * Extract salient entities from one turn's text. `speakerRole` lets us treat a short
@@ -50,9 +45,6 @@ export function extractTranscriptEntities(text: string, speakerRole?: 'interview
   const out: ExtractedEntity[] = [];
   const t = String(text || '');
   if (!t.trim()) return out;
-
-  // Compensation FIRST — any comp-looking value is tagged sensitive (caller gates it).
-  if (SALARY_VALUE_RE.test(t)) out.push({ kind: 'comp', value: t.trim().slice(0, 80), sensitive: true });
 
   // skills (before CamelCase so a CamelCase skill like TypeScript isn't a "project")
   const skill = t.match(SKILL_RE);
@@ -97,9 +89,9 @@ export function isCorrectionTurn(text: string): boolean {
   return /\b(actually|correction|instead|let'?s use|moved to|scratch that|i meant)\b/i.test(String(text || ''));
 }
 
-/** Does the question explicitly invite cross-mode profile recall in coding/etc?
- * Anchored to a PROFILE/PROJECT object (code-review 2026-06-07c) so a benign "in
- * college" / "in the project structure" doesn't falsely relax the boundary. */
+/** Does the question explicitly invite cross-mode recall of prior session context in
+ * coding/etc? Anchored to a project/context object (code-review 2026-06-07c) so a
+ * benign "in college" / "in the project structure" doesn't falsely relax the boundary. */
 export function isExplicitCrossModeInvite(text: string): boolean {
   const t = String(text || '');
   return /\b(use|using|with|in|from)\s+(my|your|this|that|the)\s+(iago|project|portfolio|own (project|code|app))\b/i.test(t)

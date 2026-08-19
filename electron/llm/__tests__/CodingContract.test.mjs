@@ -338,7 +338,7 @@ Space Complexity: $O(N)$ for the output list.
   });
   test('repair does NOT leak resume/JD/negotiation context', () => {
     const md = repairCodingMarkdown('```python\nx=1\n```', 'odd even');
-    assert.doesNotMatch(md, /\b(resume|job description|salary|compensation|negotiation)\b/i);
+    assert.doesNotMatch(md, /\b(payment|salary|compensation)\b/i);
   });
 });
 
@@ -381,7 +381,7 @@ describe('validateCodingMarkdown rejects malformed answers', () => {
 // ── 7. validateAnswerStructure is a no-op for non-coding types ───────────────
 describe('validateAnswerStructure gating', () => {
   test('non-coding answer types are not forced into the coding contract', () => {
-    const v = validateAnswerStructure('identity_answer', 'My name is Alex.');
+    const v = validateAnswerStructure('follow_up_answer', 'Let me expand on that.');
     assert.equal(v.ok, true);
     assert.deepEqual(v.missingSections, []);
   });
@@ -413,9 +413,10 @@ describe('planAnswer coding routing + scaffold + isolation', () => {
       assert.ok(isCodingAnswerType(plan.answerType));
       assert.equal(plan.shouldShowImmediateScaffold, true, 'coding should scaffold');
     });
-    test(`"${q}" forbids resume/JD/negotiation/custom/reference`, () => {
+    test(`"${q}" forbids the mode-grounding layers`, () => {
+      // Task 8: the only leak boundary left is documents + user_prompt.
       const plan = planFor(q);
-      for (const layer of ['resume', 'jd', 'negotiation', 'custom_context', 'reference_files']) {
+      for (const layer of ['documents', 'user_prompt']) {
         assert.ok(plan.forbiddenContextLayers.includes(layer), `"${q}" must forbid ${layer}`);
       }
     });
@@ -427,8 +428,8 @@ describe('planAnswer coding routing + scaffold + isolation', () => {
     assert.equal(planFor('design a url shortener').shouldShowImmediateScaffold, true);
   });
 
-  test('identity / non-coding do NOT scaffold', () => {
-    assert.equal(shouldScaffold('identity_answer'), false);
+  test('non-coding answer types do NOT scaffold', () => {
+    assert.equal(shouldScaffold('general_meeting_answer'), false);
     assert.equal(planFor('what is my name?', 'manual_input').shouldShowImmediateScaffold, false);
   });
 
@@ -441,10 +442,10 @@ describe('planAnswer coding routing + scaffold + isolation', () => {
 
 // ── 9. CONTEXT-ISOLATION-CODING regression (release-blocking) ────────────────
 describe('CONTEXT-ISOLATION-CODING', () => {
-  test('coding plans never require resume/jd/negotiation layers', () => {
+  test('coding plans never require the mode-grounding layers', () => {
     for (const q of ['write code for odd even', 'two sum', 'binary search']) {
       const plan = planFor(q, 'manual_input');
-      for (const layer of ['resume', 'jd', 'negotiation']) {
+      for (const layer of ['documents', 'user_prompt']) {
         assert.ok(!plan.requiredContextLayers.includes(layer), `"${q}" must not REQUIRE ${layer}`);
       }
     }

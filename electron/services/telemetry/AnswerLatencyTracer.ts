@@ -1,20 +1,23 @@
 import { telemetryService } from './TelemetryService';
 
 /**
- * PiLatencyTrace — one per live Profile-Intelligence request (manual answer or
+ * AnswerLatencyTrace — one per live answer request (manual answer or
  * "What to answer?"). Records the full click→render path as a sequence of
  * milestones, each carrying the elapsed-ms-from-start so the live trace can be
  * reconstructed offline. Emits one telemetry event per milestone (non-blocking,
  * never throws). Privacy: callers pass METADATA only (counts/sizes/hashes/
  * provider/model/timings) — the TelemetryService sanitizer strips any raw
- * content key, but the contract here is "no raw resume/JD/custom/persona/
- * negotiation/transcript text, ever".
+ * content key, but the contract here is "no raw document/transcript text, ever".
+ *
+ * (Renamed from the profile-era latency tracer in Task 8 — modes/profile
+ * unification removed
+ * the Profile Intelligence product the old name referred to.)
  *
  * The trace is also queryable in-process (`snapshot()`) so the eval harnesses /
  * debug-metadata path can attach the timings object to their reports without
  * re-reading the JSONL log.
  */
-export type PiMilestone =
+export type AnswerMilestone =
   | 'question_submitted'
   | 'what_to_answer_clicked'
   | 'transcript_window_loaded'
@@ -62,7 +65,7 @@ function monotonicNow(): number {
   return Date.now();
 }
 
-export interface PiTraceInit {
+export interface AnswerTraceInit {
   /** 'manual' (typed question) or 'what_to_answer' (overlay action). */
   source: 'manual' | 'what_to_answer' | 'system';
   sessionId?: string;
@@ -71,9 +74,9 @@ export interface PiTraceInit {
   requestId?: string;
 }
 
-export class PiLatencyTrace {
+export class AnswerLatencyTrace {
   private readonly t0: number;
-  private readonly source: PiTraceInit['source'];
+  private readonly source: AnswerTraceInit['source'];
   private readonly sessionId?: string;
   private readonly modeId?: string;
   readonly requestId: string;
@@ -81,12 +84,12 @@ export class PiLatencyTrace {
   private firstUsefulEmitted = false;
   private static counter = 0;
 
-  constructor(init: PiTraceInit) {
+  constructor(init: AnswerTraceInit) {
     this.t0 = monotonicNow();
     this.source = init.source;
     this.sessionId = init.sessionId;
     this.modeId = init.modeId;
-    this.requestId = init.requestId ?? `pi_${Math.round(this.t0)}_${++PiLatencyTrace.counter}`;
+    this.requestId = init.requestId ?? `ans_${Math.round(this.t0)}_${++AnswerLatencyTrace.counter}`;
   }
 
   /** ms elapsed since the trace started. */
@@ -99,7 +102,7 @@ export class PiLatencyTrace {
    * milestone's elapsed-from-start is stored under timings[milestone] and
    * emitted as the event's durationMs.
    */
-  mark(milestone: PiMilestone, props?: Record<string, unknown>): number {
+  mark(milestone: AnswerMilestone, props?: Record<string, unknown>): number {
     const elapsed = this.elapsedMs();
     // Keep the FIRST occurrence for idempotent milestones (first_useful_token
     // can be attempted per-chunk; only the first matters).
@@ -136,7 +139,7 @@ export class PiLatencyTrace {
 
   /**
    * Print a human-readable per-stage breakdown to the console — gated behind
-   * MEASURE_LATENCY=true (or PI_LATENCY_TRACE=true) so it's a deliberate
+   * MEASURE_LATENCY=true (or ANSWER_LATENCY_TRACE=true) so it's a deliberate
    * diagnostic, never production noise. Shows BOTH the elapsed-from-start AND
    * the delta between consecutive milestones, so it's obvious where the wall
    * time actually goes (pre-work vs prompt-build vs provider TTFT vs stream).
@@ -145,7 +148,7 @@ export class PiLatencyTrace {
   finish(extra?: Record<string, unknown>): void {
     const on = (() => {
       try {
-        return process.env.MEASURE_LATENCY === 'true' || process.env.PI_LATENCY_TRACE === 'true';
+        return process.env.MEASURE_LATENCY === 'true' || process.env.ANSWER_LATENCY_TRACE === 'true';
       } catch { return false; }
     })();
     if (!on) return;
@@ -155,7 +158,7 @@ export class PiLatencyTrace {
     const entries = Object.entries(this.timings).sort((a, b) => a[1] - b[1]);
     const total = this.elapsedMs();
     const lines: string[] = [];
-    lines.push(`\n┌─ PI LATENCY TRACE (${this.source}, req=${this.requestId}) ─ total ${total}ms`);
+    lines.push(`\n┌─ ANSWER LATENCY TRACE (${this.source}, req=${this.requestId}) ─ total ${total}ms`);
     let prev = 0;
     let firstUseful: number | null = null;
     for (const [name, at] of entries) {

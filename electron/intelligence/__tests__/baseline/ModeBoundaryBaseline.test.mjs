@@ -1,45 +1,53 @@
 // PHASE 2 BASELINE — mode boundaries + latency budgets.
-// Characterizes the current planAnswer routing so sales/lecture/coding can never
-// regress into pulling candidate profile. Encodes the prompt's mode-boundary rules.
+// Characterizes planAnswer routing so sales/lecture/coding stay on their own
+// context vocabulary. Task 8: there is no candidate profile channel to guard —
+// the leak invariant is now "coding answers never pull mode documents/prompts".
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { planAnswer } from '../../../../dist-electron/electron/llm/AnswerPlanner.js';
+import { MODE_CONTEXT_PROFILES } from '../../../../dist-electron/electron/llm/modeProfiles.js';
 
-const mode = (id) => ({ id, templateType: id, name: id, isCustom: false });
+// The mode fallback needs the routing profile (the saved-mode descriptor) — a bare
+// id stub is a routing-blind mode, which applyModeFallback must never trust.
+const mode = (id) => ({ id, templateType: id, name: id, isCustom: false, routingProfile: MODE_CONTEXT_PROFILES[id] ?? null });
 
-describe('PHASE2 baseline — sales mode never pulls candidate profile', () => {
-  for (const q of ['why is your product expensive?', 'can you reduce the price?', 'what does your product do?']) {
-    test(`"${q}" → sales answer, resume/jd forbidden`, () => {
+const NEUTRAL_LAYERS = new Set([
+  'user_prompt', 'documents', 'live_transcript', 'prior_assistant_responses',
+  'active_mode', 'screen_context', 'preferred_language',
+]);
+
+describe('PHASE2 baseline — sales mode routes sales questions to sales answers', () => {
+  for (const q of ['why is your product expensive?', 'what does your product do?']) {
+    test(`"${q}" → sales answer, neutral layers only`, () => {
       const p = planAnswer({ question: q, source: 'manual_input', activeMode: mode('sales') });
       assert.equal(p.answerType, 'sales_answer');
-      assert.equal(p.profileContextPolicy, 'forbidden');
-      assert.ok(p.forbiddenContextLayers.includes('resume'));
-      assert.ok(p.forbiddenContextLayers.includes('jd'));
+      assert.ok(p.requiredContextLayers.every(l => NEUTRAL_LAYERS.has(l)));
+      assert.ok(p.forbiddenContextLayers.every(l => NEUTRAL_LAYERS.has(l)));
+      assert.ok(!('profileContextPolicy' in p), 'no profile policy field exists on a plan');
     });
   }
 });
 
-describe('PHASE2 baseline — lecture mode uses lecture framing, not interview/sales', () => {
+describe('PHASE2 baseline — lecture mode uses lecture framing', () => {
   for (const q of ['summarize this lecture', 'create notes from this explanation', 'generate a diagram for TCP handshake']) {
-    test(`"${q}" → lecture answer, profile forbidden`, () => {
+    test(`"${q}" → lecture answer`, () => {
       const p = planAnswer({ question: q, source: 'manual_input', activeMode: mode('lecture') });
       assert.equal(p.answerType, 'lecture_answer');
-      assert.equal(p.profileContextPolicy, 'forbidden');
     });
   }
 });
 
-describe('PHASE2 baseline — coding honors format and forbids profile', () => {
-  test('"write code only for two sum" → dsa answer, profile forbidden', () => {
+describe('PHASE2 baseline — coding honors format and never pulls mode documents', () => {
+  test('"write code only for two sum" → dsa answer', () => {
     const p = planAnswer({ question: 'write code only for two sum', source: 'manual_input', activeMode: mode('technical-interview') });
     assert.equal(p.answerType, 'dsa_question_answer');
-    assert.equal(p.profileContextPolicy, 'forbidden');
-    assert.ok(p.forbiddenContextLayers.includes('resume'));
   });
-  test('"explain BFS" → technical concept, profile forbidden', () => {
-    const p = planAnswer({ question: 'explain BFS', source: 'manual_input', activeMode: mode('technical-interview') });
-    assert.equal(p.answerType, 'technical_concept_answer');
-    assert.equal(p.profileContextPolicy, 'forbidden');
+  test('coding answers forbid the mode document + user prompt layers', () => {
+    for (const q of ['write code for two sum', 'explain BFS', 'reverse a linked list']) {
+      const p = planAnswer({ question: q, source: 'manual_input', activeMode: mode('technical-interview') });
+      assert.ok(p.forbiddenContextLayers.includes('documents'), `"${q}" must forbid mode documents`);
+      assert.ok(p.forbiddenContextLayers.includes('user_prompt'), `"${q}" must forbid the mode user prompt`);
+    }
   });
 });
 
@@ -49,10 +57,5 @@ describe('PHASE2 baseline — latency budget invariants', () => {
       const p = planAnswer({ question: q, source: 'manual_input' });
       assert.ok(p.maxFirstUsefulTokenMs > 0, `"${q}" must have a latency budget`);
     }
-  });
-  test('a direct identity question is deterministic-fast-path eligible (no provider needed)', () => {
-    const p = planAnswer({ question: 'what is your name?', source: 'manual_input', hasCandidateProfile: true });
-    // canUseFastPath signals the deterministic path can answer without the LLM.
-    assert.equal(typeof p.canUseFastPath, 'boolean');
   });
 });

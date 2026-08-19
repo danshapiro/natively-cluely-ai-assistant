@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const m = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/llm/index.js')).href);
-const { resolveLiveSessionMemoryConfig, isLiveSessionMemoryEnabled, sessionBucket, __resetLiveSessionMemoryCache, piTelemetry, scrubTelemetry, ageBucket } = m;
+const { resolveLiveSessionMemoryConfig, isLiveSessionMemoryEnabled, sessionBucket, __resetLiveSessionMemoryCache, answerTelemetry, scrubTelemetry, ageBucket } = m;
 
 // NOTE: deliberately does NOT mutate NODE_ENV or BENCHMARK_MODEL — those are read by
 // other test files running concurrently (node:test parallelizes across files), so
@@ -121,15 +121,15 @@ describe('Rollout — flag OFF/ON helper parity', () => {
 });
 
 describe('Telemetry — marker only, no sensitive content', () => {
-  beforeEach(() => piTelemetry.reset());
+  beforeEach(() => answerTelemetry.reset());
   test('scrubTelemetry is an ALLOWLIST — keeps markers, drops everything else', () => {
     const out = scrubTelemetry({
-      answerType: 'project_answer', mode: 'technical-interview',
+      answerType: 'follow_up_answer', mode: 'technical-interview',
       resume: 'John Doe, 10 years...', transcript: 'long convo', salary: '250k',
       answerText: 'the full answer body', apiKey: 'AQ.secret', prompt: 'system prompt',
       recalledValue: 'Iago', entityValue: 'Iago',
     });
-    assert.equal(out.answerType, 'project_answer');
+    assert.equal(out.answerType, 'follow_up_answer');
     assert.equal(out.mode, 'technical-interview');
     for (const k of ['resume', 'transcript', 'salary', 'answerText', 'apiKey', 'prompt', 'recalledValue', 'entityValue']) {
       assert.ok(!(k in out), `${k} must be dropped`);
@@ -137,12 +137,12 @@ describe('Telemetry — marker only, no sensitive content', () => {
   });
   test('scrubTelemetry drops the code-review HIGH leak vectors (recalledEntity/entity/jdText/bare-number/PII)', () => {
     const out = scrubTelemetry({
-      answerType: 'project_answer',
+      answerType: 'follow_up_answer',
       recalledEntity: 'Project Phoenix', entity: 'Acme Corp acquisition',
       jdText: 'we need a senior engineer', comp2: '120000', note: 'wants 95000 base',
       label: 'John Smith SSN 123-45-6789', city: '42 Baker Street', question: 'what is my SSN?',
     });
-    assert.equal(out.answerType, 'project_answer');
+    assert.equal(out.answerType, 'follow_up_answer');
     for (const k of ['recalledEntity', 'entity', 'jdText', 'comp2', 'note', 'label', 'city', 'question']) {
       assert.ok(!(k in out), `${k} (leak vector) must be dropped by the allowlist`);
     }
@@ -163,8 +163,8 @@ describe('Telemetry — marker only, no sensitive content', () => {
     assert.equal(out.mode, 'sales');
   });
   test('emit stores a scrubbed record', () => {
-    piTelemetry.emit('session_memory_recall_succeeded', { recalledKind: 'project', ageBucket: '60min+', recalledValue: 'Iago' });
-    const recent = piTelemetry.recent(5);
+    answerTelemetry.emit('session_memory_recall_succeeded', { recalledKind: 'project', ageBucket: '60min+', recalledValue: 'Iago' });
+    const recent = answerTelemetry.recent(5);
     const rec = recent[recent.length - 1];
     assert.equal(rec.event, 'session_memory_recall_succeeded');
     assert.equal(rec.data.recalledKind, 'project');
@@ -181,25 +181,25 @@ describe('Telemetry — marker only, no sensitive content', () => {
   // ── Fix D: speakabilityClass is allow-listed but still value-gated ───────────
   test('speakabilityClass marker is KEPT (allow-listed + marker-shaped value)', () => {
     for (const cls of ['exempt', 'over_budget', 'over_soft', 'standard']) {
-      const out = scrubTelemetry({ speakabilityClass: cls, answerType: 'experience_answer' });
+      const out = scrubTelemetry({ speakabilityClass: cls, answerType: 'sales_answer' });
       assert.equal(out.speakabilityClass, cls, `${cls} must survive the allowlist`);
     }
   });
   test('speakabilityClass with a SENSITIVE value is DROPPED (privacy backstop holds)', () => {
-    const out = scrubTelemetry({ speakabilityClass: '$120k secret', answerType: 'experience_answer' });
+    const out = scrubTelemetry({ speakabilityClass: '$120k secret', answerType: 'sales_answer' });
     assert.ok(!('speakabilityClass' in out), 'a salary/PII-shaped value must be dropped even under an allowed key');
-    assert.equal(out.answerType, 'experience_answer');
+    assert.equal(out.answerType, 'sales_answer');
   });
   test('speakabilityClass with free-text is DROPPED (marker-shape backstop holds)', () => {
     const out = scrubTelemetry({ speakabilityClass: 'this answer was way too long to say aloud in an interview', mode: 'sales' });
     assert.ok(!('speakabilityClass' in out), 'long free-text rejected even under an allowed key');
     assert.equal(out.mode, 'sales');
   });
-  test('emit("pi_context_policy_applied", {via, speakabilityClass}) stores a scrubbed marker', () => {
-    piTelemetry.emit('pi_context_policy_applied', { answerType: 'experience_answer', via: 'speakability_measured', speakabilityClass: 'over_budget', markerCount: 130 });
-    const recent = piTelemetry.recent(5);
+  test('emit("answer_context_applied", {via, speakabilityClass}) stores a scrubbed marker', () => {
+    answerTelemetry.emit('answer_context_applied', { answerType: 'sales_answer', via: 'speakability_measured', speakabilityClass: 'over_budget', markerCount: 130 });
+    const recent = answerTelemetry.recent(5);
     const rec = recent[recent.length - 1];
-    assert.equal(rec.event, 'pi_context_policy_applied');
+    assert.equal(rec.event, 'answer_context_applied');
     assert.equal(rec.data.via, 'speakability_measured');
     assert.equal(rec.data.speakabilityClass, 'over_budget');
     assert.equal(rec.data.markerCount, 130);

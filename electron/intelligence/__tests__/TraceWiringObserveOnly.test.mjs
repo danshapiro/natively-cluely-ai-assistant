@@ -57,8 +57,8 @@ describe('IntelligenceTrace Phase-1 wiring observe-only contract', () => {
     let iTrace = beginTrace('');
     iTrace = beginTrace('introduce yourself for this backend role');
     iTrace
-      .setRouting({ source: 'manual_input', mode: 'technical-interview', answerType: 'identity_answer' })
-      .noteContext({ source: 'profile_tree', trustLevel: 'high', requested: true, retrieved: true, included: true, reason: 'manual_fast_path' });
+      .setRouting({ source: 'manual_input', mode: 'technical-interview', answerType: 'general_meeting_answer' })
+      .noteContext({ source: 'documents', trustLevel: 'low', requested: true, retrieved: true, included: true, reason: 'mode_grounding' });
     commitTrace(iTrace);
     assert.equal(recentTraces().length, 0, 'flag OFF must buffer zero traces');
   });
@@ -87,18 +87,18 @@ describe('IntelligenceTrace Phase-1 wiring observe-only contract', () => {
   // ── (b) FLAG ON — exactly one record, correct fields, privacy preserved ───────
   test('FLAG ON: manual begin→setRouting→commit yields EXACTLY ONE record (right type/source, 12-char hash, no raw query)', () => {
     setTraceFlag(true);
-    const RAW_QUERY = 'what is my expected salary range for the senior backend role';
+    const RAW_QUERY = 'what is the pricing model for the enterprise tier';
     let iTrace = beginTrace('');           // hoisted NOOP
     iTrace = beginTrace(RAW_QUERY);        // real trace after planAnswer
-    iTrace.setRouting({ source: 'manual_input', mode: 'sales', answerType: 'negotiation_answer' });
-    iTrace.noteContext({ source: 'profile_tree', trustLevel: 'high', requested: true, retrieved: true, included: true, reason: 'manual_fast_path' });
+    iTrace.setRouting({ source: 'manual_input', mode: 'sales', answerType: 'sales_answer' });
+    iTrace.noteContext({ source: 'documents', trustLevel: 'low', requested: true, retrieved: true, included: true, reason: 'mode_grounding' });
     commitTrace(iTrace);
 
     const recs = recentTraces();
     assert.equal(recs.length, 1, 'flag ON must buffer exactly one record per committed answer');
     const rec = recs[0];
     assert.equal(rec.source, 'manual_input');
-    assert.equal(rec.answerType, 'negotiation_answer');
+    assert.equal(rec.answerType, 'sales_answer');
     assert.equal(rec.mode, 'sales');
     assert.equal(typeof rec.queryHash, 'string');
     assert.equal(rec.queryHash.length, 12, 'queryHash must be a 12-char sha256 prefix');
@@ -107,10 +107,10 @@ describe('IntelligenceTrace Phase-1 wiring observe-only contract', () => {
     // PRIVACY: the raw query (and the salient salary phrase) must never appear.
     const serialized = JSON.stringify(rec);
     assert.ok(!serialized.includes(RAW_QUERY), 'raw query text must never be stored');
-    assert.ok(!serialized.includes('salary'), 'no raw query substring may leak into the record');
+    assert.ok(!serialized.includes('pricing model'), 'no raw query substring may leak into the record');
     // The context inclusion row is present and content-free (marker only).
     assert.equal(rec.contextInclusion.length, 1);
-    assert.equal(rec.contextInclusion[0].source, 'profile_tree');
+    assert.equal(rec.contextInclusion[0].source, 'documents');
     assert.equal(rec.contextInclusion[0].included, true);
   });
 

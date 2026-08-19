@@ -21,7 +21,11 @@ describe('buildAttribution — schema + safe defaults', () => {
     // A representative spread of required fields exists with the right default types.
     assert.equal(typeof a.trace_id, 'string');
     assert.equal(a.query_hash, 'none');
-    assert.equal(a.profile_tree_used, false);
+    assert.equal(a.documents_used, false);
+    // Task 8: no profile-era attribution fields remain in the record.
+    for (const k of Object.keys(a)) {
+      assert.doesNotMatch(k, /profile|resume|jd|persona|orchestrator/i, `attribution field ${k} is profile-era vocabulary`);
+    }
     assert.equal(a.hybrid_rag_node_count, 0);
     assert.equal(a.context_router_mode, 'off');
     assert.equal(a.hindsight_mode, 'disabled');
@@ -76,11 +80,11 @@ describe('recordAttribution — bounded ring', () => {
   beforeEach(() => resetAttributions());
 
   test('records are retrievable and ordered most-recent-last', () => {
-    recordAttribution({ answer_type: 'identity_answer', profile_tree_fast_path_used: true });
+    recordAttribution({ answer_type: 'general_meeting_answer', documents_used: true });
     recordAttribution({ answer_type: 'dsa_question_answer', coding_explicit_contract: 'code_only' });
     const recent = recentAttributions(10);
     assert.equal(recent.length, 2);
-    assert.equal(recent[0].answer_type, 'identity_answer');
+    assert.equal(recent[0].answer_type, 'general_meeting_answer');
     assert.equal(recent[1].coding_explicit_contract, 'code_only');
     assert.equal(lastAttribution().answer_type, 'dsa_question_answer');
   });

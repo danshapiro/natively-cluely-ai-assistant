@@ -71,15 +71,17 @@ describe('selectCustomContextForAnswer — sensitive gating by answer type', () 
   const blob = 'Be concise.\n\nI built a payments platform.\n\nMy current CTC is 30 LPA.';
   const classified = classifyCustomContext(blob);
 
-  test('negotiation answer MAY see sensitive salary context', () => {
-    const sel = selectCustomContextForAnswer(classified, 'negotiation_answer');
+  test('sales answer MAY see sensitive pricing context', () => {
+    // Task 8: sensitive material (salary/pricing/strategy) is allowed ONLY for
+    // sales + D&D-advice answers; nothing else.
+    const sel = selectCustomContextForAnswer(classified, 'sales_answer');
     assert.equal(sel.sensitiveIncluded, true);
-    assert.ok(sel.included.some(c => /CTC|LPA/.test(c.text)), 'salary present for negotiation');
+    assert.ok(sel.included.some(c => /CTC|LPA/.test(c.text)), 'salary present for sales');
   });
-  test('behavioral answer does NOT see sensitive salary context', () => {
-    const sel = selectCustomContextForAnswer(classified, 'behavioral_interview_answer');
+  test('general meeting answer does NOT see sensitive salary context', () => {
+    const sel = selectCustomContextForAnswer(classified, 'general_meeting_answer');
     assert.equal(sel.sensitiveIncluded, false);
-    assert.ok(!sel.included.some(c => /CTC|LPA/.test(c.text)), 'salary excluded for behavioral');
+    assert.ok(!sel.included.some(c => /CTC|LPA/.test(c.text)), 'salary excluded for meeting');
     assert.ok(sel.excluded.some(e => e.category === 'sensitive'), 'records the exclusion');
     // but it DOES still see pinned + searchable
     assert.ok(sel.included.some(c => /concise/i.test(c.text)));
@@ -94,8 +96,8 @@ describe('selectCustomContextForAnswer — sensitive gating by answer type', () 
     const sel = selectCustomContextForAnswer(classified, 'dsa_question_answer');
     assert.equal(sel.included.length, 0);
   });
-  test('identity answer sees NO custom context (self-contained)', () => {
-    const sel = selectCustomContextForAnswer(classified, 'identity_answer');
+  test('technical-concept answer sees NO custom context at all (self-contained)', () => {
+    const sel = selectCustomContextForAnswer(classified, 'technical_concept_answer');
     assert.equal(sel.included.length, 0);
   });
 });
@@ -111,8 +113,8 @@ describe('buildScopedCustomContext — end-to-end rendering', () => {
     assert.match(text, /data pipeline/i);
     assert.doesNotMatch(text, /CTC|LPA/);
   });
-  test('negotiation answer keeps everything including salary', () => {
-    const { text } = buildScopedCustomContext('Be concise.\n\nMy CTC is 30 LPA.', 'negotiation_answer');
+  test('sales answer keeps everything including salary (sensitive-allowed)', () => {
+    const { text } = buildScopedCustomContext('Be concise.\n\nMy CTC is 30 LPA.', 'sales_answer');
     assert.match(text, /CTC|LPA/);
   });
   test('empty blob → empty text (backward compatible no-op)', () => {
@@ -144,9 +146,9 @@ describe('SENSITIVE_RE hardening — adversarial comp/pricing phrasings must NOT
       const c = classifyCustomContext(text);
       assert.equal(c.sensitive.length, 1, `expected sensitive, got pinned=${c.pinned.length} searchable=${c.searchable.length}`);
     });
-    test(`"${text}" is DROPPED for a behavioral answer`, () => {
-      const { text: scoped } = buildScopedCustomContext(text, 'behavioral_interview_answer');
-      assert.equal(scoped, '', 'sensitive phrasing must not reach a behavioral answer');
+    test(`"${text}" is DROPPED for a non-sales answer`, () => {
+      const { text: scoped } = buildScopedCustomContext(text, 'general_meeting_answer');
+      assert.equal(scoped, '', 'sensitive phrasing must not reach a meeting answer');
     });
   }
 
@@ -164,10 +166,10 @@ describe('SENSITIVE_RE hardening — adversarial comp/pricing phrasings must NOT
 });
 
 describe('classifier edge cases', () => {
-  test('all-sensitive blob → empty for non-negotiation, full for negotiation', () => {
+  test('all-sensitive blob → empty for non-sales, full for sales', () => {
     const blob = 'My CTC is 30 LPA.\n\nEquity is 0.5%.\n\nBonus target 20%.';
-    assert.equal(buildScopedCustomContext(blob, 'behavioral_interview_answer').text, '');
-    assert.match(buildScopedCustomContext(blob, 'negotiation_answer').text, /CTC|Equity|Bonus/);
+    assert.equal(buildScopedCustomContext(blob, 'general_meeting_answer').text, '');
+    assert.match(buildScopedCustomContext(blob, 'sales_answer').text, /CTC|Equity|Bonus/);
   });
   test('160-char boundary: <=160 directive is pinned, >160 is searchable', () => {
     const at160 = 'Always ' + 'x'.repeat(160 - 'Always '.length);
@@ -186,7 +188,7 @@ describe('summarizeCustomContextSelection — PII-free telemetry', () => {
   test('summary carries counts + categories only, never raw content', () => {
     const blob = 'Be concise.\n\nMy CTC is 30 LPA.';
     const classified = classifyCustomContext(blob);
-    const sel = selectCustomContextForAnswer(classified, 'behavioral_interview_answer');
+    const sel = selectCustomContextForAnswer(classified, 'general_meeting_answer');
     const summary = summarizeCustomContextSelection(sel, classified);
     const serialized = JSON.stringify(summary);
     assert.doesNotMatch(serialized, /30 LPA|CTC|concise/, 'no raw content in telemetry');

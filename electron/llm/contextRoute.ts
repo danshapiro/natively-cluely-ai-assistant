@@ -12,7 +12,7 @@
 // module turns that into an explicit, self-describing route with a machine- and
 // human-readable REASON per layer (for safe debug metadata) and per-layer token
 // budgets, and it provides the single `isLayerAllowed` predicate the prompt
-// builders call so the leak rules (coding excludes resume/JD/negotiation, etc.)
+// builders call so the leak rules (coding excludes documents/user prompt, etc.)
 // are enforced in ONE place.
 
 import type { AnswerPlan, ContextLayer } from './AnswerPlanner';
@@ -38,23 +38,18 @@ export interface ContextRoute {
 
 // Every context layer the router knows about. The route classifies each as
 // selected/excluded so debug metadata is exhaustive (no silent "unknown" gaps).
+// Task 8: the seven neutral layers are ALL that exist — no profile vocabulary.
 const ALL_LAYERS: ContextLayer[] = [
-  'stable_identity', 'resume', 'jd', 'custom_context', 'ai_persona',
-  'negotiation', 'reference_files', 'live_transcript', 'prior_assistant_responses',
+  'user_prompt', 'documents', 'live_transcript', 'prior_assistant_responses',
   'active_mode', 'screen_context', 'preferred_language',
 ];
 
 // Default soft budgets (tokens) per layer when selected. Conservative — the
 // assembler still enforces its own global cap; these just bias what to keep
-// under pressure (profile facts > verbose mode context for factual recall).
+// under pressure.
 const LAYER_BUDGET: Partial<Record<ContextLayer, number>> = {
-  stable_identity: 200,
-  resume: 1200,
-  jd: 800,
-  custom_context: 600,
-  ai_persona: 200,
-  negotiation: 600,
-  reference_files: 1200,
+  user_prompt: 400,
+  documents: 1200,
   live_transcript: 1500,
   prior_assistant_responses: 600,
   active_mode: 800,
@@ -101,12 +96,11 @@ export const isLayerAllowed = (plan: AnswerPlan, layer: ContextLayer): boolean =
   !plan.forbiddenContextLayers.includes(layer);
 
 /**
- * The routing layer covering pinned + retrieved mode documents. The
- * provider-data-scope contract now calls this material `documents`; the
- * router's historical layer key stays until the routing vocabulary itself is
- * renamed. Named constant so prompt builders never spell the old key inline.
+ * The routing layer covering pinned + retrieved mode documents. Task 8 renamed
+ * the two pre-unification ad-hoc context keys to this single neutral
+ * layer. Named constant so prompt builders never spell it inline.
  */
-export const MODE_DOCUMENTS_LAYER: ContextLayer = 'reference_files';
+export const MODE_DOCUMENTS_LAYER: ContextLayer = 'documents';
 
 /**
  * Compact, PII-free summary of the route for safe debug metadata / telemetry.

@@ -2,7 +2,7 @@
 //
 // MEDIUM (audit finding #9) — IntelligenceTrace carried no correlation ids, so an
 // answer could not be joined across the IPC boundary, the engine trace, and the
-// PiLatencyTrace. setCorrelation() adds requestId/sessionId/meetingId/surface/
+// AnswerLatencyTrace. setCorrelation() adds requestId/sessionId/meetingId/surface/
 // modeId/retryCount/aborted/errorCategory — ids only, never raw content. This
 // verifies the fields land on the record, are length-bounded markers, and that a
 // no-op trace (flag off) silently ignores the call (backward compatible).

@@ -37,8 +37,9 @@ const assertCodingMarkdownContract = (answer) => {
 test('planAnswer detects terse DSA questions as dsa_question_answer', () => {
   const twoSum = planFor('Can you solve two sum?');
   assert.equal(twoSum.answerType, 'dsa_question_answer');
-  assert.ok(twoSum.forbiddenContextLayers.includes('resume'));
-  assert.ok(twoSum.forbiddenContextLayers.includes('jd'));
+  // Task 8: the only leak boundary left is documents + user_prompt.
+  assert.ok(twoSum.forbiddenContextLayers.includes('documents'));
+  assert.ok(twoSum.forbiddenContextLayers.includes('user_prompt'));
   assert.match(twoSum.responseTemplate, /## Approach/);
   assert.match(twoSum.responseTemplate, /## Technique \/ Data Structure \/ Algorithm Used/);
 });
@@ -48,16 +49,13 @@ test('planAnswer detects system design and debugging answer types', () => {
   assert.equal(planFor('How would you debug this production exception?').answerType, 'debugging_question_answer');
 });
 
-test('planAnswer routes identity and JD-fit questions with isolated context', () => {
-  const identity = planFor('What is my name?');
-  assert.equal(identity.answerType, 'identity_answer');
-  assert.ok(identity.requiredContextLayers.includes('stable_identity'));
-  assert.ok(identity.forbiddenContextLayers.includes('negotiation'));
-
-  const jdFit = planFor('Why are you a good fit for this role?');
-  assert.equal(jdFit.answerType, 'jd_fit_answer');
-  assert.ok(jdFit.requiredContextLayers.includes('jd'));
-  assert.ok(jdFit.forbiddenContextLayers.includes('negotiation'));
+test('planAnswer no longer routes identity/fit questions to a profile type (Task 8)', () => {
+  // The profile-tied answer types are deleted. Those questions fall to the
+  // general floor, grounded by the mode's documents — never a profile channel.
+  for (const q of ['What is my name?', 'Why are you a good fit for this role?']) {
+    const p = planFor(q, 'manual_input');
+    assert.ok(!['identity_answer','profile_fact_answer','jd_fit_answer','gap_analysis_answer','project_answer','skills_answer','skill_experience_answer','experience_answer','behavioral_interview_answer','project_followup_answer','negotiation_answer','product_candidate_mix_answer','project_about_answer','project_link_answer','source_code_evidence_answer'].includes(p.answerType), `${q} → ${p.answerType}`);
+  }
 });
 
 test('validateAnswerStructure accepts complete coding answer', () => {
@@ -108,9 +106,8 @@ test('planAnswer classifies required odd/even manual prompts as coding answers',
       plan.answerType === 'coding_question_answer' || plan.answerType === 'dsa_question_answer',
       `${prompt} classified as ${plan.answerType}`,
     );
-    assert.ok(plan.forbiddenContextLayers.includes('resume'), `${prompt} should forbid resume context`);
-    assert.ok(plan.forbiddenContextLayers.includes('jd'), `${prompt} should forbid JD context`);
-    assert.ok(plan.forbiddenContextLayers.includes('negotiation'), `${prompt} should forbid negotiation context`);
+    assert.ok(plan.forbiddenContextLayers.includes('documents'), `${prompt} should forbid documents context`);
+    assert.ok(plan.forbiddenContextLayers.includes('user_prompt'), `${prompt} should forbid the mode user prompt`);
   }
 });
 

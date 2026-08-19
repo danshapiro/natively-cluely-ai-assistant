@@ -38,7 +38,7 @@
 //   6. default                   → OFF
 //
 // Reads defensively (never throws). Privacy: this module only reads config — it
-// never touches resume/JD/transcript content. Logs are MARKER-ONLY.
+// never touches documents/transcript content. Logs are MARKER-ONLY.
 
 export interface LiveSessionMemoryRolloutConfig {
   /** Final decision for this session. */

@@ -197,17 +197,8 @@ export class PromptAssembler {
          * a visible pinned_document_budget_exceeded error instead of slicing.
          */
         pinnedModeDocuments?: string;
-        /**
-         * Candidate's own profile facts (resume projects/experience/skills/...)
-         * already XML-formatted by KnowledgeOrchestrator.assemblePromptContext.
-         * Trusted (it originates from the user's uploaded resume), so it sorts
-         * above untrusted transcript/screen/reference blocks. Used on the
-         * "What to answer?" path so an interviewer question like "tell me about
-         * your projects" is grounded in the loaded resume instead of answered
-         * blind. The answer VOICE stays first-person-candidate via the system
-         * prompt — this only supplies facts, never a persona override.
-         */
-        candidateProfile?: string;
+        // Task 8: the user-facts grounding parameter is GONE — the live answer
+        // grounds on the active mode's documents/prompts only.
         tokenBudget: number;
         systemPrompt: string;
         developerPrompt?: string;
@@ -262,21 +253,8 @@ export class PromptAssembler {
             this.addBlock(packet, this.buildRetrievedModeContextBlock(params.retrievedModeContext));
         }
 
-        // 6. CANDIDATE PROFILE — the user's own resume facts (trusted).
-        if (params.candidateProfile && params.candidateProfile.trim()) {
-            this.addBlock(packet, {
-                type: 'candidate_profile',
-                trustLevel: TrustLevel.TRUSTED_PROFILE,
-                source: 'knowledge_orchestrator',
-                tokenBudget: 1200,
-                // Content is already XML-tagged (<candidate_projects> ...) by the
-                // orchestrator and derives from the user's own resume — do not
-                // re-escape (would corrupt the tags) and no injection scrub
-                // needed for first-party data, consistent with existing
-                // candidate-node handling.
-                content: params.candidateProfile.trim(),
-            });
-        }
+        // Task 8: the user-facts block is GONE with the deleted premium
+        // modules — mode documents + prompts are the only grounding channel.
 
         // 7. ASSISTANT_HISTORY (anti-repetition) — adjacent to the transcript.
         if (params.priorResponses && params.priorResponses.length > 0) {

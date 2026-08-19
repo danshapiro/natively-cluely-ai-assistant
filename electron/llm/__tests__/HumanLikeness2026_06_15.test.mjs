@@ -14,12 +14,8 @@ import {
   HUMANIZE_DIRECTIVE,
 } from '../../../dist-electron/electron/llm/index.js';
 
-describe('shouldHumanize — applies to spoken candidate/sales answers only', () => {
-  const humanize = [
-    'identity_answer', 'experience_answer', 'project_answer', 'skills_answer',
-    'skill_experience_answer', 'jd_fit_answer', 'gap_analysis_answer',
-    'behavioral_interview_answer', 'negotiation_answer', 'sales_answer',
-  ];
+describe('shouldHumanize — applies to spoken sales answers only (Task 8: profile types deleted)', () => {
+  const humanize = ['sales_answer'];
   for (const t of humanize) test(`humanize: ${t}`, () => assert.equal(shouldHumanize(t), true));
 
   const preserve = [
@@ -30,8 +26,8 @@ describe('shouldHumanize — applies to spoken candidate/sales answers only', ()
 });
 
 describe('humanizeDirectiveFor — directive only for humanized types', () => {
-  test('jd_fit_answer gets the directive', () => {
-    assert.equal(humanizeDirectiveFor('jd_fit_answer'), HUMANIZE_DIRECTIVE);
+  test('sales_answer gets the directive', () => {
+    assert.equal(humanizeDirectiveFor('sales_answer'), HUMANIZE_DIRECTIVE);
     assert.ok(HUMANIZE_DIRECTIVE.length > 0);
   });
   test('dsa_question_answer gets no directive (code untouched)', () => {

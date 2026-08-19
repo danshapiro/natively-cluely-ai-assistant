@@ -20,26 +20,19 @@
 
 import type { AnswerType } from './AnswerPlanner';
 
-/** Answer types spoken aloud as a person (interview / job-seeking / sales). The PROMPT
- *  DIRECTIVE (humanizeDirectiveFor) is added only for this core set, keeping the up-front
- *  directive narrow. */
+/** Answer types spoken aloud as a person (sales calls, DMs, spoken follow-ups).
+ *  The PROMPT DIRECTIVE (humanizeDirectiveFor) is added only for this core set. */
 const HUMANIZE_ANSWER_TYPES: ReadonlySet<AnswerType> = new Set<AnswerType>([
-  'identity_answer', 'experience_answer', 'project_answer', 'project_followup_answer',
-  'skills_answer', 'skill_experience_answer', 'jd_fit_answer', 'gap_analysis_answer',
-  'behavioral_interview_answer', 'negotiation_answer', 'sales_answer',
-  'product_candidate_mix_answer',
+  'sales_answer',
 ]);
 
 /** Answer types that must KEEP their structure/precision and are NEVER humanized (the
  *  deterministic rewriter would risk their code/precision). This is the DENYLIST the
- *  rewriter gates on: any spoken answer that is NOT one of these gets the final pass,
- *  because real sessions showed corporate filler arriving on profile_fact_answer,
- *  follow_up_answer, unknown_answer, general_meeting_answer, etc., not just the curated
- *  set above. */
+ *  rewriter gates on: any spoken answer that is NOT one of these gets the final pass. */
 const STRUCTURE_PRESERVED_TYPES: ReadonlySet<AnswerType> = new Set<AnswerType>([
   'coding_question_answer', 'dsa_question_answer', 'system_design_answer',
   'debugging_question_answer', 'technical_concept_answer', 'lecture_answer',
-  'project_link_answer', 'source_code_evidence_answer', 'ethical_usage_answer',
+  'ethical_usage_answer',
 ]);
 
 /** Should the PROMPT DIRECTIVE be added? (narrow curated set, up-front prevention.) */
@@ -85,8 +78,8 @@ const CORPORATE_FILLER_PATTERNS: ReadonlyArray<RegExp> = [
   /\bvalue proposition\b/i,
   /\bcutting[- ]edge\b/i,
   // Reference-to-the-source tells ("based on the provided context", "the candidate").
-  /\bbased on the provided (?:context|resume|information)\b/i,
-  /\baccording to (?:the|my) resume\b/i,
+  /\bbased on the provided (?:context|information)\b/i,
+  /\baccording to (?:the|my) (?:documents|context)\b/i,
   /\bthe candidate('s)?\b/i,
 ];
 
@@ -118,12 +111,12 @@ export function detectCorporateFiller(answer: string): CorporateFillerVerdict {
  * answers. Form-only, never changes grounding, voice perspective, or leak boundaries.
  */
 export const HUMANIZE_DIRECTIVE =
-  'HUMAN VOICE: Speak like a real person in conversation, not a resume or a brochure. ' +
+  'HUMAN VOICE: Speak like a real person in conversation, not a brochure. ' +
   'Short, spoken, specific, first-person. Lead with the concrete point. ' +
   'BAN these corporate phrases: "unique blend", "drive business objectives", "competitive advantage", ' +
   '"data-driven mindset", "technical rigor", "actionable intelligence/insights", "leverage", "synergy", ' +
   '"best-in-class", "results-oriented", "proven track record", "cutting-edge", "seamless", "spearheaded". ' +
-  'Never say "based on the provided context", "according to the resume", or "the candidate", just answer as yourself. ' +
+  'Never say "based on the provided context", "according to the documents", or "the candidate", just answer as yourself. ' +
   'Prefer fewer, plainer words. It is fine to sound a little less polished if it sounds more real.';
 
 /**
@@ -211,7 +204,7 @@ const PHRASE_REWRITES: ReadonlyArray<{ re: RegExp; to: string }> = [
 
 /** Sentence-initial source-narration that can be cut cleanly (grammar-safe deletion). */
 const SOURCE_NARRATION_RE =
-  /\b(?:based\s+on\s+(?:my|your|the)\s+(?:resume|profile|background|cv|provided\s+context|context)|according\s+to\s+(?:the|my|your)\s+(?:jd|job\s+description|resume|profile))\s*,?\s*/gi;
+  /\b(?:based\s+on\s+(?:my|your|the)\s+(?:documents|profile|background|provided\s+context|context)|according\s+to\s+(?:the|my|your)\s+(?:documents|profile|provided\s+context))\s*,?\s*/gi;
 
 /** "the candidate <aux/copula>" -> first person. ONLY safe verb frames (no agreement risk). */
 const CANDIDATE_NARRATION_REWRITES: ReadonlyArray<{ re: RegExp; to: string }> = [
@@ -270,7 +263,7 @@ export function humanizeSpokenAnswer(answer: string): string {
   protect(INLINE_CODE_RE);
   protect(INLINE_MATH_RE);
 
-  // 2. Drop sentence-initial source narration ("Based on your resume, ...").
+  // 2. Drop sentence-initial source narration ("Based on your documents, ...").
   text = text.replace(SOURCE_NARRATION_RE, '');
 
   // 3. "the candidate <verb>" -> first person (safe frames only).

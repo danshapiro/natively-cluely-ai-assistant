@@ -8,7 +8,7 @@
 // Python/JS local slice can ship and be proven first.
 //
 // PRIVACY: cloud execution sends the model's CODE + the structured test inputs
-// to an external service. NOTHING else (no resume/JD/transcript/persona). It is
+// to an external service. NOTHING else (no documents/transcript/persona). It is
 // gated behind the `code_execution` provider-data-scope (default allowed,
 // user-toggleable) — mirroring how `reference_files`/`screenshots` are gated at
 // the provider boundary. When the scope is denied or the feature is disabled,

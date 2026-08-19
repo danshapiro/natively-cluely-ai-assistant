@@ -4,15 +4,15 @@
 // fix (task Phase 3). For every manual answer / WTA answer / search / lecture / diagram /
 // post-meeting pipeline, exactly ONE attribution record says which memory and context
 // layers were actually used to produce the answer. This is what lets a real backend run
-// PROVE "ProfileTree fast path fired", "RAG injected 8 nodes", "conversation memory
-// resolved the follow-up", "Hindsight was not_configured", etc. — instead of inferring
-// it from scattered logs.
+// PROVE "pinned documents were in the prompt", "RAG injected 8 nodes", "conversation
+// memory resolved the follow-up", "Hindsight was not_configured", etc. — instead of
+// inferring it from scattered logs.
 //
 // PRIVACY (hard rule): this records BOOLEANS, COUNTS, short ENUM LABELS, and a QUERY
-// HASH only. It NEVER receives or logs the raw query, resume, JD, transcript, answer
+// HASH only. It NEVER receives or logs the raw query, documents, transcript, answer
 // text, or API keys. All string fields are short enum labels; the only free-ish field
 // is `trace_id` (a random id) and `query_hash` (a sha256 prefix). A defensive scrub
-// drops anything that doesn't fit, mirroring piTelemetry's allowlist discipline.
+// drops anything that doesn't fit, mirroring answerTelemetry's allowlist discipline.
 //
 // It is log-only + a bounded in-memory ring (for the verification harness + tests to
 // read back the last N records). It never throws and never affects the answer.
@@ -38,18 +38,18 @@ export interface IntelligenceAttribution {
   mode: string;
   surface: string; // manual | what_to_answer | search | lecture | diagram | meeting
 
-  // ProfileTree / profile grounding
-  profile_tree_used: boolean;
-  profile_tree_fast_path_used: boolean;
-  structured_resume_used: boolean;
-  structured_jd_used: boolean;
-  custom_context_used: boolean;
-  ai_persona_used: boolean;
+  // Document / context grounding (Task 8 — neutral vocabulary replaces the
+  // deleted profile-era names)
+  documents_used: boolean;
+  pinned_documents_used: boolean;
+  retrieved_documents_used: boolean;
+  transcript_used: boolean;
+  screen_context_used: boolean;
+  prior_responses_used: boolean;
 
   // RAG / knowledge
   hybrid_rag_used: boolean;
   hybrid_rag_node_count: number;
-  knowledge_orchestrator_used: boolean;
 
   // Context tree / router / assembler
   context_router_used: boolean;
@@ -132,16 +132,15 @@ export function buildAttribution(input: AttributionInput): IntelligenceAttributi
     mode: boundedLabel(input.mode, 'manual'),
     surface: boundedLabel(input.surface, 'manual'),
 
-    profile_tree_used: bool(input.profile_tree_used),
-    profile_tree_fast_path_used: bool(input.profile_tree_fast_path_used),
-    structured_resume_used: bool(input.structured_resume_used),
-    structured_jd_used: bool(input.structured_jd_used),
-    custom_context_used: bool(input.custom_context_used),
-    ai_persona_used: bool(input.ai_persona_used),
+    documents_used: bool(input.documents_used),
+    pinned_documents_used: bool(input.pinned_documents_used),
+    retrieved_documents_used: bool(input.retrieved_documents_used),
+    transcript_used: bool(input.transcript_used),
+    screen_context_used: bool(input.screen_context_used),
+    prior_responses_used: bool(input.prior_responses_used),
 
     hybrid_rag_used: bool(input.hybrid_rag_used),
     hybrid_rag_node_count: count(input.hybrid_rag_node_count),
-    knowledge_orchestrator_used: bool(input.knowledge_orchestrator_used),
 
     context_router_used: bool(input.context_router_used),
     context_router_mode: layerMode(input.context_router_mode),

@@ -9,8 +9,8 @@
 //   • expose a __reset*Cache() hook so a test can change env mid-process.
 //
 // ROLLOUT POSTURE (release 2026-06-12): every flag here is ADDITIVE and OFF by
-// default. The Intelligence OS facades (ProfileTreeService, LiveTranscriptBrain,
-// ContextRouter) are a canonical READ/DECISION layer that sits BESIDE the
+// default. The Intelligence OS facades (LiveTranscriptBrain, ContextRouter) are
+// a canonical READ/DECISION layer that sits BESIDE the
 // existing, benchmark-green answer paths — turning a flag on never changes an
 // answer unless a caller is also wired to consult the facade. The only flag that
 // can change LIVE behavior is `durableMemoryWindow` (it points the long-range
@@ -22,7 +22,7 @@
 //   2. settings opt-in       → that value
 //   3. default               → the flag's documented default
 //
-// Privacy: this module only reads config — it never touches resume / JD /
+// Privacy: this module only reads config — it never touches documents /
 // transcript content. Flags are checked ONCE PER ANSWER (not per token), and each
 // check is a process.env read (+ a SettingsManager.get only when no env override is
 // set). That's cheap enough for that cadence; there is deliberately no cache (see

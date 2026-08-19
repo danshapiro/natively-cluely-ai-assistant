@@ -5,7 +5,7 @@ import {
   TelemetrySpan,
   sanitizeTelemetryProperties,
 } from '../../../dist-electron/electron/services/telemetry/TelemetryService.js';
-import { PiLatencyTrace } from '../../../dist-electron/electron/services/telemetry/PiLatencyTracer.js';
+import { AnswerLatencyTrace } from '../../../dist-electron/electron/services/telemetry/AnswerLatencyTracer.js';
 
 // A TelemetryService that captures every FINAL record (post-merge,
 // post-sanitize) by intercepting the private appendLocal sink. This exercises
@@ -131,10 +131,10 @@ test('sanitizer redacts apiKey-suffixed keys', () => {
   assert.equal(clean.model, 'gemini-flash');
 });
 
-// ── PiLatencyTrace ──────────────────────────────────────────────────────────
+// ── AnswerLatencyTrace ──────────────────────────────────────────────────────────
 
-test('PiLatencyTrace.mark records elapsed and stores in snapshot', () => {
-  const trace = new PiLatencyTrace({ source: 'what_to_answer' });
+test('AnswerLatencyTrace.mark records elapsed and stores in snapshot', () => {
+  const trace = new AnswerLatencyTrace({ source: 'what_to_answer' });
   trace.mark('what_to_answer_clicked');
   trace.mark('intent_classified', { intent: 'coding' });
   const snap = trace.snapshot();
@@ -143,15 +143,15 @@ test('PiLatencyTrace.mark records elapsed and stores in snapshot', () => {
   assert.ok(snap.intent_classified >= snap.what_to_answer_clicked, 'milestones are monotonic');
 });
 
-test('PiLatencyTrace requestId is stable and unique-ish', () => {
-  const a = new PiLatencyTrace({ source: 'manual' });
-  const b = new PiLatencyTrace({ source: 'manual' });
-  assert.ok(a.requestId.startsWith('pi_'));
+test('AnswerLatencyTrace requestId is stable and unique-ish', () => {
+  const a = new AnswerLatencyTrace({ source: 'manual' });
+  const b = new AnswerLatencyTrace({ source: 'manual' });
+  assert.ok(a.requestId.startsWith('ans_'));
   assert.notEqual(a.requestId, b.requestId);
 });
 
 test('markFirstUseful is idempotent and records only the first', () => {
-  const trace = new PiLatencyTrace({ source: 'what_to_answer' });
+  const trace = new AnswerLatencyTrace({ source: 'what_to_answer' });
   assert.equal(trace.hasFirstUseful(), false);
   assert.equal(trace.markFirstUseful(), true, 'first call returns true');
   assert.equal(trace.markFirstUseful(), false, 'subsequent calls return false');
@@ -159,8 +159,8 @@ test('markFirstUseful is idempotent and records only the first', () => {
   assert.ok('first_useful_token' in trace.snapshot());
 });
 
-test('PiLatencyTrace.mark keeps the FIRST timing for a repeated milestone', () => {
-  const trace = new PiLatencyTrace({ source: 'manual' });
+test('AnswerLatencyTrace.mark keeps the FIRST timing for a repeated milestone', () => {
+  const trace = new AnswerLatencyTrace({ source: 'manual' });
   trace.mark('first_stream_chunk');
   const first = trace.snapshot().first_stream_chunk;
   // mark again later — value must not change
@@ -168,8 +168,8 @@ test('PiLatencyTrace.mark keeps the FIRST timing for a repeated milestone', () =
   assert.equal(trace.snapshot().first_stream_chunk, first, 'idempotent milestone keeps first value');
 });
 
-test('PiLatencyTrace accepts a sessionId and source', () => {
-  const trace = new PiLatencyTrace({ source: 'what_to_answer', sessionId: 'sess-1' });
+test('AnswerLatencyTrace accepts a sessionId and source', () => {
+  const trace = new AnswerLatencyTrace({ source: 'what_to_answer', sessionId: 'sess-1' });
   // mark should not throw with metadata
   assert.doesNotThrow(() => trace.mark('transcript_window_loaded', { turns: 5 }));
 });
@@ -193,7 +193,7 @@ test('cost_estimated and tokens_used events carry numeric metadata only', () => 
 });
 
 test('all 20+ PI milestone names are accepted by the trace', () => {
-  const trace = new PiLatencyTrace({ source: 'what_to_answer' });
+  const trace = new AnswerLatencyTrace({ source: 'what_to_answer' });
   const milestones = [
     'question_submitted', 'what_to_answer_clicked', 'transcript_window_loaded',
     'latest_question_extracted', 'intent_classified', 'answer_type_selected',

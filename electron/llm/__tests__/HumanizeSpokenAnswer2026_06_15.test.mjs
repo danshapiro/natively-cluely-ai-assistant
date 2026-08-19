@@ -158,10 +158,10 @@ describe('humanizeSpokenAnswer — spoken punctuation/format normalization', () 
 
 describe('humanizeSpokenAnswer — drops source narration & "the candidate"', () => {
   const narrations = [
-    'Based on my resume, I scaled the service.',
-    'Based on your resume, I led the team.',
-    'According to the JD, I fit the role.',
-    'According to the job description, I have the skills.',
+    'Based on my documents, I scaled the service.',
+    'Based on your documents, I led the team.',
+    'According to the documents, I fit the role.',
+    'According to the provided context, I have the skills.',
     'Based on the provided context, I shipped it.',
   ];
   for (const n of narrations) {
@@ -191,13 +191,13 @@ describe('humanizeSpokenAnswer — drops source narration & "the candidate"', ()
 describe('humanizeSpokenAnswer — meaning preservation (keeps the concrete facts)', () => {
   test('numbers, tech names, and project nouns survive the rewrite', () => {
     const input =
-      'Based on my resume, I leveraged my technical rigor to cut p95 latency from 800ms to 300ms on the Kafka pipeline.';
+      'Based on my documents, I leveraged my technical rigor to cut p95 latency from 800ms to 300ms on the Kafka pipeline.';
     const out = humanizeSpokenAnswer(input);
     for (const fact of ['800ms', '300ms', 'p95', 'Kafka', 'latency']) {
       assert.ok(out.includes(fact), `fact "${fact}" must survive: ${out}`);
     }
     assert.doesNotMatch(out, /technical rigor/i);
-    assert.doesNotMatch(out, /based on my resume/i);
+    assert.doesNotMatch(out, /based on my documents/i);
   });
 });
 
@@ -216,12 +216,9 @@ describe('humanizeSpokenAnswer — leaves clean human speech alone', () => {
 
 describe('humanizeForAnswerType — broad spoken denylist gates the rewriter', () => {
   const filler = 'I bring a unique blend and leverage my technical rigor.';
-  // The curated directive set PLUS the broader spoken types real sessions showed filler on
-  // (profile_fact_answer, follow_up_answer, unknown_answer, general_meeting_answer).
+  // The surviving spoken types (the profile answer types are deleted).
   const spoken = [
-    'identity_answer', 'jd_fit_answer', 'gap_analysis_answer', 'sales_answer',
-    'behavioral_interview_answer', 'profile_fact_answer', 'follow_up_answer',
-    'unknown_answer', 'general_meeting_answer',
+    'sales_answer', 'follow_up_answer', 'unknown_answer', 'general_meeting_answer',
   ];
   for (const t of spoken) {
     test(`${t}: rewrites`, () => {
@@ -234,7 +231,7 @@ describe('humanizeForAnswerType — broad spoken denylist gates the rewriter', (
   const preserved = [
     'coding_question_answer', 'dsa_question_answer', 'technical_concept_answer',
     'lecture_answer', 'system_design_answer', 'debugging_question_answer',
-    'project_link_answer', 'source_code_evidence_answer', 'ethical_usage_answer',
+    'ethical_usage_answer',
   ];
   for (const t of preserved) {
     test(`${t}: untouched (byte-for-byte)`, () => {

@@ -2,15 +2,15 @@
 //
 // Spec Phase 17 — observability metrics registry. A lightweight, in-process registry
 // for the metric set the spec names (latency-by-stage, hit rates, queue depths, leakage
-// counters). It complements (does not replace) the existing PiLatencyTrace + piTelemetry
-// + IntelligenceTrace; this is the aggregate VIEW the spec asks for (counts/gauges/
-// timers across answers), suitable for a dev debug panel.
+// counters). It complements (does not replace) the existing AnswerLatencyTrace +
+// answerTelemetry + IntelligenceTrace; this is the aggregate VIEW the spec asks for
+// (counts/gauges/timers across answers), suitable for a dev debug panel.
 //
 // Pure in-memory, bounded, never throws. Records are markers/numbers only — no raw
 // content (privacy).
 
 export type MetricName =
-  | 'profile_tree_lookup_ms'
+  | 'documents_lookup_ms'
   | 'transcript_context_lookup_ms'
   | 'hybrid_rag_ms'
   | 'hindsight_recall_ms'
@@ -24,7 +24,6 @@ export type MetricName =
   | 'answer_total_ms'
   | 'context_blocks_included_count'
   | 'context_blocks_dropped_count'
-  | 'identity_fast_path_hit_rate'
   | 'rag_empty_result_rate'
   | 'memory_recall_empty_rate'
   | 'cross_user_leakage_detected_count'

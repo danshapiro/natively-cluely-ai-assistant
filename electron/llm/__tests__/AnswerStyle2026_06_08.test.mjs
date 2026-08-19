@@ -66,11 +66,12 @@ describe('style is threaded into the AnswerPlan + prompt contract', () => {
 });
 
 describe('SAFETY: style shapes FORM only — never routing or leak boundaries', () => {
-  test('"just give me the code" stays a coding answer with profile FORBIDDEN', () => {
+  test('"just give me the code" stays a coding answer with documents FORBIDDEN', () => {
     const p = planAnswer({ question: 'just give me the code for two sum', source: 'manual_input', speakerPerspective: 'user' });
     assert.match(p.answerType, /coding_question_answer|dsa_question_answer/);
-    assert.ok(p.forbiddenContextLayers.includes('resume'), 'resume must stay forbidden for coding');
-    assert.equal(p.profileContextPolicy, 'forbidden');
+    // Task 8: the only leak boundary left is documents + user_prompt.
+    assert.ok(p.forbiddenContextLayers.includes('documents'), 'documents must stay forbidden for coding');
+    assert.ok(p.forbiddenContextLayers.includes('user_prompt'), 'mode user prompt must stay forbidden for coding');
   });
   test('code_only suppresses the coding scaffold (no six-section template for "code only")', () => {
     const p = planAnswer({ question: 'code only: reverse a linked list', source: 'manual_input', speakerPerspective: 'user' });
@@ -82,10 +83,11 @@ describe('SAFETY: style shapes FORM only — never routing or leak boundaries', 
     assert.equal(p.answerStyle, 'default');
     assert.equal(p.shouldShowImmediateScaffold, true);
   });
-  test('"introduce yourself briefly" keeps identity routing + profile required', () => {
+  test('"introduce yourself briefly" no longer claims a profile answer type (Task 8)', () => {
     const p = planAnswer({ question: 'introduce yourself briefly', source: 'manual_input', speakerPerspective: 'user' });
-    assert.equal(p.answerType, 'identity_answer');
-    assert.equal(p.profileContextPolicy, 'required');
+    // Task 8: identity_answer is deleted — the floor grounds on the mode's documents.
+    assert.ok(!['identity_answer', 'profile_fact_answer'].includes(p.answerType));
+    assert.equal('profileContextPolicy' in p, false);
     assert.equal(p.answerStyle, 'short');
   });
 });

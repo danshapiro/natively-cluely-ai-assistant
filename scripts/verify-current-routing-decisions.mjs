@@ -28,12 +28,13 @@ const planner = tryReq('llm/AnswerPlanner.js', 'AnswerPlanner.js');
 const liveMoment = tryReq('intelligence/LiveMomentRouter.js');
 const speak = tryReq('llm/speakability.js');
 const shape = tryReq('intelligence/OutputShapeNormalizer.js');
-const validator = tryReq('llm/ProfileOutputValidator.js');
+// Task 8: ProfileOutputValidator is deleted (modes/profile unification). Probe the neutral polish module instead.
+const validator = tryReq('llm/answerPolish.js');
 
 const planAnswer = planner.planAnswer;
 fs.mkdirSync(OUT, { recursive: true });
 
-const out = { generatedAt: 'audit-deterministic', modules: { LiveMomentRouter: !!liveMoment.routeLiveMoment, speakability: Object.keys(speak), OutputShapeNormalizer: Object.keys(shape), ProfileOutputValidator: Object.keys(validator) }, probes: {} };
+const out = { generatedAt: 'audit-deterministic', modules: { LiveMomentRouter: !!liveMoment.routeLiveMoment, speakability: Object.keys(speak), OutputShapeNormalizer: Object.keys(shape), answerPolish: Object.keys(validator) }, probes: {} };
 
 function plan(q, surface) {
   const source = surface === 'wta' ? 'what_to_answer' : 'manual_input';
