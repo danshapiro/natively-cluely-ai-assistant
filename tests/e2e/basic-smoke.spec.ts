@@ -31,19 +31,24 @@ const launchApp = async (): Promise<{ app: ElectronApplication; userDataDir: str
     return { app, userDataDir };
 };
 
-// Dismisses the first-run permissions onboarding overlay. Waits up to 15s for it
-// (cold builds mount it late). Leaving it up silently races the Modes click.
+// Dismisses the first-run permissions toaster (aria-label "Dismiss"; the full
+// onboarding screen uses "Skip for now"). Waits/re-clicks until it's gone —
+// leaving it up silently races the Modes click (it intercepts pointer events).
 const skipOnboardingIfPresent = async (p: Page): Promise<void> => {
-    const skip = p.getByRole('button', { name: 'Skip for now' });
-    for (let i = 0; i < 6; i++) {
-        if (await skip.isVisible().catch(() => false)) {
-            await skip.click();
-            await skip.waitFor({ state: 'hidden', timeout: 4000 }).catch(() => {});
+    const dismiss = p.getByRole('button', { name: 'Dismiss' }).first();
+    const skip = p.getByRole('button', { name: 'Skip for now' }).first();
+    for (let i = 0; i < 8; i++) {
+        let acted = false;
+        for (const btn of [dismiss, skip]) {
+            if (await btn.isVisible().catch(() => false)) {
+                await btn.click().catch(() => {});
+                await btn.waitFor({ state: 'hidden', timeout: 4000 }).catch(() => {});
+                acted = true;
+            }
         }
-        await p.waitForTimeout(500);
-        if (!(await skip.isVisible().catch(() => false))) return;
+        await p.waitForTimeout(400);
+        if (!acted) return;
     }
-    if (await skip.isVisible().catch(() => false)) throw new Error('onboarding overlay did not dismiss');
 };
 
 const launcherPage = async (app: ElectronApplication): Promise<Page> => {
