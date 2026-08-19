@@ -25,21 +25,21 @@ let duplicateModeId: string;
 
 const api = () => (window as any).electronAPI;
 
-// Dismisses the first-run permissions onboarding overlay if it appears.
+// Dismisses the first-run permissions onboarding overlay. Waits up to 15s for it
+// (cold builds mount it late). Leaving it up silently races the Modes click.
 const skipOnboardingIfPresent = async (p: Page): Promise<void> => {
     const skip = p.getByRole('button', { name: 'Skip for now' });
-    try {
-        await skip.waitFor({ state: 'visible', timeout: 4000 });
-        await skip.click();
-    } catch {
-        // overlay absent — fine on non-fresh userData
+    for (let i = 0; i < 6; i++) {
+        if (await skip.isVisible().catch(() => false)) {
+            await skip.click();
+            await skip.waitFor({ state: 'hidden', timeout: 4000 }).catch(() => {});
+        }
+        await p.waitForTimeout(500);
+        if (!(await skip.isVisible().catch(() => false))) return;
     }
+    if (await skip.isVisible().catch(() => false)) throw new Error('onboarding overlay did not dismiss');
 };
 
-// The app opens several BrowserWindows; pin NODE_ENV so the windows load the
-// built dist renderer (a user-level NODE_ENV=development would otherwise send
-// them to the Vite dev server on :5180). firstWindow() can race into the
-// cropper window, so select the launcher page explicitly.
 const launcherPage = async (a: ElectronApplication): Promise<Page> => {
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
