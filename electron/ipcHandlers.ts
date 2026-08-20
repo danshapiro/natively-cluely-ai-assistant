@@ -1355,12 +1355,12 @@ export function initializeIpcHandlers(appState: AppState): void {
                     ? "I don't have enough context on that yet — could you share a bit more?"
                     : "Could you give me a bit more to go on?";
                 answerTelemetry.emit('assistant_voice_misfire_repaired', { answerType: answerPlan.answerType, reason: misfire.reason });
-                console.warn('[ProfileIntelligence] assistant-voice identity/refusal misfire replaced with honest line', { answerType: answerPlan.answerType, reason: misfire.reason });
+                console.warn('[ManualAnswer] assistant-voice identity/refusal misfire replaced with honest line', { answerType: answerPlan.answerType, reason: misfire.reason });
                 fullResponse = honest;
                 finalText = honest;
               }
             } catch (avErr: any) {
-              console.warn('[ProfileIntelligence] assistant-voice guard skipped:', avErr?.message);
+              console.warn('[ManualAnswer] assistant-voice guard skipped:', avErr?.message);
             }
           }
 
@@ -1480,7 +1480,7 @@ export function initializeIpcHandlers(appState: AppState): void {
               }
               _manualDiversityGuard.record(fullResponse, answerPlan.answerType, message);
             } catch (polishErr: any) {
-              console.warn('[ProfileIntelligence] answer polish skipped:', polishErr?.message);
+              console.warn('[ManualAnswer] answer polish skipped:', polishErr?.message);
             }
           }
 
