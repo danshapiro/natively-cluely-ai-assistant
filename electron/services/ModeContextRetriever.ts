@@ -253,11 +253,27 @@ function scoreLoadedModeDocuments(params: {
 export class ModeContextRetriever {
     private readonly injectedDocumentStore?: ModeDocumentStore;
     private readonly injectedHybridRetriever?: ModeHybridRetriever;
+    private injectedEmbeddingPipeline?: EmbeddingPipeline;
     private runtimeDeps: { documentStore: ModeDocumentStore; hybridRetriever: ModeHybridRetriever } | null = null;
 
-    constructor(deps?: { documentStore?: ModeDocumentStore; hybridRetriever?: ModeHybridRetriever }) {
+    constructor(deps?: { documentStore?: ModeDocumentStore; hybridRetriever?: ModeHybridRetriever; embeddingPipeline?: EmbeddingPipeline }) {
         this.injectedDocumentStore = deps?.documentStore;
         this.injectedHybridRetriever = deps?.hybridRetriever;
+        this.injectedEmbeddingPipeline = deps?.embeddingPipeline;
+    }
+
+    /**
+     * Share the RAGManager-owned (already-initialized) embedding pipeline with
+     * production mode-document retrieval. The main process wires this once at
+     * startup; a self-composed `new EmbeddingPipeline()` otherwise keeps its
+     * provider null forever (never initialized here), so every mode-document
+     * index op records 'lexical_only' and every retrieval bypasses hybrid
+     * embeddings. Re-setting rebuilds the cached runtime deps lazily.
+     */
+    public setEmbeddingPipeline(pipeline: EmbeddingPipeline): void {
+        if (this.injectedEmbeddingPipeline === pipeline) return;
+        this.injectedEmbeddingPipeline = pipeline;
+        this.runtimeDeps = null;
     }
 
     /** The document store behind this retriever (null while the DB is unavailable). */
@@ -281,7 +297,10 @@ export class ModeContextRetriever {
             if (!documentStore) return null;
             // VectorStore needs db, dbPath, and extPath - create minimal instance for mode retrieval
             const vectorStore = new VectorStore(db, dbm.getDbPath(), '');
-            const embeddingPipeline = new EmbeddingPipeline(db, vectorStore);
+            // Share the RAGManager-owned initialized pipeline when wired (production
+            // path) — a fresh pipeline created here is never initialized, so its
+            // provider stays null and hybrid retrieval never runs.
+            const embeddingPipeline = this.injectedEmbeddingPipeline ?? new EmbeddingPipeline(db, vectorStore);
             const hybridRetriever = new ModeHybridRetriever(db, vectorStore, embeddingPipeline, documentStore);
             this.runtimeDeps = { documentStore, hybridRetriever };
             return this.runtimeDeps;

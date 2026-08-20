@@ -1273,6 +1273,16 @@ export class AppState {
             providerDataScopes
         });
         this.ragManager.setLLMHelper(this.processingHelper.getLLMHelper());
+        // Share the RAGManager-owned (already initialized) embedding pipeline
+        // with production mode-document retrieval — otherwise ModeContextRetriever
+        // self-composes a pipeline that is never initialized and every mode
+        // document index op degrades to lexical_only.
+        try {
+          const { ModesManager } = require('./services/ModesManager');
+          ModesManager.getInstance().setEmbeddingPipeline(this.ragManager.getEmbeddingPipeline());
+        } catch (wireErr) {
+          console.warn('[AppState] Failed to share embedding pipeline with ModesManager (mode docs stay lexical-only):', wireErr);
+        }
         console.log('[AppState] RAGManager initialized');
       }
     } catch (error) {

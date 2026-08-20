@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { DatabaseManager } from '../db/DatabaseManager';
 import { ModeContextRetriever, scopeModePromptTextForAnswer } from './ModeContextRetriever';
+import type { EmbeddingPipeline } from '../rag/EmbeddingPipeline';
 import type { ModeRetrievedContext } from './modes/ModeHybridRetriever';
 import type { AnswerType } from '../llm/AnswerPlanner';
 import type { ActiveModeInfo } from '../llm/modeProfiles';
@@ -208,6 +209,16 @@ export class ModesManager {
         if (deps?.retriever) return deps.retriever;
         if (deps?.documentStore) return new ModeContextRetriever({ documentStore: deps.documentStore });
         return this.modeContextRetriever;
+    }
+
+    /**
+     * Main-process startup wiring: share the RAGManager-owned (already
+     * initialized) embedding pipeline with the production mode retriever so
+     * hybrid retrieval actually runs in production (instead of the retriever's
+     * never-initialized self-composed pipeline).
+     */
+    public setEmbeddingPipeline(pipeline: EmbeddingPipeline): void {
+        this.modeContextRetriever.setEmbeddingPipeline(pipeline);
     }
 
     // ── Modes ─────────────────────────────────────────────────────
