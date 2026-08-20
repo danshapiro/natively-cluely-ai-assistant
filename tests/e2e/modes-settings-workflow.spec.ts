@@ -384,19 +384,23 @@ test('a pin budget failure renders the error beside the affected document row', 
 
 test('a permanently failed settings save surfaces in the panel and blocks the pending-edit switch', async () => {
     // Force the settings-save channel to fail permanently for this test only —
-    // with a short delay. Filling the User Prompt flushes IMMEDIATELY (not just
-    // on the 800ms debounce), so an instant failure drains the queue before the
-    // switch click lands: the click's flush would find nothing pending and the
-    // switch would proceed instead of blocking. The delay keeps the failed save
-    // IN FLIGHT at click time, so handleSelectMode's awaited flush observes the
-    // rejection deterministically.
-    await page.evaluate(() => {
-        const api = (window as any).electronAPI;
-        (window as any).__origModesUpdateSettings = api.modesUpdateSettings;
-        api.modesUpdateSettings = async () => {
+    // with a short delay. The injection MUST happen in the main process at the
+    // ipcMain handler: the launcher window runs with contextIsolation, so the
+    // contextBridge-exposed window.electronAPI object is non-extensible and its
+    // properties are non-writable/non-configurable — assigning a mock to
+    // window.electronAPI.modesUpdateSettings from the page is a silent no-op
+    // that never reaches the app (the real save then succeeds and the switch
+    // legitimately proceeds). Swapping the ipcMain handler via app.evaluate is
+    // the only seam the isolation boundary cannot bypass. The 500ms delay
+    // keeps the failed save IN FLIGHT at click time (filling the User Prompt
+    // flushes IMMEDIATELY, not just on the 800ms debounce), so
+    // handleSelectMode's awaited flush observes the rejection deterministically.
+    await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('modes:update-settings');
+        ipcMain.handle('modes:update-settings', async () => {
             await new Promise((resolve) => setTimeout(resolve, 500));
             return { success: false, error: 'simulated_disk_full' };
-        };
+        });
     });
     try {
         await page.getByText('Curse of Strahd', { exact: true }).first().click();
@@ -415,10 +419,20 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
         await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd');
     } finally {
-        await page.evaluate(() => {
-            const api = (window as any).electronAPI;
-            api.modesUpdateSettings = (window as any).__origModesUpdateSettings;
-            delete (window as any).__origModesUpdateSettings;
+        // Restore a genuine handler delegating to the real ModesManager write
+        // path (dist-electron mirrors electron/; app.getAppPath() is the repo
+        // root that the app was launched from).
+        await app.evaluate(({ ipcMain, app: electronApp }) => {
+            ipcMain.removeHandler('modes:update-settings');
+            ipcMain.handle('modes:update-settings', async (_event: unknown, modeId: string, settings: unknown, expectedRevision?: number) => {
+                try {
+                    // eslint-disable-next-line @typescript-eslint/no-var-requires
+                    const { ModesManager } = require(require('path').join(electronApp.getAppPath(), 'dist-electron', 'electron', 'services', 'ModesManager.js'));
+                    return ModesManager.getInstance().updateModeSettings(modeId, settings, expectedRevision);
+                } catch (e: any) {
+                    return { success: false, error: e?.message ?? 'mode_settings_update_failed' };
+                }
+            });
         });
     }
 });
