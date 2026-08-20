@@ -249,8 +249,10 @@ export function registerModePresetIpcHandlers(params: {
         const blocked = requirePro();
         if (blocked) return blocked;
         try {
-            deps.getModesManager().deleteDocument(modeDocumentId);
-            return { success: true };
+            // The manager propagates store-level failures (structured, never
+            // thrown by the store) so the renderer sees success:false and keeps
+            // the row.
+            return deps.getModesManager().deleteDocument(modeDocumentId);
         } catch (e: any) {
             return { success: false, error: e?.message ?? 'document_delete_failed' };
         }

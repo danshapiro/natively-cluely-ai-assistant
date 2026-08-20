@@ -505,10 +505,19 @@ export class ModesManager {
         return { success: true };
     }
 
-    public deleteDocument(modeDocumentId: string): void {
+    public deleteDocument(modeDocumentId: string): { success: boolean; error?: string } {
         // removeDocument deletes the link and prunes the shared byte row (+ its
-        // chunks/index state) once no links remain.
-        this.getModeContextRetriever().getDocumentStore()?.removeDocument(modeDocumentId);
+        // chunks/index state) once no links remain. Store failures arrive as a
+        // structured { ok:false } result (the store converts repository throws,
+        // e.g. a mid-transaction prune failure, without throwing) — propagate
+        // them so `modes:delete-document` reports success:false and the
+        // renderer keeps the row instead of silently "deleting" a document
+        // that survived the failed transaction.
+        const store = this.getModeContextRetriever().getDocumentStore();
+        if (!store) return { success: false, error: 'database_unavailable' };
+        const result = store.removeDocument(modeDocumentId);
+        if (result.ok === false) return { success: false, error: this.mapDocumentErrorCode(result.error.code) };
+        return { success: true };
     }
 
     /**

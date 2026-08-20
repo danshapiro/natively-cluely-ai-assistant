@@ -5961,11 +5961,13 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteDocument(modeDocumentId);
-      return { success: true };
+      // The manager propagates store-level failures (structured result, never
+      // thrown by the store) so the renderer sees success:false and keeps the
+      // row instead of silently keeping a document it believes was deleted.
+      return ModesManager.getInstance().deleteDocument(modeDocumentId);
     } catch (e: any) {
       console.error('[IPC] modes:delete-document error:', e);
-      return { success: false, error: e.message };
+      return { success: false, error: 'document_delete_failed' };
     }
   });
 

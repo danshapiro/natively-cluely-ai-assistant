@@ -167,7 +167,7 @@ test('modes document and duplicate channels delegate to the modes manager', asyn
       calls.push(['setDocumentPinned', modeDocumentId, pinned]);
       return pinned === 'too-large' ? { success: false, error: 'pinned_document_too_large' } : { success: true };
     },
-    deleteDocument: (modeDocumentId) => { calls.push(['deleteDocument', modeDocumentId]); },
+    deleteDocument: (modeDocumentId) => { calls.push(['deleteDocument', modeDocumentId]); return { success: true }; },
     duplicateMode: (modeId, params) => { calls.push(['duplicateMode', modeId, params]); return { id: 'mode_copy', name: params?.name ?? 'copy', isActive: false }; },
     indexModeDocument: async (document) => { calls.push(['indexModeDocument', document.id]); },
   };
@@ -331,4 +331,40 @@ test('modes:add-text-document and modes:duplicate never leak raw sqlite error te
     await ipc.handlers.get('modes:duplicate')({}, 'mode_dnd', 'Campaign Copy'),
     { success: false, error: 'pinned_document_total_too_large' },
   );
+});
+
+test('modes:delete-document propagates the manager result — structured failure, never unconditional success', async () => {
+  const ipc = fakeIpc();
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        deleteDocument: (id) => ({ success: false, error: 'mode_document_error' }),
+      }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+    },
+  });
+
+  const failure = await ipc.handlers.get('modes:delete-document')({}, 'mdoc_x');
+  assert.deepEqual(failure, { success: false, error: 'mode_document_error' },
+    'a store-level delete failure must reach the renderer as success:false');
+
+  const ipc2 = fakeIpc();
+  registerModePresetIpcHandlers({
+    ipc: ipc2,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        deleteDocument: () => ({ success: true }),
+      }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+    },
+  });
+  const ok = await ipc2.handlers.get('modes:delete-document')({}, 'mdoc_y');
+  assert.deepEqual(ok, { success: true });
 });
