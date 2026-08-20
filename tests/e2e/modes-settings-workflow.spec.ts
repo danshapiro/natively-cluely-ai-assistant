@@ -391,7 +391,7 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
     });
     try {
         await page.getByText('Curse of Strahd', { exact: true }).first().click();
-        await expect(page.locator('input').first()).toHaveValue('Curse of Strahd', { timeout: 15000 });
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
         const textarea = page.locator('textarea').nth(1);
         await textarea.fill(`failure sentinel ${Date.now()}`);
         // Click away BEFORE the 800ms debounce fires: the click's flush sends
@@ -399,7 +399,7 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
         // BLOCKED (settings would otherwise be lost silently).
         await page.getByText('Looking for Work').first().click();
         await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
-        await expect(page.locator('input').first()).toHaveValue('Curse of Strahd');
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd');
     } finally {
         await page.evaluate(() => {
             const api = (window as any).electronAPI;

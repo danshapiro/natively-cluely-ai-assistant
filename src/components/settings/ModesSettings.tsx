@@ -834,6 +834,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 </div>
                                 <input
                                     type="text"
+                                    aria-label="Mode name"
                                     value={editName}
                                     onChange={e => setEditName(e.target.value)}
                                     onBlur={handleSaveName}
