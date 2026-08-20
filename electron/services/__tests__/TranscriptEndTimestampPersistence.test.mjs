@@ -64,12 +64,31 @@ describe('transcripts.end_timestamp_ms migration + round-trip', { skip: sqliteAv
   });
 
   test('a legacy v19 DB migrates in place; existing rows keep NULL end', () => {
-    // Minimal v19-shaped slice: transcripts without the end column.
+    // Minimal v19-shaped slice: transcripts without the end column. The modes
+    // table exists in every real v19 install (created by the v1 schema), so the
+    // fixture mirrors that — v21+ migrates modes.user_prompt over it.
     db.exec(`
       CREATE TABLE meetings ( id TEXT PRIMARY KEY, title TEXT, start_time INTEGER, duration_ms INTEGER,
         summary_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP );
       CREATE TABLE transcripts ( id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT,
         speaker TEXT, content TEXT, timestamp_ms INTEGER );
+      CREATE TABLE modes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        template_type TEXT NOT NULL DEFAULT 'general',
+        custom_context TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        settings_json TEXT,
+        preset_id TEXT,
+        preset_version INTEGER DEFAULT 0,
+        is_builtin INTEGER DEFAULT 0,
+        mode_kind TEXT,
+        description TEXT DEFAULT '',
+        icon TEXT DEFAULT '',
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        settings_revision INTEGER DEFAULT 0
+      );
     `);
     db.prepare("INSERT INTO transcripts (meeting_id, speaker, content, timestamp_ms) VALUES (?,?,?,?)")
       .run('m1', 'user', 'legacy row', 1111);
