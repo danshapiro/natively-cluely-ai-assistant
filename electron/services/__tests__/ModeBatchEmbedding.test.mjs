@@ -10,6 +10,10 @@
 // pipelines without `getEmbeddings` (old tests, mocks), fall back to
 // `Promise.all(map(getEmbedding))` so we still get concurrency, never the
 // old sequential path.
+//
+// Task 11: migrated onto the mode-scoped retrieval surface — the retriever
+// loads the mode's unpinned documents from an injected document store and the
+// suite drives the single `retrieveForMode({ modeId, ... })` entry point.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,15 +33,23 @@ function makeDbStub() {
   };
 }
 
-const FILES_LONG = (() => {
-  // Produce a single file long enough to force chunking — CHUNK_WORDS=140,
+// Injected document-store stub: retrieveForMode can only retrieve what the
+// store returns for the mode — there is no caller-supplied document list.
+function makeDocumentStore(documents) {
+  return {
+    getUnpinnedDocumentsForRetrieval: () => documents,
+  };
+}
+
+const DOCS_LONG = (() => {
+  // Produce a single document long enough to force chunking — CHUNK_WORDS=140,
   // so >280 words yields ≥2 overlapping chunks.
   const words = Array(700).fill('lorem ipsum dolor sit amet consectetur adipiscing elit').join(' ');
   return [
     {
-      id: 'big-file',
+      documentId: 'big-doc',
       modeId: 'mode_x',
-      fileName: 'big.md',
+      displayName: 'big.md',
       content: `${words} unique-sentinel-token-12345`,
       createdAt: '2026-05-15T00:00:00.000Z',
     },
@@ -57,11 +69,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       },
       getEmbeddingForQuery: async () => [0.1, 0.1, 0.1],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
-    await r.retrieve({
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
+    await r.retrieveForMode({
       query: 'lorem ipsum unique sentinel token',
       modeId: 'mode_x',
-      files: FILES_LONG,
     });
     assert.equal(calls.single, 0, 'Sequential per-chunk getEmbedding must NOT be called on the batch path');
     assert.equal(calls.batch, 1, 'getEmbeddings (batch) must be called exactly once for all chunks');
@@ -76,11 +87,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       getEmbedding: async () => { calls.single++; return [0.1, 0.1, 0.1]; },
       getEmbeddingForQuery: async () => [0.1, 0.1, 0.1],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
-    await r.retrieve({
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
+    await r.retrieveForMode({
       query: 'lorem ipsum unique sentinel token',
       modeId: 'mode_x',
-      files: FILES_LONG,
     });
     assert.equal(calls.batch, 0);
     assert.ok(calls.single >= 2, `Expected per-chunk getEmbedding to be called for fallback. Got ${calls.single} calls.`);
@@ -101,11 +111,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       },
       getEmbeddingForQuery: async () => [0.1, 0.1, 0.1],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
-    await r.retrieve({
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
+    await r.retrieveForMode({
       query: 'lorem ipsum unique sentinel token',
       modeId: 'mode_x',
-      files: FILES_LONG,
     });
     assert.ok(maxConcurrent >= 2, `Compat path must run getEmbedding calls in parallel. Observed max concurrency ${maxConcurrent}.`);
   });
@@ -118,10 +127,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       getEmbedding: async () => [0.1, 0.1, 0.1],
       getEmbeddingForQuery: async () => [0.1, 0.1, 0.1],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
     let threw = false;
     try {
-      await r.retrieve({ query: 'lorem ipsum sentinel', modeId: 'mode_x', files: FILES_LONG });
+      await r.retrieveForMode({ query: 'lorem ipsum sentinel', modeId: 'mode_x' });
     } catch {
       threw = true;
     }
@@ -139,11 +148,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       getEmbedding: async () => { throw new Error('should not be called on batch path'); },
       getEmbeddingForQuery: async () => [0.1, 0.1, 0.1],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
-    const result = await r.retrieve({
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
+    const result = await r.retrieveForMode({
       query: 'unique-sentinel-token-12345 lorem ipsum',
       modeId: 'mode_x',
-      files: FILES_LONG,
     });
     // The query should still match via FTS — vector path is degraded to 0
     // but the lexical signal carries the relevance.
@@ -162,11 +170,10 @@ describe('FIX-003: ModeHybridRetriever batches chunk embeddings', () => {
       getEmbeddingForQuery: async () => [0.5, 0.5, 0.5],
       getEmbedding: async () => [0.5, 0.5, 0.5],
     };
-    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline);
-    const result = await r.retrieve({
+    const r = new ModeHybridRetriever(makeDbStub(), {}, pipeline, makeDocumentStore(DOCS_LONG));
+    const result = await r.retrieveForMode({
       query: 'unique-sentinel-token-12345 lorem ipsum',
       modeId: 'mode_x',
-      files: FILES_LONG,
     });
     assert.ok(result.usedHybrid, 'usedHybrid must be true when embeddings are available');
     assert.ok(result.chunks.length > 0, 'Hybrid retrieval must produce at least one chunk');

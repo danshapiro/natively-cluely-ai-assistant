@@ -1,7 +1,7 @@
 // electron/services/__tests__/ModeLongSession.test.mjs
 //
 // Synthetic 100-turn transcript simulating a long team-meet session.
-// We seed the launch-checklist reference file, then drive 100 transcript
+// We seed the launch-checklist document, then drive 100 transcript
 // turns through the retriever in sequence, simulating an evolving live
 // conversation:
 //
@@ -18,13 +18,24 @@
 //     correction text is added to the transcript window passed to the
 //     retriever (the retriever combines query + transcript for scoring).
 //   * Latency per retrieval is recorded for the informational latency report.
+//
+// Task 11: migrated onto the mode-scoped retrieval surface — documents are
+// seeded into a real per-scenario document store and retrieval goes through
+// `retrieveForMode({ modeId, ... })` (no caller-supplied document lists).
+//
+// Runs under the Electron Node runtime (ELECTRON_RUN_AS_NODE=1) — the harness
+// is SQLite-backed (better-sqlite3 is an Electron-ABI native module); under
+// plain node the suite skips.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 
-import { runScenario, makeMode, asReferenceFiles } from '../../../tests/utils/scenarioRunner.mjs';
+import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
 import { loadReferenceFiles, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
+
+const skip = !sqliteAvailable();
+const MODE_ID = 'mode_long';
 
 function generateTranscript(corrected) {
   const lines = [];
@@ -48,27 +59,42 @@ function generateTranscript(corrected) {
   return lines;
 }
 
-describe('Long session — 100-turn team meeting with mid-session correction', () => {
-  const folder = 'team-meet';
-  const template = 'team-meet';
-  const mode = makeMode('mode_long', template, 'launch readiness sync, track owners and deadlines');
-  const files = asReferenceFiles(mode.id, loadReferenceFiles(folder));
+function documents(contentOverride = null) {
+  return loadReferenceFiles('team-meet').map((f) => ({
+    modeId: MODE_ID,
+    fileName: f.fileName,
+    content: contentOverride ? contentOverride(f) : f.content,
+  }));
+}
 
-  test('turn ~20 — original action item is the dominant retrieval for "Sarah"', () => {
-    const lines = generateTranscript(false).slice(0, 20);
-    const transcript = lines.join('\n');
-    const result = runScenario({ mode, files, query: 'who owns the launch checklist and when is it due', transcript });
+describe('Long session — 100-turn team meeting with mid-session correction', () => {
+  test('turn ~20 — original action item is the dominant retrieval for "Sarah"', async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const transcript = generateTranscript(false).slice(0, 20).join('\n');
+    const result = await runScenario({
+      modes: [{ id: MODE_ID }],
+      documents: documents(),
+      modeId: MODE_ID,
+      query: 'who owns the launch checklist and when is it due',
+      transcript,
+    });
     assert.ok(
       result.formattedContext.includes(SENTINELS['team-meet'].launch),
       'Original launch-checklist sentinel must be retrieved early in the session'
     );
   });
 
-  test('turn ~95 — recall query after a correction still retrieves the original fixture, transcript carries the correction', () => {
-    const lines = generateTranscript(true);
-    const transcript = lines.join('\n');
+  test('turn ~95 — recall query after a correction still retrieves the original fixture, transcript carries the correction', async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const transcript = generateTranscript(true).join('\n');
     const t0 = performance.now();
-    const result = runScenario({ mode, files, query: 'when is Sarahs deadline for the launch checklist', transcript });
+    const result = await runScenario({
+      modes: [{ id: MODE_ID }],
+      documents: documents(),
+      modeId: MODE_ID,
+      query: 'when is Sarahs deadline for the launch checklist',
+      transcript,
+    });
     const elapsed = performance.now() - t0;
 
     // The fixture says Friday; the corrected transcript says Monday. Both can
@@ -89,23 +115,28 @@ describe('Long session — 100-turn team meeting with mid-session correction', (
     console.log(`[ModeLongSession] retrieval at turn ~95 took ${elapsed.toFixed(2)}ms (informational)`);
   });
 
-  test('correction-only behavior — when the fixture is updated mid-session, retrieval picks up new content', () => {
-    // Simulate a reference-file update during the session.
-    const correctedFiles = files.map(f => {
-      if (f.fileName !== 'team_meet_launch_checklist.md') return f;
-      return {
-        ...f,
-        content: f.content.replace('must deliver it by Friday', 'must deliver it by Monday'),
-      };
+  test('correction-only behavior — when the document is updated mid-session, retrieval picks up new content', async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    // Simulate a document update during the session: the same store is seeded
+    // with the corrected content (fresh content hash), and retrieval must
+    // reflect the new content rather than any stale cached chunk.
+    const result = await runScenario({
+      modes: [{ id: MODE_ID }],
+      documents: documents((f) =>
+        f.fileName === 'team_meet_launch_checklist.md'
+          ? f.content.replace('must deliver it by Friday', 'must deliver it by Monday')
+          : f.content
+      ),
+      modeId: MODE_ID,
+      query: 'when is the launch checklist due',
     });
-    const result = runScenario({ mode, files: correctedFiles, query: 'when is the launch checklist due' });
     assert.ok(
       result.formattedContext.includes('Monday'),
-      'When the fixture is updated to say Monday, retrieval must reflect the new content'
+      'When the document is updated to say Monday, retrieval must reflect the new content'
     );
     assert.ok(
       !result.formattedContext.includes('must deliver it by Friday'),
-      'Old "Friday" deadline must NOT appear after fixture update — proves no stale-chunk caching'
+      'Old "Friday" deadline must NOT appear after document update — proves no stale-chunk caching'
     );
   });
 });

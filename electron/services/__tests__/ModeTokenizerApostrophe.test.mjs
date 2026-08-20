@@ -13,20 +13,39 @@
 //
 // This test exercises the contract via ModeContextRetriever (which delegates
 // to the same wordsOf as ModeHybridRetriever — see comment in the latter).
+//
+// Task 11: migrated onto the mode-scoped retrieval surface — documents are
+// seeded into a real per-scenario document store and retrieval goes through
+// `retrieveForMode({ modeId, ... })` (no caller-supplied document lists).
+//
+// Runs under the Electron Node runtime (ELECTRON_RUN_AS_NODE=1) — the harness
+// is SQLite-backed (better-sqlite3 is an Electron-ABI native module); under
+// plain node the suite skips.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { runScenario, makeMode, asReferenceFiles } from '../../../tests/utils/scenarioRunner.mjs';
+import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
 import { loadReferenceFiles, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
 
+const skip = !sqliteAvailable();
+
+async function runFolder({ folder, query, transcript, documents }) {
+  const modeId = `mode_${folder}_token`;
+  return runScenario({
+    modes: [{ id: modeId }],
+    documents: documents ?? loadReferenceFiles(folder).map((f) => ({ modeId, ...f })),
+    modeId,
+    query,
+    transcript,
+  });
+}
+
 describe('FIX-002: Tokenizer preserves apostrophe-bearing tokens', () => {
-  test("Bare query 'Greens function definition LG delta' retrieves the lecture sentinel without needing a transcript", () => {
-    const mode = makeMode('mode_lecture_token', 'lecture', '');
-    const files = asReferenceFiles(mode.id, loadReferenceFiles('lecture'));
-    const result = runScenario({
-      mode,
-      files,
+  test("Bare query 'Greens function definition LG delta' retrieves the lecture sentinel without needing a transcript", async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const result = await runFolder({
+      folder: 'lecture',
       // Note: NO transcript passed. Production usage often DOES pass a
       // transcript, but at the very start of a session the query is the
       // only signal. After the fix, "Greens" survives as "greens", matching
@@ -34,8 +53,8 @@ describe('FIX-002: Tokenizer preserves apostrophe-bearing tokens', () => {
       query: "Greens function definition satisfies LG delta",
     });
     assert.ok(
-      result.snippets.length > 0,
-      'Tokenizer fix should make the bare apostrophe-stripped query retrieve at least one snippet'
+      result.chunks.length > 0,
+      'Tokenizer fix should make the bare apostrophe-stripped query retrieve at least one chunk'
     );
     // The chunk text is preserved verbatim (apostrophes intact in output);
     // assert against the XML-escaped form because formatted output passes
@@ -49,29 +68,25 @@ describe('FIX-002: Tokenizer preserves apostrophe-bearing tokens', () => {
     );
   });
 
-  test("Sarah's possessive in the team-meet fixture is matched by a 'Sarah's' query", () => {
-    const mode = makeMode('mode_team_token', 'team-meet', '');
-    const files = asReferenceFiles(mode.id, loadReferenceFiles('team-meet'));
-    const result = runScenario({
-      mode,
-      files,
+  test("Sarah's possessive in the team-meet fixture is matched by a 'Sarah's' query", async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const result = await runFolder({
+      folder: 'team-meet',
       // Both forms — "Sarah" (root) and "Sarah's" (possessive) — collapse to
       // "sarah" after the fix, so this query overlaps with the file's
       // "Sarah owns the launch checklist…" line on multiple tokens.
       query: "Sarah's launch checklist deadline Friday ownership",
     });
     assert.ok(
-      result.snippets.length > 0,
+      result.chunks.length > 0,
       "Possessive \"Sarah's\" in the query must collapse to \"sarah\" and match the file."
     );
   });
 
-  test("New: query with 'interviewer's complexity' matches a file that uses plain 'Interviewer prefers …'", () => {
-    const mode = makeMode('mode_tech_possessive', 'technical-interview', '');
-    const files = asReferenceFiles(mode.id, loadReferenceFiles('technical-interview'));
-    const result = runScenario({
-      mode,
-      files,
+  test("New: query with 'interviewer's complexity' matches a file that uses plain 'Interviewer prefers …'", async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const result = await runFolder({
+      folder: 'technical-interview',
       // This is the regression that originally broke the technical-interview
       // scenario when we tried strip-only tokenizer behavior: the query has
       // a possessive, the file does NOT. After the possessive-strip fix,
@@ -80,47 +95,46 @@ describe('FIX-002: Tokenizer preserves apostrophe-bearing tokens', () => {
       query: "what is the interviewer's complexity preference",
     });
     assert.ok(
-      result.snippets.length > 0,
+      result.chunks.length > 0,
       "Possessive in query (interviewer's) must collapse to the noun root and match a plain 'Interviewer' in the chunk."
     );
   });
 
-  test("Contraction 'cant' in a query matches a chunk containing \"can't\"", () => {
-    const mode = makeMode('mode_contraction', 'general', '');
-    const files = asReferenceFiles(mode.id, [{
-      fileName: 'note.md',
-      content: "We can't ship until step seven is verified by the rollback drill on Thursday.",
-    }]);
-    const result = runScenario({
-      mode,
-      files,
+  test("Contraction 'cant' in a query matches a chunk containing \"can't\"", async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const modeId = 'mode_contraction';
+    const result = await runScenario({
+      modes: [{ id: modeId }],
+      documents: [{
+        modeId,
+        fileName: 'note.md',
+        content: "We can't ship until step seven is verified by the rollback drill on Thursday.",
+      }],
+      modeId,
       query: 'cant ship rollback drill Thursday verified',
     });
     // The match strength comes from "cant" matching "cant" (post-fix), plus
     // "ship", "rollback", "drill", "thursday", "verified".
     assert.ok(
-      result.snippets.length > 0,
+      result.chunks.length > 0,
       "Tokenizer fix should let 'cant' match \"can't\" in the chunk"
     );
   });
 
-  test("Negative: apostrophe fix does not change matching for plain words (regression guard)", () => {
-    const mode = makeMode('mode_plain', 'sales', '');
-    const files = asReferenceFiles(mode.id, loadReferenceFiles('sales'));
-    const result = runScenario({
-      mode,
-      files,
+  test("Negative: apostrophe fix does not change matching for plain words (regression guard)", async (t) => {
+    if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+    const result = await runFolder({
+      folder: 'sales',
       query: 'Acme enterprise discount floor 17 percent pricing policy',
     });
     // Pre-fix this also worked. We assert it still works to make sure the
     // fix didn't accidentally drop or alter plain word matching.
     assert.ok(
-      result.snippets.length > 0,
+      result.chunks.length > 0,
       'Plain-word queries should still match after the apostrophe fix'
     );
     assert.ok(
-      result.formattedContext.includes('17 percent') ||
-        result.formattedContext.includes('17 percent'),
+      result.formattedContext.includes('17 percent'),
       'Acme discount-floor sentinel must still retrieve after fix'
     );
   });
