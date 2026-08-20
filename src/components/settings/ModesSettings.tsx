@@ -191,6 +191,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [newModeTemplate, setNewModeTemplate] = useState('general');
     const [creating, setCreating] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Per-document-row failures (pin budget, delete) — shown NEXT TO the affected row.
+    const [documentErrors, setDocumentErrors] = useState<Record<string, string>>({});
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
     const [transcriptPolicy, setTranscriptPolicy] = useState<TranscriptPolicyState>(DEFAULT_TRANSCRIPT_POLICY);
     const [dynamicActions, setDynamicActions] = useState<DynamicActionTrigger[]>([]);
@@ -304,6 +306,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     }, {
         onSwitch: () => {
             setDocuments([]);
+            setDocumentErrors({});
             setNoteSections([]);
             setEditSystemPrompt('');
             setSettingsRevision(undefined);
@@ -584,7 +587,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 setError(result.error);
             }
         } catch (e) {
-            console.error('Failed to upload document:', e);
+            setError(e instanceof Error ? e.message : 'Failed to upload document');
         } finally {
             setUploadingFile(false);
         }
@@ -592,13 +595,18 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleDeleteDocument = async (modeDocumentId: string) => {
         try {
-            await API()?.modesDeleteDocument?.(modeDocumentId);
+            const result = await API()?.modesDeleteDocument?.(modeDocumentId);
+            if (result && result.success === false) {
+                setDocumentErrors(prev => ({ ...prev, [modeDocumentId]: result.error ?? 'document_delete_failed' }));
+                return;
+            }
+            setDocumentErrors(prev => { const next = { ...prev }; delete next[modeDocumentId]; return next; });
             if (selectedMode) {
                 const files = await API()?.modesGetDocuments?.(selectedMode.id);
                 setDocuments((files || []) as ModeDocument[]);
             }
         } catch (e) {
-            console.error('Failed to delete document:', e);
+            setDocumentErrors(prev => ({ ...prev, [modeDocumentId]: e instanceof Error ? e.message : 'document_delete_failed' }));
         }
     };
 
@@ -606,13 +614,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         try {
             const result = await API()?.modesSetDocumentPinned?.(doc.id, !doc.pinned);
             if (result?.success && selectedMode) {
+                setDocumentErrors(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
                 const files = await API()?.modesGetDocuments?.(selectedMode.id);
                 setDocuments((files || []) as ModeDocument[]);
             } else if (result?.error) {
-                setError(result.error);
+                // Pin failures (e.g. pinned document over budget) render NEXT TO
+                // the affected document row — not in a global/distant location.
+                setDocumentErrors(prev => ({ ...prev, [doc.id]: result.error ?? 'document_pin_failed' }));
             }
         } catch (e) {
-            console.error('Failed to toggle document pin:', e);
+            setDocumentErrors(prev => ({ ...prev, [doc.id]: e instanceof Error ? e.message : 'document_pin_failed' }));
         }
     };
 
@@ -805,6 +816,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             {selectedMode ? (
                 <div className="flex-1 overflow-y-auto custom-scrollbar">
                     <div className="p-6 space-y-6">
+                        {/* Shared failure surface: save/upload/duplicate errors render
+                            here too — never only inside the (usually closed) create form. */}
+                        {error && (
+                            <p className="text-[11px] text-red-400 bg-red-500/10 border border-red-500/20 rounded-md px-3 py-2">{error}</p>
+                        )}
                         {/* Header */}
                         <div className="flex items-start justify-between">
                             <div className="flex-1">
@@ -948,7 +964,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     {documents.map(doc => {
                                         const status = docIndexStatus[doc.id];
                                         return (
-                                            <div key={doc.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
+                                            <div key={doc.id} className="rounded-lg bg-bg-card border border-border-subtle group">
+                                                <div className="flex items-center gap-2 px-3 py-2">
                                                 <FileText size={14} className="text-text-tertiary shrink-0" />
                                                 <span className="flex-1 text-[12px] text-text-secondary truncate">{doc.displayName}</span>
                                                 {status && status !== 'ready' && (
@@ -967,6 +984,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                 >
                                                     <Trash2 size={13} />
                                                 </button>
+                                                </div>
+                                                {documentErrors[doc.id] && (
+                                                    <p className="px-3 pb-2 -mt-1 text-[10px] text-red-400">{documentErrors[doc.id]}</p>
+                                                )}
                                             </div>
                                         );
                                     })}

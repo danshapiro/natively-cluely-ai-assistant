@@ -349,3 +349,62 @@ test('out-of-order load completion: a slow mode-A load never overwrites mode-B s
     await expect(page.getByText('Castle Ravenloft.md')).toHaveCount(0);
     await expect(page.getByText('Campaign notes.md')).toHaveCount(0);
 });
+
+test('a pin budget failure renders the error beside the affected document row', async () => {
+    // Seed an unpinned document whose content exceeds the per-document pinned
+    // limit (24,000 chars), then pin it through the UI. The pin must fail AND
+    // the failure text must render inside the affected row's card — the New
+    // Mode form is closed, so a create-form-only error surface would show
+    // nothing at all.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    const add = await page.evaluate(async (id) => (window as any).electronAPI.modesAddTextDocument({
+        modeId: id, displayName: 'Huge lore dump.md', content: `huge-${'x'.repeat(25_000)}`, pinned: false,
+    }), createdModeId);
+    expect(add?.success).toBe(true);
+
+    // The panel only refetches documents on selection change; toggle selection.
+    await page.getByText('Looking for Work').first().click();
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByText('Huge lore dump.md')).toBeVisible({ timeout: 15000 });
+
+    // span's parent = inner flex row; its parent = the row card that also owns
+    // the per-row error area.
+    const rowCard = page.getByText('Huge lore dump.md').locator('..').locator('..');
+    await rowCard.hover();
+    await rowCard.locator('button[title="Pin document"]').click();
+
+    await expect(rowCard.getByText(/pinned_document_too_large/)).toBeVisible({ timeout: 15000 });
+    await expect
+        .poll(async () => {
+            const ds = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
+            return ds.find((d: any) => d.displayName === 'Huge lore dump.md')?.pinned;
+        }, { timeout: 15000 })
+        .toBe(false);
+});
+
+test('a permanently failed settings save surfaces in the panel and blocks the pending-edit switch', async () => {
+    // Force the settings-save channel to fail permanently for this test only.
+    await page.evaluate(() => {
+        const api = (window as any).electronAPI;
+        (window as any).__origModesUpdateSettings = api.modesUpdateSettings;
+        api.modesUpdateSettings = async () => ({ success: false, error: 'simulated_disk_full' });
+    });
+    try {
+        await page.getByText('Curse of Strahd', { exact: true }).first().click();
+        await expect(page.locator('input').first()).toHaveValue('Curse of Strahd', { timeout: 15000 });
+        const textarea = page.locator('textarea').nth(1);
+        await textarea.fill(`failure sentinel ${Date.now()}`);
+        // Click away BEFORE the 800ms debounce fires: the click's flush sends
+        // the pending patch, the save permanently fails, and the switch must be
+        // BLOCKED (settings would otherwise be lost silently).
+        await page.getByText('Looking for Work').first().click();
+        await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
+        await expect(page.locator('input').first()).toHaveValue('Curse of Strahd');
+    } finally {
+        await page.evaluate(() => {
+            const api = (window as any).electronAPI;
+            api.modesUpdateSettings = (window as any).__origModesUpdateSettings;
+            delete (window as any).__origModesUpdateSettings;
+        });
+    }
+});
