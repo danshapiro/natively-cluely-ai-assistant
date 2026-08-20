@@ -403,12 +403,15 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
         const textarea = page.locator('textarea').nth(1);
         await textarea.fill(`failure sentinel ${Date.now()}`);
-        // Switch target: the actual mode-row button in the sidebar list (a bare
-        // getByText node is positionally ambiguous inside the modal). The
-        // click's awaited flush surfaces the in-flight failure and the switch
-        // must be BLOCKED (settings would otherwise be lost silently) — the
-        // panel stays open on 'Curse of Strahd' with the error banner visible.
-        await page.getByRole('button', { name: 'Looking for Work', exact: true }).click();
+        // Switch target: the mode row in the sidebar list, via the exact-text
+        // pattern used everywhere else in this spec. The seeded preset label is
+        // 'Looking for work' (lowercase w — factoryModePresets.ts) and getByText
+        // with exact:true is case-sensitive whole-string, so the lowercase form
+        // MUST be used ('Looking for Work' matches only case-insensitively).
+        // The click's awaited flush surfaces the in-flight failure and the
+        // switch must be BLOCKED (settings would otherwise be lost silently) —
+        // the panel stays open on 'Curse of Strahd' with the error banner visible.
+        await page.getByText('Looking for work', { exact: true }).first().click();
         await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd');
     } finally {
