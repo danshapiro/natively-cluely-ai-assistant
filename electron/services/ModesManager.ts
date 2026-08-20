@@ -37,6 +37,36 @@ import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './mode
 import type { ModeDocument, ModeDocumentSourceKind } from './modes/ModeDocumentTypes';
 import type { ModeDocumentStore } from './modes/ModeDocumentStore';
 
+// ── Live-verification runtime seam (modes/profile unification, Task 10) ─────
+// esbuild bundles a PRIVATE copy of this module into every dist-electron entry
+// point (IntelligenceEngine.js included), so a probe script cannot inject a
+// ModesManager from outside — a guarded globalThis channel is the only seam
+// that reaches the SAME bundled copy the live answer path reads. Production
+// never sets it; scripts/verify-modes-live-pipeline.mjs sets it BEFORE driving
+// the engine (see the mode runtime read paths below). Only the read paths
+// the engine's live legs use are routed through it.
+export interface ModesRuntimeDatabasePort {
+    getModes(): any[];
+    getActiveMode(): any | null;
+    getNoteSections(modeId: string): any[];
+}
+
+export interface ModesLiveRuntimeDeps {
+    database: ModesRuntimeDatabasePort;
+    /** Injected temp document store (ModeContextRetriever constructor DI). */
+    documentStore?: ModeDocumentStore;
+    /** Optional pre-built retriever wrapping that store (lets the verifier also observe queries). */
+    retriever?: ModeContextRetriever;
+}
+
+function liveRuntimeDeps(): ModesLiveRuntimeDeps | null {
+    const deps = (globalThis as { __iagoModesLiveRuntimeDeps?: unknown }).__iagoModesLiveRuntimeDeps;
+    if (!deps || typeof deps !== 'object') return null;
+    const database = (deps as ModesLiveRuntimeDeps).database;
+    if (!database || typeof database.getModes !== 'function' || typeof database.getActiveMode !== 'function' || typeof database.getNoteSections !== 'function') return null;
+    return deps as ModesLiveRuntimeDeps;
+}
+
 export type ModeTemplateType =
     | 'general'
     | 'looking-for-work'
@@ -152,16 +182,36 @@ export class ModesManager {
     }
 
     private getPresetService(): ModePresetService {
+        const deps = liveRuntimeDeps();
+        if (deps) {
+            // Live-verification path: the snapshot reads (getModes /
+            // getActiveMode / getNoteSections) the preset service performs are
+            // part of the injected port's surface.
+            return new ModePresetService(deps.database as unknown as DatabaseManager);
+        }
         if (!this.presetService) {
             this.presetService = new ModePresetService();
         }
         return this.presetService;
     }
 
+    /** Mode runtime read port: injected during live verification; DatabaseManager otherwise. */
+    private getModesDatabase(): ModesRuntimeDatabasePort {
+        return liveRuntimeDeps()?.database ?? DatabaseManager.getInstance();
+    }
+
+    /** Retriever behind the document APIs: injected during live verification; production default otherwise. */
+    private getModeContextRetriever(): ModeContextRetriever {
+        const deps = liveRuntimeDeps();
+        if (deps?.retriever) return deps.retriever;
+        if (deps?.documentStore) return new ModeContextRetriever({ documentStore: deps.documentStore });
+        return this.modeContextRetriever;
+    }
+
     // ── Modes ─────────────────────────────────────────────────────
 
     public getModes(): Mode[] {
-        const modes = DatabaseManager.getInstance().getModes().map(rowToMode);
+        const modes = this.getModesDatabase().getModes().map(rowToMode);
 
         // Always enforce 'general' at the very top of the list.
         // L1: id is the secondary sort key for stable ordering when two modes
@@ -216,7 +266,7 @@ export class ModesManager {
     public getModeSettings(modeId: string): { id: string; settings: ModeSettings; revision: number } {
         const snapshot = this.getRuntimeSnapshot(modeId);
         if (!snapshot) throw new Error('mode_not_found');
-        const row = DatabaseManager.getInstance().getModes().find((m: any) => m.id === modeId);
+        const row = this.getModesDatabase().getModes().find((m: any) => m.id === modeId);
         return {
             id: modeId,
             revision: Number(row?.settings_revision ?? 0),
@@ -287,7 +337,7 @@ export class ModesManager {
     }
 
     public getActiveMode(): Mode | null {
-        const row = DatabaseManager.getInstance().getActiveMode();
+        const row = this.getModesDatabase().getActiveMode();
         return row ? rowToMode(row) : null;
     }
 
@@ -393,7 +443,7 @@ export class ModesManager {
         // so unlinked shared documents (bytes + chunk/index rows) are pruned.
         // Documents still linked from other modes survive untouched.
         try {
-            const store = this.modeContextRetriever.getDocumentStore();
+            const store = this.getModeContextRetriever().getDocumentStore();
             for (const doc of store?.getModeDocuments(id) ?? []) {
                 store?.removeDocument(doc.id);
             }
@@ -424,7 +474,7 @@ export class ModesManager {
     }
 
     private requireDocumentStore(): ModeDocumentStore {
-        const store = this.modeContextRetriever.getDocumentStore();
+        const store = this.getModeContextRetriever().getDocumentStore();
         if (!store) throw new Error('database_unavailable');
         return store;
     }
@@ -436,7 +486,7 @@ export class ModesManager {
     }
 
     public getDocuments(modeId: string): ModeDocument[] {
-        const store = this.modeContextRetriever.getDocumentStore();
+        const store = this.getModeContextRetriever().getDocumentStore();
         return store?.getModeDocuments(modeId) ?? [];
     }
 
@@ -462,13 +512,13 @@ export class ModesManager {
 
     public getDocumentIndexStatuses(modeId: string): Array<{ modeDocumentId: string; documentId: string; status: string; chunkCount: number }> {
         return this.getDocuments(modeId).map(doc => {
-            const { status, chunkCount } = this.modeContextRetriever.getDocumentIndexStatus(doc.documentId);
+            const { status, chunkCount } = this.getModeContextRetriever().getDocumentIndexStatus(doc.documentId);
             return { modeDocumentId: doc.id, documentId: doc.documentId, status, chunkCount };
         });
     }
 
     public setDocumentPinned(modeDocumentId: string, pinned: boolean): { success: boolean; error?: string } {
-        const store = this.modeContextRetriever.getDocumentStore();
+        const store = this.getModeContextRetriever().getDocumentStore();
         if (!store) return { success: false, error: 'database_unavailable' };
         const result = store.setDocumentPinned(modeDocumentId, pinned);
         if (result.ok === false) return { success: false, error: this.mapDocumentErrorCode(result.error.code) };
@@ -478,7 +528,7 @@ export class ModesManager {
     public deleteDocument(modeDocumentId: string): void {
         // removeDocument deletes the link and prunes the shared byte row (+ its
         // chunks/index state) once no links remain.
-        this.modeContextRetriever.getDocumentStore()?.removeDocument(modeDocumentId);
+        this.getModeContextRetriever().getDocumentStore()?.removeDocument(modeDocumentId);
     }
 
     /**
@@ -488,7 +538,7 @@ export class ModesManager {
      */
     public async indexModeDocument(document: ModeDocument): Promise<void> {
         if (document.pinned) return; // pinned documents are prompt blocks, never retrieval sources
-        await this.modeContextRetriever.indexDocument(document);
+        await this.getModeContextRetriever().indexDocument(document);
     }
 
     /**
@@ -552,12 +602,12 @@ export class ModesManager {
 
     /** Kick indexing for every not-yet-ready unpinned document of a mode (mode activation prewarm). */
     public async prewarmModeDocumentIndex(modeId: string): Promise<void> {
-        const store = this.modeContextRetriever.getDocumentStore();
+        const store = this.getModeContextRetriever().getDocumentStore();
         if (!store) return;
         for (const doc of store.getUnpinnedDocumentsForRetrieval(modeId)) {
-            const { status } = this.modeContextRetriever.getDocumentIndexStatus(doc.documentId);
+            const { status } = this.getModeContextRetriever().getDocumentIndexStatus(doc.documentId);
             if (status !== 'ready') {
-                await this.modeContextRetriever.indexDocument(doc).catch(() => { /* logged inside */ });
+                await this.getModeContextRetriever().indexDocument(doc).catch(() => { /* logged inside */ });
             }
         }
     }
@@ -565,7 +615,7 @@ export class ModesManager {
     // ── Note Sections ─────────────────────────────────────────────
 
     public getNoteSections(modeId: string): ModeNoteSection[] {
-        return DatabaseManager.getInstance().getNoteSections(modeId).map(rowToSection);
+        return this.getModesDatabase().getNoteSections(modeId).map(rowToSection);
     }
 
     public addNoteSection(params: { modeId: string; title: string; description: string }): ModeNoteSection {
@@ -732,7 +782,7 @@ export class ModesManager {
     public buildPinnedActiveModeDocumentsBlock(modeId?: string): string {
         const mode = this.resolveMode(modeId);
         if (!mode) return '';
-        const store = this.modeContextRetriever.getDocumentStore();
+        const store = this.getModeContextRetriever().getDocumentStore();
         if (!store) return '';
         const documents = store.getPinnedDocuments(mode.id);
         return buildPinnedModeDocumentsBlock({ modeName: mode.name, documents });
@@ -775,7 +825,7 @@ export class ModesManager {
         let result: ModeRetrievedContext;
         try {
             // Task 3: mode-scoped retrieval over unpinned documents only.
-            result = await this.modeContextRetriever.retrieveForMode({
+            result = await this.getModeContextRetriever().retrieveForMode({
                 modeId: mode.id,
                 query: params.query,
                 transcript: params.transcript,
@@ -842,7 +892,7 @@ export class ModesManager {
         const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
         if (includeReferenceSnippets) {
             try {
-                const result = await this.modeContextRetriever.retrieveForMode({
+                const result = await this.getModeContextRetriever().retrieveForMode({
                     modeId: mode.id,
                     query: options?.query ?? '',
                     transcript: options?.transcript ?? '',

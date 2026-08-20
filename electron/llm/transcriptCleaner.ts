@@ -179,3 +179,20 @@ export function prepareTranscriptForWhatToAnswer(
     const sparsified = sparsifyTranscript(cleaned, maxTurns);
     return formatTranscriptForLLM(sparsified);
 }
+
+/**
+ * Derive the turn cap for a saved transcript window (seconds). The seconds
+ * window — fetched upstream from SessionTracker (durable past the 120s hot
+ * context) — is the authority on what is "recent"; the turn cap exists only
+ * as a burst safety valve, so it must never bind tighter than the window.
+ * Derivation assumes a sustained maximum conversational cadence of one turn
+ * per second (DOM/win-rate bursts above that are pathological for the live
+ * paths), with a floor of 12 (the historical default) so tiny saved windows
+ * keep legacy behavior. Token-budget trimming is a downstream responsibility
+ * (LLMHelper.fitContextForCurrentModel for answers, retrieval token budgets
+ * for retrieval queries) — never a silent fixed-turn collapse here.
+ */
+export function maxTurnsForTranscriptWindow(windowSeconds: number): number {
+    const seconds = Number.isFinite(windowSeconds) ? windowSeconds : 0;
+    return Math.max(12, Math.ceil(seconds));
+}

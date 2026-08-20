@@ -1,6 +1,7 @@
 import {
   buildTemporalContext,
   prepareTranscriptForWhatToAnswer,
+  maxTurnsForTranscriptWindow,
 } from '../llm';
 
 export interface PreparedContextItem {
@@ -36,7 +37,10 @@ export function buildPreparedTranscriptContext(
   // declare their own RollingTranscript-derived turn types, and the items above
   // (role/text/timestamp + PreparedContextItem) are field-compatible at runtime
   // but not assignable nominally. The casts are safe given that field alignment.
-  const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns as any, 12);
+  // The seconds window is the authority on "the quick-check window": the turn
+  // cap derives from it (burst-only safety valve) instead of silently
+  // collapsing to the last 12 turns.
+  const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns as any, maxTurnsForTranscriptWindow(lastSeconds));
   const temporalContext = buildTemporalContext(
     contextItems as any,
     session.getAssistantResponseHistory() as any,

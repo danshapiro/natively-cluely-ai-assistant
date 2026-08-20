@@ -17,7 +17,8 @@ export {
     cleanTranscript,
     sparsifyTranscript,
     formatTranscriptForLLM,
-    prepareTranscriptForWhatToAnswer
+    prepareTranscriptForWhatToAnswer,
+    maxTurnsForTranscriptWindow
 } from "./transcriptCleaner";
 export type { TranscriptTurn } from "./transcriptCleaner";
 export { extractLatestQuestion } from "./transcriptQuestionExtractor";

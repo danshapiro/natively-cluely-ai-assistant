@@ -8,7 +8,7 @@ import { SessionTracker, TranscriptSegment, SuggestionTrigger, ContextItem } fro
 import {
     AnswerLLM, AssistLLM, BrainstormLLM, ClarifyLLM, CodeHintLLM, FollowUpLLM, RecapLLM,
     FollowUpQuestionsLLM, WhatToAnswerLLM,
-    prepareTranscriptForWhatToAnswer, buildTemporalContext,
+    prepareTranscriptForWhatToAnswer, buildTemporalContext, maxTurnsForTranscriptWindow,
     AssistantResponse as LLMAssistantResponse, classifyIntent, planNextAssistantAction, PlannerDecision,
     extractLatestQuestion, planAnswer, validateAnswerStructure, isCodingAnswerType, resolveFollowUp, resolveFollowUpOrClarify,
     isLiveSessionMemoryEnabled, resolveLiveFollowup, toMemoryMode, toSurface, effectiveMemoryMode,
@@ -400,6 +400,17 @@ export class IntelligenceEngine extends EventEmitter {
         return /\b(what|how|why|where|when|which|who|can you|could you|tell me|explain|describe|walk me through|talk me through)\b/i.test(text);
     }
 
+    // Mirrors SessionTracker.formatContextItems (kept here so the fast-gate's
+    // window-source switch — hot vs durable — reuses one exact formatting).
+    private static formatContextItemsForGate(items: ContextItem[]): string {
+        return items.map(item => {
+            const label = item.role === 'interviewer' ? 'INTERVIEWER' :
+                item.role === 'user' ? 'ME' :
+                    'ASSISTANT (PREVIOUS SUGGESTION)';
+            return `[${label}]: ${item.text}`;
+        }).join('\n');
+    }
+
     private evaluateTrigger(segment: TranscriptSegment): void {
         if (!this.triggerConfig.enabled) return;
         if (this.activeMode !== 'idle' && this.activeMode !== 'assist') return;
@@ -465,7 +476,13 @@ export class IntelligenceEngine extends EventEmitter {
         try {
             this.gateInProgress = true;
             const windowSec = this.triggerConfig.fastModelGate.transcriptWindow;
-            const context = this.session.getFormattedContext(windowSec);
+            // Saved fast-gate windows past the 120s hot-context eviction must
+            // read the durable transcript — otherwise "the last N seconds" the
+            // user configured silently becomes "the last 120 seconds".
+            const items = windowSec > 120
+                ? this.session.getDurableContext(windowSec)
+                : this.session.getContext(windowSec);
+            const context = IntelligenceEngine.formatContextItemsForGate(items);
             if (!context) return false;
 
             const gatePrompt = this.triggerConfig.fastModelGate.gatePrompt;
@@ -707,13 +724,19 @@ export class IntelligenceEngine extends EventEmitter {
 
     private async planSuggestionTrigger(trigger: SuggestionTrigger): Promise<PlannerDecision> {
         const policy = this.getActiveTranscriptPolicy();
-        const contextItems = this.session.getContext(policy.fastGateWindowSeconds);
+        // The saved fast-gate window is authoritative. Past the 120s hot context
+        // the durable transcript is the only honest source; the turn cap derives
+        // from the window instead of a fixed 12 so the gate sees the whole saved
+        // policy window rather than a silently collapsed slice of it.
+        const contextItems = policy.fastGateWindowSeconds > 120
+            ? this.session.getDurableContext(policy.fastGateWindowSeconds)
+            : this.session.getContext(policy.fastGateWindowSeconds);
         const transcriptContext = contextItems.map(item => item.text).join('\n');
         const preparedTranscript = prepareTranscriptForWhatToAnswer(contextItems.map(item => ({
             role: item.role,
             text: item.text,
             timestamp: item.timestamp,
-        })), 12);
+        })), maxTurnsForTranscriptWindow(policy.fastGateWindowSeconds));
         const lastInterviewerTurn = this.session.getLastInterviewerTurn();
         const intentResult = await classifyIntent(
             lastInterviewerTurn,
@@ -1009,13 +1032,16 @@ export class IntelligenceEngine extends EventEmitter {
                 timestamp: item.timestamp
             }));
 
-            const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns, 12);
+            // Saved-policy preparation, never a fixed-turn collapse: the seconds
+            // window fetched above is the authority, and the derived turn cap is a
+            // burst-only safety valve (see maxTurnsForTranscriptWindow).
+            const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns, maxTurnsForTranscriptWindow(transcriptPolicy.answerContextWindowSeconds));
             const retrievalTranscriptTurns = retrievalContextItems.map(item => ({
                 role: item.role,
                 text: item.text,
                 timestamp: item.timestamp,
             }));
-            const preparedRetrievalTranscript = prepareTranscriptForWhatToAnswer(retrievalTranscriptTurns, 12);
+            const preparedRetrievalTranscript = prepareTranscriptForWhatToAnswer(retrievalTranscriptTurns, maxTurnsForTranscriptWindow(transcriptPolicy.retrievalQueryWindowSeconds));
 
             const temporalContext = buildTemporalContext(
                 contextItems,

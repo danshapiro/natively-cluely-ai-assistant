@@ -923,6 +923,11 @@ export class LLMHelper {
   }
 
   private getSelectedCodexCliModel(fastMode: boolean): string {
+    // Explicit CLI-default opt-in: an empty effective model makes buildArgs
+    // omit --model, so the Codex CLI's own configured default applies. Ordinary
+    // settings never reach this — normalizeConfig already fell back to the app
+    // default unless useCliDefaultModel was set.
+    if (this.codexCliConfig.useCliDefaultModel) return '';
     if (fastMode) return this.codexCliConfig.fastModel;
     if (this.currentModelId.startsWith("codex-cli:")) {
       return this.currentModelId.slice("codex-cli:".length) || this.codexCliConfig.model;
@@ -941,6 +946,7 @@ export class LLMHelper {
       sandboxMode: this.codexCliConfig.sandboxMode,
       serviceTier: this.codexCliConfig.serviceTier,
       modelReasoningEffort: this.codexCliConfig.modelReasoningEffort,
+      useCliDefaultModel: this.codexCliConfig.useCliDefaultModel === true,
       signal,
     });
   }
@@ -956,6 +962,7 @@ export class LLMHelper {
       sandboxMode: this.codexCliConfig.sandboxMode,
       serviceTier: this.codexCliConfig.serviceTier,
       modelReasoningEffort: this.codexCliConfig.modelReasoningEffort,
+      useCliDefaultModel: this.codexCliConfig.useCliDefaultModel === true,
       signal,
     });
   }

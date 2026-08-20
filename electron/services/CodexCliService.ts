@@ -60,6 +60,11 @@ export interface CodexCliConfig {
   sandboxMode: CodexSandboxMode;
   serviceTier: CodexServiceTier;
   modelReasoningEffort?: CodexModelReasoningEffort;
+  // Explicit opt-in (verification scripting only): when true AND model is
+  // empty, buildArgs omits `--model` entirely so the Codex CLI's own default
+  // (~/.codex/config.toml) applies. Ordinary app settings never set this —
+  // their empty model still falls back to the app default in normalizeConfig.
+  useCliDefaultModel?: boolean;
 }
 
 export interface CodexCliRunOptions {
@@ -70,7 +75,47 @@ export interface CodexCliRunOptions {
   sandboxMode?: CodexSandboxMode;
   serviceTier?: CodexServiceTier;
   modelReasoningEffort?: CodexModelReasoningEffort;
+  useCliDefaultModel?: boolean;
   signal?: AbortSignal;
+}
+
+/** True when `--model` should be omitted from argv: explicit CLI-default
+ * opt-in with an empty effective model. Used identically by buildArgs and the
+ * spawn-time observer payload so they can never disagree. */
+export function shouldOmitModelArg(model: string | undefined, useCliDefaultModel?: boolean): boolean {
+  return useCliDefaultModel === true && (model ?? '').trim() === '';
+}
+
+/**
+ * What the observer receives at spawn time. The prompt travels on STDIN (not
+ * argv) for `codex exec`, so the capture includes the exact stdin write.
+ */
+export interface CodexCliRequestObservation {
+  binPath: string;
+  args: string[];
+  cwd: string;
+  /** Names only — the env is allowlist-filtered and may carry CODEX_* values. */
+  envKeys: string[];
+  model: string;
+  usedCliDefaultModel: boolean;
+  stdin: string;
+  at: number;
+}
+
+export type CodexCliRequestObserver = (observation: CodexCliRequestObservation) => void;
+
+/**
+ * Optional process-global request observer (verification/test seam). esbuild
+ * bundles a PRIVATE copy of this module into every dist-electron entry point
+ * (LLMHelper.js included), so a module-level setter could never observe the
+ * copy the answer path actually uses — the guarded globalThis hook reaches
+ * every bundled copy in the process. A throwing observer aborts the run BEFORE
+ * spawn(), which is how deterministic pre-flight verification captures the
+ * exact provider request without paying for the live call.
+ */
+export function getCodexCliRequestObserver(): CodexCliRequestObserver | null {
+  const observer = (globalThis as { __iagoCodexCliRequestObserver?: unknown }).__iagoCodexCliRequestObserver;
+  return typeof observer === 'function' ? (observer as CodexCliRequestObserver) : null;
 }
 
 // Default fast model: gpt-5.3-codex works with both ChatGPT-account and API-key
@@ -84,6 +129,7 @@ export const DEFAULT_CODEX_CLI_CONFIG: CodexCliConfig = {
   sandboxMode: 'read-only',
   serviceTier: 'default',
   modelReasoningEffort: undefined,
+  useCliDefaultModel: false,
 };
 
 export class CodexCliService {
@@ -109,11 +155,13 @@ export class CodexCliService {
     _sandboxMode: CodexSandboxMode = 'read-only',
     serviceTier?: CodexServiceTier,
     modelReasoningEffort?: CodexModelReasoningEffort,
+    useCliDefaultModel: boolean = false,
   ): string[] {
     // '#'-composite preset ids pin a reasoning effort (e.g. 'gpt-5.6-luna#max').
     // Only the wire id goes to --model; a valid pinned effort overrides the
     // standalone modelReasoningEffort setting.
-    const { wireId, effort } = splitEffortSelector(model);
+    const omitModel = shouldOmitModelArg(model, useCliDefaultModel);
+    const { wireId, effort } = omitModel ? { wireId: '', effort: null } : splitEffortSelector(model);
     const args = [
       'exec',
       '--json',
@@ -137,9 +185,10 @@ export class CodexCliService {
       '-c',
       'features.unified_exec=false',
       '--skip-git-repo-check',
-      '--model',
-      wireId,
     ];
+    if (!omitModel) {
+      args.push('--model', wireId);
+    }
     if (serviceTier && serviceTier !== 'default') {
       args.push('-c', `service_tier="${serviceTier}"`);
     }
@@ -184,15 +233,24 @@ export class CodexCliService {
     const modelReasoningEffort = (config.modelReasoningEffort && (CODEX_MODEL_REASONING_EFFORTS as readonly string[]).includes(config.modelReasoningEffort))
       ? config.modelReasoningEffort
       : DEFAULT_CODEX_CLI_CONFIG.modelReasoningEffort;
+    // CLI-default opt-in is the ONLY path that may keep an empty model (argv
+    // then omits `--model`; the CLI's own configured default applies). Every
+    // other config — ordinary app settings with an empty model — falls back to
+    // the app default here, before args are ever built.
+    const useCliDefaultModel = config.useCliDefaultModel === true;
+    const model = useCliDefaultModel
+      ? (config.model ?? '').trim()
+      : ((config.model || DEFAULT_CODEX_CLI_CONFIG.model).trim() || DEFAULT_CODEX_CLI_CONFIG.model);
     return {
       enabled: !!config.enabled,
       path: (config.path || DEFAULT_CODEX_CLI_CONFIG.path).trim() || DEFAULT_CODEX_CLI_CONFIG.path,
-      model: (config.model || DEFAULT_CODEX_CLI_CONFIG.model).trim() || DEFAULT_CODEX_CLI_CONFIG.model,
+      model,
       fastModel: (config.fastModel || DEFAULT_CODEX_CLI_CONFIG.fastModel).trim() || DEFAULT_CODEX_CLI_CONFIG.fastModel,
       timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_CODEX_CLI_CONFIG.timeoutMs,
       sandboxMode,
       serviceTier,
       modelReasoningEffort,
+      useCliDefaultModel,
     };
   }
 
@@ -404,12 +462,30 @@ export class CodexCliService {
 
     console.log(`[CodexCliService] spawn: bin=${path} model=${options.model} sandbox=read-only cwd=${workdir} timeoutMs=${options.timeoutMs}`);
 
-    const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort);
+    const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort, options.useCliDefaultModel);
+    const env = this.buildFilteredEnv();
+    // Verification seam: report the exact spawn packet (argv/cwd/env-keys/stdin)
+    // BEFORE spawning. A throwing observer aborts the run pre-spawn — the
+    // live-verification pre-flight uses this to assert the provider request
+    // deterministically without paying for the model round-trip.
+    const observer = getCodexCliRequestObserver();
+    if (observer) {
+      observer({
+        binPath: path,
+        args: [...args],
+        cwd: workdir,
+        envKeys: Object.keys(env).sort(),
+        model: options.model,
+        usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
+        stdin: options.prompt,
+        at: Date.now(),
+      });
+    }
     const child = spawn(this.spawnCmd(path), args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: process.platform === 'win32',
       cwd: workdir,
-      env: this.buildFilteredEnv(),
+      env,
     });
     let stdout = '';
     let stderr = '';
@@ -566,11 +642,28 @@ export class CodexCliService {
     console.log(`[CodexCliService] spawn: bin=${path} model=${options.model} sandbox=read-only cwd=${workdir} timeoutMs=${options.timeoutMs}`);
 
     return new Promise((resolve, reject) => {
-      const child = spawn(this.spawnCmd(path), this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort), {
+      const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort, options.useCliDefaultModel);
+      const env = this.buildFilteredEnv();
+      // Verification seam (same as stream()): the observer sees the exact spawn
+      // packet before the child exists and may throw to abort pre-spawn.
+      const observer = getCodexCliRequestObserver();
+      if (observer) {
+        observer({
+          binPath: path,
+          args: [...args],
+          cwd: workdir,
+          envKeys: Object.keys(env).sort(),
+          model: options.model,
+          usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
+          stdin: options.prompt,
+          at: Date.now(),
+        });
+      }
+      const child = spawn(this.spawnCmd(path), args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: process.platform === 'win32',
         cwd: workdir,
-        env: this.buildFilteredEnv(),
+        env,
       });
       let stdout = '';
       let stderr = '';

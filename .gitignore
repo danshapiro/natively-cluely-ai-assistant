@@ -376,3 +376,5 @@ docs/
 
 # Audio fixture generator — raw PCM snippet cache (not fixture output; regenerable)
 tools/audio-fixtures/.cache/
+# Live modes-pipeline verification artifacts (no real user data; regenerable)
+artifacts/modes-live-pipeline/

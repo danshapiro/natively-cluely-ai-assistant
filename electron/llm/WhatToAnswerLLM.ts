@@ -396,7 +396,14 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 modeUserPrompt: modeUserPrompt || undefined,
                 pinnedModeDocuments: pinnedModeDocuments || undefined,
                 retrievedModeContext: modeContextBlock || undefined,
-                                tokenBudget: Math.max(1000, assemblerBudget),
+                // The packet budget must cover the transcript the caller asked to
+                // carry — the saved, model-fitted window. Without the transcript's
+                // own size below, enforceTokenBudget() head-truncates the transcript
+                // block to the old ~2k residue and silently drops exactly the
+                // recent-context the saved window selected (the old fixed 12-turn
+                // cap masked this by keeping the transcript tiny). The 1.1 margin
+                // absorbs XML-escape inflation inside the assembler.
+                tokenBudget: Math.max(1000, assemblerBudget + Math.ceil(estimateTokens(workingTranscript) * 1.1)),
                 systemPrompt: finalPromptOverride,
             });
 
