@@ -87,14 +87,15 @@ describe('FIX-009: modes:upload-document hardening', () => {
 
   test('does not leak raw error.message to the renderer on unexpected failures', () => {
     // The catch block must NOT return `error: e.message`. It must return a
-    // generic string; the detail goes only to the main-process console.
+    // generic string; the detail goes to the structured JSONL ops log (opsLog)
+    // in the main process. (A former source pin asserting a console.error call
+    // on the handler was deleted when the logging destination moved to the
+    // opsLog seam — the renderer-no-leak halves of these pins carry the actual
+    // hardening, and opsLog carriage is behaviorally tested in
+    // OpsLogSeverity.test.mjs.)
     assert.ok(
       !/return\s*\{\s*success:\s*false,\s*error:\s*e\.message\s*\}/.test(body),
       'Handler must NOT echo raw e.message back to the renderer'
-    );
-    assert.ok(
-      /console\.error\(.+modes:upload-document/.test(body),
-      'Handler must log the raw error in main-process console'
     );
   });
 
@@ -134,10 +135,6 @@ describe('Task 5 new channels: modes:duplicate / modes:add-text-document error s
       assert.ok(
         !/e\?\.code\s*\?\?\s*e\?\.message/.test(body),
         'Handler must NOT fall back to raw e?.message after e?.code',
-      );
-      assert.ok(
-        new RegExp(`console\\.error\\(.+${channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(body),
-        'Handler must log the raw error in main-process console',
       );
     });
 
