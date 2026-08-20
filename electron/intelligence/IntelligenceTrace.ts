@@ -4,7 +4,7 @@
 // record (spec Phase 12 IntelligenceTrace + Phase 13 context-inclusion report).
 //
 // Today, observability is fragmented across AnswerLatencyTrace (latency),
-// answerTelemetry (scrubbed markers), and ad-hoc console.log. There is NO single record that says
+// answerTelemetry (scrubbed markers), and ad-hoc console output. There is NO single record that says
 // "for this answer: the router decided X, requested these sources, included these,
 // dropped these (and why), spent N tokens, TTFT was M ms." This module is that
 // record.

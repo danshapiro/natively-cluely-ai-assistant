@@ -13,9 +13,9 @@
 //   2. A defensive `scrub()` runs on every payload and DROPS any field whose key or
 //      string value looks like sensitive content (so a careless caller can't leak).
 //
-// By default events are buffered in-memory (bounded ring) and a marker line is logged
-// only when IAGO_ANSWER_TELEMETRY_DEBUG=true. A sink can be registered (e.g. to ship
-// to an analytics backend) — the sink only ever sees scrubbed marker payloads.
+// By default events are buffered in-memory (bounded ring). A sink can be registered
+// (e.g. to ship to an analytics backend) — the sink only ever sees scrubbed marker
+// payloads.
 
 export type AnswerTelemetryEvent =
   | 'answer_plan_created'
@@ -119,12 +119,9 @@ class AnswerTelemetry {
     this.ring.push(rec);
     if (this.ring.length > RING_MAX) this.ring.shift();
     try { this.sink?.(rec); } catch { /* sink must never break the hot path */ }
-    let debug = false;
-    try { debug = (process.env.IAGO_ANSWER_TELEMETRY_DEBUG || '').trim().toLowerCase() === 'true'; } catch { /* ignore */ }
-    if (debug) {
-      // eslint-disable-next-line no-console
-      console.log(`[answerTelemetry] ${event}`, rec.data);
-    }
+    // No console debug print: persistent, sanitized visibility rides the
+    // structured JSONL telemetry sink (opsLog / TelemetryService), per the
+    // modes/profile unification delta-logging bar.
   }
 
   /** Recent buffered events (diagnostics/tests). */

@@ -822,7 +822,8 @@ export class ModesManager {
                 topK: params.topK,
             });
         } catch (err) {
-            console.warn('[ModesManager] mode retrieval failed:', (err as Error)?.message);
+            // Structured visibility only: rag_miss telemetry (below) records
+            // the failure with mode + template metadata — no console breadcrumb.
             try {
                 const { telemetryService } = require('./telemetry/TelemetryService');
                 telemetryService.track({

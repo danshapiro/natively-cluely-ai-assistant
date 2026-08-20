@@ -898,6 +898,8 @@ export class CredentialsManager {
             }
         }
         if (removed) {
+            // AUDIT-RETAINED (delta-logging audit): one-time deletion narration for persisted
+            // credentials of features this branch removes; runs once per install.
             console.log('[CredentialsManager] Purged credential keys of removed features from persisted storage:', REMOVED_CREDENTIAL_KEYS.filter((k) => !Object.prototype.hasOwnProperty.call(this.credentials, k)));
             this.saveCredentials();
         }

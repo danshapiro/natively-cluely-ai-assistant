@@ -1,4 +1,5 @@
 import { ModeHybridRetriever, ModeRetrievedContext } from './modes/ModeHybridRetriever';
+import { opsLog, opsErrorClass } from './telemetry/opsLog';
 import { ModeDocumentStore } from './modes/ModeDocumentStore';
 import { ModeDocumentRepository } from './modes/ModeDocumentRepository';
 import type { ModeDocument } from './modes/ModeDocumentTypes';
@@ -305,7 +306,7 @@ export class ModeContextRetriever {
             this.runtimeDeps = { documentStore, hybridRetriever };
             return this.runtimeDeps;
         } catch (e) {
-            console.warn('[ModeContextRetriever] Failed to initialize runtime document deps:', e);
+            opsLog({ event: 'mode_retriever_deps_init_failed', severity: 'error', properties: { component: 'ModeContextRetriever', errorClass: opsErrorClass(e) } });
             return null;
         }
     }
@@ -341,7 +342,8 @@ export class ModeContextRetriever {
     }): Promise<ModeRetrievedContext> {
         const store = this.resolveDocumentStore();
         if (!store) {
-            console.warn('[ModeContextRetriever] Database not available for mode retrieval');
+            // Structured visibility only: the throttled rag_lexical_fallback
+            // telemetry below records the outage (no console breadcrumb).
             // Route through the same throttle the hybrid retriever uses
             // so a sticky DB outage during a 1-hour meeting can't spam
             // hundreds of identical events (the retriever is called per
@@ -361,7 +363,11 @@ export class ModeContextRetriever {
                 // falls back to lexical itself when the embedder is down.
                 return await hybrid.retrieveForMode(params);
             } catch (err) {
-                console.warn('[ModeContextRetriever] Hybrid retrieval threw, using lexical fallback:', (err as Error)?.message);
+                ModeHybridRetriever.emitFallbackTelemetryStatic({
+                    reason: 'hybrid_threw',
+                    modeId: params.modeId,
+                    errorClass: opsErrorClass(err),
+                });
             }
         }
 

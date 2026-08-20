@@ -506,6 +506,7 @@ interface ScreenshotCaptureSession {
 
 import { CredentialsManager } from "./services/CredentialsManager"
 import { SettingsManager } from "./services/SettingsManager"
+import { opsLog, opsErrorClass } from "./services/telemetry/opsLog"
 import { WindowBoundsStore } from "./services/WindowBoundsStore"
 import { OneCLIGatewayService } from "./services/OneCLIGatewayService"
 import { normalizeOneCLIMode } from "./services/onecliDetection"
@@ -1281,7 +1282,7 @@ export class AppState {
           const { ModesManager } = require('./services/ModesManager');
           ModesManager.getInstance().setEmbeddingPipeline(this.ragManager.getEmbeddingPipeline());
         } catch (wireErr) {
-          console.warn('[AppState] Failed to share embedding pipeline with ModesManager (mode docs stay lexical-only):', wireErr);
+          opsLog({ event: 'modes_embedding_pipeline_wiring_failed', severity: 'error', properties: { component: 'AppState', errorClass: opsErrorClass(wireErr) } });
         }
         console.log('[AppState] RAGManager initialized');
       }
@@ -3030,7 +3031,8 @@ export class AppState {
         // convention.
         if (process.platform === 'darwin') {
           const msg = formatPermissionMessage('mac-same-device-input-output', { device: decision.device });
-          console.warn(`${prefix}SystemAudioCapture ${msg}`);
+          // User-visible surface is the audio-capture-failed renderer event
+          // below; no console breadcrumb (delta-logging audit).
           this.sendAudioCaptureFailed( {
             channel: 'system',
             message: msg,

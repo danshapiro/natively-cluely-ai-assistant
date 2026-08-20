@@ -8,6 +8,7 @@ import { ScreenContext } from "../services/screen/ScreenContextService";
 import { PromptAssembler, escapeUserContent, INJECTION_REDACTION_MESSAGE, TRUNCATION_SUFFIX } from "../services/context/PromptAssembler";
 import { sanitizePromptEvidenceText } from "../services/context/PromptEvidenceSanitizer";
 import { isPinnedDocumentBudgetError } from "../services/modes/ModeDocumentPrompt";
+import { opsLog, opsErrorClass } from "../services/telemetry/opsLog";
 import { isIntelligenceFlagEnabled } from "../intelligence/intelligenceFlags";
 import { fuseContext, toPromptContextContract } from "../intelligence/ContextFusionEngine";
 import { assemblePromptV2 } from "../intelligence/PromptAssemblerV2";
@@ -232,7 +233,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 } catch (_scopeErr: any) {
                     // Settings unreadable ≠ user opted out → product default (allow).
                     documentsAllowed = true;
-                    console.warn('[ScopeFallback] documents policy unreadable; using default-allow (explicit denial still omits-at-source below)');
+                    opsLog({ event: 'documents_scope_policy_unreadable', severity: 'warn', properties: { component: 'ScopeFallback' } });
                 }
                 // Unified context-route enforcement: forbidden always wins.
                 if (answerPlan && !isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER)) {
@@ -243,7 +244,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 const pinnedAllowed = !answerPlan || isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER);
                 if (documentsAllowed || await this.llmHelper.canUseLocalFallback(false)) {
                     if (!documentsAllowed) {
-                        console.warn('[ScopeFallback] documents denied for cloud; routing to Ollama');
+                        opsLog({ event: 'documents_scope_denied', severity: 'warn', properties: { component: 'ScopeFallback', action: 'route_ollama' } });
                     }
                     try {
                         const modesManager = this.getModesManager();
@@ -264,7 +265,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                             );
                             modeContextBlock = value;
                             if (timedOut) {
-                                console.warn(`[WhatToAnswerLLM] prefetched mode retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — answering without mode context`);
+                                opsLog({ event: 'mode_retrieval_budget_exceeded', severity: 'warn', properties: { component: 'WhatToAnswerLLM', prefetch: true, budgetMs: HYBRID_RETRIEVAL_BUDGET_MS } });
                             }
                         } else if (typeof modesManager.buildRetrievedActiveModeContextBlock === 'function') {
                             // Cap the retrieval so a cold/slow embedder can't
@@ -288,11 +289,11 @@ ANSWER SHAPE: ${intentResult.answerShape}
                             );
                             modeContextBlock = value;
                             if (timedOut) {
-                                console.warn(`[WhatToAnswerLLM] mode retrieval exceeded ${HYBRID_RETRIEVAL_BUDGET_MS}ms — answering without mode context`);
+                                opsLog({ event: 'mode_retrieval_budget_exceeded', severity: 'warn', properties: { component: 'WhatToAnswerLLM', prefetch: false, budgetMs: HYBRID_RETRIEVAL_BUDGET_MS } });
                             }
                         }
                     } catch (_err: any) {
-                        console.warn('[WhatToAnswerLLM] ModesManager retrieval unavailable:', _err?.message);
+                        opsLog({ event: 'mode_retrieval_unavailable', severity: 'warn', properties: { component: 'WhatToAnswerLLM', errorClass: opsErrorClass(_err) } });
                     }
                     // Pinned documents — required prompt surface whenever the route
                     // ALLOWS documents; omitted entirely for a forbidden route.
@@ -301,11 +302,11 @@ ANSWER SHAPE: ${intentResult.answerShape}
                             pinnedModeDocuments = this.getModesManager().buildPinnedActiveModeDocumentsBlock(requestSnapshot?.modeUniqueId);
                         } catch (pinErr: any) {
                             if (isPinnedDocumentBudgetError(pinErr)) throw pinErr;
-                            console.warn('[WhatToAnswerLLM] pinned mode documents unavailable:', pinErr?.message);
+                            opsLog({ event: 'mode_pinned_documents_unavailable', severity: 'warn', properties: { component: 'WhatToAnswerLLM', errorClass: opsErrorClass(pinErr) } });
                         }
                     }
                 } else {
-                    console.warn('[ScopeFallback] documents denied; Ollama unavailable, omitting from context');
+                    opsLog({ event: 'documents_scope_denied', severity: 'warn', properties: { component: 'ScopeFallback', action: 'omit' } });
                 }
             }
 

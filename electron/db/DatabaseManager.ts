@@ -9,6 +9,7 @@ import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
 import { ensureModeDocumentSchema } from '../services/modes/ModeDocumentSchema';
 import { ModeDocumentRepository } from '../services/modes/ModeDocumentRepository';
 import { ModeDocumentStore } from '../services/modes/ModeDocumentStore';
+import { opsLog, opsErrorClass } from '../services/telemetry/opsLog';
 import type { ActionItem, DecisionItem, FollowUpDraft, MeetingSummaryGenerationMeta, MeetingSummaryModeMeta, MeetingSummarySectionV3, NoteBlock, PersonMention, QuestionItem, RiskItem, SourceQualityMeta, SpeakerLabelMap, SummaryStatus, TimelineItem } from '../services/meeting/types';
 
 // =====================================================================
@@ -876,7 +877,7 @@ export class DatabaseManager {
         // ── as the module-level helpers above; legacy-field reads happen here
         // ── only) ─────────────────────────────────────────────────────────
         if (version < 21) {
-            console.log('[DatabaseManager] Applying migration v20 → v21: modes.user_prompt + complete v2 settings_json');
+            opsLog({ event: 'db_migration_applied', severity: 'info', properties: { from: 20, to: 21, component: 'DatabaseManager' } });
             // Added nullable so existing rows cannot be masked by an
             // empty-string default while legacy values are being ported.
             try { this.db.exec("ALTER TABLE modes ADD COLUMN user_prompt TEXT"); } catch (e) { /* column already exists (re-run) — verified below */ }
@@ -966,7 +967,7 @@ export class DatabaseManager {
         // backfill source; the v23 arm below drops them so the shipped DB
         // keeps only the new document tables.
         if (version < 22) {
-            console.log('[DatabaseManager] Applying migration v21 → v22: shared mode documents schema + reference-file backfill');
+            opsLog({ event: 'db_migration_applied', severity: 'info', properties: { from: 21, to: 22, component: 'DatabaseManager' } });
             // Foreign-key enforcement is per-connection, so set it here as
             // well for handles that did not come through init() (migration
             // harnesses). Orphaned legacy rows are pruned BEFORE the first
@@ -1144,6 +1145,9 @@ export class DatabaseManager {
         // just re-ran below a retried user_version (legacy tables already
         // dropped), the backfill guard skips it and these DROPs are no-ops.
         if (version < 23) {
+            // AUDIT-RETAINED (delta-logging audit): one-time deletion narration for the
+            // legacy mode reference tables this branch removes — matches the file's
+            // long-standing per-migration-arm logging convention for DROP arms.
             console.log('[DatabaseManager] Applying migration v22 → v23: drop legacy mode reference tables (post-backfill)');
             this.db.exec(`
                 DROP TABLE IF EXISTS mode_reference_chunks;
@@ -1160,6 +1164,8 @@ export class DatabaseManager {
         // recreate any of the dropped content. DROP-only, IF EXISTS, idempotent —
         // databases that never had the tables (or already cleaned them) no-op here.
         if (version < 24) {
+            // AUDIT-RETAINED (delta-logging audit): one-time deletion narration for the
+            // legacy Profile Intelligence storage tables this branch removes.
             console.log('[DatabaseManager] Applying migration v23 → v24: Drop legacy profile storage tables');
             this.db.exec(`
                 DROP TABLE IF EXISTS user_profile;
@@ -1174,7 +1180,7 @@ export class DatabaseManager {
             this.db.pragma('user_version = 24');
         }
 
-        console.log('[DatabaseManager] Migrations completed.');
+        opsLog({ event: 'db_migrations_completed', severity: 'info', properties: { component: 'DatabaseManager' } });
     }
 
     // ============================================
@@ -1745,7 +1751,7 @@ export class DatabaseManager {
         try {
             this.modeDocumentStore = new ModeDocumentStore(new ModeDocumentRepository(this.db));
         } catch (e) {
-            console.error('[DatabaseManager] Failed to initialize mode document store:', e);
+            opsLog({ event: 'mode_document_store_init_failed', severity: 'error', properties: { component: 'DatabaseManager', errorClass: opsErrorClass(e) } });
             return null;
         }
         return this.modeDocumentStore;

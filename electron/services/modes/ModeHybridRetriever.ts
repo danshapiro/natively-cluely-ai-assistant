@@ -14,6 +14,7 @@
 import type { ModeDocument } from './ModeDocumentTypes';
 import { sha256Text } from './ModeDocumentTypes';
 import { ensureModeDocumentSchema } from './ModeDocumentSchema';
+import { opsLog, opsErrorClass } from '../telemetry/opsLog';
 import type { ModeDocumentStore } from './ModeDocumentStore';
 import { sanitizePromptEvidenceText, sanitizePromptEvidenceMetadata } from '../context/PromptEvidenceSanitizer';
 import { VectorStore } from '../../rag/VectorStore';
@@ -138,7 +139,7 @@ export class ModeHybridRetriever {
         try {
             ensureModeDocumentSchema(this.db);
         } catch (e) {
-            console.warn('[ModeHybridRetriever] Failed to ensure document index tables:', e);
+            opsLog({ event: 'mode_document_index_schema_failed', severity: 'error', properties: { component: 'ModeHybridRetriever', errorClass: opsErrorClass(e) } });
         }
     }
 
@@ -274,7 +275,9 @@ export class ModeHybridRetriever {
                 this.chunkCache.delete(doc.documentId);
                 return;
             }
-            console.warn(`[ModeHybridRetriever] indexDocument failed for ${doc.displayName}:`, e instanceof Error ? e.message : e);
+            // Structured failure record — never the user-controlled display
+            // name / message text in a log line.
+            opsLog({ event: 'mode_document_indexing_failed', severity: 'error', modeId: doc.modeId, properties: { component: 'ModeHybridRetriever', documentId: doc.documentId, errorClass: opsErrorClass(e) } });
             // Keep the chunk text for lexical retrieval; mark failed for retry.
             this.persistChunks(doc.documentId, chunks, null, null);
             this.updateIndexState(doc.documentId, contentHash, chunks.length, 'failed', null);
@@ -347,7 +350,7 @@ export class ModeHybridRetriever {
         try {
             this.db.prepare('DELETE FROM mode_document_chunks WHERE document_id = ?').run(documentId);
         } catch (e) {
-            console.warn('[ModeHybridRetriever] removeDocumentIndex failed:', e);
+            opsLog({ event: 'mode_document_index_remove_failed', severity: 'error', properties: { component: 'ModeHybridRetriever', documentId, errorClass: opsErrorClass(e) } });
         }
         this.removeIndexState(documentId);
         this.chunkCache.delete(documentId);

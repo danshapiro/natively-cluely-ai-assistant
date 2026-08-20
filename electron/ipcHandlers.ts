@@ -9,6 +9,7 @@ import { AudioDevices } from './audio/AudioDevices';
 import { DatabaseManager } from './db/DatabaseManager'; // Import Database Manager
 import { AppState } from './main';
 import { CodexCliService } from './services/CodexCliService';
+import { opsLog, opsErrorClass } from './services/telemetry/opsLog';
 import { PhoneMirrorService } from './services/PhoneMirrorService';
 import { sanitizeContextEnvelope } from './services/browser-context/sanitize';
 import { formatEnvelopeForPrompt } from './services/browser-context/formatEnvelopeForPrompt';
@@ -1355,12 +1356,12 @@ export function initializeIpcHandlers(appState: AppState): void {
                     ? "I don't have enough context on that yet — could you share a bit more?"
                     : "Could you give me a bit more to go on?";
                 answerTelemetry.emit('assistant_voice_misfire_repaired', { answerType: answerPlan.answerType, reason: misfire.reason });
-                console.warn('[ManualAnswer] assistant-voice identity/refusal misfire replaced with honest line', { answerType: answerPlan.answerType, reason: misfire.reason });
+                opsLog({ event: 'manual_answer_guard_intervention', severity: 'warn', properties: { component: 'ManualAnswer', intervention: 'assistant_voice_misfire_repaired', answerType: answerPlan.answerType, reason: misfire.reason } });
                 fullResponse = honest;
                 finalText = honest;
               }
             } catch (avErr: any) {
-              console.warn('[ManualAnswer] assistant-voice guard skipped:', avErr?.message);
+              opsLog({ event: 'manual_answer_guard_intervention', severity: 'warn', properties: { component: 'ManualAnswer', intervention: 'assistant_voice_guard_skipped', errorClass: opsErrorClass(avErr) } });
             }
           }
 
@@ -1480,7 +1481,7 @@ export function initializeIpcHandlers(appState: AppState): void {
               }
               _manualDiversityGuard.record(fullResponse, answerPlan.answerType, message);
             } catch (polishErr: any) {
-              console.warn('[ManualAnswer] answer polish skipped:', polishErr?.message);
+              opsLog({ event: 'manual_answer_guard_intervention', severity: 'warn', properties: { component: 'ManualAnswer', intervention: 'answer_polish_skipped', errorClass: opsErrorClass(polishErr) } });
             }
           }
 
@@ -1608,7 +1609,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           try {
             const klass = classifyProviderError(streamError);
             answerTelemetry.emit('provider_error_classified', { kind: klass.kind, outage: klass.isOutage, retryable: klass.retryable, surface: 'manual' });
-          } catch (classifyErr: any) { console.warn('[IPC] provider-error classify skipped:', classifyErr?.message); }
+          } catch (classifyErr: any) { opsLog({ event: 'provider_error_classify_skipped', severity: 'warn', properties: { component: 'IPC', errorClass: opsErrorClass(classifyErr) } }); }
           if (_chatStreamsBySender.get(senderId)?.streamId === myStreamId) {
             event.sender.send(
               'gemini-stream-error',
@@ -1913,7 +1914,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         });
       }
     } catch (reinitErr) {
-      console.warn('[ScopeFallback] embeddings re-resolve after scope change failed (non-fatal):', (reinitErr as Error)?.message);
+      opsLog({ event: 'embeddings_reresolve_failed', severity: 'warn', properties: { component: 'ScopeFallback', errorClass: opsErrorClass(reinitErr) } });
     }
     return { success: true };
   });
@@ -5635,7 +5636,7 @@ export function initializeIpcHandlers(appState: AppState): void {
               if (!win.isDestroyed()) win.webContents.send('mode-document-index-status', { modeId: activeMode.id });
             });
           } catch (warmErr: any) {
-            console.warn('[IPC] mode document prewarm failed (non-fatal):', warmErr?.message);
+            opsLog({ event: 'mode_document_prewarm_failed', severity: 'warn', properties: { component: 'IPC', errorClass: opsErrorClass(warmErr) } });
           }
           try {
             await appState.processingHelper?.getLLMHelper?.()?.prewarmPromptCache?.();
@@ -5661,7 +5662,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       });
       return { success: true, mode };
     } catch (e: any) {
-      console.error('[IPC] modes:duplicate error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:duplicate', errorClass: opsErrorClass(e) } });
       // Do not leak raw error.message to the renderer (uncoded better-sqlite3
       // errors embed SQL text and absolute paths). Structured pin-budget codes
       // are safe to surface; everything else gets a generic message (same
@@ -5681,7 +5682,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { ModesManager } = require('./services/ModesManager');
       return { success: true, statuses: ModesManager.getInstance().getDocumentIndexStatuses(modeId) };
     } catch (e: any) {
-      console.error('[IPC] modes:get-document-index-status error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:get-document-index-status', errorClass: opsErrorClass(e) } });
       return { success: false, error: e.message };
     }
   });
@@ -5691,7 +5692,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { ModesManager } = require('./services/ModesManager');
       return ModesManager.getInstance().getDocuments(modeId);
     } catch (e: any) {
-      console.error('[IPC] modes:get-documents error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:get-documents', errorClass: opsErrorClass(e) } });
       return [];
     }
   });
@@ -5713,7 +5714,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           try {
             await mgr.indexModeDocument(document);
           } catch (idxErr: any) {
-            console.warn('[IPC] document indexing failed (lexical fallback remains):', idxErr?.message);
+            opsLog({ event: 'mode_document_indexing_failed', severity: 'warn', properties: { component: 'IPC', errorClass: opsErrorClass(idxErr) } });
           }
           const status = mgr.getDocumentIndexStatuses(params.modeId)
             .find((s: any) => s.modeDocumentId === document.id)?.status ?? 'pending';
@@ -5724,7 +5725,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       }
       return { success: true, document, indexStatus };
     } catch (e: any) {
-      console.error('[IPC] modes:add-text-document error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:add-text-document', errorClass: opsErrorClass(e) } });
       // Do not leak raw error.message to the renderer (uncoded better-sqlite3
       // errors embed SQL text and absolute paths). Structured pin-budget codes
       // are safe to surface; everything else gets a generic message (same
@@ -5743,7 +5744,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { ModesManager } = require('./services/ModesManager');
       return ModesManager.getInstance().setDocumentPinned(modeDocumentId, pinned);
     } catch (e: any) {
-      console.error('[IPC] modes:set-document-pinned error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:set-document-pinned', errorClass: opsErrorClass(e) } });
       return { success: false, error: e.message };
     }
   });
@@ -5932,7 +5933,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         try {
           await mgr.indexModeDocument(document);
         } catch (idxErr: any) {
-          console.warn('[IPC] document indexing failed (lexical fallback remains):', idxErr?.message);
+          opsLog({ event: 'mode_document_indexing_failed', severity: 'warn', properties: { component: 'IPC', errorClass: opsErrorClass(idxErr) } });
         }
         const status = mgr.getDocumentIndexStatuses(modeId)
           .find((s: any) => s.modeDocumentId === document.id)?.status ?? 'pending';
@@ -5942,7 +5943,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       })();
       return { success: true, document, indexStatus };
     } catch (e: any) {
-      console.error('[IPC] modes:upload-document error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:upload-document', errorClass: opsErrorClass(e) } });
       // Do not leak raw error.message to the renderer (may contain absolute
       // paths or library internals). Structured pin-budget codes are safe to
       // surface; everything else gets a generic message.
@@ -5966,7 +5967,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       // row instead of silently keeping a document it believes was deleted.
       return ModesManager.getInstance().deleteDocument(modeDocumentId);
     } catch (e: any) {
-      console.error('[IPC] modes:delete-document error:', e);
+      opsLog({ event: 'mode_ipc_error', severity: 'error', properties: { component: 'IPC', channel: 'modes:delete-document', errorClass: opsErrorClass(e) } });
       return { success: false, error: 'document_delete_failed' };
     }
   });
