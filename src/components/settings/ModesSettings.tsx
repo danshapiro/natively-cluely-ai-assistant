@@ -13,6 +13,7 @@ import {
     type ModeSettingsPatch,
     type ModeSettingsSaveQueue,
 } from './modeSettingsSaveQueue';
+import { createModeStateLoader, type ModeStateLoader } from './modeStateLoader';
 
 const API = () => window.electronAPI;
 
@@ -292,6 +293,45 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const selectedMode = modes.find(m => m.id === selectedModeId) ?? null;
     selectedModeRef.current = selectedMode;
 
+    // Stale-load guard: switching modes A→B discards any still-in-flight mode-A
+    // load responses (a slower A response can never overwrite B's editor state),
+    // and onSwitch clears mode-A-async state so stale document controls (delete/
+    // pin) and stale settings editors are not interactive while B is selected.
+    const modeStateLoader: ModeStateLoader = useMemo(() => createModeStateLoader({
+        modesGetDocuments: (modeId) => API()?.modesGetDocuments?.(modeId),
+        modesGetNoteSections: (modeId) => API()?.modesGetNoteSections?.(modeId),
+        modesGetSettings: (modeId) => API()?.modesGetSettings?.(modeId),
+    }, {
+        onSwitch: () => {
+            setDocuments([]);
+            setNoteSections([]);
+            setEditSystemPrompt('');
+            setSettingsRevision(undefined);
+            setTriggerConfig(null);
+            setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY });
+            setDynamicActions([]);
+            setDynamicActionWarnings([]);
+            setSavingSystemPrompt(false);
+            setSavingUserPrompt(false);
+        },
+        onDocuments: (_modeId, files) => setDocuments(files as ModeDocument[]),
+        onNoteSections: (_modeId, sections) => setNoteSections(sections as NoteSection[]),
+        onSettings: (modeId, result) => {
+            const s = result.settings as any;
+            setEditSystemPrompt(String(s.systemPrompt ?? ''));
+            setSettingsRevision(result.revision);
+            saveQueue.setKnownRevision(modeId, result.revision);
+            setTriggerConfig((s.triggerConfig ?? null) as TriggerConfig | null);
+            setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(s.transcriptPolicy ?? {}) });
+            setDynamicActions(Array.isArray(s.dynamicActions) ? s.dynamicActions : []);
+            setDynamicActionWarnings([]);
+            if (typeof s.userPrompt === 'string') {
+                setEditUserPrompt(s.userPrompt);
+            }
+        },
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [saveQueue]);
+
     const queueSettingsPatch = useCallback((modeId: string, patch: ModeSettingsPatch) => {
         saveQueue.queuePatch(modeId, patch);
     }, [saveQueue]);
@@ -302,30 +342,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         setEditUserPrompt(String(mode.userPrompt ?? ''));
         setError(null);
 
-        API()?.modesGetDocuments?.(mode.id).then(files => {
-            setDocuments((files || []) as ModeDocument[]);
-        }).catch(() => {});
-
-        API()?.modesGetNoteSections?.(mode.id).then(sections => {
-            setNoteSections((sections || []) as NoteSection[]);
-        }).catch(() => {});
-
-        API()?.modesGetSettings?.(mode.id).then(result => {
-            if (result?.success && result.settings) {
-                const s = result.settings as any;
-                setEditSystemPrompt(String(s.systemPrompt ?? ''));
-                setSettingsRevision(result.revision);
-                saveQueue.setKnownRevision(mode.id, result.revision);
-                setTriggerConfig((s.triggerConfig ?? null) as TriggerConfig | null);
-                setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(s.transcriptPolicy ?? {}) });
-                setDynamicActions(Array.isArray(s.dynamicActions) ? s.dynamicActions : []);
-                setDynamicActionWarnings([]);
-                if (typeof s.userPrompt === 'string') {
-                    setEditUserPrompt(s.userPrompt);
-                }
-            }
-        }).catch(() => {});
-    }, [saveQueue]);
+        modeStateLoader.load(mode.id);
+    }, [modeStateLoader]);
 
     useEffect(() => {
         if (!selectedMode) return;

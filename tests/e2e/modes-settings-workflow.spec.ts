@@ -302,3 +302,50 @@ test('switch modes after a pending edit never applies it to the other mode', asy
         }, { timeout: 15000 })
         .toContain(marker);
 });
+
+test('out-of-order load completion: a slow mode-A load never overwrites mode-B state', async () => {
+    // Currently on 'Curse of Strahd Copy'; switch back to the ORIGINAL so its
+    // load starts, but delay ONLY that load's IPC responses in the page, then
+    // switch to 'Looking for Work' (a mode with no documents). Releasing A's
+    // stale responses afterwards must leave B's editor/documents authoritative.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByText('Castle Ravenloft.md')).toBeVisible({ timeout: 15000 });
+
+    await page.evaluate((aId) => {
+        const api = (window as any).electronAPI;
+        const orig = {
+            docs: api.modesGetDocuments.bind(api),
+            sections: api.modesGetNoteSections.bind(api),
+            settings: api.modesGetSettings.bind(api),
+        };
+        const resolvers: Array<() => void> = [];
+        const delayFor = (id: string, p: Promise<any>) => {
+            if (id !== aId) return p;
+            return new Promise((resolve) => { resolvers.push(() => resolve(p)); });
+        };
+        api.modesGetDocuments = (id: string) => delayFor(id, orig.docs(id));
+        api.modesGetNoteSections = (id: string) => delayFor(id, orig.sections(id));
+        api.modesGetSettings = (id: string) => delayFor(id, orig.settings(id));
+        (window as any).__releaseStaleA = () => resolvers.forEach((release) => release());
+    }, createdModeId);
+
+    // The wrapper was installed AFTER A's initial load resolved, so no A loads
+    // are pending yet. Trigger a NEW A load whose responses will be gated, then
+    // IMMEDIATELY back to B before A's gated responses are released.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await page.getByText('Looking for Work').first().click();
+
+    // Wait for B's (fast, ungated) load to settle, THEN release A's stale ones.
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => (window as any).__releaseStaleA?.());
+    await page.waitForTimeout(500);
+
+    // B's editor state must stay authoritative: the User Prompt textarea shows
+    // B's content (never A's late-overwritten prompt), and none of A's document
+    // rows render against the B selection.
+    const userPromptValue = await page.locator('textarea').nth(1).inputValue();
+    expect(userPromptValue).not.toContain('SWITCH-');
+    expect(userPromptValue).not.toContain('barovia-first');
+    await expect(page.getByText('Castle Ravenloft.md')).toHaveCount(0);
+    await expect(page.getByText('Campaign notes.md')).toHaveCount(0);
+});

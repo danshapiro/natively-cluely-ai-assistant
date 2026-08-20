@@ -504,6 +504,111 @@ test('same-session refresh replaces the detector when the saved set leaves zero 
     'refresh to an invalid-only saved set must replace the detector (zero compiled triggers = no detection), not leave the previous detector active');
 });
 
+// ── 1b. Stale-load guard (modeStateLoader.ts): out-of-order load completion ─
+// Mode-specific documents / note sections / settings load through
+// modeStateLoader. Switching A→B must (a) synchronously notify onSwitch so the
+// panel clears mode-A state, and (b) discard a LATE mode-A response so it can
+// never overwrite B's editor. Before this module existed, ModesSettings.tsx
+// wired raw unguarded promises, so a slower A response landed on B.
+
+function loadModeStateLoaderModule() {
+  const ts = cjsRequire('typescript');
+  const source = fs.readFileSync(path.join(repoRoot, 'src/components/settings/modeStateLoader.ts'), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    fileName: 'modeStateLoader.ts',
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-msl-'));
+  const file = path.join(dir, 'modeStateLoader.cjs');
+  fs.writeFileSync(file, outputText);
+  return cjsRequire(file);
+}
+
+function makeLoaderHarness() {
+  const { createModeStateLoader } = loadModeStateLoaderModule();
+  const deferred = new Map();
+  const gate = (key) => {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    // Every load issues fresh promises; resolve() answers ALL pending promises
+    // for the key so repeated loads of the same mode (A→B→A) resolve together.
+    if (!deferred.has(key)) deferred.set(key, []);
+    deferred.get(key).push(resolve);
+    return promise;
+  };
+  const api = {
+    modesGetDocuments: (id) => gate(`${id}:docs`),
+    modesGetNoteSections: (id) => gate(`${id}:sections`),
+    modesGetSettings: (id) => gate(`${id}:settings`),
+  };
+  const sinkCalls = [];
+  const loader = createModeStateLoader(api, {
+    onSwitch: (modeId) => sinkCalls.push({ kind: 'switch', modeId }),
+    onDocuments: (modeId, files) => sinkCalls.push({ kind: 'docs', modeId, payload: files }),
+    onNoteSections: (modeId, sections) => sinkCalls.push({ kind: 'sections', modeId, payload: sections }),
+    onSettings: (modeId, result) => sinkCalls.push({ kind: 'settings', modeId, payload: result }),
+  });
+  const resolve = (key, value) => { for (const r of deferred.get(key) ?? []) r(value); };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  return { loader, sinkCalls, resolve, settle };
+}
+
+test('mode switch discards late mode-A load responses; B stays authoritative', async () => {
+  const { loader, sinkCalls, resolve, settle } = makeLoaderHarness();
+
+  loader.load('A');
+  loader.load('B');
+  await settle(); // let the API calls of both loads issue before resolving
+
+  // B's responses land first (fast), then A's STALE responses resolve late.
+  resolve('B:docs', ['b-doc']);
+  resolve('B:settings', { success: true, settings: { userPrompt: 'B prompt' }, revision: 7 });
+  resolve('A:docs', ['a-doc-stale']);
+  resolve('A:settings', { success: true, settings: { userPrompt: 'A prompt' }, revision: 3 });
+  resolve('B:sections', ['b-sec']);
+  resolve('A:sections', ['a-sec-stale']);
+  await settle();
+
+  assert.deepEqual(
+    sinkCalls.filter((c) => c.kind === 'switch').map((c) => c.modeId),
+    ['A', 'B'],
+    'onSwitch fires synchronously per load so the panel clears the previous mode state',
+  );
+  const payloads = sinkCalls.filter((c) => c.kind !== 'switch');
+  assert.deepEqual(
+    payloads.map((c) => c.modeId),
+    ['B', 'B', 'B'],
+    'every delivered payload belongs to the currently selected mode B',
+  );
+  assert.deepEqual(
+    payloads.filter((c) => c.modeId === 'A'),
+    [],
+    'a late A response is discarded, never overwriting B state',
+  );
+  assert.deepEqual(payloads.find((c) => c.kind === 'settings')?.payload?.revision, 7,
+    'B settings (revision 7) delivered; A revision 3 never applied');
+});
+
+test('A→B→A rapid re-switch delivers only the latest A load', async () => {
+  const { loader, sinkCalls, resolve, settle } = makeLoaderHarness();
+
+  loader.load('A');
+  loader.load('B');
+  loader.load('A');
+  await settle(); // let the API calls of all three loads issue before resolving
+  // The FIRST A load's responses resolve after the re-switch — stale. So does B's.
+  // resolve() answers BOTH pending A loads; only the latest may deliver.
+  resolve('A:settings', { success: true, settings: { userPrompt: 'latest A' }, revision: 9 });
+  resolve('B:settings', { success: true, settings: { userPrompt: 'B prompt' }, revision: 4 });
+  await settle();
+
+  const settingsDeliveries = sinkCalls.filter((c) => c.kind === 'settings');
+  assert.equal(settingsDeliveries.length, 1,
+    'exactly one settings payload delivers: the first A load and the B load are both stale');
+  assert.equal(settingsDeliveries[0].modeId, 'A');
+  assert.equal(settingsDeliveries[0].payload?.revision, 9);
+});
+
 test('a single-window transcriptPolicy patch composes with the mode current windows server-side', async (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
   const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));
