@@ -5,7 +5,7 @@
 // WhatToAnswerRequestSnapshot's modeUniqueId), even if `modes:set-active` flips
 // the active mode while the request is parked at an await. This proves:
 //   - a pinned id wins over the (possibly switched) live active mode,
-//   - a deleted pinned id falls back to the active mode,
+//   - a deleted pinned id resolves to null — NEVER the unrelated active mode,
 //   - no pin → live active mode (every existing caller, behavior unchanged),
 //   - the prompt-suffix / pinned-instructions builders forward the pinned id.
 //
@@ -48,10 +48,17 @@ describe('ModesManager.resolveMode (audit finding #6)', () => {
     assert.equal(mode.id, 'mode_ti', 'pinned mode must win over the switched-to active mode');
   });
 
-  test('pinned id that no longer exists (deleted mid-request) falls back to active', () => {
+  test('pinned id that no longer exists (deleted mid-request) resolves to null — never another mode\'s context', () => {
+    // Request-snapshot pinning contract: ALL mode context must come from the
+    // pinned request mode. When it was deleted mid-flight, silently falling
+    // back to the live active mode produced an internally MIXED response —
+    // user prompt / pinned documents / retrieval from the unrelated active
+    // mode while the system-prompt accessor looked up the (gone) pinned id and
+    // returned ''. The safe resolution is NO mode context at all: the four
+    // buildActiveMode* accessors all turn a null mode into an empty block.
     const ctx = ctxWith(SALES, [SALES]);
     const mode = ModesManager.prototype.resolveMode.call(ctx, 'mode_ti_deleted');
-    assert.equal(mode.id, 'mode_sales', 'deleted pinned mode → fall back to active');
+    assert.equal(mode, null, 'deleted pinned mode must resolve to null, never the unrelated active mode');
   });
 
   test('no active mode and no pin → null', () => {

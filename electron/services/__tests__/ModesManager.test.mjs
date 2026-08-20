@@ -369,6 +369,11 @@ test('buildRetrievedActiveModeContextBlock retrieves unpinned mode documents via
   const manager = ModesManager.getInstance();
   const previousRetriever = manager.modeContextRetriever;
   manager.modeContextRetriever = new retrieverMod.ModeContextRetriever({ documentStore: store });
+  // The pinned-mode resolver reads getModes() (installDb only stubs
+  // getActiveMode); make the pinned id resolvable in the harness, exactly as a
+  // live pinned snapshot id is resolvable in production while the mode exists.
+  const previousGetModes = manager.getModes;
+  manager.getModes = () => [rowToModeLike(modeRow({ id: 'mode_sales', template_type: 'sales', is_active: 1 }))];
 
   try {
     const context = await manager.buildRetrievedActiveModeContextBlock({
@@ -382,6 +387,7 @@ test('buildRetrievedActiveModeContextBlock retrieves unpinned mode documents via
     assert.doesNotMatch(context, /PINNED_FULL_ONLY_SENTINEL/, 'pinned documents never enter retrieved context');
     assert.doesNotMatch(context, /pinned-playbook\.md/, 'pinned documents never enter retrieved context');
   } finally {
+    manager.getModes = previousGetModes;
     manager.modeContextRetriever = previousRetriever;
     docDb.close();
   }

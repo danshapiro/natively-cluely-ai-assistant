@@ -363,10 +363,13 @@ export class ModesManager {
     // caller) this returns the live active mode, so behavior is unchanged.
     private resolveMode(pinnedModeId?: string): Mode | null {
         if (pinnedModeId) {
-            const pinned = this.getModes().find(m => m.id === pinnedModeId);
-            // Fall back to the active mode only if the pinned mode was deleted
-            // mid-request (rare); otherwise the pinned mode wins.
-            if (pinned) return pinned;
+            // A pinned mode deleted mid-request resolves to NULL — never the
+            // live active mode. Falling back would mix an unrelated mode's
+            // user prompt / pinned documents / retrieval into a request whose
+            // system-prompt accessor resolves nothing for the deleted id (an
+            // internally inconsistent, unrelated mode context). Null makes
+            // every caller above emit an empty block: NO mode context at all.
+            return this.getModes().find(m => m.id === pinnedModeId) ?? null;
         }
         return this.getActiveMode();
     }
