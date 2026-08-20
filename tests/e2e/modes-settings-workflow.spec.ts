@@ -383,21 +383,32 @@ test('a pin budget failure renders the error beside the affected document row', 
 });
 
 test('a permanently failed settings save surfaces in the panel and blocks the pending-edit switch', async () => {
-    // Force the settings-save channel to fail permanently for this test only.
+    // Force the settings-save channel to fail permanently for this test only —
+    // with a short delay. Filling the User Prompt flushes IMMEDIATELY (not just
+    // on the 800ms debounce), so an instant failure drains the queue before the
+    // switch click lands: the click's flush would find nothing pending and the
+    // switch would proceed instead of blocking. The delay keeps the failed save
+    // IN FLIGHT at click time, so handleSelectMode's awaited flush observes the
+    // rejection deterministically.
     await page.evaluate(() => {
         const api = (window as any).electronAPI;
         (window as any).__origModesUpdateSettings = api.modesUpdateSettings;
-        api.modesUpdateSettings = async () => ({ success: false, error: 'simulated_disk_full' });
+        api.modesUpdateSettings = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            return { success: false, error: 'simulated_disk_full' };
+        };
     });
     try {
         await page.getByText('Curse of Strahd', { exact: true }).first().click();
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
         const textarea = page.locator('textarea').nth(1);
         await textarea.fill(`failure sentinel ${Date.now()}`);
-        // Click away BEFORE the 800ms debounce fires: the click's flush sends
-        // the pending patch, the save permanently fails, and the switch must be
-        // BLOCKED (settings would otherwise be lost silently).
-        await page.getByText('Looking for Work').first().click();
+        // Switch target: the actual mode-row button in the sidebar list (a bare
+        // getByText node is positionally ambiguous inside the modal). The
+        // click's awaited flush surfaces the in-flight failure and the switch
+        // must be BLOCKED (settings would otherwise be lost silently) — the
+        // panel stays open on 'Curse of Strahd' with the error banner visible.
+        await page.getByRole('button', { name: 'Looking for Work', exact: true }).click();
         await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd');
     } finally {
