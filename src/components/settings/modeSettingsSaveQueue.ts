@@ -22,7 +22,10 @@
  *    `await flushAllModeSettingsPatches(modeId)` before duplicating the mode
  *    or selecting a different one. A PERMANENT failure (transport throw,
  *    non-conflict failure, conflict-retry exhaustion) REJECTS the flush so
- *    the dependent action aborts instead of proceeding on stale data.
+ *    the dependent action aborts instead of proceeding on stale data — AND
+ *    the failed patch is restored pending (underneath newer local edits), so
+ *    `hasPendingOrInFlight()` stays true, navigation keeps blocking, and the
+ *    next flush retries the same edit instead of silently discarding it.
  *
  * The module is intentionally framework-free (window.electronAPI-shaped deps
  * are injected) so the contract is exercised directly by
@@ -160,6 +163,17 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
             if (!patch || Object.keys(patch).length === 0) return;
             pendingPatches.delete(modeId);
 
+            // Restore a permanently failed patch UNDERNEATH newer local pending
+            // fields — the user's later same-field edit always wins over the
+            // stale failed write. The edit the user still sees on screen must
+            // survive its failed flush: hasPendingOrInFlight() stays true, so
+            // mode switches / duplicates keep blocking, and the next flush
+            // retries this edit instead of silently discarding it.
+            const requeueFailedPatch = () => {
+                const newerPending = pendingPatches.get(modeId) ?? {};
+                pendingPatches.set(modeId, mergeModeSettingsPatch(patch, newerPending));
+            };
+
             // The internal save promise resolves with `{ error }` instead of
             // rejecting so concurrent flush waiters always observe a settled
             // in-flight save; the PUBLIC flush then rejects, so a caller that
@@ -171,11 +185,13 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
                     result = await deps.updateSettings(modeId, patch, revision);
                 } catch (e) {
                     const message = (e as Error)?.message ?? 'settings_save_failed';
+                    requeueFailedPatch();
                     reportError(modeId, message);
                     return { error: message };
                 }
                 if (result.conflict) {
                     if (conflictRetries >= MAX_CONFLICT_RETRIES_PER_FLUSH) {
+                        requeueFailedPatch();
                         reportError(modeId, 'settings_save_conflict');
                         return { error: 'settings_save_conflict' };
                     }
@@ -187,6 +203,7 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
                         }
                     } catch (e) {
                         const message = (e as Error)?.message ?? 'settings_load_failed';
+                        requeueFailedPatch();
                         reportError(modeId, message);
                         return { error: message };
                     }
@@ -203,6 +220,7 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
                     return {};
                 }
                 const message = result.error ?? 'settings_save_failed';
+                requeueFailedPatch();
                 reportError(modeId, message);
                 return { error: message };
             })().finally(() => {

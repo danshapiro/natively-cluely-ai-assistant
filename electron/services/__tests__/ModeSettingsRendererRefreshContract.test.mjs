@@ -364,6 +364,83 @@ test('persistent conflicts past the retry bound reject the flush instead of sile
   assert.deepEqual(calls.errors.at(-1), { modeId: 'mC', error: 'settings_save_conflict' });
 });
 
+// ── 1f. Failed patches SURVIVE the rejected flush. The rejection contract
+// alone (1e) is not enough: if the failure also drops the patch, the very
+// next dependent action sees hasPendingOrInFlight() === false and proceeds —
+// silently discarding an edit the user still sees on screen. The failed patch
+// must be restored pending (newer local edits still winning field-wise), so
+// navigation stays blocked and a recovered retry lands the same edit.
+
+test('a failed flush keeps the patch pending: a recovered retry lands the same edit', async () => {
+  const { queue, calls, setUpdateImpl } = makeQueueHarness({
+    updateImpl: async () => { throw new Error('ipc_channel_closed'); },
+  });
+  queue.setKnownRevision('mF', 3);
+  queue.queuePatch('mF', { userPrompt: 'unsaved edit' });
+
+  await assert.rejects(queue.flushAllModeSettingsPatches('mF'), /ipc_channel_closed/,
+    'the immediate-reject semantics from the round-2 contract must hold');
+  assert.equal(queue.hasPendingOrInFlight('mF'), true,
+    'the failed patch must remain pending after the rejected flush');
+
+  setUpdateImpl(async (modeId, patch, revision) => ({ success: true, revision: (revision ?? 0) + 1 }));
+  await queue.flushAllModeSettingsPatches('mF');
+  assert.equal(calls.update.length, 2, 'the recovered flush retried the surviving patch');
+  assert.equal(calls.update[1].patch.userPrompt, 'unsaved edit', 'the retry carried the same edit');
+  assert.equal(calls.update[1].revision, 3, 'the retry reuses the last known revision');
+  assert.equal(calls.applied.length, 1, 'the retried save reports applied');
+  assert.equal(queue.hasPendingOrInFlight('mF'), false, 'clean after the recovered save');
+});
+
+test('a mode switch stays blocked while a failed patch is outstanding, until the retried flush succeeds', async () => {
+  const { queue, calls, setUpdateImpl } = makeQueueHarness({
+    updateImpl: async () => ({ success: false, error: 'disk_full' }),
+  });
+  queue.setKnownRevision('mA', 2);
+  queue.queuePatch('mA', { systemPrompt: 's' });
+
+  // Mirror handleSelectMode: flush first; only proceed when the flush resolved.
+  const order = [];
+  const attemptSwitch = async () => {
+    await queue.flushAllModeSettingsPatches('mA');
+    order.push('switch');
+  };
+
+  await assert.rejects(attemptSwitch());
+  assert.deepEqual(order, [], 'first switch attempt blocked by the failure');
+  assert.equal(queue.hasPendingOrInFlight('mA'), true, 'the failed edit is still outstanding');
+
+  // A second attempt while the transport is still broken stays blocked — the
+  // blocked state does not depend on the first rejection being remembered.
+  await assert.rejects(attemptSwitch());
+  assert.deepEqual(order, [], 'switch attempts keep blocking while the patch fails');
+
+  setUpdateImpl(async () => ({ success: true, revision: 7 }));
+  await attemptSwitch();
+  assert.deepEqual(order, ['switch'], 'the retried flush clears the blocked switch');
+  assert.equal(queue.hasPendingOrInFlight('mA'), false);
+});
+
+test('conflict-retry exhaustion also keeps the patch pending for a later successful retry', async () => {
+  const { queue, calls, setUpdateImpl } = makeQueueHarness({
+    updateImpl: async () => ({ success: false, conflict: true }),
+    getImpl: async () => ({ success: true, revision: 42 }),
+  });
+  queue.setKnownRevision('mC2', 1);
+  queue.queuePatch('mC2', { userPrompt: 'x' });
+
+  await assert.rejects(queue.flushAllModeSettingsPatches('mC2'), /settings_save_conflict/);
+  assert.equal(calls.update.length, 4, 'bounded retries attempted before surfacing');
+  assert.equal(queue.hasPendingOrInFlight('mC2'), true,
+    'the conflict-exhausted patch must remain pending');
+
+  setUpdateImpl(async () => ({ success: true, revision: 43 }));
+  await queue.flushAllModeSettingsPatches('mC2');
+  assert.equal(calls.update.length, 5, 'the surviving patch retried after recovery');
+  assert.equal(calls.update[4].revision, 42, 'retry threads the last refetched revision');
+  assert.equal(queue.hasPendingOrInFlight('mC2'), false);
+});
+
 // ── 2. Runtime refresh through the real settings path ──────────────────────
 
 class StubLLMHelper {
