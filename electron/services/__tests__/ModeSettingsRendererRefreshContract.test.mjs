@@ -403,6 +403,107 @@ test('settings-path dynamic action edit refreshes the running session detector w
     'invalid regex stays inert — it never crashes or blocks the valid sibling trigger');
 });
 
+test('a saved config with zero dynamic actions is authoritative: no hidden MODE_TRIGGERS fallback on initial bind', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));
+  const { IntelligenceEngine } = await import(distUrl('electron/IntelligenceEngine.js'));
+  const { SessionTracker } = await import(distUrl('electron/SessionTracker.js'));
+
+  const mgr = ModesManager.getInstance();
+  mgr.ensureSeeded();
+  const mode = mgr.createModeFromPreset({ presetId: 'sales', name: 'Empty Actions Harness' });
+  mgr.setActiveMode(mode.id);
+
+  // Saved settings are AVAILABLE but the user deleted every dynamic action.
+  const loaded = mgr.getModeSettings(mode.id);
+  const saved = mgr.updateModeSettings(mode.id, { dynamicActions: [] }, loaded.revision);
+  assert.equal(saved.success, true, 'delete-all-actions save succeeds');
+  assert.deepEqual(mgr.getModeSettings(mode.id).settings.dynamicActions, [], 'saved action set is empty');
+
+  const engine = new IntelligenceEngine(new StubLLMHelper(), new SessionTracker());
+  const emitted = [];
+  engine.on('dynamic_action_emitted', (a) => emitted.push(a));
+  engine.setDynamicActionContext({
+    sessionId: 'sess-empty-actions',
+    modeId: mode.id,
+    modeTemplateType: mode.templateType,
+  });
+
+  engine.handleTranscript(
+    { speaker: 'interviewer', text: 'Honestly, this product is too expensive for my team', timestamp: Date.now(), final: true },
+    true,
+  );
+  assert.equal(emitted.length, 0,
+    'a saved-empty action set must not install the static MODE_TRIGGERS pack (no hidden jump-ins)');
+});
+
+test('same-session refresh replaces the detector when the saved set leaves zero compiled triggers', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));
+  const { IntelligenceEngine } = await import(distUrl('electron/IntelligenceEngine.js'));
+  const { SessionTracker } = await import(distUrl('electron/SessionTracker.js'));
+
+  const mgr = ModesManager.getInstance();
+  mgr.ensureSeeded();
+  const mode = mgr.createModeFromPreset({ presetId: 'dnd-dm-helper', name: 'Refresh To Invalid Harness' });
+  mgr.setActiveMode(mode.id);
+
+  const loaded0 = mgr.getModeSettings(mode.id);
+  const ok = mgr.updateModeSettings(mode.id, {
+    dynamicActions: [
+      {
+        id: 'act_alpha', enabled: true, type: 'dm_alpha_probe', label: 'Alpha probe',
+        priority: 0.7, promptInstruction: 'Answer the alpha probe.',
+        patterns: [{ id: 'pat_alpha', kind: 'phrase', value: 'zelphor alpha marker' }],
+      },
+      // A second action of a DIFFERENT type — the store dedups by (session,
+      // mode, type), so a stale post-refresh detector emitting this type is
+      // observable even though a same-type repeat would dedup away.
+      {
+        id: 'act_beta', enabled: true, type: 'dm_beta_probe', label: 'Beta probe',
+        priority: 0.7, promptInstruction: 'Answer the beta probe.',
+        patterns: [{ id: 'pat_beta', kind: 'phrase', value: 'lunar beta marker' }],
+      },
+    ],
+  }, loaded0.revision);
+  assert.equal(ok.success, true);
+
+  const engine = new IntelligenceEngine(new StubLLMHelper(), new SessionTracker());
+  const emitted = [];
+  engine.on('dynamic_action_emitted', (a) => emitted.push(a));
+  engine.setDynamicActionContext({
+    sessionId: 'sess-refresh-invalid',
+    modeId: mode.id,
+    modeTemplateType: mode.templateType,
+  });
+  engine.handleTranscript(
+    { speaker: 'user', text: 'and then the DM says zelphor alpha marker to the party', timestamp: Date.now(), final: true },
+    true,
+  );
+  assert.equal(emitted.length, 1, 'baseline: saved valid trigger fires before the disabling edit');
+  assert.equal(emitted[0].type, 'dm_alpha_probe');
+
+  // Save leaves only an invalid pattern — zero compiled triggers. The running
+  // session refreshes WITHOUT a mode switch and must stop firing immediately.
+  const loaded1 = mgr.getModeSettings(mode.id);
+  const invalidOnly = mgr.updateModeSettings(mode.id, {
+    dynamicActions: [{
+      id: 'act_bad', enabled: true, type: 'dm_bad', label: 'Broken', priority: 0.5,
+      promptInstruction: 'Never fires.',
+      patterns: [{ id: 'pat_bad', kind: 'regex', value: '([unclosed' }],
+    }],
+  }, loaded1.revision);
+  assert.equal(invalidOnly.success, true);
+
+  engine.refreshDynamicActionContextForActiveMode();
+  engine.handleTranscript(
+    { speaker: 'user', text: 'and then the DM says lunar beta marker to the party', timestamp: Date.now(), final: true },
+    true,
+  );
+  assert.equal(emitted.filter((a) => a.type === 'dm_beta_probe').length, 0,
+    'refresh to an invalid-only saved set must replace the detector (zero compiled triggers = no detection), not leave the previous detector active');
+});
+
 test('a single-window transcriptPolicy patch composes with the mode current windows server-side', async (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
   const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));

@@ -564,9 +564,16 @@ export class IntelligenceEngine extends EventEmitter {
             // settings edit picked up via refreshDynamicActionContextForActiveMode
             // takes effect immediately, and a non-active bind can never inherit
             // the globally active mode's triggers.
-            const compiled = compileSavedDynamicActionTriggers(snapshot?.dynamicActions ?? []);
-            if (compiled.triggers.length) {
-                const key = snapshot?.modeKind ?? modeTemplateType;
+            if (snapshot) {
+                // When saved settings ARE available they are authoritative — a
+                // saved set that compiles to zero triggers (every action
+                // disabled/deleted or invalid-only) means NO detector, not the
+                // static MODE_TRIGGERS pack. Constructing savedDetector here with
+                // an empty trigger map keeps the refresh path working too: the
+                // detector is replaced even when the compile result is empty, so
+                // the previously active detector cannot leak through.
+                const compiled = compileSavedDynamicActionTriggers(snapshot.dynamicActions ?? []);
+                const key = snapshot.modeKind ?? modeTemplateType;
                 savedDetector = new DynamicActionDetector({
                     [modeTemplateType]: compiled.triggers,
                     [key]: compiled.triggers,
