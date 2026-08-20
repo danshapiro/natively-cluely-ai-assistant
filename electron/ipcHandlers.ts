@@ -5478,6 +5478,16 @@ export function initializeIpcHandlers(appState: AppState): void {
       const result = ModesManager.getInstance().resetModeToPreset(modeId, presetId);
       if (result.success) {
         try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+        // Reset replaces the COMPLETE saved settings row (dynamicActions
+        // included). For the ACTIVE mode the running session's detector must
+        // reflect the factory patterns immediately — without requiring a mode
+        // switch or a new meeting (same invariant as a settings-path edit).
+        try {
+          const active = ModesManager.getInstance().getActiveMode();
+          if (active && active.id === modeId) {
+            appState.getIntelligenceManager()?.refreshDynamicActionContextForActiveMode?.();
+          }
+        } catch { /* non-fatal — refresh must not break the reset ack */ }
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) win.webContents.send('mode-settings-changed', { modeId, reason: 'settings-reset' });
         });
@@ -5542,6 +5552,20 @@ export function initializeIpcHandlers(appState: AppState): void {
           }
         }
         mgr.updateMode(id, updates);
+        // A templateType change replaces the mode's preset-derived settings
+        // wholesale (prompts, trigger policy, dynamicActions). When the changed
+        // mode is the ACTIVE one, refresh both live subsystems immediately —
+        // the running detector/trigger config must not keep serving the old
+        // preset until a mode switch or a new meeting.
+        if (updates.templateType !== undefined) {
+          try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
+          try {
+            const active = mgr.getActiveMode();
+            if (active && active.id === id) {
+              appState.getIntelligenceManager()?.refreshDynamicActionContextForActiveMode?.();
+            }
+          } catch { /* non-fatal — refresh must not break the update ack */ }
+        }
         return { success: true };
       } catch (e: any) {
         console.error('[IPC] modes:update error:', e);

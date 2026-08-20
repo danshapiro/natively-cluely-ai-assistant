@@ -101,7 +101,18 @@ export function registerModePresetIpcHandlers(params: {
         if (blocked) return blocked;
         try {
             const result = deps.getModesManager().resetModeToPreset(modeId, presetId);
-            if (result.success) notifySettings(modeId, 'settings-reset');
+            if (result.success) {
+                notifySettings(modeId, 'settings-reset');
+                // Reset replaces the complete saved settings row (dynamicActions
+                // included) — refresh the running detector when the ACTIVE mode
+                // was reset, mirroring the production inline registration.
+                try {
+                    const active = deps.getModesManager().getActiveMode?.();
+                    if (active && active.id === modeId) {
+                        deps.refreshDynamicActionContextForActiveMode?.(modeId);
+                    }
+                } catch { /* non-fatal — refresh must not break the reset ack */ }
+            }
             return result;
         } catch (e: any) {
             return { success: false, error: e?.message ?? 'mode_reset_failed' };
@@ -140,7 +151,20 @@ export function registerModePresetIpcHandlers(params: {
             const result = deps.getModesManager().applyLegacyModeUpdate
                 ? deps.getModesManager().applyLegacyModeUpdate(modeId, updates)
                 : (deps.getModesManager().updateMode(modeId, updates), { success: true });
-            if (result.success) notifySettings(modeId, 'legacy-mode-updated');
+            if (result.success) {
+                notifySettings(modeId, 'legacy-mode-updated');
+                // A templateType change replaces the preset-derived settings
+                // wholesale; refresh the running detector when the ACTIVE mode
+                // changed template (production parity).
+                if (updates.templateType !== undefined) {
+                    try {
+                        const active = deps.getModesManager().getActiveMode?.();
+                        if (active && active.id === modeId) {
+                            deps.refreshDynamicActionContextForActiveMode?.(modeId);
+                        }
+                    } catch { /* non-fatal — refresh must not break the update ack */ }
+                }
+            }
             return result;
         } catch (e: any) {
             return { success: false, error: e?.message ?? 'mode_update_failed' };

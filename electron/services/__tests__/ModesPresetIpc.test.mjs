@@ -116,6 +116,46 @@ test('production modes IPC seam delegates saved settings and refreshes active ru
   });
 });
 
+test('reset-to-preset and template change refresh the running detector for the ACTIVE mode only', async () => {
+  const ipc = fakeIpc();
+  const refreshCalls = [];
+  let activeId = 'mode_dnd';
+  const modesManager = {
+    resetModeToPreset: () => ({ success: true, revision: 5 }),
+    applyLegacyModeUpdate: () => ({ success: true, revision: 6 }),
+    getActiveMode: () => ({ id: activeId }),
+    getModes: () => [{ id: 'mode_dnd', templateType: 'dnd-dm-helper' }, { id: 'mode_other', templateType: 'general' }],
+  };
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => modesManager,
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: () => {},
+      refreshDynamicActionContextForActiveMode: (modeId) => refreshCalls.push(modeId),
+    },
+  });
+
+  // Reset of the ACTIVE mode refreshes; reset of a non-active mode does not.
+  await ipc.handlers.get('modes:reset-to-preset')({}, 'mode_dnd', 'dnd-dm-helper');
+  assert.deepEqual(refreshCalls, ['mode_dnd'], 'reset of the active mode refreshes the running detector');
+  refreshCalls.length = 0;
+  await ipc.handlers.get('modes:reset-to-preset')({}, 'mode_other', 'general');
+  assert.deepEqual(refreshCalls, [], 'reset of a non-active mode never touches the running session');
+
+  // Same discipline for template changes through the row-neutral modes:update
+  // channel; a name-only update changes no settings and refreshes nothing.
+  await ipc.handlers.get('modes:update')({}, 'mode_dnd', { name: 'Renamed' });
+  assert.deepEqual(refreshCalls, [], 'a name-only update refreshes nothing');
+  await ipc.handlers.get('modes:update')({}, 'mode_dnd', { templateType: 'sales' });
+  assert.deepEqual(refreshCalls, ['mode_dnd'], 'template change of the active mode refreshes the running detector');
+  refreshCalls.length = 0;
+  await ipc.handlers.get('modes:update')({}, 'mode_other', { templateType: 'sales' });
+  assert.deepEqual(refreshCalls, [], 'template change of a non-active mode never touches the running session');
+});
+
 test('mode export IPC omits document contents and uses documents terminology', async () => {
   const ipc = fakeIpc();
   registerModePresetIpcHandlers({
