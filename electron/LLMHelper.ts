@@ -56,6 +56,7 @@ import {
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
 // D1 (PROFILE_INTELLIGENCE_RESEARCH_AND_REDESIGN.md §15 R1): make the routing
 // decision authoritative at this central execution choke-point.
+import { isCodingAnswerType } from "./llm/AnswerPlanner"
 import type { StreamRouteOptions } from "./llm/streamContextPolicy"
 import { isPinnedDocumentBudgetError } from "./services/modes/ModeDocumentPrompt"
 import { buildManualModeContextPrefix, isManualModeGroundingError } from "./llm/manualModeGrounding"
@@ -3637,9 +3638,20 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       TINY_PROMPTS_SET.has(systemPromptOverride)
     );
     // UNIVERSAL_* callers without a routing decision (recap/follow-up/clarify
-    // paths) keep their historical skip; callers WITH a plan decision (manual
-    // chat) are grounded unless the plan itself forbids mode context.
-    const routeForbidsModeGrounding = !!routeOptions?.forbiddenContextLayers?.includes('documents');
+    // paths) keep their historical skip. Callers WITH a plan decision (manual
+    // chat) opt out ONLY on the plan's actual safety/coding concept: safety
+    // (ethical_usage) and genuinely-coding answers forgo mode context, and
+    // their IPC callers may additionally pass the explicit skipModeInjection
+    // flag. technical_concept / system_design / debugging plans are NOT coding
+    // answers (isCodingAnswerType false) — their forbidden-documents layer is
+    // live-path routing metadata, never a manual-grounding opt-out. Keying the
+    // skip off `forbiddenContextLayers.includes('documents')` silently shipped
+    // "Explain GraphQL"/"Design a rate limiter" answers with no mode user
+    // prompt, no pinned documents, and no retrieval (delta finding, round 3).
+    const routeAnswerType = routeOptions?.answerType;
+    const routeForbidsModeGrounding = !!routeAnswerType && (
+      isCodingAnswerType(routeAnswerType) || routeAnswerType === 'ethical_usage_answer'
+    );
     const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && (!routeOptions || routeForbidsModeGrounding));
 
     if (!shouldSkipModeInjection) {

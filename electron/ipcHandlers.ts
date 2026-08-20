@@ -1157,9 +1157,9 @@ export function initializeIpcHandlers(appState: AppState): void {
             // streams with thinking off (fastest TTFT).
             llmHelper.thinkingBudgetForAnswerType(isCodingChat),
             // D1/R1: thread the deterministic routing decision into the execution
-            // path so active-mode injection HONORS the answer type's forbidden
-            // layers (no mode documents for coding/technical/sales/lecture) and
-            // scopes custom context by the real answer type.
+            // path so active-mode injection opts out ONLY for the plan's real
+            // safety/coding concept (coding/safety answers skip mode grounding;
+            // technical/system-design/debugging answers are mode-grounded).
             { answerType: answerPlan.answerType, forbiddenContextLayers: answerPlan.forbiddenContextLayers },
           );
 
