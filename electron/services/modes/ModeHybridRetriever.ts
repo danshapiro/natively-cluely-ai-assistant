@@ -249,7 +249,7 @@ export class ModeHybridRetriever {
 
         this.updateIndexState(doc.documentId, contentHash, chunks.length, 'indexing', activeSpace);
         try {
-            const embeddings = await this.embeddingPipeline.getEmbeddings(chunks);
+            const embeddings = await this.embeddingPipeline.getEmbeddings(chunks, ['documents']);
             if (!Array.isArray(embeddings) || embeddings.length !== chunks.length) {
                 throw new Error(`batch embed returned ${embeddings?.length ?? 'none'} vectors for ${chunks.length} chunks`);
             }
@@ -620,7 +620,11 @@ export class ModeHybridRetriever {
         // Try hybrid retrieval first, fall back to lexical-only
         if (this.isEmbeddingAvailable()) {
             try {
-                candidates = await this.performHybridRetrieval(allCandidates, queryWords, queryText, adaptiveThreshold, documents);
+                // Additive payload-provenance scopes: the query payload carries
+                // document-context (retrieval over mode documents) and, when a
+                // transcript window is folded into the query text, transcript too.
+                const queryProvenance: ('documents' | 'transcript')[] = hasTranscript ? ['documents', 'transcript'] : ['documents'];
+                candidates = await this.performHybridRetrieval(allCandidates, queryWords, queryText, adaptiveThreshold, documents, queryProvenance);
             } catch (error) {
                 console.warn('[ModeHybridRetriever] Hybrid retrieval failed, falling back to lexical:', error);
                 this.emitFallbackTelemetry({
@@ -685,7 +689,8 @@ export class ModeHybridRetriever {
         queryWords: Set<string>,
         queryText: string,
         minScore: number = MIN_COMBINED_SCORE,
-        documents: ModeDocument[] = []
+        documents: ModeDocument[] = [],
+        queryProvenance: ('documents' | 'transcript')[] = ['documents'],
     ): Promise<ChunkCandidate[]> {
         // Embed query — the ONLY embedding round-trip on the hot path (PI v3,
         // W3). Chunk vectors are persisted at UPLOAD time (indexDocument) and
@@ -694,7 +699,7 @@ export class ModeHybridRetriever {
         // that burned the latency budget on every turn.
         let queryEmbedding: number[];
         try {
-            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(queryText);
+            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(queryText, queryProvenance);
         } catch (error) {
             throw new Error('Query embedding failed: ' + error);
         }
@@ -720,11 +725,11 @@ export class ModeHybridRetriever {
             try {
                 let vecs: number[][];
                 if (typeof (this.embeddingPipeline as any).getEmbeddings === 'function') {
-                    vecs = await (this.embeddingPipeline as any).getEmbeddings(missingTexts);
+                    vecs = await (this.embeddingPipeline as any).getEmbeddings(missingTexts, ['documents']);
                 } else {
                     // Backwards compat for older test/mocked pipelines that only
                     // implement getEmbedding — run in parallel (FINDING-003).
-                    vecs = await Promise.all(missingTexts.map(text => this.embeddingPipeline.getEmbedding(text)));
+                    vecs = await Promise.all(missingTexts.map(text => this.embeddingPipeline.getEmbedding(text, ['documents'])));
                 }
                 if (Array.isArray(vecs) && vecs.length === missingTexts.length) {
                     missing.forEach((c, i) => { if (vecs[i]) ephemeral.set(`${c.documentId}:${c.chunkIndex}`, vecs[i]); });

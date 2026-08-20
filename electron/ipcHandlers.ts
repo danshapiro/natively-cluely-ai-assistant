@@ -1893,6 +1893,28 @@ export function initializeIpcHandlers(appState: AppState): void {
         win.webContents.send('provider-data-scopes-changed', sanitized);
       }
     });
+    // A scope change must take effect on the ALREADY-SELECTED embedding
+    // provider, not just on future selection: re-resolve against the new policy
+    // so a disabled 'embeddings' scope demotes the cloud provider immediately.
+    // Fire-and-forget — re-resolution must never fail the settings write.
+    try {
+      const ragManager = appState.getRAGManager?.();
+      if (ragManager) {
+        const { CredentialsManager } = require('./services/CredentialsManager');
+        const cm = CredentialsManager.getInstance();
+        const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
+        const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
+        ragManager.initializeEmbeddings({
+          openaiKey: cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY
+            || (OneCLIGatewayService.getInstance().isProviderRouted('openai') ? ONECLI_PLACEHOLDER_KEY : undefined),
+          geminiKey: cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || undefined,
+          ollamaUrl: process.env.OLLAMA_URL || 'http://localhost:11434',
+          providerDataScopes: sanitized as any,
+        });
+      }
+    } catch (reinitErr) {
+      console.warn('[ScopeFallback] embeddings re-resolve after scope change failed (non-fatal):', (reinitErr as Error)?.message);
+    }
     return { success: true };
   });
 

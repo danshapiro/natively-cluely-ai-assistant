@@ -69,7 +69,7 @@ export class RAGRetriever {
         // 1. Embed the query
         let queryEmbedding: number[];
         try {
-            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(query);
+            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(query, ['transcript']);
         } catch (error) {
             console.error('[RAGRetriever] Failed to embed query:', error);
             // Return empty context on embedding failure
@@ -166,7 +166,7 @@ export class RAGRetriever {
         // Embed query
         let queryEmbedding: number[];
         try {
-            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(query);
+            queryEmbedding = await this.embeddingPipeline.getEmbeddingForQuery(query, ['transcript']);
         } catch (error) {
             console.error('[RAGRetriever] Failed to embed query:', error);
             return {

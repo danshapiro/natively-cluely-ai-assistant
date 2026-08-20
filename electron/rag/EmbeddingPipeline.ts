@@ -9,6 +9,7 @@ import { VectorStore } from './VectorStore';
 import { EmbeddingProviderResolver, AppAPIConfig } from './EmbeddingProviderResolver';
 import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
 import { LocalEmbeddingProvider } from './providers/LocalEmbeddingProvider';
+import { assertProviderDataScopes, type ProviderDataScope } from '../llm/ProviderRouter';
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_BASE_MS = 2000;
@@ -75,15 +76,47 @@ export class EmbeddingPipeline {
     /**
      * Returns true if `next` provides at least one credential that `prev` did not have.
      * Prevents redundant re-initialization when the same keys are passed again.
+     * A providerDataScopes CHANGE also counts: a disabled 'embeddings' scope must
+     * re-resolve the ALREADY-SELECTED provider (cloud demotes to ollama/local),
+     * not silently keep sending payloads to the startup snapshot's provider.
      */
     private _isConfigImprovement(prev: AppAPIConfig, next: AppAPIConfig): boolean {
         const hasNew = (prevVal: string | undefined, nextVal: string | undefined) =>
             !prevVal && !!nextVal;
+        const scopesChanged =
+            JSON.stringify(prev.providerDataScopes ?? null) !== JSON.stringify(next.providerDataScopes ?? null);
         return (
             hasNew(prev.openaiKey, next.openaiKey) ||
             hasNew(prev.geminiKey, next.geminiKey) ||
-            hasNew(prev.ollamaUrl, next.ollamaUrl)
+            hasNew(prev.ollamaUrl, next.ollamaUrl) ||
+            scopesChanged
         );
+    }
+
+    /**
+     * Payload-provenance scope gate for the outbound embed call. The provider
+     * SELECTION-time check (EmbeddingProviderResolver) only verifies the blanket
+     * 'embeddings' scope against a startup snapshot; this re-checks, per call,
+     * against the CURRENT settings what the payload actually carries:
+     * transcript-derived content requires scope 'transcript', mode-document
+     * content requires scope 'documents' — additive, so a payload carrying both
+     * requires both. Only CLOUD providers send bytes off-device; ollama/local
+     * embeddings stay on-machine and are not scope-gated here.
+     */
+    private assertOutboundProvenanceScopes(provenance: ProviderDataScope[]): void {
+        const provider = this.provider;
+        if (!provider) return; // init guard: the outer entry points throw first
+        if (provider.name !== 'openai' && provider.name !== 'gemini') return;
+        const policy = (() => {
+            try {
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                const { SettingsManager } = require('../services/SettingsManager');
+                return SettingsManager.getInstance().get('providerDataScopes');
+            } catch {
+                return undefined;
+            }
+        })();
+        assertProviderDataScopes(`${provider.name}_embeddings`, provenance, policy);
     }
 
     private async _doInitialize(config: AppAPIConfig): Promise<void> {
@@ -467,10 +500,11 @@ export class EmbeddingPipeline {
      * Get embedding for a document chunk (for storage).
      * Routes through embedWithTimeout() so a frozen API cannot stall the live indexer.
      */
-    async getEmbedding(text: string): Promise<number[]> {
+    async getEmbedding(text: string, provenance: ProviderDataScope[] = ['embeddings']): Promise<number[]> {
         if (!this.provider) {
             throw new Error('Embedding provider not initialized');
         }
+        this.assertOutboundProvenanceScopes(provenance);
         return this.embedWithTimeout(this.provider, text, 'live-chunk');
     }
 
@@ -485,11 +519,12 @@ export class EmbeddingPipeline {
      * provider stall cannot dangle the caller indefinitely — same contract
      * as getEmbedding().
      */
-    async getEmbeddings(texts: string[]): Promise<number[][]> {
+    async getEmbeddings(texts: string[], provenance: ProviderDataScope[] = ['embeddings']): Promise<number[][]> {
         if (!this.provider) {
             throw new Error('Embedding provider not initialized');
         }
         if (texts.length === 0) return [];
+        this.assertOutboundProvenanceScopes(provenance);
         const provider = this.provider;
         return new Promise<number[][]>((resolve, reject) => {
             const timer = setTimeout(() => {
@@ -508,10 +543,11 @@ export class EmbeddingPipeline {
      * Get embedding for a search query (may use different prefix for asymmetric models).
      * Routes through embedWithTimeout() so a frozen API cannot stall the query path.
      */
-    async getEmbeddingForQuery(text: string): Promise<number[]> {
+    async getEmbeddingForQuery(text: string, provenance: ProviderDataScope[] = ['embeddings']): Promise<number[]> {
         if (!this.provider) {
             throw new Error('Embedding provider not initialized');
         }
+        this.assertOutboundProvenanceScopes(provenance);
         // embedQuery() uses a query-specific prefix for asymmetric models (e.g. Nomic).
         // Wrap with a manual timeout since embedQuery is not covered by embedWithTimeout directly.
         return new Promise<number[]>((resolve, reject) => {
@@ -601,6 +637,9 @@ export class EmbeddingPipeline {
             return;
         }
 
+        // Meeting transcript chunks require the CURRENT 'transcript' scope before
+        // any cloud send (payload-provenance gate, not just selection-time).
+        if (p === this.provider) this.assertOutboundProvenanceScopes(['transcript']);
         const embedding = await this.embedWithTimeout(p, row.cleaned_text, `chunk ${chunkId}`);
         this.vectorStore.storeEmbedding(chunkId, embedding);
 
@@ -633,6 +672,9 @@ export class EmbeddingPipeline {
             return;
         }
 
+        // Meeting summaries are transcript-derived — require the CURRENT
+        // 'transcript' scope before any cloud send.
+        if (p === this.provider) this.assertOutboundProvenanceScopes(['transcript']);
         const embedding = await this.embedWithTimeout(p, row.summary_text, `summary:${meetingId}`);
         this.vectorStore.storeSummaryEmbedding(meetingId, embedding);
 

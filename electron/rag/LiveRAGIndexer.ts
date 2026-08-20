@@ -129,7 +129,7 @@ export class LiveRAGIndexer {
                 for (let i = 0; i < chunkIds.length; i++) {
                     try {
                         await ForegroundGate.waitUntilIdle();
-                        const embedding = await this.embeddingPipeline.getEmbedding(indexedChunks[i].text);
+                        const embedding = await this.embeddingPipeline.getEmbedding(indexedChunks[i].text, ['transcript']);
                         this.vectorStore.storeEmbedding(chunkIds[i], embedding);
                         embeddedCount++;
                     } catch (err) {
