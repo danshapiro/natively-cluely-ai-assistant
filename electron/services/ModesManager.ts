@@ -43,8 +43,10 @@ import type { ModeDocumentStore } from './modes/ModeDocumentStore';
 // ModesManager from outside — a guarded globalThis channel is the only seam
 // that reaches the SAME bundled copy the live answer path reads. Production
 // never sets it; scripts/verify-modes-live-pipeline.mjs sets it BEFORE driving
-// the engine (see the mode runtime read paths below). Only the read paths
-// the engine's live legs use are routed through it.
+// the engine (see the mode runtime read paths below). While set, mode runtime
+// reads and the mode document store (pin/delete/index/prewarm APIs) route
+// through the injected deps; only mode-row and note-section writes still hit
+// DatabaseManager directly.
 export interface ModesRuntimeDatabasePort {
     getModes(): any[];
     getActiveMode(): any | null;
