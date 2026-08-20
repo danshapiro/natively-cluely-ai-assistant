@@ -112,6 +112,7 @@ record('fixture', {
     fastGateFalseLead: { ageSeconds: fixture.fastGateFalseLead.ageSeconds, turnsFromEnd: fixture.fastGateFalseLead.turnsFromEnd },
     retrievalQueryClue: { ageSeconds: fixture.retrievalQueryClue.ageSeconds, turnsFromEnd: fixture.retrievalQueryClue.turnsFromEnd },
     retrievalFalseLead: { ageSeconds: fixture.retrievalFalseLead.ageSeconds, turnsFromEnd: fixture.retrievalFalseLead.turnsFromEnd },
+    retrievalBoundaryClue: { ageSeconds: fixture.retrievalBoundaryClue.ageSeconds, turnsFromEnd: fixture.retrievalBoundaryClue.turnsFromEnd },
   },
 });
 
@@ -130,14 +131,21 @@ record('seed', {
 });
 
 // Real retriever over the injected store, wrapped ONLY to observe the
-// retrieval-query surface the engine computes (the query string is what the
-// retrieval-window assertions check). Retrieval itself runs unmodified.
+// retrieval-input surface the engine computes. BOTH retrievers concatenate
+// query + transcript before tokenizing, so the retrieval-window assertions
+// must check the ACTUAL COMBINED input — recording only the query plus a
+// transcript Boolean would leave the window constraint vacuous whenever a
+// caller widens the transcript field. Retrieval itself runs unmodified.
 const { ModeContextRetriever } = require(distEntry('services/ModeContextRetriever.js'));
 const retriever = new ModeContextRetriever({ documentStore: docStore });
 const retrievalCalls = [];
 const origRetrieveForMode = retriever.retrieveForMode.bind(retriever);
 retriever.retrieveForMode = async (params) => {
-  retrievalCalls.push({ query: String(params?.query ?? ''), hasTranscript: Boolean(params?.transcript) });
+  retrievalCalls.push({
+    query: String(params?.query ?? ''),
+    transcript: String(params?.transcript ?? ''),
+    combined: `${String(params?.query ?? '')}\n${String(params?.transcript ?? '')}`,
+  });
   return origRetrieveForMode(params);
 };
 
@@ -219,14 +227,22 @@ const gate = await capturePhase('fast-gate', () => engine.runFastModelGate());
 // Answer leg: the exact WTA provider request assembled by the production path.
 const answer = await capturePhase('answer-preflight', () => engine.runWhatShouldISay(fixture.recentQuestion, 0.92, undefined, { skipCooldown: true }));
 
-const retrievalQuery = retrievalCalls[retrievalCalls.length - 1]?.query ?? '';
+const lastRetrievalCall = retrievalCalls[retrievalCalls.length - 1] ?? {};
+const retrievalQuery = lastRetrievalCall.query ?? '';
 if (!retrievalCalls.length) failHard('answer leg never called mode retrieval — retrieved-context assertions would be vacuous');
+// The combined input the retriever actually scores (query + transcript
+// concatenated — identical to both retrievers' tokenization input), for the
+// last call and aggregated across every observed call.
+const retrievalInput = lastRetrievalCall.combined ?? retrievalQuery;
+const allRetrievalInputs = retrievalCalls.map(c => c.combined ?? c.query ?? '').join('\n');
 
 // ── Deterministic pre-flight assertions (Task 10, Step 3 item 10) ──────────
 const providerRequest = {
   prompt: answer.packet.stdin,
   fastGatePrompt: gate.packet.stdin,
   retrievalQuery,
+  retrievalInput,
+  allRetrievalInputs,
   fixture,
 };
 const checks = [];
@@ -250,6 +266,17 @@ check('fast_gate_clue_catches_fixed_12_cap', () => { if (!(providerRequest.fixtu
 check('fast_gate_clue_outlives_120s_hot_context', () => { if (!(providerRequest.fixture.fastGateClue.ageSeconds > 120)) throw new Error(`ageSeconds=${providerRequest.fixture.fastGateClue.ageSeconds}`); });
 check('retrieval_query_clue_present', () => assertMatch(providerRequest.retrievalQuery, /retrieval_query_clue/i));
 check('retrieval_stale_false_lead_absent', () => assertNoMatch(providerRequest.retrievalQuery, /retrieval_stale_false_lead/i));
+// The retrieval-window constraint on the ACTUAL COMBINED scoring input
+// (query + transcript — the concatenation both retrievers tokenize). The
+// boundary clue sits inside the answer window but outside the retrieval
+// window: the answer prompt must carry it, the retrieval input must not, and
+// its bridge document must never be selected.
+check('retrieval_boundary_clue_present_in_answer_prompt', () => assertMatch(providerRequest.prompt, /retrieval_boundary_leak_clue/i), 'non-vacuity: the boundary clue is inside the saved answer window');
+check('retrieval_boundary_clue_absent_from_scoring_input', () => assertNoMatch(providerRequest.retrievalInput, /retrieval_boundary_leak_clue/i));
+check('retrieval_boundary_clue_absent_from_all_scoring_inputs', () => assertNoMatch(providerRequest.allRetrievalInputs, /retrieval_boundary_leak_clue/i));
+check('retrieval_boundary_doc_snippet_absent', () => assertNoMatch(providerRequest.prompt, /BOUNDARY_FULCRUM_CODEX_SENTRY/), 'an answer-window-only clue must never select a document snippet');
+check('retrieval_boundary_clue_outside_retrieval_window', () => { if (!(providerRequest.fixture.retrievalBoundaryClue.ageSeconds > providerRequest.fixture.transcriptPolicy.retrievalQueryWindowSeconds)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalBoundaryClue.ageSeconds}`); });
+check('retrieval_boundary_clue_inside_answer_window', () => { if (!(providerRequest.fixture.retrievalBoundaryClue.ageSeconds < providerRequest.fixture.transcriptPolicy.answerContextWindowSeconds)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalBoundaryClue.ageSeconds}`); });
 check('retrieval_clue_catches_fixed_12_cap', () => { if (!(providerRequest.fixture.retrievalQueryClue.turnsFromEnd > 12)) throw new Error(`turnsFromEnd=${providerRequest.fixture.retrievalQueryClue.turnsFromEnd}`); });
 check('retrieval_clue_outlives_short_context', () => { if (!(providerRequest.fixture.retrievalQueryClue.ageSeconds > 120)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalQueryClue.ageSeconds}`); });
 check('recent_question_ambiguous', () => assertNoMatch(providerRequest.fixture.recentQuestion, /portcullis|obsidian/i));

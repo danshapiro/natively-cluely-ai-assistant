@@ -65,6 +65,17 @@ test('large generated mode fixture contains pinned, retrieved, and recent transc
   assert.ok(fixture.retrievalQueryClue.ageSeconds > 120, 'retrieval clue must catch short context eviction');
   assert.ok(fixture.retrievalQueryClue.ageSeconds < fixture.transcriptPolicy.retrievalQueryWindowSeconds);
   assert.ok(fixture.retrievalFalseLead.ageSeconds > fixture.transcriptPolicy.retrievalQueryWindowSeconds);
+  // Boundary band: inside the answer window, outside the retrieval window —
+  // the leak probe for the retrieval-query contract.
+  assert.ok(fixture.retrievalBoundaryClue.ageSeconds > fixture.transcriptPolicy.retrievalQueryWindowSeconds,
+    'boundary clue must sit OUTSIDE the retrieval window');
+  assert.ok(fixture.retrievalBoundaryClue.ageSeconds < fixture.transcriptPolicy.answerContextWindowSeconds,
+    'boundary clue must sit INSIDE the answer window');
+  assert.ok(fixture.retrievalBoundaryClue.turnsFromEnd > 12, 'boundary clue must catch fixed 12-turn caps');
+  assert.match(fixture.unpinnedDocuments[2].content, /BOUNDARY_FULCRUM_CODEX_SENTRY/,
+    'the boundary bridge document carries the boundary sentinel');
+  assert.match(fixture.transcript, /retrieval_boundary_leak_clue/i,
+    'the boundary clue is in the joined transcript');
   assert.doesNotMatch(fixture.recentQuestion, /portcullis|obsidian/i, 'final question must be ambiguous without retrieval-window transcript');
 });
 

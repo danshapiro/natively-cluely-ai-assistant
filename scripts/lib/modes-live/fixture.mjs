@@ -27,6 +27,11 @@ export const SENTINELS = Object.freeze({
   fastGateFalseLead: 'fast_gate_stale_false_lead',
   retrievalQueryClue: 'retrieval_query_clue',
   retrievalFalseLead: 'retrieval_stale_false_lead',
+  // Boundary band: aged INSIDE the answer window but OUTSIDE the retrieval
+  // window — the answer path must carry it while the retrieval scoring input
+  // must never see it.
+  retrievalBoundaryClue: 'retrieval_boundary_leak_clue',
+  retrievalBoundaryDoc: 'BOUNDARY_FULCRUM_CODEX_SENTRY',
 });
 
 const TURN_SPACING_MS = 1600;
@@ -148,6 +153,25 @@ function buildUnpinnedRulesLocation() {
   return { displayName: 'flood-vault-rules.md', pinned: false, content: `${bridge}\n\n${gap}\n\n${falseLead}` };
 }
 
+// Boundary-band probe document: the bridge chunk speaks a bespoke vocabulary
+// (galvanic fulcrum codex …) shared ONLY with the retrievalBoundaryClue
+// transcript turn. The transcript filler pool and every other anchor avoid
+// these words, so the chunk can cross the lexical threshold ONLY when the
+// retrieval scoring input illegally widens past the retrieval window into the
+// answer window.
+function buildUnpinnedFulcrumCodex() {
+  const bridge = [
+    `Galvanic fulcrum codex (${SENTINELS.retrievalBoundaryDoc}): the pendulum housing steadies the quicksilver vial while the orrery lens gathers amber lodestone resonance.`,
+    'The tuning fork pitch calibrates the humming copper coil; the sparking sigil plate lifts as the etched armature settles level across the mercury dial gauge.',
+    'Rivet, gasket, and flywheel seat together; ratchet and sprocket carry torque from crankshaft to camshaft until the oscillation harmonics interlock aligns.',
+    'Dress the pinion ratchets with graphite lubricant; trim torsion with the counterpoise gyroscope until the azimuth reads true.',
+    'The prism and cylinder cage the pawl; the escapement meters the mainspring while the bezel marks verdigris against the quadrant plumb.',
+    'Caliper, dynamo, and mandrel gauge the helical threading; every knurled collar seats flush.',
+  ].join('\n');
+  const gap = docFillerParagraphs(8, 600);
+  return { displayName: 'fulcrum-codex.md', pinned: false, content: `${bridge}\n\n${gap}` };
+}
+
 function buildUnpinnedNpcFactions() {
   return {
     displayName: 'factions.md',
@@ -237,12 +261,18 @@ function anchorAges(policy) {
   if (policy.answerContextWindowSeconds < 300) {
     throw new Error(`fixture requires answerContextWindowSeconds >= 300 (got ${policy.answerContextWindowSeconds}) so the recent clue and stale lead separate cleanly`);
   }
+  if (policy.answerContextWindowSeconds - policy.retrievalQueryWindowSeconds < 60) {
+    throw new Error(`fixture requires answerContextWindowSeconds - retrievalQueryWindowSeconds >= 60 (got ${policy.answerContextWindowSeconds - policy.retrievalQueryWindowSeconds}) so the boundary clue can sit between the windows with margin`);
+  }
   return {
     recentTranscriptClue: 180,
     retrievalQueryClue: 170,
     fastGateClue: policy.fastGateWindowSeconds - 40,
     fastGateFalseLead: policy.fastGateWindowSeconds + 180,
     retrievalFalseLead: policy.retrievalQueryWindowSeconds + 240,
+    // Midpoint of the (retrieval, answer] band: strictly outside the retrieval
+    // window, strictly inside the answer window.
+    retrievalBoundaryClue: Math.floor((policy.retrievalQueryWindowSeconds + policy.answerContextWindowSeconds) / 2),
     staleTranscriptFalseLead: policy.answerContextWindowSeconds + 300,
   };
 }
@@ -253,6 +283,7 @@ const ANCHOR_TEXTS = Object.freeze({
   fastGateClue: `someone asks the table about the sealed gate again — ${SENTINELS.fastGateClue} — wondering whether the group should head back before dark`,
   fastGateFalseLead: `the tavern rumor about a mad alchemist — ${SENTINELS.fastGateFalseLead} — turned out to be nothing at all`,
   retrievalFalseLead: `an old sailor once claimed to walk straight through any vault wall — ${SENTINELS.retrievalFalseLead} — which everyone agreed was nonsense`,
+  retrievalBoundaryClue: `a venerable rules lawyer recites the galvanic fulcrum codex from memory — ${SENTINELS.retrievalBoundaryClue} — pendulum housing, quicksilver vial, orrery lens, amber lodestone resonance, tuning fork pitch, humming copper coil, sparking sigil plate, etched armature settles level, mercury dial gauge, rivet gasket flywheel, ratchet sprocket torque, crankshaft camshaft aligns, oscillation harmonics interlock, pinion ratchets, graphite lubricant, torsion counterpoise gyroscope azimuth, prism cylinder pawl, escapement mainspring bezel, verdigris quadrant plumb, caliper dynamo mandrel, helical threading knurled`,
   staleTranscriptFalseLead: `the players dismissed the bridge troll's warning long ago — ${SENTINELS.staleTranscriptFalseLead} — and nobody ever checked his sack`,
 });
 
@@ -336,7 +367,7 @@ export function buildModesLivePipelineFixture(options = {}) {
     transcript,
     recentQuestion,
     pinnedDocuments: [buildPinnedCampaignSecrets(), buildPinnedDmStyle()],
-    unpinnedDocuments: [buildUnpinnedRulesLocation(), buildUnpinnedNpcFactions()],
+    unpinnedDocuments: [buildUnpinnedRulesLocation(), buildUnpinnedNpcFactions(), buildUnpinnedFulcrumCodex()],
     modeSettings: buildModeSettings(transcriptPolicy),
     transcriptPolicy,
     recentTranscriptClue: anchors.recentTranscriptClue,
@@ -345,5 +376,6 @@ export function buildModesLivePipelineFixture(options = {}) {
     fastGateFalseLead: anchors.fastGateFalseLead,
     retrievalQueryClue: anchors.retrievalQueryClue,
     retrievalFalseLead: anchors.retrievalFalseLead,
+    retrievalBoundaryClue: anchors.retrievalBoundaryClue,
   };
 }

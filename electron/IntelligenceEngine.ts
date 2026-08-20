@@ -1090,10 +1090,16 @@ export class IntelligenceEngine extends EventEmitter {
                         if (typeof mm.buildRetrievedActiveModeContextBlock === 'function') {
                             // modeId pin (#6): parallel-prefetch reads the SAME mode captured
                             // at t0, so a mid-request mode switch can't mismatch retrieval.
+                            // Retrieval-window contract: the retrievers fold `transcript`
+                            // into the scored query text, so BOTH fields must come from the
+                            // retrieval-window preparation. Passing the longer answer window
+                            // here lets transcript older than retrievalQueryWindowSeconds
+                            // select document snippets — the saved retrieval window is
+                            // authoritative for the entire scoring input.
                             return await mm.buildRetrievedActiveModeContextBlock({
                                 modeId: snapshotModeInfo?.id,
                                 query: preparedRetrievalTranscript,
-                                transcript: preparedTranscript,
+                                transcript: preparedRetrievalTranscript,
                                 tokenBudget: 1800,
                             });
                         }
