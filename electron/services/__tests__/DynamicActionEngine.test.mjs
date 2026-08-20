@@ -21,14 +21,27 @@ async function loadModules() {
     DynamicActionEngine: engineMod.DynamicActionEngine,
     DynamicActionStore: storeMod.DynamicActionStore,
     DynamicActionDetector: detectorMod.DynamicActionDetector,
+    MODE_TRIGGERS: detectorMod.MODE_TRIGGERS,
     DynamicAction: actionMod.DynamicAction,
     ActionStatus: actionMod.ActionStatus,
   };
 }
 
+/**
+ * Production wiring mirror: the engine is constructed with the built-in
+ * MODE_TRIGGERS library — exactly the IntelligenceEngine legacy fallback when
+ * no saved per-mode trigger pack exists (saved packs require the DB-backed
+ * ModesManager path; unit engines here exercise built-in packs).
+ */
+async function makeEngine() {
+  const { DynamicActionEngine, DynamicActionDetector, MODE_TRIGGERS } = await loadModules();
+  return new DynamicActionEngine(undefined, new DynamicActionDetector(MODE_TRIGGERS));
+}
+
+
 test('Pricing objection detected in Sales transcript creates pricing_objection action', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "I think the price is a bit high for our budget right now.";
   const actions = engine.detectActions({
@@ -51,7 +64,7 @@ test('Pricing objection detected in Sales transcript creates pricing_objection a
 
 test('Competitor mention (Gong) detected creates competitor_mention action', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "We're already using Gong for our sales calls.";
   const actions = engine.detectActions({
@@ -71,7 +84,7 @@ test('Competitor mention (Gong) detected creates competitor_mention action', asy
 
 test('Action item pattern detected creates action_item action', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "I'll send over the proposal by Friday.";
   const actions = engine.detectActions({
@@ -90,7 +103,7 @@ test('Action item pattern detected creates action_item action', async () => {
 
 test('Behavioral question pattern creates STAR action', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "Tell me about a time you led a team through a difficult challenge.";
   const actions = engine.detectActions({
@@ -111,7 +124,7 @@ test('Behavioral question pattern creates STAR action', async () => {
 
 test('Duplicate action suppressed within window', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "The price seems expensive to me.";
   const sessionId = 'session_dedup';
@@ -143,7 +156,7 @@ test('Duplicate action suppressed within window', async () => {
 
 test('Action expires after maxAgeMs', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "I think the price is expensive.";
   const sessionId = 'session_expire';
@@ -168,7 +181,7 @@ test('Action expires after maxAgeMs', async () => {
 
 test('acceptAction marks status as accepted', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "This pricing seems expensive for our budget.";
   const sessionId = 'session_accept';
@@ -195,7 +208,7 @@ test('acceptAction marks status as accepted', async () => {
 
 test('dismissAction marks status as dismissed', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "We're using Gong already.";
   const sessionId = 'session_dismiss';
@@ -219,7 +232,7 @@ test('dismissAction marks status as dismissed', async () => {
 
 test('getTopActions returns max 3 actions ordered by priority', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const sessionId = 'session_top3';
 
@@ -256,7 +269,7 @@ test('getTopActions returns max 3 actions ordered by priority', async () => {
 
 test('Evidence refs contain transcript snippet and timestamp', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const transcript = "The price seems expensive to us.";
   const speaker = 'Prospect';
@@ -284,7 +297,7 @@ test('Evidence refs contain transcript snippet and timestamp', async () => {
 
 test('dynamic actions are isolated by session and mode to prevent bleeding', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const salesActions = engine.detectActions({
     transcript: 'The price is expensive for our budget.',
@@ -331,7 +344,7 @@ test('expanded trigger packs cover canonical dynamic phrases across modes', asyn
   ];
 
   for (const [modeTemplateType, transcript, expectedType] of cases) {
-    const engine = new DynamicActionEngine();
+    const engine = await makeEngine();
     const actions = engine.detectActions({
       transcript,
       speaker: 'Speaker',
@@ -349,7 +362,7 @@ test('expanded trigger packs cover canonical dynamic phrases across modes', asyn
 
 test('expanded trigger packs do not bleed between sales, team-meeting, and interview modes', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
 
   const salesModeActions = engine.detectActions({
     transcript: 'Can you do better on the price? This is our final offer.',
@@ -380,7 +393,7 @@ test('expanded trigger packs do not bleed between sales, team-meeting, and inter
 
 test('completeAction removes accepted action from active top actions', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
   const sessionId = 'session_complete';
 
   const [action] = engine.detectActions({
@@ -401,7 +414,7 @@ test('completeAction removes accepted action from active top actions', async () 
 
 test('dismissed action can be re-detected after user dismissal', async () => {
   const { DynamicActionEngine } = await loadModules();
-  const engine = new DynamicActionEngine();
+  const engine = await makeEngine();
   const sessionId = 'session_redetect_after_dismiss';
 
   const [first] = engine.detectActions({

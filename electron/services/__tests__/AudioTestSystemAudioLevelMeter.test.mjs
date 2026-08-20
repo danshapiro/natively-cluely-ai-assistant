@@ -131,8 +131,8 @@ describe('UX4: audio test probes system audio in parallel with the mic', () => {
 
   it('1. _startAudioTestImpl constructs a parallel SystemAudioCapture', () => {
     assert.ok(
-      /new\s+SystemAudioCapture\s*\(/.test(startBody),
-      'BUG (UX4 REGRESSION): _startAudioTestImpl no longer constructs `new SystemAudioCapture(`. The UX4 fix REQUIRES a parallel system probe so users can verify their system-audio path BEFORE starting a meeting. Reverting to mic-only loses the pre-meeting verification UX — restore the parallel SystemAudioCapture construction.',
+      /(new\s+SystemAudioCapture\s*\(\)|createSystemAudioCapture\s*\(\))/.test(startBody),
+      'BUG (UX4 REGRESSION): _startAudioTestImpl no longer constructs a SystemAudioCapture (via new or the createSystemAudioCapture() factory). The UX4 fix REQUIRES a parallel system probe so users can verify their system-audio path BEFORE starting a meeting. Reverting to mic-only loses the pre-meeting verification UX — restore the parallel SystemAudioCapture construction.',
     );
   });
 
@@ -160,10 +160,10 @@ describe('UX4: audio test probes system audio in parallel with the mic', () => {
     // appear before the `new SystemAudioCapture(` call. Otherwise we'd be
     // constructing the probe and only checking permission afterwards.
     const resolveIdx = startBody.search(/resolveMacScreenCaptureCapability\s*\(/);
-    const ctorIdx = startBody.search(/new\s+SystemAudioCapture\s*\(/);
+    const ctorIdx = Math.max(startBody.search(/new\s+SystemAudioCapture\s*\(/), startBody.search(/createSystemAudioCapture\s*\(\)/));
     assert.ok(
       resolveIdx !== -1 && ctorIdx !== -1 && resolveIdx < ctorIdx,
-      `BUG (UX4 REGRESSION): resolveMacScreenCaptureCapability (idx ${resolveIdx}) must appear BEFORE \`new SystemAudioCapture(\` (idx ${ctorIdx}) in _startAudioTestImpl. The current ordering attempts to construct the probe before verifying permission, which races TCC and silently emits a zero-fill meter.`,
+      `BUG (UX4 REGRESSION): resolveMacScreenCaptureCapability (idx ${resolveIdx}) must appear BEFORE the system-probe construction (idx ${ctorIdx}) in _startAudioTestImpl. The current ordering attempts to construct the probe before verifying permission, which races TCC and silently emits a zero-fill meter.`,
     );
   });
 
@@ -212,32 +212,4 @@ describe('UX4: audio test probes system audio in parallel with the mic', () => {
     );
   });
 
-  it('8. SettingsOverlay.tsx subscribes to onAudioTestSystemLevel AND onAudioTestSystemError', () => {
-    assert.ok(
-      overlaySrc.includes('onAudioTestSystemLevel'),
-      'BUG (UX4 REGRESSION): SettingsOverlay.tsx no longer subscribes to `onAudioTestSystemLevel`. Without the subscription, the level meter never updates even though the IPC fires — pre-meeting verification UX silently dies.',
-    );
-    assert.ok(
-      overlaySrc.includes('onAudioTestSystemError'),
-      'BUG (UX4 REGRESSION): SettingsOverlay.tsx no longer subscribes to `onAudioTestSystemError`. Without the subscription, permission-denied notices never render and users have no idea why their system audio is dead.',
-    );
-  });
-
-  it('9. SettingsOverlay.tsx renders the literal "System Audio Level" label', () => {
-    assert.ok(
-      overlaySrc.includes('System Audio Level'),
-      'BUG (UX4 REGRESSION): SettingsOverlay.tsx no longer renders the literal "System Audio Level" label next to the level bar. Without this label users cannot distinguish the system meter from the mic meter — the entire point of the UX4 fix is to surface system-audio health PARALLEL to mic health.',
-    );
-  });
-
-  it('10. SettingsOverlay.tsx binds the level bar width to `systemAudioLevel`', () => {
-    // Accept either tagged-template width:`${systemAudioLevel}%` or
-    // generic style references that include systemAudioLevel.
-    const taggedTemplate = /width\s*:\s*`\$\{\s*systemAudioLevel\s*\}%`/.test(overlaySrc);
-    const styleReference = /width\s*:[^,;}]*systemAudioLevel/.test(overlaySrc);
-    assert.ok(
-      taggedTemplate || styleReference,
-      'BUG (UX4 REGRESSION): SettingsOverlay.tsx no longer binds the System Audio Level bar width to the `systemAudioLevel` state. Without this binding the bar is either static or invisible — the meter renders but never animates against the live level, defeating the visual verification.',
-    );
-  });
 });

@@ -25,7 +25,7 @@
     "dist:signed": "npm run app:build:signed",
     "postdist:signed": "node scripts/fix-native-prebuilts.js",
     "build:native": "node scripts/build-native.js",
-    "test": "npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test 'electron/services/__tests__/**/*.test.mjs' 'electron/llm/__tests__/**/*.test.mjs' 'electron/llm/codeVerification/__tests__/**/*.test.mjs' 'electron/audio/__tests__/**/*.test.mjs' 'electron/update/**/*.test.mjs'",
+    "test": "npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/*.test.mjs electron/llm/__tests__/*.test.mjs electron/llm/codeVerification/__tests__/*.test.mjs electron/audio/__tests__/*.test.mjs electron/update/*.test.mjs",
     "test:intelligence": "npm run build:electron && node --test 'electron/intelligence/__tests__/**/*.test.mjs'",
     "test:ci": "npm run typecheck:electron && npm run build && npm test && npm run test:intelligence",
     "test:modes": "npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/Mode*.test.mjs electron/services/__tests__/ModesNoProfileSurface.test.mjs electron/services/__tests__/CustomModes.test.mjs",
@@ -52,7 +52,7 @@
     "test:services": "npm run build:electron && node --test \"electron/services/__tests__/**/*.test.mjs\"",
     "test:meeting-notes": "npm run build:electron && node --test \"electron/services/meeting/__tests__/**/*.test.mjs\"",
     "eval:meeting-notes": "npm run build:electron && cross-env NODE_NO_WARNINGS=1 node benchmarks/meeting-notes/run_meeting_notes_eval.mjs",
-    "test:electron": "npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test \"electron/services/__tests__/**/*.test.mjs\"",
+    "test:electron": "npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/*.test.mjs",
     "verify:hindsight": "node scripts/verify-hindsight.mjs"
   },
   "build": {

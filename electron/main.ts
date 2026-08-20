@@ -3014,16 +3014,22 @@ export class AppState {
         return;
       }
       if (decision.type === 'warn-user' && decision.reason === 'same-device-input-output') {
-        const msg = formatPermissionMessage('mac-same-device-input-output', { device: decision.device });
-        console.warn(`${prefix}SystemAudioCapture ${msg}`);
-        this.sendAudioCaptureFailed( {
-          channel: 'system',
-          message: msg,
-          attempt: 0,
-          maxAttempts: 3,
-          terminal: decision.terminal,
-          stuck: decision.stuck,
-        });
+        // The same-device input/output CoreAudio-tap limitation is macOS-only
+        // (Windows WASAPI loopback works on the mic's own device) — gate the
+        // mac-specific message variant at the call site per the `mac-` prefix
+        // convention.
+        if (process.platform === 'darwin') {
+          const msg = formatPermissionMessage('mac-same-device-input-output', { device: decision.device });
+          console.warn(`${prefix}SystemAudioCapture ${msg}`);
+          this.sendAudioCaptureFailed( {
+            channel: 'system',
+            message: msg,
+            attempt: 0,
+            maxAttempts: 3,
+            terminal: decision.terminal,
+            stuck: decision.stuck,
+          });
+        }
       }
       // Design Section 5 warning semantics (Task 3.8): a device that has
       // NEVER produced real sound warns on sustained zero-valued chunks --
