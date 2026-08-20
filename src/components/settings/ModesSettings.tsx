@@ -426,15 +426,27 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleResetMode = async () => {
         if (!selectedMode) return;
+        const modeId = selectedMode.id;
+        // Flush + quiesce pending settings patches BEFORE the full-settings
+        // mutation: reset rewrites every saved settings field and bumps the
+        // revision, so a debounced edit that landed afterward would silently
+        // restore pre-reset values on the fresh revision. A failed flush
+        // aborts the reset (banner), leaving the unsaved edit outstanding.
         try {
-            const result = await API()?.modesResetToPreset?.(selectedMode.id, selectedMode.modeKind || selectedMode.templateType);
+            await saveQueue.quiesceForModeMutation(modeId);
+        } catch (flushErr) {
+            setError(flushErr instanceof Error ? flushErr.message : 'settings_save_failed');
+            return;
+        }
+        try {
+            const result = await API()?.modesResetToPreset?.(modeId, selectedMode.modeKind || selectedMode.templateType);
             if (result?.success) {
-                const settings = await API()?.modesGetSettings?.(selectedMode.id);
+                const settings = await API()?.modesGetSettings?.(modeId);
                 if (settings?.success && settings.settings) {
                     setEditSystemPrompt(String(settings.settings.systemPrompt ?? ''));
                     setEditUserPrompt(String(settings.settings.userPrompt ?? ''));
                     setSettingsRevision(settings.revision);
-                    saveQueue.setKnownRevision(selectedMode.id, settings.revision);
+                    saveQueue.setKnownRevision(modeId, settings.revision);
                     setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(settings.settings.transcriptPolicy ?? {}) });
                     setDynamicActions(Array.isArray(settings.settings.dynamicActions) ? settings.settings.dynamicActions : []);
                 }
@@ -490,9 +502,20 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleSaveTemplate = async (template: string) => {
         if (!selectedMode) return;
+        const modeId = selectedMode.id;
+        // Same flush-first discipline as reset: a template change replaces the
+        // mode's saved settings wholesale (the row-neutral modes:update is the
+        // right channel for the mutation itself per Task 6 — only the flush
+        // discipline was missing). A failed flush aborts the change (banner).
+        try {
+            await saveQueue.quiesceForModeMutation(modeId);
+        } catch (flushErr) {
+            setError(flushErr instanceof Error ? flushErr.message : 'settings_save_failed');
+            return;
+        }
         setEditTemplate(template);
         try {
-            await window.electronAPI?.modesUpdate?.(selectedMode.id, { templateType: template });
+            await window.electronAPI?.modesUpdate?.(modeId, { templateType: template });
             await fetchModes();
         } catch (e) {
             console.error('Failed to update template:', e);

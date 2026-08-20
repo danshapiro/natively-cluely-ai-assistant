@@ -441,6 +441,70 @@ test('conflict-retry exhaustion also keeps the patch pending for a later success
   assert.equal(queue.hasPendingOrInFlight('mC2'), false);
 });
 
+// ── 1g. Mode-level mutations (reset-to-preset / template change) rewrite the
+// WHOLE saved settings row and bump the revision. Without a flush-first
+// quiesce, a still-armed debounce timer (the user typed <800ms before clicking
+// Reset) flushes AFTER the mutation and lands pre-mutation data on the fresh
+// revision. The component-level discipline lives in ModesSettings.tsx
+// (handleResetMode / handleSaveTemplate); these tests pin the QUEUE primitive
+// that discipline is built on: quiesceForModeMutation.
+
+// Hazard control (documents the queue mechanics the component fix relies on):
+// an armed debounce timer left alone DOES flush onto the post-mutation
+// revision — exactly the stale landing the quiesce removes.
+test('hazard control: without the quiesce, an armed debounce timer lands a pre-mutation edit after the mutation', async () => {
+  const { queue, calls, runDebounced } = makeQueueHarness();
+  queue.setKnownRevision('mR', 5);
+  queue.queuePatch('mR', { userPrompt: 'typed right before reset' });
+
+  // Mutation happens with no queue discipline; the revision bumps.
+  queue.setKnownRevision('mR', 6);
+  runDebounced('mR');
+  await tick();
+
+  assert.equal(calls.update.length, 1, 'the armed timer still flushed');
+  assert.equal(calls.update[0].revision, 6, 'the pre-mutation edit lands on the post-mutation revision');
+  assert.equal(calls.update[0].patch.userPrompt, 'typed right before reset');
+});
+
+test('quiesceForModeMutation flushes queued edits BEFORE the mutation and disarms the pending debounce timer', async () => {
+  const { queue, calls, runDebounced } = makeQueueHarness();
+  queue.setKnownRevision('mR', 5);
+  queue.queuePatch('mR', { transcriptPolicy: { answerContextWindowSeconds: 600 } });
+
+  // Mirror ModesSettings.handleResetMode / handleSaveTemplate ordering.
+  let updatesAtMutationStart = -1;
+  await queue.quiesceForModeMutation('mR');
+  updatesAtMutationStart = calls.update.length;
+  // …mutation runs here (reset bumps the revision; template change rewrites settings)…
+  queue.setKnownRevision('mR', 6);
+
+  assert.equal(updatesAtMutationStart, 1, 'the queued edit flushed before the mutation began');
+  assert.equal(calls.update[0].revision, 5, 'the pre-mutation flush threads the pre-mutation revision');
+  assert.equal(queue.hasPendingOrInFlight('mR'), false, 'nothing pending across the mutation boundary');
+
+  // The captured debounce timer (armed at edit time, now past the mutation)
+  // must have been disarmed — firing the harness slot is a no-op.
+  runDebounced('mR');
+  await tick();
+  assert.equal(calls.update.length, 1, 'no post-mutation flush can land stale data');
+});
+
+test('a failed pre-mutation flush aborts the mutation (banner path) and leaves the edit outstanding', async () => {
+  const { queue, calls } = makeQueueHarness({
+    updateImpl: async () => { throw new Error('disk_full'); },
+  });
+  queue.setKnownRevision('mR', 5);
+  queue.queuePatch('mR', { userPrompt: 'x' });
+
+  // The component catches this rejection into the error banner and returns
+  // before ever calling modesResetToPreset / modesUpdate.
+  await assert.rejects(queue.quiesceForModeMutation('mR'), /disk_full/);
+  assert.equal(queue.hasPendingOrInFlight('mR'), true,
+    'the edit stays outstanding for the retry (finding-2 restore semantics compose)');
+  assert.equal(calls.update.length, 1, 'no hidden duplicate save attempts');
+});
+
 // ── 2. Runtime refresh through the real settings path ──────────────────────
 
 class StubLLMHelper {

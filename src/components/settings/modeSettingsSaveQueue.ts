@@ -95,6 +95,17 @@ export interface ModeSettingsSaveQueue {
     flushModeSettingsPatch: (modeId: string) => Promise<void>;
     /** Alias for flushModeSettingsPatch (the flush IS a full drain). */
     flushAllModeSettingsPatches: (modeId: string) => Promise<void>;
+    /**
+     * Serialize a mode-level mutation (reset-to-preset / template change)
+     * behind every queued edit: drains pending patches — REJECTING on a
+     * permanent failure exactly like flushAllModeSettingsPatches (the caller
+     * must abort the mutation and surface the error) — and on success disarms
+     * the pending debounce timer, so nothing queued before the mutation can
+     * fire mid-mutation and land pre-mutation data on the freshly rewritten
+     * settings revision. The failed-patch restore semantics above compose:
+     * a rejected quiesce leaves the failed edit pending.
+     */
+    quiesceForModeMutation: (modeId: string) => Promise<void>;
     hasPendingOrInFlight: (modeId: string) => boolean;
     /** Drop queued-but-unsent edits for modeId (unmount/teardown only). In-flight saves settle undisturbed. */
     cancelPending: (modeId: string) => void;
@@ -264,6 +275,14 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
         },
         flushModeSettingsPatch,
         flushAllModeSettingsPatches: flushModeSettingsPatch,
+        quiesceForModeMutation: async (modeId) => {
+            await flushModeSettingsPatch(modeId);
+            // Flush resolved: pending is empty by the drain loop's construction.
+            // Disarm the still-armed debounce timer so it cannot fire a
+            // mid-mutation no-op flush (or, worse, flush an edit that landed
+            // just before the mutation onto the post-mutation revision).
+            clearDebounce(modeId);
+        },
         hasPendingOrInFlight: (modeId) => Boolean(
             inFlightSaves.has(modeId) ||
             Object.keys(pendingPatches.get(modeId) ?? {}).length,
