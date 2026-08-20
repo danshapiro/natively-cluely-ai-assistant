@@ -1,8 +1,8 @@
 /**
  * Centralized Feature Gate for Premium Features.
  * 
- * Determines at runtime whether premium modules (LicenseManager, 
- * KnowledgeOrchestrator, etc.) are available. This allows the
+ * Determines at runtime whether premium modules (license management
+ * and similar gated capabilities) are available. This allows the
  * open-source version to compile and run without premium code.
  */
 

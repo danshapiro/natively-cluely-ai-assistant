@@ -319,7 +319,6 @@ test('flush drains an already in-flight save and any queued retry before resolvi
 class StubLLMHelper {
   getActiveModel() { return { provider: 'gemini', model: 'gemini-3-flash' }; }
   isStreamingSupported() { return true; }
-  setNegotiationCoachingHandler(_fn) { /* no-op for test */ }
   getGeminiClient() { return null; }
   getOpenAIClient() { return null; }
   getClaudeClient() { return null; }

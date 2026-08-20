@@ -237,7 +237,7 @@ test('WhatToAnswerLLM delegates attached images to streamChat (vision fallback o
 });
 
 test('intent answer shapes require grounding for examples and behavioral stories', () => {
-  assert.match(intentClassifierSource, /behavioral: 'Use a specific story only when grounded candidate\/profile context exists/);
+  assert.match(intentClassifierSource, /behavioral: 'Use a specific story only when grounded personal context exists/);
   assert.match(intentClassifierSource, /Without grounding, use the required no-context admission opener/);
   assert.match(intentClassifierSource, /example_request: 'Provide one concrete example from grounded context when available/);
   assert.match(intentClassifierSource, /avoid invented names, companies, dates, metrics, or first-person claims/);

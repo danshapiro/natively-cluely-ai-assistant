@@ -20,7 +20,7 @@ const enginePath = path.resolve(__dirname, '../../../dist-electron/electron/Inte
 const sessionPath = path.resolve(__dirname, '../../../dist-electron/electron/SessionTracker.js');
 const require = createRequire(import.meta.url);
 
-const makeHelper = () => ({ setNegotiationCoachingHandler() {} });
+const makeHelper = () => ({});
 
 async function makeEngine() {
   const { IntelligenceEngine } = await import(pathToFileURL(enginePath).href);

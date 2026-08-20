@@ -77,9 +77,6 @@ function makeDb() {
     getNoteSections(modeId) {
       return this.sections.filter(section => section.modeId === modeId);
     },
-    getReferenceFiles() {
-      return [];
-    },
   };
   return db;
 }

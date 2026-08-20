@@ -12,8 +12,8 @@
 // built yet (deferred per plan), but the router still EMITS their decision +
 // strict-timeout contract so the integration point is defined and testable.
 //
-// Task 8: the profile-channel inputs/outputs are GONE — no job-match inputs, no
-// policy field, no reference files. Documents are the ONLY mode-grounding channel.
+// Task 8: the profile-channel inputs/outputs are GONE — no job-match inputs and
+// no policy field. Documents are the ONLY mode-grounding channel.
 
 import { planAnswer, isCodingAnswerType, type AnswerType, type AnswerSource } from '../llm/AnswerPlanner';
 import { MODE_CONTEXT_PROFILES, type ActiveModeInfo } from '../llm/modeProfiles';

@@ -9,9 +9,8 @@ import { telemetryService } from './TelemetryService';
  * provider/model/timings) — the TelemetryService sanitizer strips any raw
  * content key, but the contract here is "no raw document/transcript text, ever".
  *
- * (Renamed from the profile-era latency tracer in Task 8 — modes/profile
- * unification removed
- * the Profile Intelligence product the old name referred to.)
+ * (Renamed from the grounding-era latency tracer in Task 8; the old name
+ * referred to the removed profile product.)
  *
  * The trace is also queryable in-process (`snapshot()`) so the eval harnesses /
  * debug-metadata path can attach the timings object to their reports without

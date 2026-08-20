@@ -2281,8 +2281,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // Track the most recent failure reason per provider so the final thrown
     // error can tell users *why* every provider failed, not just that they
     // did. Verbose logs already capture per-attempt detail; this surfaces it
-    // in the UI so users on the affected path (Profile Intelligence ingest
-    // with Claude — see #185) get a real diagnosis instead of a dead end.
+    // in the UI so users on long structured-generation paths (see #185) get a
+    // real diagnosis instead of a dead end.
     const lastFailureByProvider = new Map<string, string>();
     for (let rotation = 0; rotation < MAX_ROTATIONS; rotation++) {
       if (rotation > 0) {

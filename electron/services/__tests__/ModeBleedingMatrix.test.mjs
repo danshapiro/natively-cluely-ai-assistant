@@ -19,7 +19,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
-import { SENTINELS, loadReferenceFiles } from '../../../tests/utils/referenceFileFactory.mjs';
+import { SENTINELS, loadModeFixtureDocuments } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const PAIRS = [
   // [previously-active, now-active, attemptedQuery, expectedSentinelOfNewMode]
@@ -108,8 +108,8 @@ describe('Mode bleeding torture matrix — switching modes must not leak prior m
       const fromModeId = `mode_${pair.fromFolder}`;
       const toModeId = `mode_${pair.toFolder}`;
       const documents = [
-        ...loadReferenceFiles(pair.fromFolder).map((f) => ({ modeId: fromModeId, ...f })),
-        ...loadReferenceFiles(pair.toFolder).map((f) => ({ modeId: toModeId, ...f })),
+        ...loadModeFixtureDocuments(pair.fromFolder).map((f) => ({ modeId: fromModeId, ...f })),
+        ...loadModeFixtureDocuments(pair.toFolder).map((f) => ({ modeId: toModeId, ...f })),
       ];
 
       // 1) Isolation: a query plausible in the NEW mode, tempting for the OLD

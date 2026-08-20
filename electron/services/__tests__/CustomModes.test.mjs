@@ -14,7 +14,7 @@
 // Task 11: migrated onto the mode-scoped retrieval surface — documents are
 // seeded into a real per-scenario document store and retrieval goes through
 // `retrieveForMode({ modeId, ... })` (no caller-supplied document lists; the
-// customContext-era `customContext` string is no longer a retrieval source —
+// legacy per-mode blob is no longer a retrieval source —
 // the mode's User Prompt is pinned by ModesManager/ModeDocumentPrompt).
 //
 // Runs under the Electron Node runtime (ELECTRON_RUN_AS_NODE=1) — the harness
@@ -69,8 +69,8 @@ const CUSTOM_MODES = {
     ],
     sentinels: {
       metrics: '480000',
-      pitch_deck: 'per-mode reference file system plus hybrid',
-      competitor: 'RivalTool lacks per-mode reference files',
+      pitch_deck: 'per-mode document system plus hybrid',
+      competitor: 'RivalTool lacks per-mode documents',
       financial_model: 'Q4 2026 projected ARR $1.8M',
       yc_draft: 'PriceX',
     },
@@ -120,7 +120,7 @@ const CUSTOM_MODES = {
     ],
     sentinels: {
       pricing: 'Pro tier is $24/user/mo annual',
-      feature_matrix: 'per_mode_reference_files,YES,NO,NO,NO',
+      feature_matrix: 'per_mode_documents,YES,NO,NO,NO',
       security: 'Iago does not currently hold SOC2 Type 2',
       roadmap: 'first-class custom modes and Playwright E2E gating',
       case_study: 'Halo Labs reported a 40 percent faster interview prep cycle',
@@ -443,7 +443,7 @@ describe('Custom mode 5: Sales Demo / Product Specialist', () => {
     if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
     const ctx = await runCustom({
       folder: 'sales-demo',
-      query: 'Do you have any customer case studies with quantified interview prep results?',
+      query: 'Do you have any customer case studies with quantified interview prep results — how much faster was their prep cycle?',
       transcript: 'Prospect wants social proof before signing.',
     });
     assertContextContains(ctx, CUSTOM_MODES['sales-demo'].sentinels.case_study, 'case_study_halo');

@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const plannerPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/AnswerPlanner.js');
-const classifierPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/customContextClassifier.js');
+const classifierPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modeUserPromptClassifier.js');
 const routerPath = path.resolve(__dirname, '../../../dist-electron/electron/intelligence/ContextRouter.js');
 const modeProfilesPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modeProfiles.js');
 
@@ -27,7 +27,7 @@ const dmActiveModeInfo = {
 };
 
 describe('D&D DM Helper runtime routing', () => {
-  test('ambiguous DM mode advice routes to dm_advice_answer with campaign context and no profile/JD layers', () => {
+  test('ambiguous DM mode advice routes to dm_advice_answer with campaign-grounded layers', () => {
     const plan = planner.planAnswer({
       question: 'The players found the chapel door and seem stuck. What should I do?',
       source: 'what_to_answer',
@@ -36,19 +36,16 @@ describe('D&D DM Helper runtime routing', () => {
 
     assert.equal(plan.answerType, 'dm_advice_answer');
     assert.ok(plan.requiredContextLayers.includes('live_transcript'));
-    assert.ok(plan.requiredContextLayers.includes('custom_context'));
-    assert.ok(plan.requiredContextLayers.includes('reference_files'));
+    assert.ok(plan.requiredContextLayers.includes('documents'));
     assert.ok(plan.requiredContextLayers.includes('active_mode'));
-    assert.ok(plan.forbiddenContextLayers.includes('resume'));
-    assert.ok(plan.forbiddenContextLayers.includes('jd'));
-    assert.ok(plan.forbiddenContextLayers.includes('negotiation'));
+    assert.ok(plan.requiredContextLayers.includes('user_prompt'));
     assert.match(plan.responseTemplate, /Dungeon Master/);
   });
 
-  test('DM advice may include campaign-secret custom context while coding remains forbidden', () => {
-    const classified = classifier.classifyCustomContext('Do not reveal the villain yet. Secret chapel password is DUSK.');
-    const dm = classifier.selectCustomContextForAnswer(classified, 'dm_advice_answer');
-    const coding = classifier.selectCustomContextForAnswer(classified, 'coding_question_answer');
+  test('DM advice may include campaign-secret user-prompt context while coding remains forbidden', () => {
+    const classified = classifier.classifyModeUserPrompt('Do not reveal the villain yet. Secret chapel password is DUSK.');
+    const dm = classifier.selectModeUserPromptForAnswer(classified, 'dm_advice_answer');
+    const coding = classifier.selectModeUserPromptForAnswer(classified, 'coding_question_answer');
 
     assert.equal(dm.included.length, 1);
     assert.match(dm.included[0].text, /villain/);

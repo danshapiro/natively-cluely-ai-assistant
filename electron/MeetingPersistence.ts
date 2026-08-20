@@ -260,7 +260,7 @@ export class MeetingPersistence {
                                 query: 'meeting summary',
                                 transcript: transcriptHint,
                                 tokenBudget: 1200,
-                                includeReferenceSnippets: documentSnippetsAllowed,
+                                includeDocumentSnippets: documentSnippetsAllowed,
                             }) || '';
                         } else {
                             console.warn('[ScopeFallback] post_call_summary denied for cloud; routing to Ollama');

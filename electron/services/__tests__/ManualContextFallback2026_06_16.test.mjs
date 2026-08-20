@@ -11,7 +11,6 @@ const require = createRequire(import.meta.url);
 
 function makeHelper() {
   return {
-    setNegotiationCoachingHandler() {},
   };
 }
 

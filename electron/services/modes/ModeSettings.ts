@@ -70,7 +70,7 @@ export interface ModeSettings {
     modeKind: ModeKind;
     templateType: string;
     systemPrompt: string;
-    /** The mode's saved user prompt (the always-pinned "Real-time prompt"). */
+    /** The mode's saved user prompt (always pinned into live answers). */
     userPrompt: string;
     triggerConfig: ModeTriggerConfig;
     transcriptPolicy: TranscriptPolicy;

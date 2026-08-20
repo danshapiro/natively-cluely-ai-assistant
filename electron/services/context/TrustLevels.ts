@@ -27,7 +27,7 @@
      // Meeting/interview transcript — real-time, may contain errors
      UNTRUSTED_TRANSCRIPT = 'untrusted_transcript',
 
-     // User-uploaded reference files — may contain injected content
+     // User-uploaded document snippets — may contain injected content
      UNTRUSTED_REFERENCE = 'untrusted_reference',
 
      // Past meeting summaries — secondary evidence

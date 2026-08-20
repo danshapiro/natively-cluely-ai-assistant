@@ -10,4 +10,4 @@ Discovery questions to repeat:
 Objection handling:
 - Price → anchor to ROI (one closed deal pays for the year).
 - Security → defer to security FAQ.
-- Vendor consolidation → highlight per-mode reference files as the differentiator.
+- Vendor consolidation → highlight per-mode documents as the differentiator.

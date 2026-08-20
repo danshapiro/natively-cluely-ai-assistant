@@ -175,7 +175,7 @@ const repoRoot = path.resolve(__dirname, '../../..');
 
 // The default dist build bundles ModesManager into LLMHelper; compile a
 // per-file CJS tree so the LLMHelper under test resolves the same ModesManager
-// singleton we patch (pattern: LLMHelperNegotiationCoachingGate.test.mjs).
+// singleton we patch (the CJS-cache electron-stub pattern).
 let isolatedDistDir = null;
 const manualDistDir = (() => {
   const bundledLLMHelper = path.resolve(repoRoot, 'dist-electron/electron/LLMHelper.js');

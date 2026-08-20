@@ -28,7 +28,7 @@ test('MeetingPersistence no longer iterates reference file bodies inline for sum
 // The behavioral coverage lives in the two buildSummarySafeModeContextBlock
 // tests below plus ScopeLocalFallback's generateMeetingSummary scope tests.
 
-test('buildSummarySafeModeContextBlock returns customContext only when references denied', async () => {
+test('buildSummarySafeModeContextBlock returns the mode user prompt only when document scopes deny documents', async () => {
   // Drive the compiled module directly so we exercise the real code path,
   // but stub the DB-backed lookups so the test doesn't require Electron's app.
   const distPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModesManager.js');
@@ -41,7 +41,7 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
     id: FAKE_MODE_ID,
     name: 'Fake',
     templateType: 'sales',
-    userPrompt: 'CUSTOM_CONTEXT_SENTINEL',
+    userPrompt: 'USER_PROMPT_SENTINEL',
     isCustom: true,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -56,15 +56,15 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
   mgr.getModes = () => [fakeMode];
 
   try {
-    // With references denied, the canary must NOT appear and customContext MUST appear.
+    // With document scopes denied, the document canary must NOT appear and the user prompt MUST appear.
     // Task 3: buildSummarySafeModeContextBlock is async (document retrieval is
     // store/retriever-driven); legacy reference-file stubs no longer feed it.
     const denied = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'meeting summary',
       transcript: 'short transcript',
-      includeReferenceSnippets: false,
+      includeDocumentSnippets: false,
     });
-    assert.ok(denied.includes('CUSTOM_CONTEXT_SENTINEL'), 'customContext must always be present');
+    assert.ok(denied.includes('USER_PROMPT_SENTINEL'), 'the mode user prompt must always be present');
     assert.ok(!denied.includes('RAW_REFERENCE_CANARY_BODY'), 'raw reference body must not appear when references denied');
 
     // With references allowed, retrieval still uses the retriever (snippets only).
@@ -72,9 +72,9 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
     const allowedIrrelevant = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'no overlap query xyz',
       transcript: 'no overlap transcript abc',
-      includeReferenceSnippets: true,
+      includeDocumentSnippets: true,
     });
-    assert.ok(allowedIrrelevant.includes('CUSTOM_CONTEXT_SENTINEL'));
+    assert.ok(allowedIrrelevant.includes('USER_PROMPT_SENTINEL'));
     assert.ok(!allowedIrrelevant.includes('RAW_REFERENCE_CANARY_BODY'),
       'raw reference body must not appear in summary even when retrieval has no relevant matches');
   } finally {
@@ -82,9 +82,9 @@ test('buildSummarySafeModeContextBlock returns customContext only when reference
   }
 });
 
-test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) from the summary', async () => {
-  // The summary path is non-negotiation by nature; a salary/comp chunk in the
-  // mode's customContext must not land in a stored meeting summary, while a
+test('buildSummarySafeModeContextBlock DROPS sensitive user-prompt content (salary) from the summary', async () => {
+  // The summary path is not a sales answer type; a salary/comp chunk in the
+  // mode's user prompt must not land in a stored meeting summary, while a
   // benign chunk in the same blob is preserved.
   const distPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModesManager.js');
   const url = (await import('node:url')).pathToFileURL(distPath).href;
@@ -114,9 +114,9 @@ test('buildSummarySafeModeContextBlock DROPS sensitive customContext (salary) fr
     const summary = await mgr.buildSummarySafeModeContextBlock(FAKE_MODE_ID, {
       query: 'meeting summary',
       transcript: 'short transcript',
-      includeReferenceSnippets: false,
+      includeDocumentSnippets: false,
     });
-    assert.ok(summary.includes('concise and structured'), 'benign customContext chunk must be preserved');
+    assert.ok(summary.includes('concise and structured'), 'benign user-prompt chunk must be preserved');
     assert.ok(!/30 LPA|45 LPA|CTC/.test(summary), 'sensitive salary chunk must be dropped from the summary');
   } finally {
     mgr.getModes = originalGetModes;

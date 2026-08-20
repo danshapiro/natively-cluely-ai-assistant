@@ -1471,7 +1471,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
 
                 <AccordionSection title="7. Modes Manager" icon={<LayoutGrid className="w-4 h-4" />}>
                     <div className="space-y-6">
-                        <p className="text-[13px]">Modes let you assign a specialized AI persona to your session. Each mode has a tailored system prompt, a personal context area, reference files, and smart note template sections — so Iago behaves differently depending on whether you're in a sales call, a coding interview, or a team standup.</p>
+                        <p className="text-[13px]">Modes let you assign a specialized AI persona to your session. Each mode has a tailored system prompt, a user prompt, and documents — so Iago behaves differently depending on whether you're in a sales call, a coding interview, or a team standup.</p>
 
                         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                             {([
@@ -1510,12 +1510,12 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                     </ul>
                                 </div>
                                 <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
-                                    <h4 className="font-semibold text-sm mb-2 text-text-primary">Reference Files</h4>
+                                    <h4 className="font-semibold text-sm mb-2 text-text-primary">Documents</h4>
                                     <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
-                                        <li>Upload PDF, DOCX, or TXT files per mode</li>
-                                        <li>File contents are injected as real-time context</li>
+                                        <li>Upload PDF, DOCX, TXT, or MD documents per mode</li>
+                                        <li>Pinned documents load in full; unpinned are retrieved as needed</li>
                                         <li>Great for: product sheets, meeting notes, specs</li>
-                                        <li>Per-file cap: 12 k chars · total cap: 40 k chars</li>
+                                        <li>Duplicate a mode to reuse the same documents and pin states</li>
                                     </ul>
                                 </div>
                                 <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle">
@@ -1523,7 +1523,7 @@ export const HelpSettings: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                                     <ul className="text-[11px] text-text-secondary space-y-1 list-disc pl-4">
                                         <li>Click <strong>+ New Mode</strong> for a blank slate</li>
                                         <li>Browse the <strong>Templates Gallery</strong> for ready-made personas</li>
-                                        <li>Edit the <strong>Real-time Prompt</strong> with the inline Save action</li>
+                                        <li>Edit the <strong>System Prompt</strong> and <strong>User Prompt</strong> with autosave</li>
                                         <li>Define <strong>Note Section Templates</strong> per mode for capture format</li>
                                     </ul>
                                 </div>

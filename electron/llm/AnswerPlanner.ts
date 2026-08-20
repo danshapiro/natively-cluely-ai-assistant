@@ -46,8 +46,8 @@ export type VoicePerspective =
 // Task 8: the ONLY context layers the answer pipeline knows — fully neutral.
 // Grounding comes from the active mode's documents and prompts, the transcript,
 // the screen, and prior assistant responses. `documents` replaces both the old
-// `custom_context` and `reference_files` layers; `user_prompt` is the active
-// mode's own user prompt.
+// grounding layers; `user_prompt` is the active
+// mode's own user prompt. There is no blob context layer at all.
 export type ContextLayer =
   | 'user_prompt'
   | 'documents'

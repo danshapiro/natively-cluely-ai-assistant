@@ -492,7 +492,18 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const handleSelectMode = (nextModeId: string | null) => {
         const previousId = selectedModeRef.current?.id;
         if (previousId && nextModeId && previousId !== nextModeId) {
-            void saveQueue.flushAllModeSettingsPatches(previousId);
+            // Await/serialize the pending flush before reselecting: selection
+            // only changes after mode A's queued patches have been written, so
+            // a later keystroke on mode B can never interleave with mode A's
+            // in-flight flush.
+            void (async () => {
+                try {
+                    await saveQueue.flushAllModeSettingsPatches(previousId);
+                } finally {
+                    setSelectedModeId(nextModeId);
+                }
+            })();
+            return;
         }
         setSelectedModeId(nextModeId);
     };

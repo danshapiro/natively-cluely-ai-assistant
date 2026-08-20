@@ -27,13 +27,12 @@ async function loadSessionTracker() {
   return import(pathToFileURL(sessionPath).href);
 }
 
-// Minimal LLMHelper stub — engine touches getActiveModel, isStreamingSupported,
-// and setNegotiationCoachingHandler in its constructor / initializeLLMs path.
+// Minimal LLMHelper stub — engine touches getActiveModel and
+// isStreamingSupported in its constructor / initializeLLMs path.
 // Other LLM methods are unused because we only invoke handleTranscript.
 class StubLLMHelper {
   getActiveModel() { return { provider: 'gemini', model: 'gemini-3-flash' }; }
   isStreamingSupported() { return true; }
-  setNegotiationCoachingHandler(_fn) { /* no-op for test */ }
   // Other methods that may be referenced during initializeLLMs():
   getGeminiClient() { return null; }
   getOpenAIClient() { return null; }

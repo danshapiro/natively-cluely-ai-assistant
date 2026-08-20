@@ -83,7 +83,7 @@ export interface Mode {
     id: string;
     name: string;
     templateType: ModeTemplateType;
-    /** The mode's saved user prompt (the always-pinned "Real-time prompt"). */
+    /** The mode's saved user prompt (always pinned into live answers). */
     userPrompt: string;
     isActive: boolean;
     createdAt: string;
@@ -394,36 +394,6 @@ export class ModesManager {
         } : null;
         this._activeModeInfoCacheValid = true;
         return this._activeModeInfoCache;
-    }
-
-    // Modes where the premium knowledge intercept (negotiation coaching, intro
-    // shortcut, premium-flavored systemPromptInjection/contextBlock) is OUT OF
-    // SCOPE and would replace the user's expected answer with off-topic content.
-    // Technical interviews are coding/system-design only; team meetings and
-    // lectures have no candidate/interview scope. Issue #272: technical-
-    // interview users were getting one-line salary coaching cards instead of
-    // technical answers because the premium tracker fires on any interviewer
-    // utterance regardless of the active mode. The fix also closes two sibling
-    // vectors of the same bug class — the intro-question shortcut and the
-    // premium prompt/context injection — by gating the whole intercept here.
-    private static readonly PREMIUM_INTERCEPT_INCOMPATIBLE_TEMPLATES: ReadonlySet<ModeTemplateType> = new Set([
-        'technical-interview',
-        'team-meet',
-        'lecture',
-        'dnd-dm-helper',
-    ]);
-
-    /**
-     * True when the premium knowledge intercept (negotiation coaching, intro
-     * shortcut, premium system-prompt/context injection) is contextually
-     * appropriate for the active mode. False for technical-interview, team-
-     * meet, and lecture — modes where premium-flavored interjections overwrite
-     * the user's expected answer. Defaults to true when no mode is active.
-     */
-    public isPremiumKnowledgeInterceptAllowed(): boolean {
-        const mode = this.getActiveMode();
-        if (!mode) return true;
-        return !ModesManager.PREMIUM_INTERCEPT_INCOMPATIBLE_TEMPLATES.has(mode.templateType);
     }
 
     public createMode(params: { name: string; templateType: ModeTemplateType }): Mode {
@@ -795,8 +765,8 @@ export class ModesManager {
      * requesting mode's unpinned documents from the shared document tables via
      * the injected document store (hybrid FTS+vector inside the retriever,
      * with lexical fallback). Callers pass a named options object; the old
-     * positional `answerType`/`excludeCustomContext` parameters are gone
-     * because custom-context retrieval no longer exists (the mode user prompt
+     * positional `answerType`/blob-scoping parameters are gone
+     * because blob retrieval no longer exists (the mode user prompt
      * is pinned separately by getActiveModeUserPrompt()).
      *
      * `params.modeId` pins retrieval to the mode the answer was planned from
@@ -872,12 +842,12 @@ export class ModesManager {
      * raw document bodies, even when retrieval misses.
      *
      * Callers can opt out of the retrieved-snippets portion via
-     * `options.includeReferenceSnippets = false` to honor the `documents`
+     * `options.includeDocumentSnippets = false` to honor the `documents`
      * provider data scope without losing the mode user prompt.
      */
     public async buildSummarySafeModeContextBlock(
         modeId: string,
-        options?: { query?: string; transcript?: string; tokenBudget?: number; includeReferenceSnippets?: boolean }
+        options?: { query?: string; transcript?: string; tokenBudget?: number; includeDocumentSnippets?: boolean }
     ): Promise<string> {
         const mode = this.getModes().find(m => m.id === modeId);
         if (!mode) return '';
@@ -891,8 +861,8 @@ export class ModesManager {
             parts.push(buildActiveModeUserPromptBlock(summaryUserPrompt));
         }
 
-        const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
-        if (includeReferenceSnippets) {
+        const includeDocumentSnippets = options?.includeDocumentSnippets !== false;
+        if (includeDocumentSnippets) {
             try {
                 const result = await this.getModeContextRetriever().retrieveForMode({
                     modeId: mode.id,

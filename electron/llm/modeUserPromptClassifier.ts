@@ -1,9 +1,9 @@
-// electron/llm/customContextClassifier.ts
+// electron/llm/modeUserPromptClassifier.ts
 //
-// Backward-compatible custom-context categorisation (REPORT_TO_CHATGPT Phase 3).
+// Mode user-prompt categorisation (REPORT_TO_CHATGPT Phase 3).
 //
-// Custom context is stored today as a SINGLE trusted blob (LLMHelper.customNotes
-// and Mode.customContext). The spec wants it split into three categories so the
+// The mode's saved user prompt is stored as a SINGLE trusted blob. It is split
+// into three categories so the
 // prompt can decide what to include per answer type:
 //
 //   - pinned     : short, broadly-useful user instructions ("speak concisely",
@@ -23,19 +23,19 @@
 
 import type { AnswerType } from './AnswerPlanner';
 
-export type CustomContextCategory = 'pinned' | 'searchable' | 'sensitive';
+export type ModeUserPromptCategory = 'pinned' | 'searchable' | 'sensitive';
 
-export interface CustomContextChunk {
+export interface ModeUserPromptChunk {
   text: string;
-  category: CustomContextCategory;
+  category: ModeUserPromptCategory;
   /** Machine reason for the tag (debug metadata only — safe, no raw content). */
   reason: string;
 }
 
-export interface ClassifiedCustomContext {
-  pinned: CustomContextChunk[];
-  searchable: CustomContextChunk[];
-  sensitive: CustomContextChunk[];
+export interface ClassifiedModeUserPrompt {
+  pinned: ModeUserPromptChunk[];
+  searchable: ModeUserPromptChunk[];
+  sensitive: ModeUserPromptChunk[];
   /** True when the blob held any sensitive chunk (for safety telemetry). */
   hasSensitive: boolean;
 }
@@ -69,11 +69,11 @@ const isLikelyDirective = (chunk: string): boolean =>
   chunk.length <= PINNED_MAX_CHARS && PINNED_DIRECTIVE_RE.test(chunk.trim());
 
 /**
- * Split a raw custom-context blob into chunks. Prefers blank-line separated
+ * Split a raw user-prompt blob into chunks. Prefers blank-line separated
  * paragraphs; if there are none, falls back to bullet/newline lines so a flat
  * list of notes still categorises per-line. Empty fragments are dropped.
  */
-export const splitCustomContextChunks = (raw: string): string[] => {
+export const splitModeUserPromptChunks = (raw: string): string[] => {
   const trimmed = (raw || '').trim();
   if (!trimmed) return [];
   const byBlankLine = trimmed.split(/\n\s*\n+/).map(s => s.trim()).filter(Boolean);
@@ -90,14 +90,14 @@ export const splitCustomContextChunks = (raw: string): string[] => {
 };
 
 /**
- * Classify a raw custom-context blob into pinned/searchable/sensitive chunks.
+ * Classify a raw user-prompt blob into pinned/searchable/sensitive chunks.
  * Pure and deterministic. Order of precedence per chunk: sensitive > pinned >
  * searchable (a short directive that also names salary is treated as sensitive
  * so it can never leak into a non-negotiation answer).
  */
-export const classifyCustomContext = (raw: string): ClassifiedCustomContext => {
-  const result: ClassifiedCustomContext = { pinned: [], searchable: [], sensitive: [], hasSensitive: false };
-  for (const text of splitCustomContextChunks(raw)) {
+export const classifyModeUserPrompt = (raw: string): ClassifiedModeUserPrompt => {
+  const result: ClassifiedModeUserPrompt = { pinned: [], searchable: [], sensitive: [], hasSensitive: false };
+  for (const text of splitModeUserPromptChunks(raw)) {
     if (isSensitive(text)) {
       result.sensitive.push({ text, category: 'sensitive', reason: 'matched_sensitive_terms' });
       result.hasSensitive = true;
@@ -110,7 +110,7 @@ export const classifyCustomContext = (raw: string): ClassifiedCustomContext => {
   return result;
 };
 
-// Which answer types are permitted to see SENSITIVE custom context. Sensitive
+// Which answer types are permitted to see SENSITIVE user-prompt content. Sensitive
 // data (salary/pricing/strategy) is only justified for sales and DM-advice
 // answers — never for coding or meeting/general answers.
 const SENSITIVE_ALLOWED_TYPES = new Set<AnswerType>([
@@ -118,11 +118,11 @@ const SENSITIVE_ALLOWED_TYPES = new Set<AnswerType>([
   'dm_advice_answer',
 ]);
 
-// Answer types where NO custom context (not even pinned) should appear, because
-// the answer is a self-contained algorithmic/identity artifact and any custom
-// note risks polluting it. Mirrors AnswerPlanner's forbidden-layer rules for
-// custom_context (coding/DSA/system-design/debugging forbid it).
-const CUSTOM_CONTEXT_FORBIDDEN_TYPES = new Set<AnswerType>([
+// Answer types where NO user-prompt content (not even pinned) should appear,
+// because the answer is a self-contained algorithmic/identity artifact and any
+// user note risks polluting it. Mirrors AnswerPlanner's forbidden-layer rules
+// (coding/DSA/system-design/debugging forbid user_prompt and documents).
+const MODE_USER_CONTEXT_FORBIDDEN_TYPES = new Set<AnswerType>([
   'coding_question_answer',
   'dsa_question_answer',
   'technical_concept_answer',
@@ -130,11 +130,11 @@ const CUSTOM_CONTEXT_FORBIDDEN_TYPES = new Set<AnswerType>([
   'debugging_question_answer',
 ]);
 
-export interface CustomContextSelection {
+export interface ModeUserPromptSelection {
   /** Chunks selected to include, already category-gated for this answer type. */
-  included: CustomContextChunk[];
+  included: ModeUserPromptChunk[];
   /** Categories that were excluded, with a reason (debug metadata, no content). */
-  excluded: { category: CustomContextCategory; reason: string }[];
+  excluded: { category: ModeUserPromptCategory; reason: string }[];
   /** True when a sensitive chunk was deliberately included (safety telemetry). */
   sensitiveIncluded: boolean;
 }
@@ -149,20 +149,20 @@ export interface CustomContextSelection {
  * (what an answer type is allowed to see), so a downstream retriever can still
  * narrow `included` further by relevance.
  */
-export const selectCustomContextForAnswer = (
-  classified: ClassifiedCustomContext,
+export const selectModeUserPromptForAnswer = (
+  classified: ClassifiedModeUserPrompt,
   answerType: AnswerType,
-): CustomContextSelection => {
-  const excluded: CustomContextSelection['excluded'] = [];
+): ModeUserPromptSelection => {
+  const excluded: ModeUserPromptSelection['excluded'] = [];
 
-  if (CUSTOM_CONTEXT_FORBIDDEN_TYPES.has(answerType)) {
+  if (MODE_USER_CONTEXT_FORBIDDEN_TYPES.has(answerType)) {
     if (classified.pinned.length) excluded.push({ category: 'pinned', reason: 'forbidden_for_answer_type' });
     if (classified.searchable.length) excluded.push({ category: 'searchable', reason: 'forbidden_for_answer_type' });
     if (classified.sensitive.length) excluded.push({ category: 'sensitive', reason: 'forbidden_for_answer_type' });
     return { included: [], excluded, sensitiveIncluded: false };
   }
 
-  const included: CustomContextChunk[] = [...classified.pinned, ...classified.searchable];
+  const included: ModeUserPromptChunk[] = [...classified.pinned, ...classified.searchable];
 
   let sensitiveIncluded = false;
   if (classified.sensitive.length) {
@@ -179,24 +179,24 @@ export const selectCustomContextForAnswer = (
 
 /**
  * Convenience: classify + select + render the included chunks back into a single
- * blob suitable for the existing single-string custom-context slot. Backward
+ * blob suitable for the single-string user-prompt slot.
  * compatible — when nothing is gated out this returns the same content the old
  * single-blob path would have used. Returns '' when nothing is selected.
  */
-export const buildScopedCustomContext = (
+export const buildScopedModeUserPrompt = (
   raw: string,
   answerType: AnswerType,
-): { text: string; selection: CustomContextSelection; classified: ClassifiedCustomContext } => {
-  const classified = classifyCustomContext(raw);
-  const selection = selectCustomContextForAnswer(classified, answerType);
+): { text: string; selection: ModeUserPromptSelection; classified: ClassifiedModeUserPrompt } => {
+  const classified = classifyModeUserPrompt(raw);
+  const selection = selectModeUserPromptForAnswer(classified, answerType);
   const text = selection.included.map(c => c.text).join('\n');
   return { text, selection, classified };
 };
 
 /** PII-free summary of a selection for telemetry (counts + categories only). */
-export const summarizeCustomContextSelection = (
-  selection: CustomContextSelection,
-  classified: ClassifiedCustomContext,
+export const summarizeModeUserPromptSelection = (
+  selection: ModeUserPromptSelection,
+  classified: ClassifiedModeUserPrompt,
 ): Record<string, unknown> => ({
   pinned: classified.pinned.length,
   searchable: classified.searchable.length,

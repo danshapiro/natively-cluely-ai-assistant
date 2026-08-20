@@ -23,8 +23,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModesManager.js');
 const { ModesManager } = await import(pathToFileURL(modPath).href);
 
-const TI = { id: 'mode_ti', templateType: 'technical-interview', name: 'TI', customContext: '', isActive: true, createdAt: '' };
-const SALES = { id: 'mode_sales', templateType: 'general', name: 'Sales', customContext: 'Pitch hard.', isActive: false, createdAt: '' };
+const TI = { id: 'mode_ti', templateType: 'technical-interview', name: 'TI', userPrompt: '', isActive: true, createdAt: '' };
+const SALES = { id: 'mode_sales', templateType: 'general', name: 'Sales', userPrompt: 'Pitch hard.', isActive: false, createdAt: '' };
 
 function ctxWith(activeMode, modes) {
   return {

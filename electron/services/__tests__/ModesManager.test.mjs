@@ -10,8 +10,8 @@ import { performance } from 'node:perf_hooks';
 
 // The compiled ModesManager bundle inlines its own DatabaseManager class, so
 // external module patches cannot reach it. Stub `electron` in the CJS cache
-// BEFORE importing the bundle (same pattern as
-// LLMHelperNegotiationCoachingGate.test.mjs) so any DatabaseManager lazily
+// BEFORE importing the bundle (the established CJS-cache stub pattern)
+// so any DatabaseManager lazily
 // constructed inside land on a throwaway temp userData dir.
 const cjsRequire = createRequire(import.meta.url);
 const electronStub = {
@@ -142,14 +142,9 @@ function modeRow({ id, template_type, name = template_type, user_prompt = '', is
   return { id, name, template_type, user_prompt, is_active, created_at };
 }
 
-function referenceRow({ id, mode_id, file_name, content, created_at = BASE_TIME }) {
-  return { id, mode_id, file_name, content, created_at };
-}
-
 function makeDb({ modes = [], files = [] } = {}) {
   return {
     modes: [...modes],
-    files: [...files],
     sections: [],
     getModes() {
       return this.modes;
@@ -157,23 +152,12 @@ function makeDb({ modes = [], files = [] } = {}) {
     getActiveMode() {
       return this.modes.find(mode => mode.is_active === 1) ?? null;
     },
-    getReferenceFiles(modeId) {
-      return this.files.filter(file => file.mode_id === modeId);
-    },
     createMode(mode) {
       this.modes.push(modeRow({
         id: mode.id,
         name: mode.name,
         template_type: mode.templateType,
         user_prompt: mode.userPrompt ?? '',
-      }));
-    },
-    addReferenceFile(file) {
-      this.files.push(referenceRow({
-        id: file.id,
-        mode_id: file.modeId,
-        file_name: file.fileName,
-        content: file.content,
       }));
     },
     addNoteSection(section) {
@@ -200,9 +184,6 @@ function makeDb({ modes = [], files = [] } = {}) {
     deleteAllNoteSections(modeId) {
       this.sections = this.sections.filter(section => section.modeId !== modeId);
     },
-    deleteReferenceFile(id) {
-      this.files = this.files.filter(file => file.id !== id);
-    },
   };
 }
 
@@ -224,13 +205,6 @@ function installDb(dbState) {
     const row = db.getActiveMode();
     return row ? rowToModeLike(row) : null;
   };
-  manager.getReferenceFiles = modeId => db.getReferenceFiles(modeId).map(row => ({
-    id: row.id,
-    modeId: row.mode_id,
-    fileName: row.file_name,
-    content: row.content ?? '',
-    createdAt: row.created_at,
-  }));
 }
 
 beforeEach(() => {
@@ -316,7 +290,7 @@ test('getActiveModeSystemPrompt strips the shared prompt prelude exactly once', 
 test('getModeSettings returns settings.userPrompt and never customContext', () => {
   const manager = ModesManager.getInstance();
   const preset = factoryMod.getFactoryPreset('sales');
-  const saved = modeSettingsMod.clonePresetToModeSettings(preset, { userPrompt: 'Real-time prompt text.' });
+  const saved = modeSettingsMod.clonePresetToModeSettings(preset, { userPrompt: 'User prompt text.' });
   const snapshot = {
     modeKind: saved.modeKind,
     templateType: saved.templateType,
@@ -338,7 +312,7 @@ test('getModeSettings returns settings.userPrompt and never customContext', () =
     const result = manager.getModeSettings('mode_sales');
     assert.equal(result.id, 'mode_sales');
     assert.equal(result.revision, 0);
-    assert.equal(result.settings.userPrompt, 'Real-time prompt text.');
+    assert.equal(result.settings.userPrompt, 'User prompt text.');
     assert.equal('customContext' in result.settings, false);
     assert.equal(result.settings.modeKind, 'sales');
   } finally {
@@ -581,82 +555,6 @@ test('pinned documents that violate the budget cannot be stored, so none are sil
     manager.modeContextRetriever = previousRetriever;
     docDb.close();
   }
-});
-
-test('isPremiumKnowledgeInterceptAllowed gates the whole premium intercept by active mode (issue #272)', () => {
-  // No active mode — default to allowed so we never regress modes that
-  // legitimately use the intercept (looking-for-work, sales, recruiting,
-  // general). The open-source side cannot inspect the premium tracker, so
-  // we fail open when nothing is selected.
-  installDb(makeDb());
-  assert.equal(
-    ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed(),
-    true,
-    'with no active mode the gate must default open',
-  );
-
-  const INTERCEPT_ALLOWED = new Set(['general', 'sales', 'recruiting', 'looking-for-work']);
-  const INTERCEPT_BLOCKED = new Set(['technical-interview', 'team-meet', 'lecture', 'dnd-dm-helper']);
-
-  // Every production mode must land on one side of the gate — guards against
-  // a future template silently inheriting the wrong default.
-  assert.deepEqual(
-    new Set([...INTERCEPT_ALLOWED, ...INTERCEPT_BLOCKED]),
-    new Set(EXPECTED_MODE_TYPES),
-    'every production mode must be classified explicitly',
-  );
-
-  for (const templateType of INTERCEPT_ALLOWED) {
-    installDb(makeDb({ modes: [modeRow({ id: `${templateType}-mode`, template_type: templateType, is_active: 1 })] }));
-    assert.equal(
-      ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed(),
-      true,
-      `${templateType} should allow the premium knowledge intercept`,
-    );
-  }
-
-  for (const templateType of INTERCEPT_BLOCKED) {
-    installDb(makeDb({ modes: [modeRow({ id: `${templateType}-mode`, template_type: templateType, is_active: 1 })] }));
-    assert.equal(
-      ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed(),
-      false,
-      `${templateType} must NOT allow the premium intercept — would overwrite the user's expected answer with off-topic content (issue #272)`,
-    );
-  }
-});
-
-test('isPremiumKnowledgeInterceptAllowed honors templateType on user-created custom modes (issue #272)', () => {
-  // Custom modes inherit the gate from their underlying template. A user who
-  // names their mode "TechInterview2025" but picks templateType
-  // 'technical-interview' must still be protected from premium-flavored
-  // interjections.
-  installDb(makeDb({
-    modes: [modeRow({
-      id: 'custom-tech-mode',
-      template_type: 'technical-interview',
-      name: 'TechInterview2025',
-      is_active: 1,
-    })],
-  }));
-  assert.equal(
-    ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed(),
-    false,
-    'custom mode with technical-interview templateType must inherit the block',
-  );
-
-  installDb(makeDb({
-    modes: [modeRow({
-      id: 'custom-lfw-mode',
-      template_type: 'looking-for-work',
-      name: 'MyJobHunt',
-      is_active: 1,
-    })],
-  }));
-  assert.equal(
-    ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed(),
-    true,
-    'custom mode with looking-for-work templateType must keep the intercept allowed',
-  );
 });
 
 // ── Task 5: mode duplication + document APIs ─────────────────────────────

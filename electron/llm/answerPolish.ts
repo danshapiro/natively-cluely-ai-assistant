@@ -362,7 +362,7 @@ export function compressToSpeakable(answer: string): string {
 }
 
 // ── Assistant-voice canned-misfire guard ─────────────────────────────────────
-// Moved out of the deleted ProfileOutputValidator.ts (Task 8 — modes/profile
+// Moved out of the removed output-validator module (Task 8 — modes/profile
 // unification). The meeting/lecture/sales/general/follow-up surfaces speak in the
 // ASSISTANT's voice. They still must not emit the canned IDENTITY reply ("I'm
 // Iago, an AI assistant" / "I was developed by ...") or a stock REFUSAL ("I can't

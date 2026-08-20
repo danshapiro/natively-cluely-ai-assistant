@@ -17,12 +17,9 @@ import type Database from 'better-sqlite3';
  * scripts, and live-verification harnesses create identical tables on their
  * injected handles.
  *
- * NOTE (Task 2 → Task 6 handoff): the legacy mode_reference_files /
- * mode_reference_chunks / mode_reference_index_state tables are deliberately
- * NOT dropped by the v22 migration — runtime reference-file readers
- * (ModeContextRetriever, ModeHybridRetriever, ModesManager, IPC/preload,
- * renderer) still exist until the Task 6 public API/UI cutover, which owns
- * the final drop so the shipped DB keeps only the tables below.
+ * NOTE (Task 2 → Task 11): the legacy reference-tables era is over; the
+ * v23/v24 migrations dropped those tables, so the shipped DB keeps only the
+ * tables below.
  */
 export function ensureModeDocumentSchema(db: Database.Database): void {
     db.exec(`

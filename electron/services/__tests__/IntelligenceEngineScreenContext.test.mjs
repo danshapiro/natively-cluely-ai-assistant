@@ -18,7 +18,6 @@ async function loadSessionTracker() {
 class StubLLMHelper {
   getActiveModel() { return { provider: 'gemini', model: 'gemini-3-flash' }; }
   isStreamingSupported() { return true; }
-  setNegotiationCoachingHandler(_fn) { }
   getGeminiClient() { return null; }
   getOpenAIClient() { return null; }
   getClaudeClient() { return null; }

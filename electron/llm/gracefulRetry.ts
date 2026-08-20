@@ -1,7 +1,7 @@
 // electron/llm/gracefulRetry.ts
 //
-// Graceful retry — no more dead-end canned reply. Moved out of the deleted
-// manualProfileIntelligence.ts in Task 8 (modes/profile unification); this
+// Graceful retry — no more dead-end canned reply. Moved out of the removed
+// manual-grounding helper in Task 8 (modes/profile unification); this
 // helper is entirely neutral (it never reads any grounding source).
 //
 // "Could you repeat that? I want to make sure I address your question

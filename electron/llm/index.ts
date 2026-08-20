@@ -96,13 +96,13 @@ export { extractVerificationSpec, parseProblemExamples, extractCodeBlock } from 
 export { buildContextRoute, isLayerAllowed, summarizeContextRoute } from "./contextRoute";
 export type { ContextRoute, ContextRouteLayer } from "./contextRoute";
 export {
-    classifyCustomContext,
-    splitCustomContextChunks,
-    selectCustomContextForAnswer,
-    buildScopedCustomContext,
-    summarizeCustomContextSelection,
-} from "./customContextClassifier";
-export type { CustomContextCategory, CustomContextChunk, ClassifiedCustomContext, CustomContextSelection } from "./customContextClassifier";
+    classifyModeUserPrompt,
+    splitModeUserPromptChunks,
+    selectModeUserPromptForAnswer,
+    buildScopedModeUserPrompt,
+    summarizeModeUserPromptSelection,
+} from "./modeUserPromptClassifier";
+export type { ModeUserPromptCategory, ModeUserPromptChunk, ClassifiedModeUserPrompt, ModeUserPromptSelection } from "./modeUserPromptClassifier";
 export { routeLLMProviders } from "./ProviderRouter";
 export type { LLMProviderId, ProviderAttempt, ProviderAttemptStatus, ProviderAvailabilityState, ProviderCapability, ProviderModelState, ProviderRouteOptions, ProviderUnavailableReason } from "./ProviderRouter";
 export { MODE_CONFIGS } from "./types";

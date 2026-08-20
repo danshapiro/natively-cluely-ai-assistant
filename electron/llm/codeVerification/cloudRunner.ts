@@ -10,7 +10,7 @@
 // PRIVACY: cloud execution sends the model's CODE + the structured test inputs
 // to an external service. NOTHING else (no documents/transcript/persona). It is
 // gated behind the `code_execution` provider-data-scope (default allowed,
-// user-toggleable) — mirroring how `reference_files`/`screenshots` are gated at
+// user-toggleable) — mirroring how `documents`/`screenshots` are gated at
 // the provider boundary. When the scope is denied or the feature is disabled,
 // `cloudExecutionEnabled()` returns false and the orchestrator simply skips
 // (never a false "verified", never an un-consented send).

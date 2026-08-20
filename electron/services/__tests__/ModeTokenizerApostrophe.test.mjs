@@ -26,7 +26,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
-import { loadReferenceFiles, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
+import { loadModeFixtureDocuments, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const skip = !sqliteAvailable();
 
@@ -34,7 +34,7 @@ async function runFolder({ folder, query, transcript, documents }) {
   const modeId = `mode_${folder}_token`;
   return runScenario({
     modes: [{ id: modeId }],
-    documents: documents ?? loadReferenceFiles(folder).map((f) => ({ modeId, ...f })),
+    documents: documents ?? loadModeFixtureDocuments(folder).map((f) => ({ modeId, ...f })),
     modeId,
     query,
     transcript,

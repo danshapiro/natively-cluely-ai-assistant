@@ -15,7 +15,7 @@
 // Task 11: migrated onto the mode-scoped retrieval surface — documents are
 // seeded into a real per-scenario document store and retrieval goes through
 // `retrieveForMode({ modeId, ... })` (no caller-supplied document lists, no
-// customContext era retrieval source: the mode's User Prompt is pinned by
+// legacy blob retrieval source: the mode's User Prompt is pinned by
 // ModesManager/ModeDocumentPrompt, not scored by the retriever).
 //
 // Runs under the Electron Node runtime (ELECTRON_RUN_AS_NODE=1) — the harness
@@ -26,7 +26,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
-import { SENTINELS, loadReferenceFiles, foreignSentinels } from '../../../tests/utils/referenceFileFactory.mjs';
+import { SENTINELS, loadModeFixtureDocuments, foreignSentinels } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const skip = !sqliteAvailable();
 
@@ -36,7 +36,7 @@ const skip = !sqliteAvailable();
 
 function runWith({ modeFolder, query, transcript }) {
   const modeId = `mode_${modeFolder}`;
-  const documents = loadReferenceFiles(modeFolder).map((f) => ({ modeId, ...f }));
+  const documents = loadModeFixtureDocuments(modeFolder).map((f) => ({ modeId, ...f }));
   return runScenario({ modes: [{ id: modeId }], documents, modeId, query, transcript });
 }
 
@@ -147,7 +147,7 @@ describe('Mode: sales — five realistic sales scenarios', () => {
     if (skip) return t.skip('better-sqlite3 needs the Electron-ABI runner');
     const result = await runWith({
       modeFolder: folder,
-      query: 'how do we compare to RivalTool on reference files',
+      query: 'how do we compare to RivalTool on per-mode documents',
     });
     assertSentinelInRetrieval(result, SENTINELS.sales.competitor);
   });

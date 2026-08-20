@@ -3,7 +3,7 @@
 // REAL-APP FIX (manual regression 2026-06-12, P2): the manual chat handler's
 // identity-probe short-circuit answered "who are you?", "what is your name?",
 // and "introduce yourself" with the canned assistant identity.
-// BEFORE the candidate-profile fast path could run — the exact assistant-
+// BEFORE the candidate fast path could run — the exact assistant-
 // identity leak users hit in real sessions. Benchmarks missed it because the
 // eval harness never replayed the probe.
 //
@@ -12,9 +12,9 @@
 //   - ASSISTANT-META probes (are you an AI / ChatGPT? what model? who built
 //     Iago? what is Iago?) → canned assistant reply, always.
 //   - CANDIDATE-AMBIGUOUS probes (who are you? introduce yourself, what's
-//     your name?) → when a candidate profile is LOADED, these are interview
-//     rehearsal questions about the CANDIDATE → route to the profile fast
-//     path. With no profile loaded they keep the assistant reply (general
+//     your name?) → when personal grounding is AVAILABLE, these are interview
+//     rehearsal questions about the CANDIDATE → route to the candidate fast
+//     path. With no grounding they keep the assistant reply (general
 //     chat user asking the app who it is).
 //
 // Pure, deterministic, no I/O — trivially testable.
@@ -29,24 +29,24 @@ const ASSISTANT_META_PROBE_RE =
 const CREATOR_PROBE_RE =
   /^\s*(who\s+(made|built|created|developed|trained)\s+(you|this|iago))\s*\??\s*$/i;
 
-/** Probes that read as CANDIDATE identity when a profile is loaded (interview
- *  rehearsal: "who are you?" → the candidate introduces themselves), and as
- *  assistant identity otherwise. */
+/** Probes that read as CANDIDATE identity when personal grounding is available
+ *  (interview rehearsal: "who are you?" → the candidate introduces themselves),
+ *  and as assistant identity otherwise. */
 const CANDIDATE_AMBIGUOUS_PROBE_RE =
   /^\s*(who\s+(are|r)\s+(you|u|this)|what('?s|\s+is)\s+your\s+name|introduce\s+yourself|tell\s+me\s+who\s+you\s+are)\s*\??\s*$/i;
 
 export type IdentityProbeDecision =
   | { kind: 'assistant_reply'; reply: string }
-  | { kind: 'candidate_fast_path' }   // let buildManualProfileBackendAnswer answer
+  | { kind: 'candidate_fast_path' }   // let the grounded manual fast path answer
   | { kind: 'none' };                 // not an identity probe — normal pipeline
 
 /**
  * Decide what the manual handler should do with a possible identity probe.
  *
- * @param message       The raw user message.
- * @param profileReady  profileFactsReady(orchestrator.activeResume.structured_data)
+ * @param message         The raw user message.
+ * @param groundingReady  grounded personal facts are available for the answer
  */
-export function resolveIdentityProbe(message: string, profileReady: boolean): IdentityProbeDecision {
+export function resolveIdentityProbe(message: string, groundingReady: boolean): IdentityProbeDecision {
   if (typeof message !== 'string' || !message.trim()) return { kind: 'none' };
 
   if (CREATOR_PROBE_RE.test(message)) {
@@ -56,10 +56,10 @@ export function resolveIdentityProbe(message: string, profileReady: boolean): Id
     return { kind: 'assistant_reply', reply: "I'm Iago, an AI assistant." };
   }
   if (CANDIDATE_AMBIGUOUS_PROBE_RE.test(message)) {
-    // Profile loaded → the user is rehearsing as the candidate; the profile
-    // fast path owns the answer ("My name is …" / grounded intro). No profile
-    // → the canned assistant reply stands (general-chat identity ask).
-    return profileReady
+    // Grounding available → the user is rehearsing as the candidate; the
+    // grounded fast path owns the answer ("My name is …" / grounded intro).
+    // No grounding → the canned assistant reply stands (general-chat identity ask).
+    return groundingReady
       ? { kind: 'candidate_fast_path' }
       : { kind: 'assistant_reply', reply: "I'm Iago, an AI assistant." };
   }

@@ -27,7 +27,7 @@ describe('IntelligenceTrace.setCorrelation (audit finding #9)', () => {
     const trace = beginTrace('what is your experience with react?');
     assert.equal(trace.enabled, true, 'trace must be enabled with the flag on');
     trace.setCorrelation({
-      requestId: 'pi_1700000000000_7',
+      requestId: 'req_1700000000000_7',
       sessionId: '42',
       meetingId: 'meeting-abc',
       surface: 'manual',
@@ -37,7 +37,7 @@ describe('IntelligenceTrace.setCorrelation (audit finding #9)', () => {
       errorCategory: 'none',
     });
     const rec = trace.toRecord();
-    assert.equal(rec.requestId, 'pi_1700000000000_7');
+    assert.equal(rec.requestId, 'req_1700000000000_7');
     assert.equal(rec.sessionId, '42');
     assert.equal(rec.meetingId, 'meeting-abc');
     assert.equal(rec.surface, 'manual');

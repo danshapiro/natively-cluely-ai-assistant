@@ -28,7 +28,7 @@ const planner = tryReq('llm/AnswerPlanner.js', 'AnswerPlanner.js');
 const liveMoment = tryReq('intelligence/LiveMomentRouter.js');
 const speak = tryReq('llm/speakability.js');
 const shape = tryReq('intelligence/OutputShapeNormalizer.js');
-// Task 8: ProfileOutputValidator is deleted (modes/profile unification). Probe the neutral polish module instead.
+// Task 8: the old output-validator module is deleted (modes/profile unification). Probe the neutral polish module instead.
 const validator = tryReq('llm/answerPolish.js');
 
 const planAnswer = planner.planAnswer;
@@ -58,7 +58,7 @@ const SETS = {
   H3_sales: { surface: 'manual', qs: ['What is Iago?', 'What does your product do?', 'Who is this for?', 'What problem do you solve?', 'Give me the elevator pitch.', 'What is Iago built with?', 'What platforms does it support?', 'Why should I pay when ChatGPT exists?', 'How is Iago different from RivalTool?', 'Your product is expensive.'] },
   H4_teammeet: { surface: 'wta', qs: ['What are the action items?', 'What was decided?', 'Who is the owner?', 'What is the deadline?', 'Summarize the meeting.', 'What are the next steps?', 'Recap this meeting.'] },
   H5_lecture: { surface: 'wta', qs: ['Summarize this lecture.', 'What are the key concepts?', 'Explain this slide.', 'What is the main idea?', 'Define the key terms.', 'What should I remember from this?'] },
-  H6_profile: { surface: 'manual', qs: ['Introduce yourself.', 'Tell me about yourself.', 'What is your current role?', 'How many years of experience do you have?', 'What companies have you worked at?', 'What is your strongest match for this role?', 'What gap do I have?', 'Why should we hire you?'] },
+  H6_personal: { surface: 'manual', qs: ['Introduce yourself.', 'Tell me about yourself.', 'What is your current role?', 'How many years of experience do you have?', 'What companies have you worked at?', 'What is your strongest match for this role?', 'What gap do I have?', 'Why should we hire you?'] },
   H8_coding: { surface: 'manual', qs: ['Solve Two Sum in Python.', 'Now optimize it.', 'Give time and space complexity.', 'Dry run this with [2,7,11,15], target 9.', 'What was the original problem I asked?', 'Write code only for Valid Parentheses in Python.'] },
 };
 
@@ -68,8 +68,8 @@ for (const [hyp, spec] of Object.entries(SETS)) {
   for (const q of spec.qs) {
     const p = plan(q, spec.surface);
     const tgt = p.answerType ? speakTarget(p.answerType, q) : '(no plan)';
-    rows.push({ q, answerType: p.answerType, outputPerspective: p.outputPerspective, profileContextPolicy: p.profileContextPolicy, requiredContextLayers: p.requiredContextLayers, speakabilityTarget: tgt });
-    console.log(`  "${q.slice(0, 42).padEnd(42)}" -> ${String(p.answerType).padEnd(26)} | speak=${tgt} | profilePolicy=${p.profileContextPolicy || '?'}`);
+    rows.push({ q, answerType: p.answerType, outputPerspective: p.outputPerspective, requiredContextLayers: p.requiredContextLayers, speakabilityTarget: tgt });
+    console.log(`  "${q.slice(0, 42).padEnd(42)}" -> ${String(p.answerType).padEnd(26)} | speak=${tgt} | layers=${JSON.stringify(p.requiredContextLayers ?? [])}`);
   }
   out.probes[hyp] = rows;
 }

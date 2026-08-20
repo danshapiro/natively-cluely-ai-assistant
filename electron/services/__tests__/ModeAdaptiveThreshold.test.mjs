@@ -22,13 +22,13 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
-import { loadReferenceFiles } from '../../../tests/utils/referenceFileFactory.mjs';
+import { loadModeFixtureDocuments } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const skip = !sqliteAvailable();
 const MODE_ID = 'mode_adaptive_threshold';
 
 function generalDocuments() {
-  return loadReferenceFiles('general').map((f) => ({ modeId: MODE_ID, ...f }));
+  return loadModeFixtureDocuments('general').map((f) => ({ modeId: MODE_ID, ...f }));
 }
 
 describe('FIX-001: Adaptive threshold rescues short bare queries without transcript', () => {
@@ -123,7 +123,7 @@ describe('FIX-001: Adaptive threshold rescues short bare queries without transcr
     const techModeId = 'mode_tech_adaptive';
     const result = await runScenario({
       modes: [{ id: techModeId }],
-      documents: loadReferenceFiles('technical-interview').map((f) => ({ modeId: techModeId, ...f })),
+      documents: loadModeFixtureDocuments('technical-interview').map((f) => ({ modeId: techModeId, ...f })),
       modeId: techModeId,
       // 5-token effective query, no transcript. Pre-fix this required a
       // transcript turn to push above threshold; with adaptive threshold

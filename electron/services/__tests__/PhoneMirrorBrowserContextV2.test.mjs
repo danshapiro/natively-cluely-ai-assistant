@@ -228,7 +228,7 @@ describe('Smart Browser Context v2 — request-auto-context round-trip', () => {
     const { svc, info } = await freshService();
     const { ws, frames } = await connectExtension(info.port, info.extToken);
     // Task 7: the extra-categories knob survives only for neutral opt-in
-    // categories (developer_docs) — the job_description opt-in is gone.
+    // categories (developer_docs) — the old job-description opt-in is gone.
     const p = svc.requestAutoContext({ timeoutMs: 1000, aiClassify: true, extraCategories: ['developer_docs'] });
     await new Promise((r) => setTimeout(r, 80));
     const req = frames.find((f) => f.type === 'request-auto-context');

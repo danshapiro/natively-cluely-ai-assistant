@@ -2,7 +2,7 @@
 //
 // Central feature-flag module for the Iago Intelligence OS consolidation
 // (spec Phase 15). Follows the EXACT convention already established by
-// profileGroundingV2.ts / liveSessionMemoryConfig.ts / verificationEnabled.ts:
+// liveSessionMemoryConfig.ts / verificationEnabled.ts:
 //   • read process.env.IAGO_* first, then SettingsManager opt-in,
 //   • read DEFENSIVELY (never throw — settings may be unavailable in headless
 //     benchmarks / tests / early boot),

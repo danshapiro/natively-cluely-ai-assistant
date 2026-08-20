@@ -3,7 +3,7 @@
     {
       "name": "Free",
       "price_usd_monthly": 0,
-      "limits": "10 sessions per month, 1 mode, no reference files",
+      "limits": "10 sessions per month, 1 mode, no documents",
       "notes": "Trial product surface; no commercial use rights"
     },
     {
@@ -11,7 +11,7 @@
       "price_usd_monthly": 24,
       "price_usd_annual": 240,
       "annual_discount_pct": 16.7,
-      "limits": "Unlimited sessions, all 7 modes, up to 50 reference files per mode, custom modes",
+      "limits": "Unlimited sessions, all 7 modes, up to 50 documents per mode, custom modes",
       "notes": "Pro tier is $24/user/mo annual; default upsell target for individual operators"
     },
     {

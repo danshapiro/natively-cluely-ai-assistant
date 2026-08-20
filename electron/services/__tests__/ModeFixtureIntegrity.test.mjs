@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SENTINELS, loadReferenceFiles } from '../../../tests/utils/referenceFileFactory.mjs';
+import { SENTINELS, loadModeFixtureDocuments } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIX_ROOT = path.resolve(__dirname, '../../../tests/fixtures/modes');
@@ -20,7 +20,7 @@ const FIX_ROOT = path.resolve(__dirname, '../../../tests/fixtures/modes');
 describe('Fixture integrity — every declared sentinel exists in at least one fixture file', () => {
   for (const [mode, sentinels] of Object.entries(SENTINELS)) {
     test(`mode "${mode}": all sentinels are present in fixtures/modes/${mode}/`, () => {
-      const files = loadReferenceFiles(mode);
+      const files = loadModeFixtureDocuments(mode);
       const combined = files.map(f => f.content).join('\n');
       for (const [name, phrase] of Object.entries(sentinels)) {
         assert.ok(
@@ -37,14 +37,14 @@ describe('Fixture integrity — every declared sentinel exists in at least one f
   // mode folder. Skip it here.
   const isCoreMode = (name) => name !== 'custom';
 
-  test('every mode folder has 5 reference files', () => {
+  test('every mode folder has 5 document fixtures', () => {
     for (const modeDir of fs.readdirSync(FIX_ROOT)) {
       if (!isCoreMode(modeDir)) continue;
       const files = fs.readdirSync(path.join(FIX_ROOT, modeDir)).filter(n => !n.startsWith('.'));
       assert.equal(
         files.length,
         5,
-        `Mode "${modeDir}" should have exactly 5 reference files (got ${files.length}: ${files.join(', ')})`
+        `Mode "${modeDir}" should have exactly 5 document fixtures (got ${files.length}: ${files.join(', ')})`
       );
     }
   });
@@ -61,7 +61,7 @@ describe('Fixture integrity — every declared sentinel exists in at least one f
     }
   });
 
-  test('every custom-mode folder has exactly 5 reference files with ≥4 distinct extensions', () => {
+  test('every custom-mode folder has exactly 5 document fixtures with ≥4 distinct extensions', () => {
     const customRoot = path.join(FIX_ROOT, 'custom');
     if (!fs.existsSync(customRoot)) return;
     for (const customMode of fs.readdirSync(customRoot)) {
@@ -69,7 +69,7 @@ describe('Fixture integrity — every declared sentinel exists in at least one f
       assert.equal(
         files.length,
         5,
-        `Custom mode "${customMode}" should have exactly 5 reference files (got ${files.length}: ${files.join(', ')})`,
+        `Custom mode "${customMode}" should have exactly 5 document fixtures (got ${files.length}: ${files.join(', ')})`,
       );
       const exts = new Set(files.map(f => path.extname(f).toLowerCase()));
       assert.ok(

@@ -32,7 +32,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 
 import { runScenario, sqliteAvailable } from '../../../tests/utils/scenarioRunner.mjs';
-import { loadReferenceFiles, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
+import { loadModeFixtureDocuments, SENTINELS } from '../../../tests/utils/referenceFileFactory.mjs';
 
 const skip = !sqliteAvailable();
 const MODE_ID = 'mode_long';
@@ -60,7 +60,7 @@ function generateTranscript(corrected) {
 }
 
 function documents(contentOverride = null) {
-  return loadReferenceFiles('team-meet').map((f) => ({
+  return loadModeFixtureDocuments('team-meet').map((f) => ({
     modeId: MODE_ID,
     fileName: f.fileName,
     content: contentOverride ? contentOverride(f) : f.content,

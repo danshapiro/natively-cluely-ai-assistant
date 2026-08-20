@@ -7,22 +7,22 @@ import { VectorStore } from '../rag/VectorStore';
 import { EmbeddingPipeline } from '../rag/EmbeddingPipeline';
 import { DatabaseManager } from '../db/DatabaseManager';
 // Imported from the leaf module (not the ../llm barrel) to avoid a require cycle.
-import { classifyCustomContext, selectCustomContextForAnswer } from '../llm/customContextClassifier';
+import { classifyModeUserPrompt, selectModeUserPromptForAnswer } from '../llm/modeUserPromptClassifier';
 import type { AnswerType } from '../llm/AnswerPlanner';
 
 /**
  * Gate a raw user-authored context blob by answer type (Phase 3). Returns only
  * the chunks the answer type may see — sensitive chunks (salary/pricing/private
  * strategy) are dropped unless the answer is a sales or DM-advice answer (see
- * SENSITIVE_ALLOWED_TYPES in customContextClassifier.ts). When `answerType` is
+ * SENSITIVE_ALLOWED_TYPES in modeUserPromptClassifier.ts). When `answerType` is
  * undefined the full blob is returned unchanged (backward compatible). Returns
  * `{ text, sensitiveDropped }` so the caller can record safety telemetry.
  */
-function scopeCustomContext(raw: string, answerType?: AnswerType): { text: string; sensitiveDropped: boolean } {
+function scopeUserPromptText(raw: string, answerType?: AnswerType): { text: string; sensitiveDropped: boolean } {
     const trimmed = raw.trim();
     if (!trimmed || !answerType) return { text: trimmed, sensitiveDropped: false };
-    const classified = classifyCustomContext(trimmed);
-    const selection = selectCustomContextForAnswer(classified, answerType);
+    const classified = classifyModeUserPrompt(trimmed);
+    const selection = selectModeUserPromptForAnswer(classified, answerType);
     const sensitiveDropped = classified.sensitive.length > 0 && !selection.sensitiveIncluded;
     return { text: selection.included.map(c => c.text).join('\n'), sensitiveDropped };
 }
@@ -33,15 +33,15 @@ function scopeCustomContext(raw: string, answerType?: AnswerType): { text: strin
  * manager code never names the legacy classifier module directly.
  */
 export function scopeModePromptTextForAnswer(raw: string, answerType?: AnswerType): string {
-    return scopeCustomContext(raw, answerType).text;
+    return scopeUserPromptText(raw, answerType).text;
 }
 
 /**
  * A single mode document presented to prompt assembly. Task 3: the only
- * knowledge-source kind left is the shared document — custom-context retrieval
- * was removed entirely (the mode user prompt is pinned separately by
- * ModesManager.getActiveModeUserPrompt), and reference files were
- * superseded by deduped documents.
+ * knowledge-source kind left is the shared document — blob retrieval was
+ * removed entirely (the mode user prompt is pinned separately by
+ * ModesManager.getActiveModeUserPrompt). All mode grounding rides the
+ * deduped document tables.
  */
 export interface ModeKnowledgeSource {
     documentId: string;

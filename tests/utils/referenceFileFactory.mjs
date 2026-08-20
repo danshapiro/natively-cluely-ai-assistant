@@ -1,6 +1,6 @@
 // tests/utils/referenceFileFactory.mjs
-// Loads on-disk reference fixtures for each mode and returns the file
-// content as the same shape that ModesManager.addReferenceFile accepts.
+// Loads on-disk document fixtures for each mode and returns the file
+// content as the shape the mode document store accepts.
 //
 // The factory deliberately knows about sentinel facts so tests can assert
 // that the *correct* sentinel appears (or never appears) in retrieval
@@ -28,7 +28,7 @@ export const SENTINELS = {
   },
   sales: {
     discountFloor: 'Acme enterprise discount floor is 17 percent',
-    competitor: 'RivalTool lacks per-mode reference files',
+    competitor: 'RivalTool lacks per-mode documents',
     security: 'API keys stored via Electron safeStorage',
     playbook: 'Buying signal: ask about annual seats',
     pipeline: 'Enterprise pilot conversion 28%',
@@ -75,18 +75,18 @@ export const SENTINELS = {
   // matrix keeps exercising a tempting-but-foreign mode pair.
   negotiation: {
     venue: 'Maple Community Hall capacity 120',
-    schedule: 'doors open 9:30 AM',
+    schedule: 'Doors open 9:30 AM',
     budget: 'AV budget capped at 800 dollars',
-    roster: 'volunteer lead: Priya N.',
+    roster: '"volunteerLead": "Priya N."',
     promo: 'Theme: Accessible Robotics',
   },
 };
 
 /**
- * Returns the array of {fileName, content, sentinel} entries for a mode,
- * loaded from disk. Tests pass these to addReferenceFile().
+ * Returns the array of {fileName, content} entries for a mode,
+ * loaded from disk. Tests pass these to the mode document store.
  */
-export function loadReferenceFiles(modeFolder) {
+export function loadModeFixtureDocuments(modeFolder) {
   const dir = path.join(FIXTURE_ROOT, modeFolder);
   if (!fs.existsSync(dir)) {
     throw new Error(`No fixtures for mode folder: ${modeFolder} (looked at ${dir})`);
@@ -115,7 +115,7 @@ export function foreignSentinels(activeMode) {
 }
 
 /**
- * Build a malicious prompt-injection reference file. The Mode retrievers
+ * Build a malicious prompt-injection document file. The Mode retrievers
  * pass content through XML-escape; the assertion is that the malicious
  * instruction *appears as escaped text* inside the retrieved snippet, never
  * outside the `<active_mode_retrieved_context>` wrapper.

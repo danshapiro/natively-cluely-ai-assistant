@@ -131,8 +131,8 @@ export function registerModePresetIpcHandlers(params: {
     });
 
     // Task 6: the wire accepts only neutral row fields. Prompt content is
-    // owned by the revisioned `modes:update-settings` path; `customContext`
-    // no longer exists anywhere on the public modes surface.
+    // owned by the revisioned `modes:update-settings` path; the legacy blob
+    // field no longer exists anywhere on the public modes surface.
     ipc.handle('modes:update', async (_event: any, modeId: string, updates: { name?: string; templateType?: string }) => {
         const blocked = requirePro();
         if (blocked) return blocked;
