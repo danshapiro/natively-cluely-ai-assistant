@@ -616,6 +616,9 @@ export class ModeHybridRetriever {
             : MIN_COMBINED_SCORE * Math.min(1, queryWords.size / 5);
 
         let candidates: ChunkCandidate[] = [];
+        // Track the path that ACTUALLY produced results — provider readiness at return
+        // time says nothing about whether hybrid retrieval succeeded this call.
+        let retrievalUsedHybrid = false;
 
         // Try hybrid retrieval first, fall back to lexical-only
         if (this.isEmbeddingAvailable()) {
@@ -625,6 +628,7 @@ export class ModeHybridRetriever {
                 // transcript window is folded into the query text, transcript too.
                 const queryProvenance: ('documents' | 'transcript')[] = hasTranscript ? ['documents', 'transcript'] : ['documents'];
                 candidates = await this.performHybridRetrieval(allCandidates, queryWords, queryText, adaptiveThreshold, documents, queryProvenance);
+                retrievalUsedHybrid = true;
             } catch (error) {
                 console.warn('[ModeHybridRetriever] Hybrid retrieval failed, falling back to lexical:', error);
                 this.emitFallbackTelemetry({
@@ -675,8 +679,8 @@ export class ModeHybridRetriever {
                 trustLevel: 'untrusted_reference'
             })),
             formattedContext,
-            usedFallback: !this.isEmbeddingAvailable(),
-            usedHybrid: this.isEmbeddingAvailable(),
+            usedFallback: !retrievalUsedHybrid,
+            usedHybrid: retrievalUsedHybrid,
             documentCount: documents.length,
         };
     }

@@ -200,6 +200,40 @@ describe('ModeHybridRetriever', () => {
     assert.strictEqual(result.chunks[0].vectorScore, 0, 'Vector score should be 0 in fallback');
   });
 
+  test('hybrid throw → lexical catch path reports the path ACTUALLY used (usedHybrid=false / usedFallback=true)', async () => {
+    const { ModeHybridRetriever } = await loadRetriever();
+
+    // Provider READY but the embed round-trip throws mid-flight — the catch arm
+    // must run the lexical path AND report it; recomputing the flags from
+    // provider availability would emit usedHybrid=true ('rag_hit') even though
+    // the fallback ran.
+    mockEmbeddingPipeline.isReady = mock.fn(() => true);
+    mockEmbeddingPipeline.getEmbeddingForQuery = mock.fn(() => Promise.reject(new Error('embed boom')));
+    mockEmbeddingPipeline.getEmbeddings = mock.fn(() => Promise.reject(new Error('embed boom')));
+
+    const documents = [{
+      documentId: 'doc1',
+      modeId: 'mode1',
+      displayName: 'test.txt',
+      content: 'The truck protest blocked the interstate interchange overnight.',
+      createdAt: new Date().toISOString()
+    }];
+
+    const retriever = new ModeHybridRetriever(mockDb, mockVectorStore, mockEmbeddingPipeline, makeDocumentStore(documents));
+
+    const result = await retriever.retrieveForMode({
+      query: 'interstate protest truck',
+      modeId: 'mode1',
+      tokenBudget: 1000,
+      topK: 3
+    });
+
+    assert.ok(result.chunks.length > 0, 'lexical fallback still retrieves via FTS');
+    assert.strictEqual(result.usedHybrid, false, 'hybrid threw — the hybrid path was NOT used');
+    assert.strictEqual(result.usedFallback, true, 'the lexical catch path IS what produced the chunks');
+    assert.strictEqual(result.chunks[0].vectorScore, 0, 'vector score stays 0 on the fallback path');
+  });
+
   // Test 9: Combined score combines FTS + vector correctly
   test('Combined score combines FTS + vector correctly', async () => {
     const { ModeHybridRetriever } = await loadRetriever();
