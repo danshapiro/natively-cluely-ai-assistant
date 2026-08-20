@@ -65,8 +65,9 @@ describe('transcripts.end_timestamp_ms migration + round-trip', { skip: sqliteAv
 
   test('a legacy v19 DB migrates in place; existing rows keep NULL end', () => {
     // Minimal v19-shaped slice: transcripts without the end column. The modes
-    // table exists in every real v19 install (created by the v1 schema), so the
-    // fixture mirrors that — v21+ migrates modes.user_prompt over it.
+    // table exists in every real v19 install (created by the v11 schema
+    // migration), so the fixture mirrors that — v21+ migrates modes.user_prompt
+    // over it.
     db.exec(`
       CREATE TABLE meetings ( id TEXT PRIMARY KEY, title TEXT, start_time INTEGER, duration_ms INTEGER,
         summary_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP );
