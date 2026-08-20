@@ -253,13 +253,70 @@ export class ModeHybridRetriever {
             if (!Array.isArray(embeddings) || embeddings.length !== chunks.length) {
                 throw new Error(`batch embed returned ${embeddings?.length ?? 'none'} vectors for ${chunks.length} chunks`);
             }
+            // The embed await above is where a delete can interleave: if the
+            // last link vanished while embeddings were in flight, the prune
+            // already removed byte row + chunks + state — persisting now would
+            // resurrect orphaned content. better-sqlite3 is synchronous on one
+            // connection, so this check and the persist transaction below are
+            // atomic with respect to any repository delete.
+            if (this.isDocumentGone(doc.documentId)) {
+                this.emitStaleIndexAbort(doc, 'deleted_during_indexing');
+                this.chunkCache.delete(doc.documentId);
+                return;
+            }
             this.persistChunks(doc.documentId, chunks, embeddings, activeSpace);
             this.updateIndexState(doc.documentId, contentHash, chunks.length, 'ready', activeSpace);
         } catch (e) {
+            if (this.isDocumentGone(doc.documentId)) {
+                // Same staleness guard for the failure path: a failed stale job
+                // must not park chunk text or index state for a deleted document.
+                this.emitStaleIndexAbort(doc, 'deleted_during_failed_indexing');
+                this.chunkCache.delete(doc.documentId);
+                return;
+            }
             console.warn(`[ModeHybridRetriever] indexDocument failed for ${doc.displayName}:`, e instanceof Error ? e.message : e);
             // Keep the chunk text for lexical retrieval; mark failed for retry.
             this.persistChunks(doc.documentId, chunks, null, null);
             this.updateIndexState(doc.documentId, contentHash, chunks.length, 'failed', null);
+        }
+    }
+
+    /**
+     * True when the document no longer exists: byte row gone OR no link rows
+     * left (pruning only removes bytes/chunks/state once the last link is
+     * deleted, so a still-linked shared document must keep indexing normally).
+     * Fail-open on query errors so a degraded DB never blocks persistence.
+     */
+    private isDocumentGone(documentId: string): boolean {
+        try {
+            const row = this.db.prepare(`
+                SELECT 1 FROM documents d
+                WHERE d.id = ? AND EXISTS (SELECT 1 FROM mode_documents md WHERE md.document_id = d.id)
+                LIMIT 1
+            `).get(documentId);
+            return !row;
+        } catch {
+            return false;
+        }
+    }
+
+    /** Structured (JSONL/severity) abort record for stale indexing jobs — never a raw console line. */
+    private emitStaleIndexAbort(doc: ModeDocument, reason: string): void {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { telemetryService } = require('../telemetry/TelemetryService');
+            telemetryService.track({
+                name: 'mode_document_index_stale_abort',
+                modeId: doc.modeId,
+                status: 'error',
+                properties: {
+                    documentId: doc.documentId,
+                    reason,
+                    testRunId: process.env.IAGO_TELEMETRY_TEST_RUN_ID || undefined,
+                },
+            });
+        } catch {
+            // Telemetry must never block indexing.
         }
     }
 
