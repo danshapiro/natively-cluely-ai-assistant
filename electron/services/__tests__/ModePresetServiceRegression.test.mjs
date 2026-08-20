@@ -269,10 +269,37 @@ describe('ModePresetService regression coverage', () => {
     assert.equal('legacyTriggerConfig' in snapshot, false);
   });
 
-  test('seed migration backfills empty built-in dynamic actions from the preset', () => {
+  test('seed migration backfills built-in dynamic actions only when the key is ABSENT (legacy blob)', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
 
+    // A legacy saved blob (written before dynamicActions existed) carries no
+    // dynamicActions key at all — that is the migration case the backfill exists
+    // for.
+    const legacy = {
+      schemaVersion: 2,
+      modeKind: 'sales',
+      templateType: 'sales',
+      systemPrompt: 'old sales prompt',
+      userPrompt: '',
+    };
+    db.modes.push(salesRowWithSavedSettings(legacy));
+
+    const result = service.ensureSeeded();
+
+    assert.equal(result.complete, true);
+    const saved = JSON.parse(db.modes.find(row => row.id === 'mode_builtin_sales').settings_json);
+    assert.ok(saved.dynamicActions.some(action => action.type === 'pricing_objection'),
+      'absent dynamicActions on a built-in row must backfill from the factory preset');
+  });
+
+  test('an explicitly saved EMPTY dynamicActions array on a built-in mode is authoritative and survives restart seeding', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+
+    // The settings UI lets the user delete every jump-in trigger from a
+    // built-in mode; the save path persists `dynamicActions: []`. Startup's
+    // ensureSeeded() must not "heal" that back to the factory actions.
     db.modes.push(salesRowWithSavedSettings({
       schemaVersion: 2,
       modeKind: 'sales',
@@ -286,6 +313,7 @@ describe('ModePresetService regression coverage', () => {
 
     assert.equal(result.complete, true);
     const saved = JSON.parse(db.modes.find(row => row.id === 'mode_builtin_sales').settings_json);
-    assert.ok(saved.dynamicActions.some(action => action.type === 'pricing_objection'));
+    assert.deepEqual(saved.dynamicActions, [],
+      'explicitly saved empty dynamicActions is user data — never resurrect factory triggers over it');
   });
 });

@@ -88,14 +88,19 @@ export class ModePresetService {
                 currentPolicy.fastGateWindowSeconds !== transcriptPolicy.fastGateWindowSeconds ||
                 currentPolicy.answerContextWindowSeconds !== transcriptPolicy.answerContextWindowSeconds
             ));
-            const hasEmptySavedDynamicActions = Boolean(
+            // Migration-backfill discriminator: only a genuinely ABSENT
+            // dynamicActions key (a blob saved before the field existed) counts
+            // as missing migration data. An explicitly saved array — including
+            // `[]`, which is what the settings UI persists when the user deletes
+            // every jump-in trigger from a built-in mode — is authoritative user
+            // data and must survive restart seeding untouched.
+            const dynamicActionsAbsent = Boolean(
                 parsed.settings &&
-                Array.isArray((parsed.settings as any).dynamicActions) &&
-                (parsed.settings as any).dynamicActions.length === 0
+                !Array.isArray((parsed.settings as any).dynamicActions)
             );
             const shouldBackfillDynamicActions = Boolean(
                 classification.ownership === 'builtin' &&
-                hasEmptySavedDynamicActions &&
+                dynamicActionsAbsent &&
                 fallback.settings.dynamicActions.length > 0
             );
             if (!parsed.settings || shouldSyncTranscriptPolicy || shouldBackfillDynamicActions) {
