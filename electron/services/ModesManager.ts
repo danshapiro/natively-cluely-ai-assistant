@@ -422,15 +422,12 @@ export class ModesManager {
     }
 
     public deleteMode(id: string): void {
-        // Task 3: remove the mode's document links BEFORE the mode row goes away
-        // so unlinked shared documents (bytes + chunk/index rows) are pruned.
-        // Documents still linked from other modes survive untouched.
-        try {
-            const store = this.getModeContextRetriever().getDocumentStore();
-            for (const doc of store?.getModeDocuments(id) ?? []) {
-                store?.removeDocument(doc.id);
-            }
-        } catch { /* non-fatal — orphaned bytes are disk bloat, not correctness */ }
+        // Atomic end-to-end: DatabaseManager.deleteMode runs link removal +
+        // unlinked-document pruning + the mode-row delete in ONE transaction and
+        // throws on failure — the previous non-atomic pre-pass (separate store
+        // transaction per link, results ignored, failures swallowed) could
+        // strip documents while leaving the mode behind and still report
+        // success. Errors propagate so the IPC handler returns success:false.
         DatabaseManager.getInstance().deleteMode(id);
         this.invalidateActiveModeCache();
     }

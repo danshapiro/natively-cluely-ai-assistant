@@ -261,6 +261,33 @@ test('a pinned set over the total budget is refused by pin toggles, link creatio
   db.close();
 });
 
+test('DatabaseManager.deleteMode surfaces transaction failures and leaves every row intact', (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { db, dbPath, store, seedModes } = newDocumentFixture();
+  seedModes('mode_sales', 'mode_recruiting');
+
+  store.addDocument({ modeId: 'mode_sales', content: 'SALES ONLY DOC', displayName: 'only.md' });
+
+  // Fault injection: unlinked-document pruning blows up mid-transaction. (A bare
+  // DROP TABLE self-heals — the repository constructor re-creates it with IF NOT
+  // EXISTS — so corrupt the SHAPE instead: the table survives construction but
+  // the DELETE's document_id column does not exist.)
+  db.exec("DROP TABLE mode_document_index_state; CREATE TABLE mode_document_index_state (bogus TEXT)");
+
+  const dm = Object.create(DatabaseManager.prototype);
+  dm.db = db;
+  dm.dbPath = dbPath;
+  assert.throws(
+    () => dm.deleteMode('mode_sales'),
+    /document_id|no such column|no such table/i,
+    'a failed deletion must THROW so the IPC handler returns success:false',
+  );
+  // Single transaction → full rollback: mode row and its link both survive.
+  assert.ok(db.prepare('SELECT 1 FROM modes WHERE id = ?').get('mode_sales'), 'mode row intact after failed delete');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mode_documents WHERE mode_id = ?').get('mode_sales').n, 1, 'document link intact after failed delete');
+  db.close();
+});
+
 test('mode deletion removes mode_documents links and prunes unlinked documents even with foreign keys disabled', (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
   const { db, dbPath, store, seedModes } = newDocumentFixture();

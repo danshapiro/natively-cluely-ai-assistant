@@ -1341,30 +1341,30 @@ export class DatabaseManager {
 
     public deleteMode(id: string): void {
         if (!this.db) return;
-        try {
-            const db = this.db;
-            const hasDocumentLinks = Boolean(
-                db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_documents'").get(),
-            );
-            // Never rely on ON DELETE CASCADE alone: foreign-key enforcement
-            // may be unavailable on a connection, so document link removal and
-            // unlinked-document pruning are explicit and transactional.
-            const documentRepository = hasDocumentLinks ? new ModeDocumentRepository(db) : null;
-            const deleteModeTx = db.transaction(() => {
-                if (documentRepository) {
-                    const linkedDocumentIds = (db.prepare('SELECT document_id FROM mode_documents WHERE mode_id = ?').all(id) as any[])
-                        .map((row) => String(row.document_id));
-                    db.prepare('DELETE FROM mode_documents WHERE mode_id = ?').run(id);
-                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
-                    for (const documentId of linkedDocumentIds) documentRepository.pruneUnlinkedDocument(documentId);
-                } else {
-                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
-                }
-            });
-            deleteModeTx();
-        } catch (e) {
-            console.error('[DatabaseManager] deleteMode failed:', e);
-        }
+        const db = this.db;
+        const hasDocumentLinks = Boolean(
+            db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_documents'").get(),
+        );
+        // Never rely on ON DELETE CASCADE alone: foreign-key enforcement
+        // may be unavailable on a connection, so document link removal and
+        // unlinked-document pruning are explicit and transactional.
+        //
+        // Errors PROPAGATE: swallowing a failed transaction here would make the
+        // IPC handler report success on a deletion that never landed (and the
+        // 'modes' write would be the only surviving evidence either way).
+        const documentRepository = hasDocumentLinks ? new ModeDocumentRepository(db) : null;
+        const deleteModeTx = db.transaction(() => {
+            if (documentRepository) {
+                const linkedDocumentIds = (db.prepare('SELECT document_id FROM mode_documents WHERE mode_id = ?').all(id) as any[])
+                    .map((row) => String(row.document_id));
+                db.prepare('DELETE FROM mode_documents WHERE mode_id = ?').run(id);
+                db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+                for (const documentId of linkedDocumentIds) documentRepository.pruneUnlinkedDocument(documentId);
+            } else {
+                db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+            }
+        });
+        deleteModeTx();
     }
 
     public setActiveMode(id: string | null): void {
