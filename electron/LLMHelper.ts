@@ -58,7 +58,7 @@ import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, 
 // decision authoritative at this central execution choke-point.
 import type { StreamRouteOptions } from "./llm/streamContextPolicy"
 import { isPinnedDocumentBudgetError } from "./services/modes/ModeDocumentPrompt"
-import { buildManualModeContextPrefix } from "./llm/manualModeGrounding"
+import { buildManualModeContextPrefix, isManualModeGroundingError } from "./llm/manualModeGrounding"
 import type { TranscriptTurn } from "./llm/transcriptCleaner"
 import { deepVariableReplacer, getByPath, injectImageIntoMessages } from './utils/curlUtils';
 import curl2Json from "@bany/curl-to-json";
@@ -3650,7 +3650,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // blocks (never the provider system message), then PINNED mode documents
         // (non-truncatable; a pinned_document_budget_exceeded error propagates),
         // then query-retrieved unpinned documents (budget-raced so a slow
-        // embedder can never hang a manual answer).
+        // embedder can never hang a manual answer). Prompts + pinned documents
+        // are MANDATORY: grounding assembly failures propagate as coded
+        // manual_mode_grounding_* errors — a manual answer never ships
+        // silently ungrounded.
         const modePrefix = await buildManualModeContextPrefix({
           modes: modesMgr,
           query: message,
@@ -3659,9 +3662,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         });
         context = [modePrefix, context].filter(Boolean).join('\n\n');
       } catch (_modeErr: any) {
-        // Pinned-document budget violations must surface as explicit structured
-        // failures before any provider call — never logged-and-continued.
-        if (isPinnedDocumentBudgetError(_modeErr)) throw _modeErr;
+        // Structured grounding failures (budget overflow, assembly errors,
+        // pinned-document budget violations) must surface as explicit failures
+        // before any provider call — never logged-and-continued-ungounded.
+        if (isPinnedDocumentBudgetError(_modeErr) || isManualModeGroundingError(_modeErr)) throw _modeErr;
         console.warn('[LLMHelper] ModesManager injection failed (non-fatal):', _modeErr?.message);
       }
     }

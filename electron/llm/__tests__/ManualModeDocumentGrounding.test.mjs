@@ -59,6 +59,65 @@ describe('manual mode-document grounding (Task 8)', () => {
     assert.ok(idxPinned < idxRetrieved, 'pinned documents precede retrieved snippets');
   });
 
+  test('mode prompts are mandatory: near-cap prompts fail visibly, never dropped or sliced mid-block', async () => {
+    const { buildManualModeContextPrefix } = await import(pathToFileURL(modPath).href);
+    const modes = {
+      getActiveModeSystemPrompt: () => 'S'.repeat(59000),
+      getActiveModeUserPrompt: () => 'U'.repeat(5000),
+      buildPinnedActiveModeDocumentsBlock: () => '',
+      buildRetrievedActiveModeContextBlock: async () => '',
+    };
+    await assert.rejects(
+      () => buildManualModeContextPrefix({ modes, query: 'q' }),
+      /manual_mode_grounding_budget_exceeded/,
+      'mandatory material over the cap must surface as a visible error — the answer may not silently ship without the required mode user prompt',
+    );
+  });
+
+  test('mandatory material + a saturated prior transcript fails visibly (no silent prompt drop)', async () => {
+    const { buildManualModeContextPrefix } = await import(pathToFileURL(modPath).href);
+    const modes = {
+      getActiveModeSystemPrompt: () => 'SYS',
+      getActiveModeUserPrompt: () => 'USER_PROMPT_REQUIRED',
+      buildPinnedActiveModeDocumentsBlock: () => 'PINNED',
+      buildRetrievedActiveModeContextBlock: async () => 'RETRIEVED',
+    };
+    await assert.rejects(
+      () => buildManualModeContextPrefix({ modes, query: 'q', existingContextChars: 59990 }),
+      /manual_mode_grounding_budget_exceeded/,
+    );
+  });
+
+  test('a thrown failure while assembling mandatory material surfaces as a coded error — never an empty prefix', async () => {
+    const { buildManualModeContextPrefix } = await import(pathToFileURL(modPath).href);
+    const modes = {
+      getActiveModeSystemPrompt: () => { throw new Error('modes_snapshot_cache_corrupt'); },
+      getActiveModeUserPrompt: () => 'UP',
+      buildPinnedActiveModeDocumentsBlock: () => '',
+      buildRetrievedActiveModeContextBlock: async () => '',
+    };
+    await assert.rejects(
+      () => buildManualModeContextPrefix({ modes, query: 'q' }),
+      /manual_mode_grounding_failed/,
+      'an ungrounded manual answer is a contract violation — failures must be visible',
+    );
+  });
+
+  test('retrieval is budgeted from what mandatory material leaves (never fixed-budget over the cap)', async () => {
+    const { buildManualModeContextPrefix } = await import(pathToFileURL(modPath).href);
+    let seenBudget;
+    const modes = {
+      getActiveModeSystemPrompt: () => 'S'.repeat(30000),
+      getActiveModeUserPrompt: () => 'U'.repeat(26000),
+      buildPinnedActiveModeDocumentsBlock: () => 'P'.repeat(1000),
+      buildRetrievedActiveModeContextBlock: async ({ tokenBudget }) => { seenBudget = tokenBudget; return ''; },
+    };
+    const prefix = await buildManualModeContextPrefix({ modes, query: 'q' });
+    assert.match(prefix, /SSSS/);
+    assert.ok(seenBudget < 1800, `retrieval token budget must shrink to what remains after prompts+pinned, got ${seenBudget}`);
+    assert.ok(seenBudget > 0);
+  });
+
   test('a pinned-document budget failure propagates loudly (never silently dropped)', async () => {
     const { buildManualModeContextPrefix } = await import(pathToFileURL(modPath).href);
     const modes = {

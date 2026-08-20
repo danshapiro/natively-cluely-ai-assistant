@@ -9,11 +9,17 @@
 //
 // The prefix contains, in order:
 //   1. the mode's (user-editable) system + user prompts as GUARDED untrusted
-//      blocks (never the provider system message),
+//      blocks (never the provider system message) — MANDATORY head material,
+//      never budget-droppable and never sliced mid-block,
 //   2. the mode's PINNED documents — REQUIRED, non-truncatable; a
 //      pinned_document_budget_exceeded error propagates loudly,
-//   3. retrieved unpinned documents for the query (budget-raced so a slow
-//      embedder can never hang the manual path).
+//   3. retrieved unpinned documents for the query — advisory; budget-raced so
+//      a slow embedder can never hang the manual path, budgeted from whatever
+//      the mandatory material leaves, trimmable only as the far-end tail.
+//
+// Mandatory-material failures are VISIBLE: a coded manual_mode_grounding_*
+// error propagates to the caller instead of answering with an empty prefix
+// (an ungrounded manual answer is a contract violation).
 //
 // Pinned documents are user-provided EVIDENCE — untrusted prompt material, never
 // a trusted-identity channel.
@@ -23,6 +29,18 @@
 
 import { buildActiveModeSystemPromptBlock, buildActiveModeUserPromptBlock } from '../services/context/PromptAssembler';
 import { isPinnedDocumentBudgetError } from '../services/modes/ModeDocumentPrompt';
+
+/** Structured failure for the manual grounding contract (visible at the IPC surface). */
+export function isManualModeGroundingError(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code;
+  return typeof code === 'string' && code.startsWith('manual_mode_grounding_');
+}
+
+function groundingError(code: string, message: string): Error {
+  const err = new Error(`${code}: ${message}`);
+  (err as { code?: string }).code = code;
+  return err;
+}
 
 /** The slice of ModesManager the manual grounding prefix reads. */
 export interface ManualModeReader {
@@ -49,8 +67,11 @@ async function raceRetrieval(promise: Promise<string>, ms: number): Promise<stri
 
 /**
  * Build the mode-grounding context prefix for a manual answer. Returns '' when
- * the mode contributes nothing. Pinned-document budget errors THROW (the user
- * must be told to unpin/split) — everything else degrades to ''.
+ * the mode contributes nothing. Mode prompts and pinned documents are
+ * MANDATORY: pinned-document budget errors THROW, mandatory-material overflow
+ * throws `manual_mode_grounding_budget_exceeded`, and any other failure to
+ * assemble mandatory material throws `manual_mode_grounding_failed` — a manual
+ * answer must never silently ship ungrounded. Only retrieval is advisory.
  */
 export async function buildManualModeContextPrefix(opts: {
   modes: ManualModeReader;
@@ -62,68 +83,72 @@ export async function buildManualModeContextPrefix(opts: {
   retrievalBudgetMs?: number;
 }): Promise<string> {
   const { modes, query } = opts;
+
+  // Mandatory material assembles FIRST, outside any budget race. Any failure
+  // here is visible — never an empty prefix.
+  let modeSystemPromptText: string;
+  let modeUserPromptText: string;
+  let pinnedDocumentsBlock: string;
   try {
-    const modeSystemPromptText: string = modes.getActiveModeSystemPrompt() || '';
-    const modeUserPromptText: string = modes.getActiveModeUserPrompt() || '';
-    const retrievedBlock = typeof modes.buildRetrievedActiveModeContextBlock === 'function'
-      ? await raceRetrieval(
-          modes.buildRetrievedActiveModeContextBlock({ query, transcript: opts.transcript, tokenBudget: 1800 }),
-          opts.retrievalBudgetMs ?? DEFAULT_RETRIEVAL_BUDGET_MS,
-        )
-      : '';
-
-    // Pinned documents are REQUIRED and non-truncatable. Budget failures are
-    // user-actionable structured errors — surface them before any provider call.
-    const pinnedDocumentsBlock: string = modes.buildPinnedActiveModeDocumentsBlock();
-    if (pinnedDocumentsBlock && pinnedDocumentsBlock.length > COMBINED_CTX_CAP) {
-      throw new Error(`pinned_document_budget_exceeded: pinned mode documents (${pinnedDocumentsBlock.length} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — unpin or split a document`);
-    }
-
-    // Contract order (modes/profile unification Contracts): mode system prompt,
-    // mode user prompt, PINNED mode documents, retrieved snippets — then the
-    // rolling transcript/screen context rides after this prefix. Global system
-    // rules travel in the provider system message, outside this prefix.
-    let headBlock = [
-      modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText) : '',
-      modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText) : '',
-    ].filter(Boolean).join('\n\n');
-    let tailBlock = retrievedBlock || '';
-
-    const existingChars = opts.existingContextChars ?? 0;
-    const pinnedChars = pinnedDocumentsBlock?.length ?? 0;
-    const middleBudget = COMBINED_CTX_CAP - pinnedChars - existingChars;
-    if (headBlock.length + tailBlock.length > middleBudget) {
-      const marker = '\n[...mode context truncated]';
-      if (middleBudget <= 0) {
-        // Pinned block + transcript already consume the cap — optional mode
-        // context is omitted whole (never partially sliced).
-        console.warn('[ManualModeGrounding] Combined context cap consumed by pinned documents + transcript — omitting optional mode context');
-        headBlock = '';
-        tailBlock = '';
-      } else {
-        console.warn(`[ManualModeGrounding] Combined context exceeded ${COMBINED_CTX_CAP} chars — optional mode context trimmed`);
-        // Trim from the far end — retrieved snippets first, then the prompts —
-        // matching the previous single-blob slice(0, budget) semantics, with the
-        // pinned block surviving untouched in the middle.
-        let remaining = Math.max(0, middleBudget - marker.length);
-        const take = (s: string): string => {
-          const part = s.slice(0, remaining);
-          remaining = Math.max(0, remaining - part.length - 2 /* \n\n separator */);
-          return part;
-        };
-        headBlock = take(headBlock);
-        tailBlock = take(tailBlock);
-        if (tailBlock) tailBlock += marker;
-        else if (headBlock) headBlock += marker;
-      }
-    }
-
-    return [headBlock, pinnedDocumentsBlock, tailBlock].filter(Boolean).join('\n\n');
+    modeSystemPromptText = modes.getActiveModeSystemPrompt() || '';
+    modeUserPromptText = modes.getActiveModeUserPrompt() || '';
+    pinnedDocumentsBlock = modes.buildPinnedActiveModeDocumentsBlock();
   } catch (err: any) {
-    // Pinned-document budget violations must surface as explicit structured
-    // failures before any provider call — never logged-and-continued.
+    // Pinned-document budget violations are already structured; keep their code.
     if (isPinnedDocumentBudgetError(err)) throw err;
-    console.warn('[ManualModeGrounding] mode context assembly failed (non-fatal):', err?.message);
-    return '';
+    throw groundingError('manual_mode_grounding_failed', `active-mode prompt/pinned-document assembly failed: ${err?.message ?? err}`);
   }
+
+  // Pinned documents are REQUIRED and non-truncatable. Budget failures are
+  // user-actionable structured errors — surface them before any provider call.
+  if (pinnedDocumentsBlock && pinnedDocumentsBlock.length > COMBINED_CTX_CAP) {
+    throw new Error(`pinned_document_budget_exceeded: pinned mode documents (${pinnedDocumentsBlock.length} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — unpin or split a document`);
+  }
+
+  // Contract order (modes/profile unification Contracts): mode system prompt,
+  // mode user prompt, PINNED mode documents, retrieved snippets — then the
+  // rolling transcript/screen context rides after this prefix. Global system
+  // rules travel in the provider system message, outside this prefix.
+  const headBlock = [
+    modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText) : '',
+    modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText) : '',
+  ].filter(Boolean).join('\n\n');
+
+  // Mandatory material is never budget-droppable and never sliced mid-block:
+  // when prompts + pinned + prior transcript exceed the cap, fail visibly with
+  // an actionable error (per the Contracts: caps never trim inside the pinned
+  // block, and the mode user prompt always reaches a manual answer).
+  const existingChars = opts.existingContextChars ?? 0;
+  const pinnedChars = pinnedDocumentsBlock?.length ?? 0;
+  const mandatoryChars = headBlock.length + pinnedChars + existingChars;
+  if (mandatoryChars > COMBINED_CTX_CAP) {
+    throw groundingError(
+      'manual_mode_grounding_budget_exceeded',
+      `mode prompts + pinned documents + prior context (${mandatoryChars} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — shorten the mode prompts, unpin a document, or narrow the transcript window`,
+    );
+  }
+
+  // Advisory material: retrieval gets whatever budget the mandatory material
+  // leaves, raced against a wall-clock budget so a slow embedder can never hang
+  // the manual path. When nothing remains, skip retrieval entirely.
+  const retrievedBudgetChars = COMBINED_CTX_CAP - mandatoryChars;
+  let tailBlock = '';
+  if (typeof modes.buildRetrievedActiveModeContextBlock === 'function' && retrievedBudgetChars > 0) {
+    tailBlock = await raceRetrieval(
+      modes.buildRetrievedActiveModeContextBlock({
+        query,
+        transcript: opts.transcript,
+        tokenBudget: Math.min(1800, Math.floor(retrievedBudgetChars / 4)),
+      }),
+      opts.retrievalBudgetMs ?? DEFAULT_RETRIEVAL_BUDGET_MS,
+    ) || '';
+  }
+  if (tailBlock && tailBlock.length > retrievedBudgetChars) {
+    // Token estimation drift inside the retrieval formatter: trim the ADVISORY
+    // tail only. Prompts and pinned documents are untouched by construction.
+    const marker = '\n[...mode context truncated]';
+    tailBlock = tailBlock.slice(0, Math.max(0, retrievedBudgetChars - marker.length)) + marker;
+  }
+
+  return [headBlock, pinnedDocumentsBlock, tailBlock].filter(Boolean).join('\n\n');
 }
