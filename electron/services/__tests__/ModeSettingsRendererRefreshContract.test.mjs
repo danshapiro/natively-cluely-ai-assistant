@@ -314,6 +314,56 @@ test('flush drains an already in-flight save and any queued retry before resolvi
   assert.equal(queue.hasPendingOrInFlight('m1'), false, 'nothing left pending after a successful drain');
 });
 
+// ── 1e+. Permanent-failure propagation: a failed flush must REJECT so a
+// dependent duplicate / mode switch aborts instead of proceeding on stale data.
+
+test('a permanent save failure rejects the flush: a dependent duplicate never proceeds', async () => {
+  const { queue, calls } = makeQueueHarness({
+    updateImpl: async () => ({ success: false, error: 'disk_full' }),
+  });
+  queue.setKnownRevision('mA', 2);
+  queue.queuePatch('mA', { userPrompt: 'unsaved edit' });
+
+  const order = [];
+  const duplicateFlow = (async () => {
+    await queue.flushAllModeSettingsPatches('mA');
+    order.push('duplicate');
+  })();
+  await assert.rejects(duplicateFlow, /disk_full/, 'flush must reject on permanent save failure');
+  assert.deepEqual(order, [], 'duplicate must not proceed after a failed flush');
+  assert.deepEqual(calls.errors, [{ modeId: 'mA', error: 'disk_full' }], 'renderer error listener still fired');
+});
+
+test('a thrown save transport rejects the flush the same way', async () => {
+  const { queue, calls } = makeQueueHarness({
+    updateImpl: async () => { throw new Error('ipc_channel_closed'); },
+  });
+  queue.setKnownRevision('mB', 1);
+  queue.queuePatch('mB', { systemPrompt: 's' });
+
+  const order = [];
+  const switchFlow = (async () => {
+    await queue.flushAllModeSettingsPatches('mB');
+    order.push('switch');
+  })();
+  await assert.rejects(switchFlow, /ipc_channel_closed/);
+  assert.deepEqual(order, [], 'mode switch must not proceed after a failed flush');
+  assert.deepEqual(calls.errors, [{ modeId: 'mB', error: 'ipc_channel_closed' }]);
+});
+
+test('persistent conflicts past the retry bound reject the flush instead of silently resolving', async () => {
+  const { queue, calls } = makeQueueHarness({
+    updateImpl: async () => ({ success: false, conflict: true }),
+    getImpl: async () => ({ success: true, revision: 42 }),
+  });
+  queue.setKnownRevision('mC', 1);
+  queue.queuePatch('mC', { userPrompt: 'x' });
+
+  await assert.rejects(queue.flushAllModeSettingsPatches('mC'), /settings_save_conflict/);
+  assert.equal(calls.update.length, 4, 'initial save + bounded conflict retries, then failure surfaces');
+  assert.deepEqual(calls.errors.at(-1), { modeId: 'mC', error: 'settings_save_conflict' });
+});
+
 // ── 2. Runtime refresh through the real settings path ──────────────────────
 
 class StubLLMHelper {

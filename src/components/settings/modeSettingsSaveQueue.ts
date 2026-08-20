@@ -20,7 +20,9 @@
  *  - Saves serialize per mode; a flush awaits an already in-flight save and
  *    then drains queued retries/edits before resolving, so callers can
  *    `await flushAllModeSettingsPatches(modeId)` before duplicating the mode
- *    or selecting a different one.
+ *    or selecting a different one. A PERMANENT failure (transport throw,
+ *    non-conflict failure, conflict-retry exhaustion) REJECTS the flush so
+ *    the dependent action aborts instead of proceeding on stale data.
  *
  * The module is intentionally framework-free (window.electronAPI-shaped deps
  * are injected) so the contract is exercised directly by
@@ -80,7 +82,13 @@ export interface ModeSettingsSaveQueue {
     setKnownRevision: (modeId: string, revision: number | undefined) => void;
     getKnownRevision: (modeId: string) => number | undefined;
     queuePatch: (modeId: string, patch: ModeSettingsPatch) => void;
-    /** Awaits any in-flight save for modeId, then drains queued patches/retries. Never rejects. */
+    /**
+     * Awaits any in-flight save for modeId, then drains queued patches/retries.
+     * REJECTS when a save permanently fails (transport throw, non-conflict
+     * failure result, or conflict-retry exhaustion) so dependent actions —
+     * mode duplicate, mode switch — abort instead of proceeding on stale data.
+     * The renderer error listener (onError) still fires first.
+     */
     flushModeSettingsPatch: (modeId: string) => Promise<void>;
     /** Alias for flushModeSettingsPatch (the flush IS a full drain). */
     flushAllModeSettingsPatches: (modeId: string) => Promise<void>;
@@ -121,7 +129,7 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
     const clearTimer = deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as never));
 
     const pendingPatches = new Map<string, ModeSettingsPatch>();
-    const inFlightSaves = new Map<string, Promise<void>>();
+    const inFlightSaves = new Map<string, Promise<{ error?: string }>>();
     const latestRevisionByMode = new Map<string, number | undefined>();
     const debounceTimers = new Map<string, unknown>();
 
@@ -141,9 +149,10 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
         for (;;) {
             const existingSave = inFlightSaves.get(modeId);
             if (existingSave) {
-                try {
-                    await existingSave;
-                } catch { /* saves never reject; defensive only */ }
+                const outcome = await existingSave;
+                // A waiter on an in-flight save observes the same failure the
+                // originator does — a failed save never looks like a clean flush.
+                if (outcome && outcome.error) throw new Error(outcome.error);
                 continue;
             }
 
@@ -151,19 +160,24 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
             if (!patch || Object.keys(patch).length === 0) return;
             pendingPatches.delete(modeId);
 
-            const savePromise = (async () => {
+            // The internal save promise resolves with `{ error }` instead of
+            // rejecting so concurrent flush waiters always observe a settled
+            // in-flight save; the PUBLIC flush then rejects, so a caller that
+            // awaits before duplicating/switching cannot proceed on stale data.
+            const savePromise = (async (): Promise<{ error?: string }> => {
                 const revision = latestRevisionByMode.get(modeId);
                 let result: ModeSettingsSaveResult;
                 try {
                     result = await deps.updateSettings(modeId, patch, revision);
                 } catch (e) {
-                    reportError(modeId, (e as Error)?.message ?? 'settings_save_failed');
-                    return;
+                    const message = (e as Error)?.message ?? 'settings_save_failed';
+                    reportError(modeId, message);
+                    return { error: message };
                 }
                 if (result.conflict) {
                     if (conflictRetries >= MAX_CONFLICT_RETRIES_PER_FLUSH) {
                         reportError(modeId, 'settings_save_conflict');
-                        return;
+                        return { error: 'settings_save_conflict' };
                     }
                     conflictRetries += 1;
                     try {
@@ -172,22 +186,25 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
                             latestRevisionByMode.set(modeId, fresh.revision);
                         }
                     } catch (e) {
-                        reportError(modeId, (e as Error)?.message ?? 'settings_load_failed');
-                        return;
+                        const message = (e as Error)?.message ?? 'settings_load_failed';
+                        reportError(modeId, message);
+                        return { error: message };
                     }
                     // Requeue the failed patch UNDERNEATH newer local pending
                     // fields so a user's later same-field edit wins over the
                     // stale failed write.
                     const newerPending = pendingPatches.get(modeId) ?? {};
                     pendingPatches.set(modeId, mergeModeSettingsPatch(patch, newerPending));
-                    return;
+                    return {};
                 }
                 if (result.success) {
                     latestRevisionByMode.set(modeId, result.revision);
                     reportApplied(modeId, result);
-                    return;
+                    return {};
                 }
-                reportError(modeId, result.error ?? 'settings_save_failed');
+                const message = result.error ?? 'settings_save_failed';
+                reportError(modeId, message);
+                return { error: message };
             })().finally(() => {
                 if (inFlightSaves.get(modeId) === savePromise) {
                     inFlightSaves.delete(modeId);
@@ -195,9 +212,8 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
             });
 
             inFlightSaves.set(modeId, savePromise);
-            try {
-                await savePromise;
-            } catch { /* saves never reject; defensive only */ }
+            const outcome = await savePromise;
+            if (outcome.error) throw new Error(outcome.error);
 
             if (!pendingPatches.has(modeId)) return;
         }
@@ -222,8 +238,10 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
             clearDebounce(modeId);
             debounceTimers.set(modeId, setTimer(() => {
                 debounceTimers.delete(modeId);
-                // The flush loop owns all error surfacing; it never rejects.
-                void flushModeSettingsPatch(modeId);
+                // The flush loop owns all error surfacing via onError; the
+                // rejection contract exists for explicit flush awaiters
+                // (duplicate/switch), not for the debounce fire-and-forget.
+                void flushModeSettingsPatch(modeId).catch(() => {});
             }, debounceMs));
         },
         flushModeSettingsPatch,

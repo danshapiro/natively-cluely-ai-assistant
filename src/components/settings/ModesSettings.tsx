@@ -415,9 +415,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         const modeId = selectedModeRef.current.id;
         queueSettingsPatch(modeId, { systemPrompt: value });
         // The debounced queue settles shortly after; clear the indicator on it.
-        void saveQueue.flushModeSettingsPatch(modeId).then(() => {
-            if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false);
-        });
+        void saveQueue.flushModeSettingsPatch(modeId).then(
+            () => { if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false); },
+            () => { if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false); }, // failure already surfaced via onError
+        );
     };
 
     const handleResetMode = async () => {
@@ -501,9 +502,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         setSavingUserPrompt(true);
         const modeId = selectedModeRef.current.id;
         queueSettingsPatch(modeId, { userPrompt: value });
-        void saveQueue.flushModeSettingsPatch(modeId).then(() => {
-            if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false);
-        });
+        void saveQueue.flushModeSettingsPatch(modeId).then(
+            () => { if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false); },
+            () => { if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false); }, // failure already surfaced via onError
+        );
     };
 
     /** Flush the pending queue for the previous mode BEFORE switching, so a queued patch for mode A can never land on mode B. */
@@ -513,13 +515,17 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             // Await/serialize the pending flush before reselecting: selection
             // only changes after mode A's queued patches have been written, so
             // a later keystroke on mode B can never interleave with mode A's
-            // in-flight flush.
+            // in-flight flush. A permanently failed flush BLOCKS the switch —
+            // proceeding would navigate away from unsaved edits that never
+            // landed.
             void (async () => {
                 try {
                     await saveQueue.flushAllModeSettingsPatches(previousId);
-                } finally {
-                    setSelectedModeId(nextModeId);
+                } catch (e) {
+                    setError(e instanceof Error ? e.message : 'settings_save_failed');
+                    return;
                 }
+                setSelectedModeId(nextModeId);
             })();
             return;
         }
@@ -533,7 +539,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         try {
             const sourceId = selectedMode.id;
             // Flush pending edits and refetch so the duplicate copies the LATEST saved state.
-            await saveQueue.flushAllModeSettingsPatches(sourceId);
+            // A permanently failed flush must abort the duplication — otherwise
+            // the copy silently picks up stale settings and the original's edits
+            // are nowhere.
+            try {
+                await saveQueue.flushAllModeSettingsPatches(sourceId);
+            } catch (flushErr) {
+                setError(flushErr instanceof Error ? flushErr.message : 'settings_save_failed');
+                return;
+            }
             await API()?.modesGetSettings?.(sourceId).then(result => {
                 if (result?.success && result.revision !== undefined) {
                     saveQueue.setKnownRevision(sourceId, result.revision);
