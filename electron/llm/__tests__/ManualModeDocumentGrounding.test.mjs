@@ -43,6 +43,20 @@ describe('manual mode-document grounding (Task 8)', () => {
     // never a trusted-identity channel.
     assert.doesNotMatch(prefix, /TRUSTED_PROFILE|candidate_profile|candidate_identity_fact|profile_tree/);
     assert.match(prefix, /<active_mode_user_prompt>[\s\S]*MANUAL_MODE_USER_PROMPT_SENTINEL/, 'mode prompt travels as a guarded active-mode block');
+
+    // Contract order (modes-profile unification Contracts): global system rules
+    // (provider system message, outside this prefix), then mode system prompt,
+    // mode user prompt, pinned mode documents, retrieved snippets — the rolling
+    // transcript/screen context rides AFTER this prefix (proved in the
+    // 'prior context' test below).
+    const idxSystem = prefix.indexOf('MANUAL_MODE_SYSTEM_PROMPT_SENTINEL');
+    const idxUser = prefix.indexOf('MANUAL_MODE_USER_PROMPT_SENTINEL');
+    const idxPinned = prefix.indexOf('PINNED_MANUAL_MODE_DOC_SENTINEL');
+    const idxRetrieved = prefix.indexOf('RETRIEVED_MANUAL_MODE_DOC_SENTINEL');
+    assert.ok(idxSystem > -1 && idxUser > -1 && idxPinned > -1 && idxRetrieved > -1, 'all four blocks present');
+    assert.ok(idxSystem < idxUser, 'mode system prompt precedes mode user prompt');
+    assert.ok(idxUser < idxPinned, 'mode user prompt precedes pinned documents');
+    assert.ok(idxPinned < idxRetrieved, 'pinned documents precede retrieved snippets');
   });
 
   test('a pinned-document budget failure propagates loudly (never silently dropped)', async () => {
@@ -81,6 +95,8 @@ describe('manual mode-document grounding (Task 8)', () => {
     const prefix = await buildManualModeContextPrefix({ modes, query: 'q', transcript: 'PRIOR_TRANSCRIPT_SENTINEL' });
     const full = [prefix, 'PRIOR_TRANSCRIPT_SENTINEL'].filter(Boolean).join('\n\n');
     assert.ok(full.indexOf('PINNED') < full.indexOf('PRIOR_TRANSCRIPT_SENTINEL'), 'pinned documents precede the rolling transcript context');
+    assert.ok(full.indexOf('RETRIEVED') < full.indexOf('PRIOR_TRANSCRIPT_SENTINEL'), 'retrieved snippets precede the rolling transcript context');
+    assert.ok(full.indexOf('UP') < full.indexOf('PINNED'), 'mode prompt precedes pinned documents');
     assert.match(prefix, /RETRIEVED/);
   });
 });

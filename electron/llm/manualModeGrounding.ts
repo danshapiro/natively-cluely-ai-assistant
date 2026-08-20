@@ -79,29 +79,46 @@ export async function buildManualModeContextPrefix(opts: {
       throw new Error(`pinned_document_budget_exceeded: pinned mode documents (${pinnedDocumentsBlock.length} chars) exceed the manual context cap (${COMBINED_CTX_CAP} chars) — unpin or split a document`);
     }
 
-    const promptBlocks = [
+    // Contract order (modes/profile unification Contracts): mode system prompt,
+    // mode user prompt, PINNED mode documents, retrieved snippets — then the
+    // rolling transcript/screen context rides after this prefix. Global system
+    // rules travel in the provider system message, outside this prefix.
+    let headBlock = [
       modeSystemPromptText ? buildActiveModeSystemPromptBlock(modeSystemPromptText) : '',
       modeUserPromptText ? buildActiveModeUserPromptBlock(modeUserPromptText) : '',
-      retrievedBlock || '',
     ].filter(Boolean).join('\n\n');
+    let tailBlock = retrievedBlock || '';
 
     const existingChars = opts.existingContextChars ?? 0;
     const pinnedChars = pinnedDocumentsBlock?.length ?? 0;
-    let optionalMiddle = promptBlocks;
     const middleBudget = COMBINED_CTX_CAP - pinnedChars - existingChars;
-    if (optionalMiddle.length > middleBudget) {
+    if (headBlock.length + tailBlock.length > middleBudget) {
+      const marker = '\n[...mode context truncated]';
       if (middleBudget <= 0) {
         // Pinned block + transcript already consume the cap — optional mode
-        // retrieval is omitted whole (never partially sliced).
+        // context is omitted whole (never partially sliced).
         console.warn('[ManualModeGrounding] Combined context cap consumed by pinned documents + transcript — omitting optional mode context');
-        optionalMiddle = '';
+        headBlock = '';
+        tailBlock = '';
       } else {
         console.warn(`[ManualModeGrounding] Combined context exceeded ${COMBINED_CTX_CAP} chars — optional mode context trimmed`);
-        optionalMiddle = optionalMiddle.slice(0, middleBudget) + '\n[...mode context truncated]';
+        // Trim from the far end — retrieved snippets first, then the prompts —
+        // matching the previous single-blob slice(0, budget) semantics, with the
+        // pinned block surviving untouched in the middle.
+        let remaining = Math.max(0, middleBudget - marker.length);
+        const take = (s: string): string => {
+          const part = s.slice(0, remaining);
+          remaining = Math.max(0, remaining - part.length - 2 /* \n\n separator */);
+          return part;
+        };
+        headBlock = take(headBlock);
+        tailBlock = take(tailBlock);
+        if (tailBlock) tailBlock += marker;
+        else if (headBlock) headBlock += marker;
       }
     }
 
-    return [pinnedDocumentsBlock, optionalMiddle].filter(Boolean).join('\n\n');
+    return [headBlock, pinnedDocumentsBlock, tailBlock].filter(Boolean).join('\n\n');
   } catch (err: any) {
     // Pinned-document budget violations must surface as explicit structured
     // failures before any provider call — never logged-and-continued.
