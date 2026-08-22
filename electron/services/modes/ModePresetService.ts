@@ -288,7 +288,7 @@ export class ModePresetService {
         if (!row) return { success: false, error: 'mode_not_found' };
         const preset = presetId ? getFactoryPreset(presetId) : this.findPresetForRow(row);
         const settings = clonePresetToModeSettings(preset);
-        return this.db.applyModeSettingsMutation({
+        const result = this.db.applyModeSettingsMutation({
             modeId,
             settingsJson: JSON.stringify(settings),
             userPrompt: settings.userPrompt,
@@ -297,6 +297,14 @@ export class ModePresetService {
             presetId: preset.id,
             presetVersion: preset.version,
         });
+        if (result.success) {
+            // Same discipline as the template-change path: the runtime adapter
+            // prefers nonempty persisted note-section rows over
+            // settings.summarySections, so leaving customized rows behind would
+            // keep them active despite the reset.
+            this.replaceNoteSections(modeId, settings.summarySections);
+        }
+        return result;
     }
 
     public exportMode(modeId: string): ModeExportPayload {

@@ -316,4 +316,29 @@ describe('ModePresetService regression coverage', () => {
     assert.deepEqual(saved.dynamicActions, [],
       'explicitly saved empty dynamicActions is user data — never resurrect factory triggers over it');
   });
+
+  test('resetToPreset replaces persisted note-section rows with the preset summary sections', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    const presetTitles = ['Scene state', 'Rulings and consequences', 'NPCs and secrets', 'Pacing and next beats'];
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), presetTitles,
+      'createFromPreset seeds the preset sections as rows (test precondition)');
+
+    // The user customized the note section rows post-creation. The runtime
+    // adapter prefers nonempty note-section rows over settings.summarySections,
+    // so the custom row is what meeting summaries use.
+    db.deleteAllNoteSections(mode.id);
+    db.addNoteSection({ id: 'custom-1', modeId: mode.id, title: 'My Custom Loot Tracker', description: 'custom', sortOrder: 0 });
+    assert.deepEqual(service.getRuntimeSnapshot(mode.id).summarySections.map(s => s.title), ['My Custom Loot Tracker'],
+      'customized rows drive the runtime summary sections before reset (test precondition)');
+
+    const result = service.resetToPreset(mode.id);
+    assert.equal(result.success, true);
+
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), presetTitles,
+      'reset must replace the persisted note-section rows exactly like a template change — otherwise the runtime keeps the customized sections');
+    assert.deepEqual(service.getRuntimeSnapshot(mode.id).summarySections.map(s => s.title), presetTitles,
+      'the runtime snapshot must re-resolve to the preset sections after reset');
+  });
 });
