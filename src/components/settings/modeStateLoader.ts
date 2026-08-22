@@ -54,3 +54,36 @@ export function createModeStateLoader(api: ModeStateLoaderApi, sink: ModeStateLo
         },
     };
 }
+
+/** Minimal structural mode-row shape needed to re-drive the editor state load. */
+export interface ModeRowLike {
+    id: string;
+}
+
+export interface ReloadSelectedModeAfterMutationOpts<T extends ModeRowLike> {
+    /** Refreshes the mode list and resolves with the fresh rows (undefined on failure). */
+    refreshModes: () => Promise<T[] | undefined | null>;
+    /** The exact same full editor-state load a mode selection change drives. */
+    loadModeState: (mode: T) => void;
+}
+
+/**
+ * After a wholesale settings mutation of the CURRENTLY selected mode (template
+ * change or preset reset), the selection effect never re-fires — selectedModeId
+ * is unchanged — so without this the editor keeps showing the PREVIOUS template's
+ * saved prompts / trigger config / transcript policy / dynamic actions /
+ * validation warnings / note sections, and later edits can write those stale
+ * values back over the new preset rows. This re-runs exactly the state-loading
+ * path a mode switch uses, fed with the fresh post-mutation mode row. Returns
+ * false when the mode vanished (e.g. deleted concurrently) — no load driven.
+ */
+export async function reloadSelectedModeAfterMutation<T extends ModeRowLike>(
+    modeId: string,
+    opts: ReloadSelectedModeAfterMutationOpts<T>,
+): Promise<boolean> {
+    const modes = await opts.refreshModes();
+    const fresh = (modes ?? []).find(m => m.id === modeId);
+    if (!fresh) return false;
+    opts.loadModeState(fresh);
+    return true;
+}

@@ -1,0 +1,202 @@
+// electron/services/__tests__/ModeSameModeEditorRefresh.test.mjs
+//
+// Delta-round-5 finding (ModesSettings.tsx): a template change
+// (handleSaveTemplate) or preset reset (handleResetMode) replaces the mode's
+// COMPLETE saved settings and note-section rows — but the success path only
+// called fetchModes(). The editor state-loading effect is keyed solely on
+// selectedModeId (unchanged for a same-mode mutation), so system/user prompts,
+// trigger configuration, transcript policy, dynamic actions, validation
+// warnings, documents and note sections stayed from the PREVIOUS template —
+// and a later edit could write those stale values back over the new preset.
+//
+// The fix re-drives the SAME full state-loading path a mode switch uses (the
+// modeStateLoader seam), fed with the fresh post-mutation mode row, via
+// reloadSelectedModeAfterMutation(). The reset handler's old partial inline
+// reload (prompts/transcript policy/dynamic actions only — never trigger
+// config, warnings, note sections, or documents) is removed entirely.
+//
+// Behavioral: emulates the ModesSettings wiring exactly — the sink callbacks
+// mirror the component's onSwitch/onDocuments/onNoteSections/onSettings state
+// setters, and loadModeState mirrors the component callback (row name/template
+// capture + loader.load) — driving the REAL createModeStateLoader and the REAL
+// reloadSelectedModeAfterMutation seam (modeStateLoader.ts, transpiled and
+// required as CJS; precedent: ModeSettingsRendererRefreshContract).
+//
+// Pre-fix (red): the seam export does not exist — the template-change scenario
+// fails because nothing re-drives the same-mode editor state load.
+//
+// Run: npm run build:electron && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron --test electron/services/__tests__/ModeSameModeEditorRefresh.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '../../..');
+const cjsRequire = createRequire(import.meta.url);
+
+function loadModeStateLoaderModule() {
+  const ts = cjsRequire('typescript');
+  const source = fs.readFileSync(path.join(repoRoot, 'src/components/settings/modeStateLoader.ts'), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    fileName: 'modeStateLoader.ts',
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-msse-'));
+  const file = path.join(dir, 'modeStateLoader.cjs');
+  fs.writeFileSync(file, outputText);
+  return cjsRequire(file);
+}
+
+const OLD_SETTINGS = {
+  systemPrompt: 'OLD_SYSTEM_PROMPT',
+  userPrompt: 'OLD_USER_PROMPT',
+  triggerConfig: { enabled: true, criteria: [], fastModelGate: { transcriptWindow: 111 }, bigModel: { transcriptWindow: 222 }, debounceMs: 1 },
+  transcriptPolicy: { fastGateWindowSeconds: 111, answerContextWindowSeconds: 222, retrievalQueryWindowSeconds: 333 },
+  dynamicActions: [{ id: 'old-action', type: 'old_type' }],
+};
+const NEW_SETTINGS = {
+  systemPrompt: 'NEW_PRESET_SYSTEM_PROMPT',
+  userPrompt: 'NEW_PRESET_USER_PROMPT',
+  triggerConfig: { enabled: false, criteria: [], fastModelGate: { transcriptWindow: 60 }, bigModel: { transcriptWindow: 420 }, debounceMs: 5 },
+  transcriptPolicy: { fastGateWindowSeconds: 60, answerContextWindowSeconds: 420, retrievalQueryWindowSeconds: 240 },
+  dynamicActions: [{ id: 'new-action', type: 'new_type' }],
+};
+
+// A panel emulator whose sheets of state + sink wiring mirror ModesSettings.tsx
+// 1:1, driving the REAL loader seam against a mutable fake backend.
+function makePanelHarness() {
+  const { createModeStateLoader, reloadSelectedModeAfterMutation } = loadModeStateLoaderModule();
+  assert.equal(typeof reloadSelectedModeAfterMutation, 'function',
+    'modeStateLoader must export reloadSelectedModeAfterMutation — the same-mode post-mutation editor refresh seam (delta round 5)');
+
+  const backend = {
+    modeRows: [{ id: 'mode-1', name: 'Sales-ish', templateType: 'sales', userPrompt: OLD_SETTINGS.userPrompt }],
+    settings: OLD_SETTINGS,
+    revision: 10,
+    sections: [{ id: 'old-sec', modeId: 'mode-1', title: 'Old section', description: 'old', sortOrder: 0 }],
+    docs: [{ id: 'old-doc', modeId: 'mode-1' }],
+    // The wholesale mutation: template change or reset rewrites EVERYTHING.
+    applyWholesalePreset() {
+      this.modeRows[0] = { id: 'mode-1', name: 'Sales-ish', templateType: 'dnd-dm-helper', userPrompt: NEW_SETTINGS.userPrompt };
+      this.settings = NEW_SETTINGS;
+      this.revision = 11;
+      this.sections = [{ id: 'new-sec', modeId: 'mode-1', title: 'Scene state', description: 'new preset section', sortOrder: 0 }];
+      this.docs = [{ id: 'new-doc', modeId: 'mode-1' }];
+    },
+    deleteMode() { this.modeRows = []; },
+  };
+
+  // Editor state sheets, shaped exactly like the component's.
+  const editor = {
+    editName: '', editTemplate: '', editUserPrompt: '', editSystemPrompt: '',
+    settingsRevision: undefined, triggerConfig: null, transcriptPolicy: null,
+    dynamicActions: null, dynamicActionWarnings: ['stale-warning-sentinel'],
+    documents: [], noteSections: [], error: 'stale-error-sentinel',
+    knownRevisions: {},
+  };
+  const events = [];
+
+  const loader = createModeStateLoader({
+    modesGetDocuments: (id) => Promise.resolve(backend.docs),
+    modesGetNoteSections: (id) => Promise.resolve(backend.sections),
+    modesGetSettings: (id) => Promise.resolve({ success: true, settings: backend.settings, revision: backend.revision }),
+  }, {
+    // Mirrors the component's onSwitch: clear mode-async state before fresh data lands.
+    onSwitch: () => {
+      editor.documents = []; editor.noteSections = []; editor.editSystemPrompt = '';
+      editor.settingsRevision = undefined; editor.triggerConfig = null; editor.transcriptPolicy = null;
+      editor.dynamicActions = []; editor.dynamicActionWarnings = [];
+    },
+    onDocuments: (_id, files) => { editor.documents = files; },
+    onNoteSections: (_id, sections) => { editor.noteSections = sections; },
+    // Mirrors the component's onSettings: prompts, revision (+ save-queue known
+    // revision), trigger config, transcript policy, dynamic actions, warnings reset.
+    onSettings: (id, result) => {
+      const s = result.settings;
+      editor.editSystemPrompt = String(s.systemPrompt ?? '');
+      editor.settingsRevision = result.revision;
+      editor.knownRevisions[id] = result.revision;
+      editor.triggerConfig = s.triggerConfig ?? null;
+      editor.transcriptPolicy = s.transcriptPolicy;
+      editor.dynamicActions = Array.isArray(s.dynamicActions) ? s.dynamicActions : [];
+      editor.dynamicActionWarnings = [];
+      if (typeof s.userPrompt === 'string') editor.editUserPrompt = s.userPrompt;
+    },
+  });
+
+  // Mirrors the component's loadModeState callback (row-scoped header fields +
+  // the guarded full-state load) — the SAME path the selection effect drives.
+  const loadModeState = (mode) => {
+    events.push(`load:${mode.id}:${mode.templateType}`);
+    editor.editName = mode.name;
+    editor.editTemplate = mode.templateType;
+    editor.editUserPrompt = String(mode.userPrompt ?? '');
+    editor.error = null;
+    loader.load(mode.id);
+  };
+  // Mirrors the component's fetchModes: refreshes rows, resolves with them.
+  const refreshModes = async () => { events.push('fetchModes'); return backend.modeRows; };
+
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  return { backend, editor, events, loader, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle };
+}
+
+test('template change / reset re-drives the full same-mode editor load with the fresh row', async () => {
+  const { backend, editor, events, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle } = makePanelHarness();
+
+  // Initial selection: editor loads the OLD preset state (mode-switch path).
+  loadModeState(backend.modeRows[0]);
+  await settle();
+  assert.equal(editor.editSystemPrompt, 'OLD_SYSTEM_PROMPT');
+  assert.equal(editor.editTemplate, 'sales');
+  assert.equal(editor.settingsRevision, 10);
+  assert.deepEqual(editor.noteSections.map((s) => s.title), ['Old section']);
+  assert.deepEqual(editor.documents.map((d) => d.id), ['old-doc']);
+  assert.deepEqual(editor.dynamicActions.map((a) => a.id), ['old-action']);
+  assert.deepEqual(editor.transcriptPolicy, OLD_SETTINGS.transcriptPolicy);
+
+  // Wholesale mutation succeeds (template change OR preset reset — identical
+  // refresh contract), then the handler's success path runs.
+  backend.applyWholesalePreset();
+  const reloaded = await reloadSelectedModeAfterMutation('mode-1', { refreshModes, loadModeState });
+  assert.equal(reloaded, true, 'the same-mode refresh must run after the mutation');
+  await settle();
+
+  // Fresh rows fetched BEFORE the state load is driven (ordering proof).
+  const fetchIdx = events.indexOf('fetchModes');
+  const reloadIdx = events.lastIndexOf('load:mode-1:dnd-dm-helper');
+  assert.ok(fetchIdx > -1 && reloadIdx > fetchIdx,
+    `the fresh mode row must be fetched before re-driving the state load (events=${JSON.stringify(events)})`);
+
+  // EVERY editor sheet now reflects the NEW preset, not the previous template.
+  assert.equal(editor.editTemplate, 'dnd-dm-helper', 'template picker shows the new preset');
+  assert.equal(editor.editSystemPrompt, 'NEW_PRESET_SYSTEM_PROMPT', 'system prompt reloaded');
+  assert.equal(editor.editUserPrompt, 'NEW_PRESET_USER_PROMPT', 'user prompt reloaded');
+  assert.equal(editor.settingsRevision, 11, 'editor revision reloaded');
+  assert.equal(editor.knownRevisions['mode-1'], 11, 'save-queue known revision reloaded — a later edit cannot conflict-loop or write stale values back');
+  assert.deepEqual(editor.triggerConfig, NEW_SETTINGS.triggerConfig, 'trigger configuration reloaded (reset previously never refreshed this)');
+  assert.deepEqual(editor.transcriptPolicy, NEW_SETTINGS.transcriptPolicy, 'transcript policy reloaded');
+  assert.deepEqual(editor.dynamicActions.map((a) => a.id), ['new-action'], 'dynamic actions reloaded');
+  assert.deepEqual(editor.dynamicActionWarnings, [], 'validation warnings recalculated from the fresh settings');
+  assert.deepEqual(editor.noteSections.map((s) => s.title), ['Scene state'], 'note sections reloaded (reset previously never refreshed this)');
+  assert.deepEqual(editor.documents.map((d) => d.id), ['new-doc'], 'documents reloaded');
+  assert.equal(editor.error, null, 'stale error banner cleared by the load path');
+});
+
+test('a mode that vanished mid-mutation (deleted concurrently) drives no load', async () => {
+  const { backend, editor, events, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle } = makePanelHarness();
+  loadModeState(backend.modeRows[0]);
+  await settle();
+  backend.deleteMode();
+  const reloaded = await reloadSelectedModeAfterMutation('mode-1', { refreshModes, loadModeState });
+  assert.equal(reloaded, false, 'no state load for a mode that no longer exists');
+  await settle();
+  assert.deepEqual(events.filter((e) => e.startsWith('load:')).length, 1,
+    'only the initial selection load ran — the refresh did not resurrect the deleted mode');
+  assert.equal(editor.editSystemPrompt, 'OLD_SYSTEM_PROMPT', 'editor untouched');
+});

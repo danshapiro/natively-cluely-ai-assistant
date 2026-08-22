@@ -13,7 +13,7 @@ import {
     type ModeSettingsPatch,
     type ModeSettingsSaveQueue,
 } from './modeSettingsSaveQueue';
-import { createModeStateLoader, type ModeStateLoader } from './modeStateLoader';
+import { createModeStateLoader, reloadSelectedModeAfterMutation, type ModeStateLoader } from './modeStateLoader';
 
 const API = () => window.electronAPI;
 
@@ -242,7 +242,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         };
     };
 
-    const fetchModes = useCallback(async () => {
+    const fetchModes = useCallback(async (): Promise<Mode[] | undefined> => {
         try {
             const result = await API()?.modesGetAll?.();
             const presetsResult = await API()?.modesGetPresets?.().catch(() => null);
@@ -255,8 +255,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                     setSelectedModeId(result[0].id);
                 }
             }
+            return result as Mode[] | undefined;
         } catch (e) {
             console.error('Failed to fetch modes:', e);
+            return undefined;
         } finally {
             setLoading(false);
         }
@@ -441,16 +443,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         try {
             const result = await API()?.modesResetToPreset?.(modeId, selectedMode.modeKind || selectedMode.templateType);
             if (result?.success) {
-                const settings = await API()?.modesGetSettings?.(modeId);
-                if (settings?.success && settings.settings) {
-                    setEditSystemPrompt(String(settings.settings.systemPrompt ?? ''));
-                    setEditUserPrompt(String(settings.settings.userPrompt ?? ''));
-                    setSettingsRevision(settings.revision);
-                    saveQueue.setKnownRevision(modeId, settings.revision);
-                    setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(settings.settings.transcriptPolicy ?? {}) });
-                    setDynamicActions(Array.isArray(settings.settings.dynamicActions) ? settings.settings.dynamicActions : []);
-                }
-                await fetchModes();
+                // Reset rewrites the mode's complete saved settings AND its
+                // note-section rows; the selection effect keys on selectedModeId
+                // (unchanged) so it never re-fires. Re-drive the exact same
+                // full editor-state load a mode switch uses (prompts, trigger
+                // config, transcript policy, dynamic actions, validation
+                // warnings, note sections, documents) — fed with the fresh
+                // post-reset row — instead of the old partial inline reload
+                // (which never refreshed trigger config, warnings, or note
+                // sections, leaving stale state under the new preset).
+                await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
             }
         } catch (e) {
             console.error('Failed to reset mode:', e);
@@ -516,7 +518,13 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         setEditTemplate(template);
         try {
             await window.electronAPI?.modesUpdate?.(modeId, { templateType: template });
-            await fetchModes();
+            // A template change replaces the mode's saved settings and
+            // note-section rows wholesale; the selection effect never re-fires
+            // for the same selectedModeId, so without this the editor keeps
+            // showing the PREVIOUS template's prompts/triggers/policy/actions/
+            // warnings/sections (and later edits could write them back).
+            // Re-drive the same full editor-state load a mode switch uses.
+            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
         } catch (e) {
             console.error('Failed to update template:', e);
         }
