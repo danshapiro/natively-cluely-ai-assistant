@@ -55,6 +55,22 @@ const COMBINED_CTX_CAP = 60_000;
 /** Wall-clock budget for the (hybrid, embedding-backed) retrieval await. */
 const DEFAULT_RETRIEVAL_BUDGET_MS = 1500;
 
+/**
+ * The prefix split into its layers. The caller needs them separately for
+ * scope-aware exclusion (e.g. the Documents data-scope toggle drops pinned +
+ * retrieved documents for cloud providers but must NOT drop the mode prompts —
+ * prompts are mode CONTENT: no providerDataScopes toggle governs them, and the
+ * manual-grounding contract keeps them in every eligible manual answer).
+ */
+export interface ManualModePrefixParts {
+  /** Guarded mode system+user prompt blocks — mandatory mode content. */
+  prompts: string;
+  /** Pinned mode documents block (Documents data scope). */
+  pinnedDocuments: string;
+  /** Retrieved unpinned documents block (Documents data scope). */
+  retrieved: string;
+}
+
 async function raceRetrieval(promise: Promise<string>, ms: number): Promise<string> {
   return Promise.race([
     promise,
@@ -81,6 +97,8 @@ export async function buildManualModeContextPrefix(opts: {
   existingContextChars?: number;
   /** Retrieval wall-clock budget override (tests). */
   retrievalBudgetMs?: number;
+  /** Receives the assembled layers separately (scope-aware exclusion at the caller). */
+  onParts?: (parts: ManualModePrefixParts) => void;
 }): Promise<string> {
   const { modes, query } = opts;
 
@@ -149,6 +167,9 @@ export async function buildManualModeContextPrefix(opts: {
     const marker = '\n[...mode context truncated]';
     tailBlock = tailBlock.slice(0, Math.max(0, retrievedBudgetChars - marker.length)) + marker;
   }
+
+  // The SAME layers the joined return carries, split for scope-aware exclusion.
+  opts.onParts?.({ prompts: headBlock, pinnedDocuments: pinnedDocumentsBlock, retrieved: tailBlock });
 
   return [headBlock, pinnedDocumentsBlock, tailBlock].filter(Boolean).join('\n\n');
 }

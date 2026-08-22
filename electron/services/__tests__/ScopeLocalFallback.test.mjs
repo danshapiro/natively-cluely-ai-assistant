@@ -36,7 +36,11 @@ test('embeddings scope denial gracefully omits embeddings when Ollama is unavail
 test('transcript scope denial routes full context to Ollama when available', () => {
   const src = read('electron/LLMHelper.ts');
 
-  assert.match(src, /deniedOutboundScopes\.includes\('transcript'\)/);
+  // NOTE: the old source-shape assert on `deniedOutboundScopes.includes('transcript')`
+  // keyed off the whole-context wipe at _streamChatInner. That wipe was the
+  // delta-round-5 bug: a denied scope now drops ONLY its own layer (allowed
+  // layers survive), behaviorally covered by
+  // electron/llm/__tests__/ManualScopeMixedGrounding.test.mjs.
   assert.match(src, /this\.logScopeFallback\(scope, ollamaAvailable \? 'routing' : 'omitting'\)/);
   assert.match(src, /return await this\.callOllama\(combinedMessages\.gemini, imagePaths, undefined\)/);
   assert.match(src, /yield\* this\.streamWithOllama\(message, context/);

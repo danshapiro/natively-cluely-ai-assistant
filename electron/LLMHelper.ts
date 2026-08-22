@@ -333,6 +333,45 @@ export class LLMHelper {
   }
 
   /**
+   * Remove ONLY the denied-scope layers from an opaque context string. The
+   * cloud data-scope toggles are independent and additive: a denied layer is
+   * dropped on its own; allowed layers (including mode prompts, which carry no
+   * data scope) always survive. Tagged blocks for a denied scope are excised;
+   * if what remains still infers a denied scope (untagged material of that
+   * kind, e.g. plain transcript lines), the remainder IS that layer and is
+   * dropped as a whole — never carried to the cloud.
+   */
+  private stripDeniedContextLayers(context: string | undefined, denied: ReadonlySet<ProviderDataScope>): string | undefined {
+    if (!context?.trim()) return undefined;
+    let text = context;
+    if (denied.has('documents')) {
+      text = text
+        .replace(/<active_mode_retrieved_context\b[\s\S]*?<\/active_mode_retrieved_context>/gi, '')
+        .replace(/<active_mode_pinned_documents\b[\s\S]*?<\/active_mode_pinned_documents>/gi, '')
+        .replace(/<reference_file\b[\s\S]*?(<\/reference_file>|$)/gi, '');
+    }
+    if (denied.has('prior_assistant_responses')) {
+      text = text
+        .replace(/<meeting_history\b[\s\S]*?<\/meeting_history>/gi, '')
+        .replace(/<previous_responses\b[\s\S]*?<\/previous_responses>/gi, '');
+    }
+    if (denied.has('post_call_summary')) {
+      text = text.replace(/<post_call_summary\b[\s\S]*?<\/post_call_summary>/gi, '');
+    }
+    if (denied.has('transcript')) {
+      text = text.replace(/<live_transcript\b[\s\S]*?<\/live_transcript>/gi, '');
+    }
+    text = text.replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) return undefined;
+    const residual = new Set(this.inferContextScopes(text));
+    if (/<live_transcript|LATEST QUESTION|TRANSCRIPT/i.test(text)) residual.add('transcript');
+    for (const scope of residual) {
+      if (denied.has(scope)) return undefined;
+    }
+    return text;
+  }
+
+  /**
    * Infer the data scopes of the FINAL outbound payload. All scope inference
    * is additive: supplying document scopes never suppresses transcript or
    * prior-response inference from the payload itself.
@@ -3654,6 +3693,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     );
     const shouldSkipModeInjection = skipModeInjection || (isUniversalOverride && (!routeOptions || routeForbidsModeGrounding));
 
+    // Layers tracked separately so a denied cloud data scope drops ONLY its own
+    // layer instead of wiping the whole combined context (delta round 5).
+    const callerContext = context;
+    let modePromptsBlock = '';
+    let modeDocumentsBlock = '';
+
     if (!shouldSkipModeInjection) {
       try {
         const { ModesManager } = require('./services/ModesManager');
@@ -3671,6 +3716,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           query: message,
           transcript: context,
           existingContextChars: context?.length ?? 0,
+          onParts: (parts) => {
+            modePromptsBlock = parts.prompts;
+            modeDocumentsBlock = [parts.pinnedDocuments, parts.retrieved].filter(Boolean).join('\n\n');
+          },
         });
         context = [modePrefix, context].filter(Boolean).join('\n\n');
       } catch (_modeErr: any) {
@@ -3696,11 +3745,23 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         yield* this.streamWithOllama(message, context, this.injectLanguageInstruction(systemPromptOverride || HARD_SYSTEM_PROMPT), imagePaths, abortSignal);
         return;
       }
-      if (deniedOutboundScopes.includes('transcript')) context = undefined;
-      if (deniedOutboundScopes.includes('documents')) context = undefined;
-      if (deniedOutboundScopes.includes('prior_assistant_responses')) context = undefined;
-      if (deniedOutboundScopes.includes('post_call_summary')) context = undefined;
-      if (deniedOutboundScopes.includes('screenshots')) imagePaths = undefined;
+      // Ollama unavailable → cloud path with denied scopes: rebuild the payload
+      // from ONLY the allowed layers. The old code wiped the ENTIRE combined
+      // context when any one content scope was denied — disabling Documents
+      // silently also stripped the allowed mode prompts and transcript (and
+      // vice versa), shipping a silently ungrounded cloud answer and
+      // contradicting the independent additive-scope controls. Mode prompts are
+      // mode CONTENT: they carry no providerDataScopes toggle (inferContextScopes
+      // assigns them no scope), so they always survive, per the
+      // every-eligible-manual-answer-grounded contract.
+      const denied = new Set<ProviderDataScope>(deniedOutboundScopes);
+      const allowedLayers: string[] = [];
+      if (modePromptsBlock) allowedLayers.push(modePromptsBlock);
+      if (modeDocumentsBlock && !denied.has('documents')) allowedLayers.push(modeDocumentsBlock);
+      const strippedCallerContext = this.stripDeniedContextLayers(callerContext, denied);
+      if (strippedCallerContext) allowedLayers.push(strippedCallerContext);
+      context = allowedLayers.length > 0 ? allowedLayers.join('\n\n') : undefined;
+      if (denied.has('screenshots')) imagePaths = undefined;
       isMultimodal = !!(imagePaths?.length);
     }
 
