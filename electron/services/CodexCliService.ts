@@ -467,19 +467,26 @@ export class CodexCliService {
     // Verification seam: report the exact spawn packet (argv/cwd/env-keys/stdin)
     // BEFORE spawning. A throwing observer aborts the run pre-spawn — the
     // live-verification pre-flight uses this to assert the provider request
-    // deterministically without paying for the model round-trip.
+    // deterministically without paying for the model round-trip. A throw here
+    // is before the cleanup-protected portion below, so remove the already-
+    // created workdir first — the abort must leave no directory behind.
     const observer = getCodexCliRequestObserver();
     if (observer) {
-      observer({
-        binPath: path,
-        args: [...args],
-        cwd: workdir,
-        envKeys: Object.keys(env).sort(),
-        model: options.model,
-        usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
-        stdin: options.prompt,
-        at: Date.now(),
-      });
+      try {
+        observer({
+          binPath: path,
+          args: [...args],
+          cwd: workdir,
+          envKeys: Object.keys(env).sort(),
+          model: options.model,
+          usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
+          stdin: options.prompt,
+          at: Date.now(),
+        });
+      } catch (observerErr) {
+        this.cleanupSpawnWorkdir(workdir);
+        throw observerErr;
+      }
     }
     const child = spawn(this.spawnCmd(path), args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -645,19 +652,26 @@ export class CodexCliService {
       const args = this.buildArgs(options.model, options.imagePaths, options.sandboxMode, options.serviceTier, options.modelReasoningEffort, options.useCliDefaultModel);
       const env = this.buildFilteredEnv();
       // Verification seam (same as stream()): the observer sees the exact spawn
-      // packet before the child exists and may throw to abort pre-spawn.
+      // packet before the child exists and may throw to abort pre-spawn. A
+      // throw also skips settle()'s cleanup, so remove the already-created
+      // workdir first — the abort must leave no directory behind.
       const observer = getCodexCliRequestObserver();
       if (observer) {
-        observer({
-          binPath: path,
-          args: [...args],
-          cwd: workdir,
-          envKeys: Object.keys(env).sort(),
-          model: options.model,
-          usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
-          stdin: options.prompt,
-          at: Date.now(),
-        });
+        try {
+          observer({
+            binPath: path,
+            args: [...args],
+            cwd: workdir,
+            envKeys: Object.keys(env).sort(),
+            model: options.model,
+            usedCliDefaultModel: shouldOmitModelArg(options.model, options.useCliDefaultModel),
+            stdin: options.prompt,
+            at: Date.now(),
+          });
+        } catch (observerErr) {
+          this.cleanupSpawnWorkdir(workdir);
+          throw observerErr;
+        }
       }
       const child = spawn(this.spawnCmd(path), args, {
         stdio: ['pipe', 'pipe', 'pipe'],

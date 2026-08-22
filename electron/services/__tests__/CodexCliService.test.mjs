@@ -366,3 +366,40 @@ test('stream: AbortSignal aborts an in-flight stream and returns without throwin
   for await (const _ of gen) { /* drain */ }
   assert.ok(Date.now() - t0 < 2000);
 });
+
+// ── Live-verifier preflight seam (scripts/verify-modes-live-pipeline.mjs) ────
+// The verifier captures the exact Codex request packet by THROWING from
+// __iagoCodexCliRequestObserver (pre-spawn abort). The spawn workdir was
+// created before the observer ran, so every preflight capture leaked an empty
+// iago-codex-* temp dir. The observer abort must leave no directory behind.
+test('a throwing request observer aborts pre-spawn WITHOUT leaking the spawn workdir', async () => {
+  const OBSERVER = '__iagoCodexCliRequestObserver';
+  const SENTINEL = 'iago-test-preflight-abort';
+  const listSpawnDirs = () => fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('iago-codex-'));
+  const prev = globalThis[OBSERVER];
+  let observations = 0;
+  globalThis[OBSERVER] = () => { observations += 1; throw new Error(SENTINEL); };
+  try {
+    // collect() path (run() delegates to collect()).
+    const beforeCollect = new Set(listSpawnDirs());
+    await assert.rejects(
+      () => CodexCliService.run(MOCK_HANG_BIN, { prompt: 'p', model: 'm', timeoutMs: 60_000 }),
+      err => err.message.includes(SENTINEL),
+    );
+    assert.equal(observations, 1, 'observer fired exactly once for collect()');
+    assert.deepEqual(listSpawnDirs().filter(d => !beforeCollect.has(d)), [],
+      'collect() must not leave its spawn workdir behind when the observer aborts pre-spawn');
+
+    // stream() path.
+    const beforeStream = new Set(listSpawnDirs());
+    await assert.rejects(async () => {
+      for await (const _ of CodexCliService.stream(MOCK_HANG_BIN, { prompt: 'p', model: 'm', timeoutMs: 60_000 })) { /* drain */ }
+    }, err => err.message.includes(SENTINEL));
+    assert.equal(observations, 2, 'observer fired exactly once for stream()');
+    assert.deepEqual(listSpawnDirs().filter(d => !beforeStream.has(d)), [],
+      'stream() must not leave its spawn workdir behind when the observer aborts pre-spawn');
+  } finally {
+    if (prev === undefined) delete globalThis[OBSERVER];
+    else globalThis[OBSERVER] = prev;
+  }
+});
