@@ -163,8 +163,7 @@ function scoreLoadedModeDocuments(params: {
     // very little headroom and rejects relevant chunks that a transcript
     // would have rescued. Scale the floor by querySize/5 (capped at 1)
     // ONLY when no transcript is provided; production mid-session calls
-    // (transcript present) are unaffected. See FINDING-001 in
-    // docs/testing/MODES_PROFILE_INTELLIGENCE_BUGFIX_LOG.md.
+    // (transcript present) are unaffected.
     const hasTranscript = !!params.transcript && params.transcript.trim().length > 0;
     const adaptiveThreshold = hasTranscript
         ? MIN_RELEVANCE_SCORE

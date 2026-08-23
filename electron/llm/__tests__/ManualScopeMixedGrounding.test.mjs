@@ -120,7 +120,10 @@ function setScopePolicy(policy) {
 
 // Runs a manual chat stream exactly as the gemini-chat-stream IPC handler does
 // and captures the outbound user content at the Gemini cascade boundary.
-async function captureManualChat(question, chatContext = 'TRANSCRIPT_SENTINEL') {
+// chatContext default is production-shaped (SessionTracker.formatContextItems
+// `[ME]:` turn label): transcript marker recognition is anchored to structural
+// forms — a bare sentinel word is NOT transcript-classified (round-10).
+async function captureManualChat(question, chatContext = '[ME]: TRANSCRIPT_SENTINEL') {
   const answerPlan = planAnswer({ question });
   const helper = new LLMHelper(undefined, false); // Ollama unavailable → the omission path
   helper.client = { stub: true };

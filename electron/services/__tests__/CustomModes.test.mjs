@@ -577,7 +577,7 @@ describe('Custom mode prompt-injection containment', () => {
 // safe (no crash) but should produce no useful match for natural-language
 // queries — proving that "silently uploading broken text" cannot succeed at
 // the retrieval level. (Proper UI rejection of .pdf/.docx is a separate UI
-// concern documented in MODES_PROFILE_INTELLIGENCE_BUGFIX_LOG.md FINDING-009.)
+// concern.)
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe('Custom mode: binary-blob document content does not produce spurious matches', () => {

@@ -638,8 +638,7 @@ export class ModeHybridRetriever {
          * In that case the minimum-combined-score floor is scaled down by
          * `min(1, querySize / 5)` to compensate for the mechanically lower
          * theoretical max score on short bare queries. Once a meaningful
-         * transcript is in the query string the full 0.15 floor applies. See
-         * FINDING-001 in docs/testing/MODES_PROFILE_INTELLIGENCE_BUGFIX_LOG.md.
+         * transcript is in the query string the full 0.15 floor applies.
          */
         const hasTranscript = !!params.transcript && params.transcript.trim().length > 0;
 

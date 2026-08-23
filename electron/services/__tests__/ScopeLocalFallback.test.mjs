@@ -205,6 +205,42 @@ describe('LLMHelper final-payload scope inference (additive)', () => {
     const denied = helper.getDeniedOutboundScopes('[INTERVIEWER]: q\n[ME]: a\n[ASSISTANT (PREVIOUS SUGGESTION)]: s', [], []);
     assert.deepEqual(denied, [], 'allowed production context must not be denied');
   });
+
+  // Round-10 Finding 2 — marker inference must be anchored to the structural
+  // forms production actually emits (<live_transcript>, LATEST QUESTION:,
+  // [RECENT TRANSCRIPT] / RECENT TRANSCRIPT: header lines, [INTERVIEWER]:/[ME]:
+  // turn labels). A bare case-insensitive TRANSCRIPT substring false-positives
+  // on benign prose, falsely denying chat requests under transcript:false.
+  test('default system prompt prose containing the word "transcript" is NOT transcript-scoped', () => {
+    const { EXECUTION_CONTRACT } = cjsRequire(path.resolve(distDir, 'electron/llm/prompts.js'));
+    assert.ok(/transcript/i.test(EXECUTION_CONTRACT), 'control: the default prompt contract must itself contain the word transcript');
+    const helper = makeHelperWithScopes({ transcript: false });
+    const denied = helper.getDeniedOutboundScopes(EXECUTION_CONTRACT, [], []);
+    assert.ok(!denied.includes('transcript'), `benign system-prompt prose must not classify as transcript; denied=${denied.join(',') || '∅'}`);
+  });
+
+  test('user questions about transcription are NOT transcript-scoped', () => {
+    const helper = makeHelperWithScopes({ transcript: false });
+    for (const payload of [
+      'how does transcription work in this app?',
+      'Can you explain what a meeting transcript is?',
+    ]) {
+      const denied = helper.getDeniedOutboundScopes(payload, [], []);
+      assert.ok(!denied.includes('transcript'), `benign prose misclassified as transcript: "${payload}"; denied=${denied.join(',') || '∅'}`);
+    }
+  });
+
+  test('the structural RECENT TRANSCRIPT header lines still classify as transcript', () => {
+    const helper = makeHelperWithScopes({ transcript: false });
+    // SessionTracker.getFullSessionContext shape
+    const sessionTrackerShape = '[SESSION HISTORY - EARLIER DISCUSSION]\nearlier\n\n[RECENT TRANSCRIPT]\nMe: hello\nSpeaker 1: hi';
+    // MeetingChatOverlay shape
+    const overlayShape = 'USER NOTES:\n(none)\nRECENT TRANSCRIPT:\nMe: hello';
+    for (const payload of [sessionTrackerShape, overlayShape]) {
+      const denied = helper.getDeniedOutboundScopes(payload, [], []);
+      assert.ok(denied.includes('transcript'), `structural transcript header must be recognized; denied=${denied.join(',') || '∅'}`);
+    }
+  });
 });
 
 describe('generateMeetingSummary enforces the final outbound scope contract', () => {
@@ -239,5 +275,153 @@ describe('generateMeetingSummary enforces the final outbound scope contract', ()
       '<live_transcript>RECENT</live_transcript>\n<active_mode_pinned_documents>PINNED</active_mode_pinned_documents>',
     );
     assert.match(summary, /SUMMARY_OK/);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Round-10 Finding 1 (CRITICAL) — generateMeetingSummary's only transcript
+// signal used to be textual marker inference, but production meeting payloads
+// are UNTAGGED raw transcript lines: MeetingPersistence emits `speaker: text`
+// (title context + legacy fallback), TranscriptNormalizer emits
+// `Me: text` / `Speaker 1: text`, and ChunkSummaryGenerator (via
+// generateStructured) sends exactly that. transcript:false +
+// post_call_summary:true therefore silently shipped raw meeting transcript to
+// cloud providers. The transcript layer is now DECLARED for this path; denied
+// transcript must route local (resolvesToLocalProvider) or fail visibly —
+// never cloud-dispatch.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('generateMeetingSummary declares raw transcript material (untagged production payloads)', () => {
+  // Exact production shapes: TranscriptNormalizer.formatNormalizedSegment and
+  // MeetingPersistence.buildBalancedTranscriptContext / title-context mapping.
+  const PROD_NORMALIZED = 'Me: Let us ship the red-letter build on Friday.\nSpeaker 1: Agreed, I will own the changelog.';
+  const PROD_SPEAKER_LINES = 'speaker: roadmap looks good\nspeaker: ship on Friday';
+
+  function stubGroqSpy(helper, cloudCalls, content = 'SPY_CLOUD_OK') {
+    helper.groqClient = {
+      chat: {
+        completions: {
+          create: async () => {
+            cloudCalls.push('groq');
+            return { choices: [{ message: { content } }] };
+          },
+        },
+      },
+    };
+  }
+
+  test('normalized Me:/Speaker 1: payload, transcript:false + post_call_summary:true, no local → visible failure, zero cloud attempts', async () => {
+    const helper = makeHelperWithScopes({ transcript: false, post_call_summary: true });
+    const cloudCalls = [];
+    stubGroqSpy(helper, cloudCalls);
+    await assert.rejects(
+      () => helper.generateMeetingSummary('Summarize', PROD_NORMALIZED),
+      /transcript/,
+    );
+    assert.deepEqual(cloudCalls, [], 'no cloud provider may be attempted for denied raw transcript');
+  });
+
+  test('speaker: text payload, transcript:false + post_call_summary:true, no local → visible failure, zero cloud attempts', async () => {
+    const helper = makeHelperWithScopes({ transcript: false, post_call_summary: true });
+    const cloudCalls = [];
+    stubGroqSpy(helper, cloudCalls);
+    await assert.rejects(
+      () => helper.generateMeetingSummary('Summarize', PROD_SPEAKER_LINES),
+      /transcript/,
+    );
+    assert.deepEqual(cloudCalls, [], 'no cloud provider may be attempted for denied raw transcript');
+  });
+
+  test('legacy marker-wrapped <live_transcript> payload in the same path stays blocked, zero cloud attempts', async () => {
+    const helper = makeHelperWithScopes({ transcript: false, post_call_summary: true });
+    const cloudCalls = [];
+    stubGroqSpy(helper, cloudCalls);
+    await assert.rejects(
+      () => helper.generateMeetingSummary('Summarize', '<live_transcript>RECENT MEETING</live_transcript>'),
+      /transcript/,
+    );
+    assert.deepEqual(cloudCalls, [], 'marker-wrapped transcript must stay blocked from cloud dispatch');
+  });
+
+  test('denied transcript summary routes to local Ollama when the resolution is local', async () => {
+    const helper = makeHelperWithScopes({ transcript: false, post_call_summary: true });
+    const cloudCalls = [];
+    stubGroqSpy(helper, cloudCalls);
+    helper.useOllama = true;
+    helper.checkOllamaAvailable = async () => true;
+    helper.callOllama = async () => 'LOCAL_SUMMARY_OK';
+    const result = await helper.generateMeetingSummary('Summarize', PROD_NORMALIZED);
+    assert.match(result, /LOCAL_SUMMARY_OK/);
+    assert.deepEqual(cloudCalls, [], 'cloud must not be attempted when the denial routes locally');
+  });
+
+  test('post_call_summary allowed + transcript allowed → untagged payload dispatches to cloud (positive control)', async () => {
+    const helper = makeHelperWithScopes({ transcript: true, post_call_summary: true });
+    const cloudCalls = [];
+    stubGroqSpy(helper, cloudCalls);
+    const result = await helper.generateMeetingSummary('Summarize', PROD_NORMALIZED);
+    assert.match(result, /SPY_CLOUD_OK/);
+    assert.deepEqual(cloudCalls, ['groq']);
+  });
+});
+
+describe('chunked summary path (ChunkSummaryGenerator → generateStructured → generateMeetingSummary)', () => {
+  const CHUNK = {
+    chunkIndex: 0,
+    segments: [],
+    // TranscriptNormalizer.formatNormalizedSegment output shape.
+    text: 'Me: ship the red-letter build on Friday\n[5s] Speaker 1: agreed, changelog is mine',
+    charCount: 78,
+    tokenEstimate: 20,
+    overlapFromPrevious: false,
+    timeRange: { startMs: 0, endMs: 12000 },
+    segmentIds: [],
+  };
+  const ATOMS_JSON = JSON.stringify({ brief: 'Rollout plan agreed', topics: ['rollout'] });
+
+  async function loadChunkSummaryGenerator() {
+    const mod = await import(pathToFileURL(path.resolve(distDir, 'electron/services/meeting/ChunkSummaryGenerator.js')).href);
+    return mod.ChunkSummaryGenerator;
+  }
+
+  test('transcript:false + post_call_summary:true: chunk is dropped with zero cloud attempts', async () => {
+    const ChunkSummaryGenerator = await loadChunkSummaryGenerator();
+    const helper = makeHelperWithScopes({ transcript: false, post_call_summary: true });
+    const cloudCalls = [];
+    helper.groqClient = {
+      chat: {
+        completions: {
+          create: async () => {
+            cloudCalls.push('groq');
+            return { choices: [{ message: { content: ATOMS_JSON } }] };
+          },
+        },
+      },
+    };
+    const generator = new ChunkSummaryGenerator(helper);
+    const atoms = await generator.generateAtoms({ chunk: CHUNK, totalChunks: 1 });
+    assert.equal(atoms, null, 'denied raw transcript chunk must be dropped, never summarized in the cloud');
+    assert.deepEqual(cloudCalls, [], 'no cloud provider may be attempted for denied raw transcript');
+  });
+
+  test('transcript:true + post_call_summary:true: chunk atoms dispatch to cloud (positive control)', async () => {
+    const ChunkSummaryGenerator = await loadChunkSummaryGenerator();
+    const helper = makeHelperWithScopes({ transcript: true, post_call_summary: true });
+    const cloudCalls = [];
+    helper.groqClient = {
+      chat: {
+        completions: {
+          create: async () => {
+            cloudCalls.push('groq');
+            return { choices: [{ message: { content: ATOMS_JSON } }] };
+          },
+        },
+      },
+    };
+    const generator = new ChunkSummaryGenerator(helper);
+    const atoms = await generator.generateAtoms({ chunk: CHUNK, totalChunks: 1 });
+    assert.ok(atoms, 'allowed chunk must produce atoms');
+    assert.equal(atoms.brief, 'Rollout plan agreed');
+    assert.deepEqual(cloudCalls, ['groq']);
   });
 });

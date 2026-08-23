@@ -54,8 +54,9 @@ import {
   customProviderIsLocal,
 } from "./llm/visionCapability"
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
-// D1 (PROFILE_INTELLIGENCE_RESEARCH_AND_REDESIGN.md §15 R1): make the routing
-// decision authoritative at this central execution choke-point.
+// Design (docs/plans/2026-07-04-modes-profile-unification.md — provider scope
+// contract): make the routing decision authoritative at this central execution
+// choke-point.
 import { isCodingAnswerType } from "./llm/AnswerPlanner"
 import type { StreamRouteOptions } from "./llm/streamContextPolicy"
 import { isPinnedDocumentBudgetError } from "./services/modes/ModeDocumentPrompt"
@@ -136,6 +137,22 @@ const LITELLM_MAX_TOKENS_MAX = 1048576 // 1M — Gemini-class ceilings exist beh
 const LITELLM_MODEL_INFO_TTL_MS = 5 * 60_000
 const MAX_OUTPUT_TOKENS = 65536
 const CLAUDE_MAX_OUTPUT_TOKENS = 64000
+
+// ── Transcript payload marker recognition (scope inference) ─────────────────
+// Transcript material in an outbound payload is recognized ONLY by the
+// structural marker forms production actually emits:
+//   1. `<live_transcript ...>` tags        (services/context/PromptAssembler.ts)
+//   2. `LATEST QUESTION:` header line      (generateContextualSuggestion prompt)
+//   3. `[RECENT TRANSCRIPT]` header line   (SessionTracker.getFullSessionContext)
+//   4. `RECENT TRANSCRIPT:` header line    (src/components/MeetingChatOverlay.tsx)
+//   5. `[INTERVIEWER]:` / `[ME]:` turn labels (SessionTracker.formatContextItems)
+//      — recognized separately in inferContextScopes (line-anchored already).
+// A bare case-insensitive `TRANSCRIPT` substring is NOT a marker: benign prose
+// (the EXECUTION_CONTRACT system prompt itself, or a typed question like "how
+// does transcription work?") must not classify a payload as transcript
+// material — that misclassification falsely denied chat requests under a
+// transcript:false policy.
+const TRANSCRIPT_PAYLOAD_MARKER_RE = /<live_transcript|^\s*LATEST QUESTION\s*:|^\s*\[RECENT TRANSCRIPT\]\s*$|^\s*RECENT TRANSCRIPT\s*:/im;
 
 // ── Deterministic sampling for interview/coding answers (REPORT §22 D1) ──────
 // The text streaming methods previously used scattered temperatures (0.3/0.4/
@@ -410,7 +427,7 @@ export class LLMHelper {
     text = text.replace(/\n{3,}/g, '\n\n').trim();
     if (!text) return undefined;
     const residual = new Set(this.inferContextScopes(text));
-    if (/<live_transcript|LATEST QUESTION|TRANSCRIPT/i.test(text)) residual.add('transcript');
+    if (TRANSCRIPT_PAYLOAD_MARKER_RE.test(text)) residual.add('transcript');
     for (const scope of residual) {
       if (denied.has(scope)) return undefined;
     }
@@ -539,7 +556,7 @@ export class LLMHelper {
     const scopes = new Set<ProviderDataScope>(extraScopes);
     const inferred = this.inferContextScopes(text);
     for (const scope of inferred) scopes.add(scope);
-    if (/<live_transcript|LATEST QUESTION|TRANSCRIPT/i.test(text)) scopes.add('transcript');
+    if (TRANSCRIPT_PAYLOAD_MARKER_RE.test(text)) scopes.add('transcript');
     if (/<previous_responses|\[RECENT ASSISTANT RESPONSES\]/i.test(text)) scopes.add('prior_assistant_responses');
     if (imagePaths?.length) scopes.add('screenshots');
     return [...scopes];
@@ -5745,13 +5762,20 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
     const summaryPayload = `Context:\n${context}`;
     // Enforce the FINAL-outbound-payload scope contract before any provider
-    // attempt: a summary containing transcript + mode document material
-    // requires every scope it implies (post_call_summary, transcript,
-    // documents), not just post_call_summary.
-    const summaryScopes = this.scopesForPayload(summaryPayload, undefined, ['post_call_summary']);
+    // attempt. Every caller on this path — MeetingPersistence title + legacy
+    // summary contexts (`speaker: text`), ChunkSummaryGenerator chunk atoms via
+    // generateStructured (TranscriptNormalizer `Me: text` / `Speaker 1: text`)
+    // — hands us RAW meeting transcript lines with NO structural marker for
+    // inference to find. The transcript layer is therefore DECLARED outright,
+    // not marker-inferred: a summary payload materially contains raw meeting
+    // transcript. Since untagged raw `speaker:` content cannot be cleanly
+    // layer-stripped (this path never strips — it refuses), a transcript
+    // denial must NOT proceed to cloud dispatch: route local per
+    // resolvesToLocalProvider semantics, else fail visibly.
+    const summaryScopes = this.scopesForPayload(summaryPayload, undefined, ['post_call_summary', 'transcript']);
     const summaryDeniedScopes = getDeniedDataScopes(summaryScopes, this.getProviderScopePolicy());
     if (summaryDeniedScopes.length > 0) {
-      const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable();
+      const ollamaAvailable = await this.resolvesToLocalProvider();
       for (const scope of summaryDeniedScopes) {
         this.logScopeFallback(scope, ollamaAvailable ? 'routing' : 'omitting');
       }
