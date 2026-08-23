@@ -135,6 +135,40 @@ function makeHelper({ ollamaServerReachable, resolvesLocally }) {
   };
 }
 
+// A coding-route AnswerPlan (shape mirrors AnswerPlanner.forbiddenLayersFor:
+// coding/DSA/technical-concept/system-design/debugging plans forbid the
+// documents layer — "a stored document must never bleed into a coding answer").
+// Built as a literal so the gate behavior is driven by the SAME plan contract
+// the production planner emits; only the fields WhatToAnswerLLM touches
+// (formatAnswerPlanForPrompt rendering + isLayerAllowed routing) are needed.
+function makeForbiddenDocumentsPlan() {
+  return {
+    answerType: 'coding_question_answer',
+    source: 'planner',
+    speakerPerspective: 'user_is_speaker',
+    outputPerspective: 'first_person',
+    voicePerspective: 'first_person_candidate',
+    requiredContextLayers: ['live_transcript', 'active_mode'],
+    forbiddenContextLayers: ['documents', 'user_prompt'],
+    responseTemplate: 'Answer the coding question directly.',
+    maxFirstUsefulTokenMs: 1500,
+    maxInitialLatencyMs: 1500,
+    requiresLLM: true,
+    canUseFastPath: false,
+    shouldShowImmediateScaffold: false,
+    question: 'How do I reverse a linked list?',
+    confidence: 0.9,
+    answerStyle: 'default',
+    answerStyleTargetSeconds: 0,
+  };
+}
+
+const FORBIDDEN_ROUTE_ARGS = [
+  '[INTERVIEWER]: How do I reverse a linked list?',
+  undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+  makeForbiddenDocumentsPlan(),
+];
+
 describe('WhatToAnswerLLM documents-denied gate authorizes retrieval by provider RESOLUTION, not server availability', () => {
   test('documents denied + idle Ollama server + cloud transport selected: retrieval is SKIPPED (availability is not authorization)', async () => {
     const restore = setScopePolicy({ documents: false });
@@ -180,6 +214,79 @@ describe('WhatToAnswerLLM documents-denied gate authorizes retrieval by provider
 
       assert.equal(out, 'gate-answer');
       assert.equal(spy.retrievalCalls, 1, 'no denial → retrieval unchanged');
+      assert.match(helper.streamedMessages[0], /RETRIEVED_GATE_SENTINEL/);
+    } finally { restore(); }
+  });
+});
+
+describe('round-8: an AnswerPlan route prohibition is a plan-contract invariant — never widened by local-provider resolution', () => {
+  // The gate conflated two denial inputs into one boolean: the plan-route
+  // prohibition (documentsAllowed=false via isLayerAllowed) and the user's
+  // outbound-scope privacy denial (providerDataScopes.documents=false), then
+  // widened BOTH with `|| resolvesToLocalProvider(...)`. Only the privacy
+  // denial may honor the local Ollama exception — for a forbidden route the
+  // stored-document boundary holds even when the request would be served
+  // entirely on-box.
+  test('(a) forbidden route + local Ollama resolution + documents scope ALLOWED: retrieval is SKIPPED (the red case)', async () => {
+    const restore = setScopePolicy({}); // no privacy denial — only the route forbids documents
+    try {
+      const { manager, spy } = makeModesSpy();
+      const helper = makeHelper({ ollamaServerReachable: true, resolvesLocally: true });
+      const answerer = new WhatToAnswerLLM(helper, manager);
+      let out = '';
+      for await (const chunk of answerer.generateStream(...FORBIDDEN_ROUTE_ARGS)) out += chunk;
+
+      assert.equal(out, 'gate-answer');
+      assert.equal(spy.retrievalCalls, 0, 'a plan-route prohibition must gate retrieval UNCONDITIONALLY — local resolution must never widen it');
+      assert.equal(spy.pinnedCalls, 0, 'pinned documents are forbidden for a coding route regardless of provider locality');
+      assert.equal(helper.streamedMessages.length, 1, 'stream still answers');
+      assert.doesNotMatch(helper.streamedMessages[0], /PINNED_GATE_SENTINEL|RETRIEVED_GATE_SENTINEL/, 'no stored-document material may enter a coding-route prompt');
+      assert.match(helper.streamedMessages[0], /<answer_contract>/, 'sanity: the forbidden-route plan contract itself still reaches the prompt');
+    } finally { restore(); }
+  });
+
+  test('(a2) forbidden route + privacy denial + local resolution: retrieval still SKIPPED (route invariant wins over the local exception)', async () => {
+    const restore = setScopePolicy({ documents: false });
+    try {
+      const { manager, spy } = makeModesSpy();
+      const helper = makeHelper({ ollamaServerReachable: true, resolvesLocally: true });
+      const answerer = new WhatToAnswerLLM(helper, manager);
+      let out = '';
+      for await (const chunk of answerer.generateStream(...FORBIDDEN_ROUTE_ARGS)) out += chunk;
+
+      assert.equal(spy.retrievalCalls, 0, 'stacked denials must not resurrect retrieval');
+      assert.equal(spy.pinnedCalls, 0);
+      assert.doesNotMatch(helper.streamedMessages[0], /PINNED_GATE_SENTINEL|RETRIEVED_GATE_SENTINEL/);
+    } finally { restore(); }
+  });
+
+  test('(c) forbidden route + cloud resolution: retrieval is SKIPPED (existing route-gate semantics preserved)', async () => {
+    const restore = setScopePolicy({}); // no privacy denial — route is the only gate
+    try {
+      const { manager, spy } = makeModesSpy();
+      const helper = makeHelper({ ollamaServerReachable: false, resolvesLocally: false });
+      const answerer = new WhatToAnswerLLM(helper, manager);
+      let out = '';
+      for await (const chunk of answerer.generateStream(...FORBIDDEN_ROUTE_ARGS)) out += chunk;
+
+      assert.equal(out, 'gate-answer');
+      assert.equal(spy.retrievalCalls, 0, 'forbidden route never retrieves');
+      assert.equal(spy.pinnedCalls, 0);
+      assert.doesNotMatch(helper.streamedMessages[0], /PINNED_GATE_SENTINEL|RETRIEVED_GATE_SENTINEL/);
+    } finally { restore(); }
+  });
+
+  test('(b-companion) allowed route (no plan) + privacy denial + local resolution: retrieval PROCEEDS — the local exception applies to the privacy case only', async () => {
+    const restore = setScopePolicy({ documents: false });
+    try {
+      const { manager, spy } = makeModesSpy();
+      const helper = makeHelper({ ollamaServerReachable: true, resolvesLocally: true });
+      const answerer = new WhatToAnswerLLM(helper, manager);
+      let out = '';
+      for await (const chunk of answerer.generateStream('[INTERVIEWER]: Tell me about your projects.')) out += chunk;
+
+      assert.equal(out, 'gate-answer');
+      assert.equal(spy.retrievalCalls, 1, 'outbound-scope privacy denial still honors the local Ollama exception when the route allows documents');
       assert.match(helper.streamedMessages[0], /RETRIEVED_GATE_SENTINEL/);
     } finally { restore(); }
   });

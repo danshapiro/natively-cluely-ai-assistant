@@ -751,7 +751,7 @@ interface ElectronAPI {
   }) => Promise<{ success: boolean; mode?: any; error?: string }>;
   modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>;
   modesCreateFromPreset: (params: { presetId: string; name: string }) => Promise<{ success: boolean; mode?: any; error?: string }>;
-  modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string }>;
+  modesGetSettings: (modeId: string) => Promise<{ success: boolean; id?: string; settings?: any; revision?: number; error?: string; dynamicActionWarnings?: Array<{ actionId: string; patternId?: string | null; message: string }> }>;
   modesUpdateSettings: (
     modeId: string,
     settings: any,

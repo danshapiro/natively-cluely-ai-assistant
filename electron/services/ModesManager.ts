@@ -33,7 +33,7 @@ import {
 import { ModePresetService } from './modes/ModePresetService';
 import { FACTORY_MODE_PRESETS } from './modes/factoryModePresets';
 import type { ModeRuntimeSnapshot } from './modes/ModeRuntimeAdapter';
-import { compileSavedDynamicActionTriggers, normalizeModeSettings, type ModeSettings } from './modes/ModeSettings';
+import { compileSavedDynamicActionTriggers, normalizeModeSettings, type DynamicActionCompileWarning, type ModeSettings } from './modes/ModeSettings';
 import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
 import type { ModeDocument, ModeDocumentSourceKind } from './modes/ModeDocumentTypes';
 import type { ModeDocumentStore } from './modes/ModeDocumentStore';
@@ -276,24 +276,32 @@ export class ModesManager {
         }
     }
 
-    public getModeSettings(modeId: string): { id: string; settings: ModeSettings; revision: number } {
+    public getModeSettings(modeId: string): { id: string; settings: ModeSettings; revision: number; dynamicActionWarnings: DynamicActionCompileWarning[] } {
         const snapshot = this.getRuntimeSnapshot(modeId);
         if (!snapshot) throw new Error('mode_not_found');
         const row = this.getModesDatabase().getModes().find((m: any) => m.id === modeId);
+        const settings = normalizeModeSettings({
+            modeKind: snapshot.modeKind,
+            templateType: snapshot.templateType,
+            systemPrompt: snapshot.prompt.systemPrompt,
+            userPrompt: snapshot.prompt.userPrompt,
+            triggerConfig: snapshot.triggerConfig,
+            transcriptPolicy: snapshot.transcriptPolicy,
+            dynamicActions: snapshot.dynamicActions,
+            routingProfile: snapshot.routingProfile,
+            summarySections: snapshot.summarySections,
+        });
         return {
             id: modeId,
             revision: Number(row?.settings_revision ?? 0),
-            settings: normalizeModeSettings({
-                modeKind: snapshot.modeKind,
-                templateType: snapshot.templateType,
-                systemPrompt: snapshot.prompt.systemPrompt,
-                userPrompt: snapshot.prompt.userPrompt,
-                triggerConfig: snapshot.triggerConfig,
-                transcriptPolicy: snapshot.transcriptPolicy,
-                dynamicActions: snapshot.dynamicActions,
-                routingProfile: snapshot.routingProfile,
-                summarySections: snapshot.summarySections,
-            }),
+            settings,
+            // Row-level dynamic-action validation is recomputed on EVERY read
+            // with the exact update-time logic (ModePresetService.updateSettings
+            // reports the same warnings on saves). An invalid regex row stays
+            // persisted but never compiles — without recalculation its warning
+            // vanished on every mode switch / preset reload / restart even
+            // though the row remained broken.
+            dynamicActionWarnings: compileSavedDynamicActionTriggers(settings.dynamicActions).warnings,
         };
     }
 

@@ -22,6 +22,18 @@
 // reloadSelectedModeAfterMutation seam (modeStateLoader.ts, transpiled and
 // required as CJS; precedent: ModeSettingsRendererRefreshContract).
 //
+// Round-8 follow-up: the warning-reset behavior the component previously had
+// ("every settings load clears dynamic-action warnings") is GONE. The panel's
+// onSettings sink now consumes the warnings RECOMPUTED ON READ by the service
+// (getModeSettings runs the exact update-time validation,
+// compileSavedDynamicActionTriggers, over the persisted settings). The
+// harness below mirrors that fixed wiring: the fake backend recomputes
+// warnings per read via the REAL compiler from the built bundle, and the
+// editor sheet applies result.dynamicActionWarnings instead of clearing.
+// The OLD-settings action is a valid phrase row (empty warnings); the
+// post-mutation settings carry an invalid regex row that must surface its
+// warning from the reload read WITHOUT any update call.
+//
 // Pre-fix (red): the seam export does not exist — the template-change scenario
 // fails because nothing re-drives the same-mode editor state load.
 //
@@ -33,11 +45,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../..');
 const cjsRequire = createRequire(import.meta.url);
+
+// The REAL row-level validation used by the service at update time AND on
+// read — imported from the built bundle (leaf module, no electron imports).
+const { compileSavedDynamicActionTriggers } = await import(
+  pathToFileURL(path.resolve(repoRoot, 'dist-electron/electron/services/modes/ModeSettings.js')).href
+);
 
 function loadModeStateLoaderModule() {
   const ts = cjsRequire('typescript');
@@ -57,14 +75,24 @@ const OLD_SETTINGS = {
   userPrompt: 'OLD_USER_PROMPT',
   triggerConfig: { enabled: true, criteria: [], fastModelGate: { transcriptWindow: 111 }, bigModel: { transcriptWindow: 222 }, debounceMs: 1 },
   transcriptPolicy: { fastGateWindowSeconds: 111, answerContextWindowSeconds: 222, retrievalQueryWindowSeconds: 333 },
-  dynamicActions: [{ id: 'old-action', type: 'old_type' }],
+  dynamicActions: [{
+    id: 'old-action', type: 'old_type', enabled: true, label: 'Old trigger', priority: 0.5,
+    promptInstruction: 'Answer the old probe.',
+    patterns: [{ id: 'old-pattern-ok', kind: 'phrase', value: 'zelphor old marker' }],
+  }],
 };
 const NEW_SETTINGS = {
   systemPrompt: 'NEW_PRESET_SYSTEM_PROMPT',
   userPrompt: 'NEW_PRESET_USER_PROMPT',
   triggerConfig: { enabled: false, criteria: [], fastModelGate: { transcriptWindow: 60 }, bigModel: { transcriptWindow: 420 }, debounceMs: 5 },
   transcriptPolicy: { fastGateWindowSeconds: 60, answerContextWindowSeconds: 420, retrievalQueryWindowSeconds: 240 },
-  dynamicActions: [{ id: 'new-action', type: 'new_type' }],
+  // The post-mutation preset ships an INVALID regex row: the row stays saved
+  // but never compiles, and its warning must surface from every fresh read.
+  dynamicActions: [{
+    id: 'new-action', type: 'new_type', enabled: true, label: 'Broken regex row', priority: 0.5,
+    promptInstruction: 'Never fires.',
+    patterns: [{ id: 'new-pattern-bad', kind: 'regex', value: '([unclosed' }],
+  }],
 };
 
 // A panel emulator whose sheets of state + sink wiring mirror ModesSettings.tsx
@@ -104,7 +132,16 @@ function makePanelHarness() {
   const loader = createModeStateLoader({
     modesGetDocuments: (id) => Promise.resolve(backend.docs),
     modesGetNoteSections: (id) => Promise.resolve(backend.sections),
-    modesGetSettings: (id) => Promise.resolve({ success: true, settings: backend.settings, revision: backend.revision }),
+    // Mirrors the fixed getModeSettings service read: row-level dynamic-action
+    // validation warnings are RECOMPUTED from the persisted settings on EVERY
+    // read (the exact update-time compiler), so an on-disk invalid regex
+    // surfaces its warning without any update call.
+    modesGetSettings: (id) => Promise.resolve({
+      success: true,
+      settings: backend.settings,
+      revision: backend.revision,
+      dynamicActionWarnings: compileSavedDynamicActionTriggers(backend.settings.dynamicActions).warnings,
+    }),
   }, {
     // Mirrors the component's onSwitch: clear mode-async state before fresh data lands.
     onSwitch: () => {
@@ -115,7 +152,8 @@ function makePanelHarness() {
     onDocuments: (_id, files) => { editor.documents = files; },
     onNoteSections: (_id, sections) => { editor.noteSections = sections; },
     // Mirrors the component's onSettings: prompts, revision (+ save-queue known
-    // revision), trigger config, transcript policy, dynamic actions, warnings reset.
+    // revision), trigger config, transcript policy, dynamic actions, and the
+    // warnings RECOMPUTED on read (the old `[]` clear is gone).
     onSettings: (id, result) => {
       const s = result.settings;
       editor.editSystemPrompt = String(s.systemPrompt ?? '');
@@ -124,7 +162,7 @@ function makePanelHarness() {
       editor.triggerConfig = s.triggerConfig ?? null;
       editor.transcriptPolicy = s.transcriptPolicy;
       editor.dynamicActions = Array.isArray(s.dynamicActions) ? s.dynamicActions : [];
-      editor.dynamicActionWarnings = [];
+      editor.dynamicActionWarnings = Array.isArray(result.dynamicActionWarnings) ? result.dynamicActionWarnings : [];
       if (typeof s.userPrompt === 'string') editor.editUserPrompt = s.userPrompt;
     },
   });
@@ -159,6 +197,8 @@ test('template change / reset re-drives the full same-mode editor load with the 
   assert.deepEqual(editor.documents.map((d) => d.id), ['old-doc']);
   assert.deepEqual(editor.dynamicActions.map((a) => a.id), ['old-action']);
   assert.deepEqual(editor.transcriptPolicy, OLD_SETTINGS.transcriptPolicy);
+  assert.deepEqual(editor.dynamicActionWarnings, [],
+    'real recalculation on read: a valid saved action set yields an empty warning list');
 
   // Wholesale mutation succeeds (template change OR preset reset — identical
   // refresh contract), then the handler's success path runs.
@@ -182,7 +222,13 @@ test('template change / reset re-drives the full same-mode editor load with the 
   assert.deepEqual(editor.triggerConfig, NEW_SETTINGS.triggerConfig, 'trigger configuration reloaded (reset previously never refreshed this)');
   assert.deepEqual(editor.transcriptPolicy, NEW_SETTINGS.transcriptPolicy, 'transcript policy reloaded');
   assert.deepEqual(editor.dynamicActions.map((a) => a.id), ['new-action'], 'dynamic actions reloaded');
-  assert.deepEqual(editor.dynamicActionWarnings, [], 'validation warnings recalculated from the fresh settings');
+  const regexWarning = editor.dynamicActionWarnings.find(
+    (w) => w.actionId === 'new-action' && w.patternId === 'new-pattern-bad');
+  assert.ok(regexWarning,
+    'the on-disk invalid regex surfaces its warning from the fresh reload read — no update call involved (was: every settings load unconditionally cleared warnings)');
+  assert.match(String(regexWarning.message), /not valid regex|never fire/i);
+  assert.equal(editor.dynamicActionWarnings.some((w) => w.patternId === 'old-pattern-ok'), false,
+    'no warning lingers for the previous preset valid action');
   assert.deepEqual(editor.noteSections.map((s) => s.title), ['Scene state'], 'note sections reloaded (reset previously never refreshed this)');
   assert.deepEqual(editor.documents.map((d) => d.id), ['new-doc'], 'documents reloaded');
   assert.equal(editor.error, null, 'stale error banner cleared by the load path');

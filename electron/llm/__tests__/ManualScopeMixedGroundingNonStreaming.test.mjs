@@ -180,3 +180,48 @@ describe('non-streaming cloud path drops ONLY the denied scope layers (additive 
     assert.match(outbound, /ROADMAP_SENTINEL/);
   });
 });
+
+// Round-8 finding (Major): the SMART DYNAMIC FALLBACK router received
+// `dataScopes` inferred from the ORIGINAL pre-strip payload. After the
+// additive per-layer rebuild produced cloudContext/cloudUserContent with the
+// denied layers already excised, the router was still told the packet
+// contained the denied scope — so it disabled EVERY cloud provider and the
+// request returned "No AI providers configured" instead of sending the
+// allowed layers. The router must see the truth of what will egress: the
+// scopes of the STRIPPED payload actually being dispatched.
+describe('fallback router is given the scopes of the STRIPPED outbound packet, not the pre-strip original', () => {
+  // Default Gemini config: only the Gemini client set; the request falls
+  // through direct routing to the ProviderRouter fallback. The capture seam
+  // replaces tryGenerateResponse (the Gemini rung executor) so the exact
+  // cloud-bound combined message is asserted and no network happens.
+  async function captureFallback(scopePolicy, { withGemini = true } = {}) {
+    const helper = new LLMHelper(undefined, false);
+    helper.getProviderScopePolicy = () => scopePolicy;
+    if (withGemini) helper.client = {}; // truthy: hasGemini availability
+    const captured = [];
+    helper.tryGenerateResponse = async (fullMessage) => {
+      captured.push(fullMessage);
+      return 'CLOUD_OK';
+    };
+    const result = await helper.chatWithGemini('What should I say next?', undefined, MIXED_CONTEXT, true);
+    return { result, outbound: captured[0] ?? '' };
+  }
+
+  test('documents denied + transcript allowed, default Gemini config: a cloud provider IS selected and receives the stripped packet', async () => {
+    const { result, outbound } = await captureFallback({ documents: false });
+    assert.equal(result, 'CLOUD_OK', 'an allowed-layer-only request must still route to a cloud provider — not dead-end as "No AI providers configured"');
+    assert.match(outbound, /MODE_SYSTEM_NS_SENTINEL/, 'mode prompts reach the cloud provider');
+    assert.match(outbound, /INTERVIEWER_NS_SENTINEL/, 'allowed transcript layer reaches the cloud provider');
+    assert.match(outbound, /ME_NS_SENTINEL/, 'allowed transcript layer reaches the cloud provider');
+    assert.doesNotMatch(outbound, /PINNED_NS_SENTINEL/, 'denied pinned documents must never ride the cloud packet');
+  });
+
+  test('all content scopes denied + NO providers configured: "No AI providers configured" message preserved', async () => {
+    const { result, outbound } = await captureFallback(
+      { documents: false, transcript: false, prior_assistant_responses: false, screenshots: false },
+      { withGemini: false },
+    );
+    assert.equal(outbound, '', 'no provider rung may execute when nothing is configured');
+    assert.match(result, /No AI providers configured/, 'the no-providers guidance message is unchanged');
+  });
+});

@@ -191,6 +191,21 @@ export function createModeSettingsSaveQueue(deps: ModeSettingsSaveQueueDeps): Mo
             // awaits before duplicating/switching cannot proceed on stale data.
             const savePromise = (async (): Promise<{ error?: string }> => {
                 const revision = latestRevisionByMode.get(modeId);
+                // Defense in depth: NEVER dispatch a settings save without a
+                // known revision. applyModeSettingsMutation SKIPS its conflict
+                // check when expectedRevision is undefined (`params.expectedRevision
+                // !== undefined && ...`), so a save from a blank/unloaded editor
+                // state (e.g. after a failed settings load left controls
+                // editable) would write unconditionally — permanently
+                // overwriting persisted settings with no conflict detection.
+                // Fail visibly instead: the patch stays pending (dependent
+                // switches/duplicates keep blocking) until a successful
+                // settings load re-establishes the known revision.
+                if (revision === undefined) {
+                    requeueFailedPatch();
+                    reportError(modeId, 'settings_revision_unknown');
+                    return { error: 'settings_revision_unknown' };
+                }
                 let result: ModeSettingsSaveResult;
                 try {
                     result = await deps.updateSettings(modeId, patch, revision);

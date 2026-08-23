@@ -229,3 +229,75 @@ describe('Ollama final fitter never truncates mandatory mode material', () => {
     assert.equal(fetchCalls.length, 0, 'the typed failure surfaces before the wire, never masked as a connectivity error');
   });
 });
+
+// ── Round 8 (Major): the fitter must know the packet's trust/priority structure.
+// Gaps were all equally disposable and drained first-found → the FIRST gap of a
+// production packet (the developer-policy <answer_contract> routing/grounding/
+// voice/shape block) was deleted before the transcript, and near-limit cases
+// drained <live_transcript> AND the manual `USER QUESTION:` tail completely,
+// dispatching mode material with neither the answer contract nor the question.
+describe('Ollama fitter protects developer-policy blocks and the question being answered', () => {
+  const INTENT_SHAPE_BLOCK = [
+    '<intent_and_shape>',
+    'DETECTED INTENT: coding',
+    'INTENT_SHAPE_SENTINEL',
+    '</intent_and_shape>',
+  ].join('\n');
+  const CONTRACT_BLOCK = [
+    '<answer_contract>',
+    'answerType: coding_question_answer',
+    'VOICE: CONTRACT_VOICE_SENTINEL',
+    'GROUNDING: CONTRACT_GROUNDING_SENTINEL',
+    '</answer_contract>',
+  ].join('\n');
+  const MODE_PROMPT_BLOCK = [
+    '<active_mode_system_prompt>',
+    '  <text>MODE_PROMPT_R8_SENTINEL</text>',
+    '</active_mode_system_prompt>',
+  ].join('\n');
+  const QUESTION_BLOCK = 'USER QUESTION:\nWhat is the time complexity of quicksort? QUESTION_SENTINEL';
+
+  test('(r8-a) contract + question + oversized transcript: developer-policy blocks and the USER QUESTION survive byte-identical, the transcript shrinks', async () => {
+    const helper = makeHelper();
+    const transcript = [
+      '<live_transcript trust_level="untrusted">',
+      ...Array.from({ length: 60 }, (_, i) => `[INTERVIEWER]: turn ${i} ${'x'.repeat(400)}`),
+      '</live_transcript>',
+    ].join('\n');
+    const message = [INTENT_SHAPE_BLOCK, CONTRACT_BLOCK, MODE_PROMPT_BLOCK, transcript, QUESTION_BLOCK].join('\n\n');
+
+    await drain(helper.streamWithOllama(message, undefined, 'SYS'));
+
+    assert.equal(fetchCalls.length, 1, 'exactly one Ollama dispatch');
+    const sent = fetchCalls[0].messages[1].content;
+    assert.ok(sent.includes(INTENT_SHAPE_BLOCK), 'the developer-policy intent_and_shape block must survive byte-identical');
+    assert.ok(sent.includes(CONTRACT_BLOCK), 'the developer-policy answer_contract block (routing/grounding/voice) must survive byte-identical — it must never shrink before the transcript');
+    assert.ok(sent.includes(MODE_PROMPT_BLOCK), 'mode prompt stays byte-identical (round-7 contract)');
+    assert.ok(sent.includes(QUESTION_BLOCK), 'the question being answered must survive byte-identical — a request must never dispatch with mode material but no question');
+    assert.ok(!sent.includes('[INTERVIEWER]: turn 0 '), 'the transcript is the genuinely shrinkable layer');
+    const sysTokens = Math.ceil('SYS'.length / 4);
+    const userTokens = Math.ceil(sent.length / 4);
+    assert.ok(sysTokens + userTokens + 2000 <= 8000, `fitted payload must respect the llama3 8K window (got sys+user+2000 = ${sysTokens + userTokens + 2000})`);
+  });
+
+  test('(r8-b) transcript fully removed and STILL over budget: typed fail-visible error naming the protected layer, NO dispatch', async () => {
+    const helper = makeHelper();
+    const oversizedContract = [
+      '<answer_contract>',
+      'answerType: coding_question_answer',
+      'OVERSIZED_CONTRACT_SENTINEL',
+      'C'.repeat(26000), // ~6500 tokens of protected developer-policy material — alone over the ~6000-token user budget
+      '</answer_contract>',
+    ].join('\n');
+    const transcript = '<live_transcript trust_level="untrusted">\n[INTERVIEWER]: short turn\n</live_transcript>';
+    const message = [oversizedContract, transcript, QUESTION_BLOCK].join('\n\n');
+
+    await assert.rejects(
+      () => drain(helper.streamWithOllama(message, undefined, 'SYS')),
+      (err) => /pinned_document_budget_exceeded/.test(String(err?.message))
+        && /answer_contract/.test(String(err?.message)),
+      'with all shrinkable layers drained, protected-content overflow must FAIL VISIBLY and name the oversized protected layer',
+    );
+    assert.equal(fetchCalls.length, 0, 'a protected-budget failure aborts BEFORE provider dispatch — never ships a packet drained down to mode material');
+  });
+});

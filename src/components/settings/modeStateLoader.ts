@@ -22,6 +22,17 @@ export interface ModeStateLoaderSink {
     onDocuments(modeId: string, files: unknown[]): void;
     onNoteSections(modeId: string, sections: unknown[]): void;
     onSettings(modeId: string, result: any): void;
+    /**
+     * Called when the settings load fails while still current — a structured
+     * {success:false,error} resolution OR a transport throw. A swallowed
+     * failure leaves the panel in a blank, revision-less state where a
+     * keystroke dispatches a save with expectedRevision === undefined (the DB
+     * conflict check is skipped for undefined revisions), permanently
+     * overwriting persisted settings. The panel renders this on its inline
+     * error banner and keeps the settings controls inert until a successful
+     * load.
+     */
+    onSettingsError?(modeId: string, error: string): void;
 }
 
 export interface ModeStateLoader {
@@ -49,8 +60,22 @@ export function createModeStateLoader(api: ModeStateLoaderApi, sink: ModeStateLo
 
             void Promise.resolve()
                 .then(() => api.modesGetSettings?.(modeId))
-                .then(result => { if (isCurrent() && result?.success && result.settings) sink.onSettings(modeId, result); })
-                .catch(() => {});
+                .then(result => {
+                    if (!isCurrent()) return;
+                    if (result?.success && result.settings) {
+                        sink.onSettings(modeId, result);
+                        return;
+                    }
+                    // A structured {success:false,error} (or a settings-less
+                    // success) must surface exactly like a transport throw.
+                    const message = typeof result?.error === 'string' && result.error
+                        ? result.error
+                        : 'settings_load_failed';
+                    sink.onSettingsError?.(modeId, message);
+                })
+                .catch(e => {
+                    if (isCurrent()) sink.onSettingsError?.(modeId, (e as Error)?.message ?? 'settings_load_failed');
+                });
         },
     };
 }

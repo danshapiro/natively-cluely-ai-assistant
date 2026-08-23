@@ -244,6 +244,47 @@ test('edit a valid phrase trigger (live) and an invalid regex trigger (warning, 
         .toBe(true);
 });
 
+test('the invalid-regex warning survives a mode switch and a fresh settings read; a valid regex keeps warnings empty', async () => {
+    // The previous test left the invalid regex '(unclosed-group' persisted on
+    // 'Curse of Strahd'. Switch away and back: the reload READ must RECALCULATE
+    // the row warning from the persisted settings — not clear it.
+    await page.getByText('Looking for work', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+    await expect(
+        page.getByText(/invalid|never fire|no usable patterns/i).first()
+    ).toBeVisible({ timeout: 15000 });
+
+    // Restart-equivalent: a fresh getModeSettings read over IPC must carry the
+    // recomputed warning without any update call.
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+            return (r?.dynamicActionWarnings ?? []).some((w: any) => /not valid regex|never fire/i.test(String(w?.message)));
+        }, { timeout: 15000 })
+        .toBe(true);
+
+    // Correcting the regex to a valid pattern clears the warnings — on the
+    // update response AND on the next fresh read (a valid regex warns about
+    // nothing).
+    const regexInput = page.locator('input[placeholder="regular expression…"]').last();
+    await regexInput.fill('roll for initiative|initiative');
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+            return JSON.stringify(r?.settings?.dynamicActions ?? []).includes('roll for initiative|initiative');
+        }, { timeout: 15000 })
+        .toBe(true);
+    await expect
+        .poll(async () => {
+            const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+            return (r?.dynamicActionWarnings ?? []).length;
+        }, { timeout: 15000 })
+        .toBe(0);
+    await expect(page.getByText(/invalid|never fire|no usable patterns/i)).toHaveCount(0);
+});
+
 test('insert two documents via IPC, pin one through the UI, and unpin it', async () => {
     const r1 = await page.evaluate(async (id) => (window as any).electronAPI.modesAddTextDocument({
         modeId: id, displayName: 'Campaign notes.md', content: 'BAROVIA: The mists. Strahd watches.', pinned: false,
@@ -548,4 +589,74 @@ test('a failed template change keeps the selector on the current template and su
     } finally {
         await restoreIpcHandler(app, 'modes:update');
     }
+});
+
+test('a failed settings load surfaces the inline error, inerts the settings controls, and never overwrites persisted settings', async () => {
+    // Open the Modes panel when needed (keeps this test runnable standalone via -g).
+    if (!(await page.getByText('User Prompt').first().isVisible().catch(() => false))) {
+        await page.locator('button[title="Modes"]').first().click();
+        await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+    }
+
+    // Self-sufficient: create a dedicated probe mode via IPC (the sidebar list
+    // refreshes through the mode-changed broadcast triggered by set-active),
+    // so this test carries no ordering dependency on earlier tests.
+    const probeId = await page.evaluate(async () => {
+        const api = (window as any).electronAPI;
+        const existing = (await api.modesGetAll()).find((m: any) => m.name === 'E2E Load Failure Probe');
+        const created = existing ?? (await api.modesCreateFromPreset({ presetId: 'dnd-dm-helper', name: 'E2E Load Failure Probe' }))?.mode;
+        const activeBefore = await api.modesGetActive();
+        await api.modesSetActive(created.id);
+        if (activeBefore?.id && activeBefore.id !== created.id) await api.modesSetActive(activeBefore.id);
+        return created.id as string;
+    });
+    expect(probeId).toBeTruthy();
+    await expect(page.getByText('E2E Load Failure Probe', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+
+    // Capture the persisted settings through the REAL handler BEFORE mocking so
+    // the post-recovery read can prove no blank-editor overwrite ever landed
+    // (revision unchanged <=> no phantom revisionless save bumped it).
+    await page.getByText('E2E Load Failure Probe', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('E2E Load Failure Probe', { timeout: 15000 });
+    const before = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), probeId);
+    expect(before?.success).toBe(true);
+    expect(String(before?.settings?.systemPrompt ?? '').length).toBeGreaterThan(0);
+
+    // Force the settings-load channel to fail (structured {success:false},
+    // no delay needed — every mode selection re-reads settings through it).
+    await mockIpcFailure(app, 'modes:get-settings', 'simulated_settings_load_failed');
+    try {
+        // Drive a FRESH load through the mocked channel: away…
+        await page.getByText('Looking for work', { exact: true }).first().click();
+        await expect(page.getByText('simulated_settings_load_failed').first()).toBeVisible({ timeout: 15000 });
+        // …and back to the mode being audited.
+        await page.getByText('E2E Load Failure Probe', { exact: true }).first().click();
+        await expect(page.getByText('simulated_settings_load_failed').first()).toBeVisible({ timeout: 15000 });
+
+        // The failure surfaces AND the revision-checked settings controls are
+        // INERT until a successful load: a keystroke in the blank system
+        // prompt can no longer dispatch a save with expectedRevision ===
+        // undefined (the DB conflict check is skipped for undefined revisions,
+        // so that save would permanently overwrite persisted settings).
+        await expect(page.locator('textarea').nth(0)).toBeDisabled(); // System Prompt
+        await expect(page.locator('textarea').nth(1)).toBeDisabled(); // User Prompt
+        await expect(page.getByRole('button', { name: /Add trigger/ })).toBeDisabled();
+        // A retry affordance re-drives the load.
+        await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+    } finally {
+        await restoreIpcHandler(app, 'modes:get-settings');
+    }
+
+    // Recovery: the retry reloads the real settings and re-enables editing.
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.locator('textarea').nth(0)).toBeEnabled({ timeout: 15000 });
+    await expect(page.locator('textarea').nth(0)).toHaveValue(before.settings.systemPrompt);
+
+    // The persisted row was NEVER overwritten by the blank unavailable state:
+    // identical prompts AND an unchanged revision (any save would bump it).
+    const after = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), probeId);
+    expect(after?.success).toBe(true);
+    expect(after?.settings?.systemPrompt).toBe(before.settings.systemPrompt);
+    expect(after?.settings?.userPrompt).toBe(before.settings.userPrompt);
+    expect(after?.revision).toBe(before.revision);
 });

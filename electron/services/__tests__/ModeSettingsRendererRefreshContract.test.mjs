@@ -441,6 +441,28 @@ test('conflict-retry exhaustion also keeps the patch pending for a later success
   assert.equal(queue.hasPendingOrInFlight('mC2'), false);
 });
 
+// ── 1h. Revision-guard (round-8 finding): applyModeSettingsMutation SKIPS
+// its conflict check when expectedRevision is undefined (DatabaseManager
+// `params.expectedRevision !== undefined && ...`). A save dispatched from a
+// blank editor state after a failed settings load would therefore write
+// unconditionally — permanently overwriting persisted settings with no
+// conflict detection. The queue (the single save seam) must refuse to
+// dispatch while no revision is known, surface a visible failure, and keep
+// the edit outstanding so dependent actions (switch/duplicate) stay blocked.
+
+test('a save is never dispatched with an undefined expectedRevision — the seam fails visibly instead', async () => {
+  const { queue, calls } = makeQueueHarness();
+  // No setKnownRevision: the mode's settings never loaded (or the load failed).
+  queue.queuePatch('mU', { systemPrompt: 'blank-editor keystroke' });
+  await assert.rejects(queue.flushAllModeSettingsPatches('mU'), /settings_revision_unknown/,
+    'the flush must reject rather than dispatch a revisionless save');
+  assert.equal(calls.update.length, 0, 'no save ever dispatches without a known revision');
+  assert.deepEqual(calls.errors, [{ modeId: 'mU', error: 'settings_revision_unknown' }],
+    'the inconsistent state surfaces on the renderer error listener');
+  assert.equal(queue.hasPendingOrInFlight('mU'), true,
+    'the edit stays outstanding — it is not silently discarded, and dependent actions stay blocked');
+});
+
 // ── 1g. Mode-level mutations (reset-to-preset / template change) rewrite the
 // WHOLE saved settings row and bump the revision. Without a flush-first
 // quiesce, a still-armed debounce timer (the user typed <800ms before clicking
@@ -798,6 +820,101 @@ test('A→B→A rapid re-switch delivers only the latest A load', async () => {
     'exactly one settings payload delivers: the first A load and the B load are both stale');
   assert.equal(settingsDeliveries[0].modeId, 'A');
   assert.equal(settingsDeliveries[0].payload?.revision, 9);
+});
+
+// Round-8 finding: a settings load that fails MUST surface through the sink
+// (ModesSettings renders it on the inline error banner and keeps the editing
+// controls inert until a successful load). A silently swallowed failure —
+// structured {success:false,error} resolution or a transport throw — leaves
+// blank/default controls editable with settingsRevision === undefined, and
+// the DB conflict check is skipped for undefined revisions, so a keystroke
+// then permanently overwrites persisted settings.
+
+test('a failed settings load surfaces onSettingsError — structured failure and transport throw; a stale failure is discarded', async () => {
+  const { createModeStateLoader } = loadModeStateLoaderModule();
+  const sinkCalls = [];
+  let settingsImpl = async () => ({ success: false, error: 'simulated_settings_load_failed' });
+  const loader = createModeStateLoader({
+    modesGetDocuments: async () => [],
+    modesGetNoteSections: async () => [],
+    modesGetSettings: (modeId) => settingsImpl(modeId),
+  }, {
+    onSwitch: (modeId) => sinkCalls.push({ kind: 'switch', modeId }),
+    onDocuments: () => {},
+    onNoteSections: () => {},
+    onSettings: (modeId, result) => sinkCalls.push({ kind: 'settings', modeId, payload: result }),
+    onSettingsError: (modeId, error) => sinkCalls.push({ kind: 'settingsError', modeId, error }),
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  // A structured {success:false,error} resolution delivers the failure.
+  loader.load('A');
+  await settle();
+  assert.deepEqual(sinkCalls.filter((c) => c.kind === 'settings'), [],
+    'no settings delivery on a failed load');
+  assert.deepEqual(sinkCalls.filter((c) => c.kind === 'settingsError'),
+    [{ kind: 'settingsError', modeId: 'A', error: 'simulated_settings_load_failed' }],
+    'the structured load failure surfaces through the sink');
+
+  // A transport throw surfaces too.
+  settingsImpl = async () => { throw new Error('ipc_channel_closed'); };
+  loader.load('A');
+  await settle();
+  assert.deepEqual(sinkCalls.filter((c) => c.kind === 'settingsError').map((c) => c.error),
+    ['simulated_settings_load_failed', 'ipc_channel_closed'],
+    'a rejected settings load surfaces instead of being swallowed');
+
+  // A late failure from a superseded load is discarded exactly like a late
+  // success — it must never stomp the newly selected mode's state.
+  let rejectStale;
+  settingsImpl = (modeId) => modeId === 'A'
+    ? new Promise((_, reject) => { rejectStale = reject; })
+    : new Promise(() => {});
+  loader.load('A');
+  loader.load('B');
+  await settle();
+  rejectStale(new Error('stale_failure'));
+  await settle();
+  assert.deepEqual(sinkCalls.filter((c) => c.kind === 'settingsError').map((c) => c.error),
+    ['simulated_settings_load_failed', 'ipc_channel_closed'],
+    'a superseded load failure is discarded like a superseded success');
+});
+
+// Round-8 finding: dynamic-action validation warnings previously lived ONLY
+// in the update response, so a settings load (mode switch, preset reload,
+// restart) cleared them from the editor even though the on-disk regex was
+// still invalid. getModeSettings must RECOMPUTE row-level warnings from the
+// persisted settings on every READ, using the exact update-time logic
+// (compileSavedDynamicActionTriggers).
+
+test('getModeSettings recomputes dynamic-action validation warnings on READ — no update call needed', async (t) => {
+  if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
+  const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));
+
+  const mgr = ModesManager.getInstance();
+  mgr.ensureSeeded();
+  const mode = mgr.createModeFromPreset({ presetId: 'dnd-dm-helper', name: 'Read Warnings Harness' });
+
+  // Baseline: factory preset actions compile — a fresh read carries no warnings.
+  const baseline = mgr.getModeSettings(mode.id);
+  assert.deepEqual(baseline.dynamicActionWarnings, [],
+    'valid saved actions produce an unconditionally empty warning list on read');
+
+  const saved = mgr.updateModeSettings(mode.id, {
+    dynamicActions: [{
+      id: 'act_bad', enabled: true, type: 'dm_bad', label: 'Broken', priority: 0.5,
+      promptInstruction: 'Never fires.',
+      patterns: [{ id: 'pat_bad', kind: 'regex', value: '([unclosed' }],
+    }],
+  }, baseline.revision);
+  assert.equal(saved.success, true);
+
+  // The restart-equivalent fresh read (switch away+back hits exactly this
+  // path) must surface the persisted invalid regex WITHOUT an update call.
+  const fresh = mgr.getModeSettings(mode.id);
+  const warning = (fresh.dynamicActionWarnings ?? []).find((w) => w.actionId === 'act_bad' && w.patternId === 'pat_bad');
+  assert.ok(warning, 'the on-disk invalid regex surfaces its warning from a fresh read');
+  assert.match(String(warning.message), /not valid regex|never fire/i);
 });
 
 test('a single-window transcriptPolicy patch composes with the mode current windows server-side', async (t) => {

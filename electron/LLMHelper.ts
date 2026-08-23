@@ -1195,19 +1195,32 @@ export class LLMHelper {
 
   /**
    * Fit an assembled Ollama payload to the model's REAL context window without
-   * ever touching mandatory mode material. Mode system/user prompt blocks and
-   * pinned-document blocks are user-configured grounding contracts ("pinned
-   * documents are never truncated; fail visibly before provider dispatch"):
-   * they are frozen byte-for-byte and the fitter shrinks only the shrinkable
-   * remainder (transcript etc.), oldest lines first. They assemble BEFORE the
-   * transcript, so the old oldest-lines-first fitter deleted or cut them
-   * MID-XML against 8K/16K Ollama windows.
+   * ever touching PROTECTED content. Protected layers, frozen byte-for-byte:
    *
-   * If the mandatory content alone exceeds the model's budget, the request
-   * FAILS VISIBLY: a typed pinned_document_budget_exceeded error (the same
-   * fail-visible family the pin/upload-time budget overflow uses, recognized
-   * by isPinnedDocumentBudgetError) naming the oversized mandatory layers —
-   * instead of silently shipping cut mode material to the provider.
+   *   - Mode grounding contract (round 7): mode system/user prompt blocks and
+   *     pinned-document blocks ("pinned documents are never truncated; fail
+   *     visibly before provider dispatch").
+   *   - DEVELOPER_POLICY blocks (round 8): the tags the PromptAssembler's
+   *     developer-policy intent_context layer emits —
+   *     <answer_contract> (routing/grounding/voice/shape instructions),
+   *     <intent_and_shape>, <screen_direct_vision_instruction>. They assemble
+   *     BEFORE the mode blocks, so an equal-priority gap drainer deletes the
+   *     answer contract FIRST in production packets.
+   *   - The question being answered: the manual `USER QUESTION:` tail. A
+   *     request that ships mode material with neither its answer contract nor
+   *     its question is never valid.
+   *
+   * Only genuinely shrinkable layers drain — transcript gaps, retrieved
+   * snippets, screen/DOM evidence — oldest lines first. Protected blocks
+   * assemble BEFORE the transcript, so the old oldest-lines-first fitter
+   * deleted or cut them MID-XML against 8K/16K Ollama windows.
+   *
+   * If the protected content alone exceeds the model's budget (with all
+   * shrinkable layers already drained), the request FAILS VISIBLY: a typed
+   * pinned_document_budget_exceeded error (the same fail-visible family the
+   * pin/upload-time budget overflow uses, recognized by
+   * isPinnedDocumentBudgetError) naming the oversized protected layers —
+   * instead of silently shipping cut mandatory material to the provider.
    */
   private fitOllamaUserContent(userContent: string, systemPrompt: string, ollamaModel: string): string {
     const maxCtx = getModelCapabilities(ollamaModel, true).maxContextTokens;
@@ -1215,21 +1228,35 @@ export class LLMHelper {
     if (fits(userContent)) return userContent;
     console.warn('[Ollama] context overflow', { model: ollamaModel, total: estimateTokens(systemPrompt) + estimateTokens(userContent) + 2000, max: maxCtx });
 
-    // Partition into mandatory tagged blocks (frozen) and shrinkable gaps,
-    // order preserved. An unclosed trailing mandatory block counts as
-    // mandatory to end-of-string — the fitter must never split one mid-XML.
-    const mandatoryRe = /<(active_mode_system_prompt|active_mode_user_prompt|active_mode_pinned_documents)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
+    // Split off the question being answered: the manual path composes
+    // `CONTEXT:\n...\n\nUSER QUESTION:\n<question>`. The question is protected
+    // alongside the mandatory blocks — but it must not be pattern-matched as
+    // an XML block below (a transcript line could contain the marker), so it
+    // is removed before partitioning and re-appended as a protected segment.
+    let questionTail = '';
+    let body = userContent;
+    const questionIdx = userContent.lastIndexOf('\n\nUSER QUESTION:\n');
+    if (questionIdx >= 0) {
+      body = userContent.slice(0, questionIdx);
+      questionTail = userContent.slice(questionIdx + 2); // 'USER QUESTION:\n...'
+    }
+
+    // Partition into protected tagged blocks (frozen) and shrinkable gaps,
+    // order preserved. An unclosed trailing protected block counts as
+    // protected to end-of-string — the fitter must never split one mid-XML.
+    const protectedRe = /<(active_mode_system_prompt|active_mode_user_prompt|active_mode_pinned_documents|answer_contract|intent_and_shape|screen_direct_vision_instruction)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
     const segments: Array<{ mandatory: boolean; tag?: string; text: string }> = [];
     let cursor = 0;
-    for (const m of userContent.matchAll(mandatoryRe)) {
+    for (const m of body.matchAll(protectedRe)) {
       const start = m.index ?? 0;
-      if (start > cursor) segments.push({ mandatory: false, text: userContent.slice(cursor, start) });
+      if (start > cursor) segments.push({ mandatory: false, text: body.slice(cursor, start) });
       segments.push({ mandatory: true, tag: String(m[1]).toLowerCase(), text: m[0] });
       cursor = start + m[0].length;
     }
-    if (cursor < userContent.length) segments.push({ mandatory: false, text: userContent.slice(cursor) });
+    if (cursor < body.length) segments.push({ mandatory: false, text: body.slice(cursor) });
+    if (questionTail) segments.push({ mandatory: true, tag: 'user_question', text: questionTail });
 
-    // No mandatory material → legacy behavior: oldest-lines-first over the
+    // No protected material → legacy behavior: oldest-lines-first over the
     // whole payload (never returns an empty message).
     if (!segments.some(s => s.mandatory)) {
       const lines = userContent.split('\n');
@@ -1238,7 +1265,7 @@ export class LLMHelper {
     }
 
     // Shrink the shrinkable gaps oldest-line-first until the payload fits. A
-    // gap may drain to nothing; mandatory segments are never touched.
+    // gap may drain to nothing; protected segments are never touched.
     const compose = () => segments.map(s => s.text).filter(t => t.length > 0).join('\n\n');
     while (!fits(compose())) {
       const gap = segments.find(s => !s.mandatory && s.text.trim().length > 0);
@@ -1249,14 +1276,15 @@ export class LLMHelper {
     }
     const fitted = compose();
     if (!fits(fitted)) {
-      // Mandatory content alone exceeds this model's real budget — fail
-      // visibly, naming the oversized mandatory layers.
+      // Protected content alone exceeds this model's real budget even with
+      // every shrinkable layer drained — fail visibly, naming the oversized
+      // protected layers.
       const layerSizes = segments
         .filter(s => s.mandatory)
         .map(s => `${s.tag}≈${estimateTokens(s.text)} tokens`)
         .join(', ');
       const err = new Error(
-        `pinned_document_budget_exceeded: mandatory mode grounding (${layerSizes}) needs ~${estimateTokens(fitted)} tokens but Ollama model "${ollamaModel}" fits only ~${maxCtx - estimateTokens(systemPrompt) - 2000} tokens of user content (${maxCtx} ctx − output reserve − system prompt) even with all shrinkable context removed — unpin or split a document, or shorten the mode prompts`,
+        `pinned_document_budget_exceeded: mandatory prompt grounding (${layerSizes}) needs ~${estimateTokens(fitted)} tokens but Ollama model "${ollamaModel}" fits only ~${maxCtx - estimateTokens(systemPrompt) - 2000} tokens of user content (${maxCtx} ctx − output reserve − system prompt) even with all shrinkable context removed — unpin or split a document, or shorten the mode prompts`,
       );
       (err as any).code = 'pinned_document_budget_exceeded';
       throw err;
@@ -2181,7 +2209,6 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       };
       const contextScopes = context ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(context)] : [];
       const outboundText = [context, message].filter(Boolean).join('\n\n');
-      const outboundScopes = this.scopesForPayload(outboundText || message, imagePaths, contextScopes);
       const scopePolicy = this.getProviderScopePolicy();
       const deniedOutboundScopes = this.getDeniedOutboundScopes(outboundText || message, imagePaths, contextScopes);
       // Additive per-layer filtering — identical to _streamChatInner: drop ONLY
@@ -2212,6 +2239,15 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       };
       const cloudImagePaths = deniedOutboundScopes.includes('screenshots') ? undefined : imagePaths;
       const cloudIsMultimodal = Boolean(cloudImagePaths?.length);
+      // Scope the packet that will ACTUALLY egress. The router below must see
+      // the truth of the STRIPPED payload — passing the pre-strip
+      // `outboundScopes` would let a denied (and already-excised) layer disable
+      // every cloud provider, dead-ending an allowed-layer-only request as
+      // "No AI providers configured" even though the cloud-bound packet carries
+      // none of the denied material.
+      const cloudContextScopes = cloudContext ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(cloudContext)] : [];
+      const cloudOutboundText = [cloudContext, message].filter(Boolean).join('\n\n');
+      const cloudOutboundScopes = this.scopesForPayload(cloudOutboundText || message, cloudImagePaths, cloudContextScopes);
       const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable(deniedOutboundScopes.includes('screenshots'));
       if (deniedOutboundScopes.length > 0) {
         for (const scope of deniedOutboundScopes) {
@@ -2352,7 +2388,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           deepseek: this.isDeepseekModel(this.currentModelId) ? this.currentModelId : DEEPSEEK_MODEL,
           ollama: this.ollamaModel,
         },
-        dataScopes: outboundScopes,
+        dataScopes: cloudOutboundScopes,
         scopePolicy,
       });
 

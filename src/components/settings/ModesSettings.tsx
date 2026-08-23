@@ -178,6 +178,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [editUserPrompt, setEditUserPrompt] = useState('');
     const [editSystemPrompt, setEditSystemPrompt] = useState('');
     const [settingsRevision, setSettingsRevision] = useState<number | undefined>(undefined);
+    // Loads gate the revision-checked editing controls: until a mode's settings
+    // load SUCCEEDS the prompts/sliders/triggers are inert — a keystroke in a
+    // blank post-failure editor would save with expectedRevision === undefined
+    // (the DB conflict check is skipped for undefined revisions → permanent
+    // overwrite). 'failed' additionally offers a retry affordance.
+    const [settingsLoadState, setSettingsLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
     const [savingSystemPrompt, setSavingSystemPrompt] = useState(false);
     const [savingUserPrompt, setSavingUserPrompt] = useState(false);
     const [documents, setDocuments] = useState<ModeDocument[]>([]);
@@ -316,6 +322,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY });
             setDynamicActions([]);
             setDynamicActionWarnings([]);
+            setSettingsLoadState('loading');
             setSavingSystemPrompt(false);
             setSavingUserPrompt(false);
         },
@@ -329,9 +336,24 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             setTriggerConfig((s.triggerConfig ?? null) as TriggerConfig | null);
             setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY, ...(s.transcriptPolicy ?? {}) });
             setDynamicActions(Array.isArray(s.dynamicActions) ? s.dynamicActions : []);
-            setDynamicActionWarnings([]);
+            // Dynamic-action validation warnings are recomputed by the service
+            // on EVERY settings read (same logic as update time) — consume
+            // them instead of clearing, so an on-disk invalid regex keeps its
+            // row warning across mode switches / preset reloads / restarts.
+            setDynamicActionWarnings(Array.isArray(result.dynamicActionWarnings) ? result.dynamicActionWarnings : []);
+            setSettingsLoadState('ready');
             if (typeof s.userPrompt === 'string') {
                 setEditUserPrompt(s.userPrompt);
+            }
+        },
+        onSettingsError: (modeId, message) => {
+            // A failed settings load MUST surface on the inline error banner
+            // and keep the revision-checked controls inert (settingsLoadState
+            // stays non-'ready'): editing blank/default state would save with
+            // no known revision and permanently overwrite persisted settings.
+            if (selectedModeRef.current?.id === modeId) {
+                setSettingsLoadState('failed');
+                setError(message || 'settings_load_failed');
             }
         },
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -906,6 +928,19 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         {error && (
                             <p className="text-[11px] text-red-400 bg-red-500/10 border border-red-500/20 rounded-md px-3 py-2">{error}</p>
                         )}
+                        {/* A failed settings load keeps the revision-checked
+                            controls inert below and offers a retry here. */}
+                        {settingsLoadState === 'failed' && (
+                            <div className="flex items-center gap-3 rounded-md bg-bg-card border border-border-subtle px-3 py-2">
+                                <p className="flex-1 text-[11px] text-text-secondary">Settings unavailable for this mode — editing is disabled until they load.</p>
+                                <button
+                                    onClick={() => { if (selectedMode) loadModeState(selectedMode); }}
+                                    className="text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors"
+                                >
+                                    Retry
+                                </button>
+                            </div>
+                        )}
                         {/* Header */}
                         <div className="flex items-start justify-between">
                             <div className="flex-1">
@@ -979,6 +1014,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             <p className="text-[11px] text-text-tertiary mt-1.5">{templateMeta(editTemplate).description}</p>
                         </div>
 
+                        {/* Revision-checked settings editors: INERT until the
+                            mode's settings load succeeds (failed load => blank
+                            state + no known revision => any save would be an
+                            unprotected overwrite). */}
+                        <fieldset disabled={settingsLoadState !== 'ready'} className="space-y-6 min-w-0">
                         {/* System Prompt */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
@@ -1027,6 +1067,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             />
                             <p className="text-[10px] text-text-tertiary mt-1">{editUserPrompt.length}/60000 chars · Auto-saved</p>
                         </div>
+                        </fieldset>
 
                         {/* Documents */}
                         <div>
@@ -1081,6 +1122,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             )}
                         </div>
 
+                        {/* Transcript settings + jump-in triggers: the other
+                            revision-checked settings editors — same gate. */}
+                        <fieldset disabled={settingsLoadState !== 'ready'} className="space-y-6 min-w-0">
                         {/* Transcript settings */}
                         <div>
                             <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Transcript Settings</label>
@@ -1249,6 +1293,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 </div>
                             )}
                         </div>
+                        </fieldset>
 
                         {/* Note Sections */}
                         <div>

@@ -225,23 +225,34 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 // retrieved block rides in `message`, so omitting-at-source is
                 // what actually prevents the cloud send. (The boundary remains
                 // a second line of defence for other call paths.)
-                let documentsAllowed = true;
+                let outboundScopesAllowDocuments = true;
                 try {
                     const { SettingsManager } = require('../services/SettingsManager');
                     const policy = SettingsManager.getInstance().get('providerDataScopes');
-                    documentsAllowed = policy?.documents !== false;
+                    outboundScopesAllowDocuments = policy?.documents !== false;
                 } catch (_scopeErr: any) {
                     // Settings unreadable ≠ user opted out → product default (allow).
-                    documentsAllowed = true;
+                    outboundScopesAllowDocuments = true;
                     opsLog({ event: 'documents_scope_policy_unreadable', severity: 'warn', properties: { component: 'ScopeFallback' } });
                 }
-                // Unified context-route enforcement: forbidden always wins.
-                if (answerPlan && !isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER)) {
-                    documentsAllowed = false;
-                }
+                // Two DISTINCT denial inputs — deliberately never conflated:
+                //
+                // 1) ROUTE PROHIBITION (answerPlan forbids the documents layer —
+                //    coding/DSA/technical-concept/system-design/debugging plans;
+                //    "a stored document must never bleed into a coding answer"
+                //    is a plan-contract invariant). Retrieval is gated
+                //    UNCONDITIONALLY: the local-provider resolution exception
+                //    below must NEVER widen it, not even when the request would
+                //    be served entirely on-box.
+                // 2) OUTBOUND-SCOPE PRIVACY DENIAL
+                //    (providerDataScopes.documents=false): the user's concern is
+                //    CLOUD EGRESS, so a genuinely local resolution (Ollama
+                //    selected + reachable — the resolver's ollama=local
+                //    semantics) may still retrieve.
+                const routeForbidsDocuments = answerPlan ? !isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER) : false;
                 // Task 8: the PINNED documents block rides the same documents route —
                 // a coding route must never see any mode material (pinned included).
-                const pinnedAllowed = !answerPlan || isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER);
+                const pinnedAllowed = !routeForbidsDocuments;
                 // Availability of an Ollama server (canUseLocalFallback) is NOT
                 // authorization: when the SELECTED provider is a cloud transport
                 // (e.g. Codex CLI), the request never resolves locally and the
@@ -252,8 +263,10 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 // genuinely be served by the local fallback (the scope
                 // resolver's ollama=local semantics; same signal the engine's
                 // denied-scope escape hatch uses).
-                if (documentsAllowed || await this.llmHelper.resolvesToLocalProvider(false)) {
-                    if (!documentsAllowed) {
+                if (routeForbidsDocuments) {
+                    opsLog({ event: 'documents_scope_denied', severity: 'warn', properties: { component: 'ScopeFallback', action: 'omit', reason: 'route_forbidden' } });
+                } else if (outboundScopesAllowDocuments || await this.llmHelper.resolvesToLocalProvider(false)) {
+                    if (!outboundScopesAllowDocuments) {
                         opsLog({ event: 'documents_scope_denied', severity: 'warn', properties: { component: 'ScopeFallback', action: 'route_ollama' } });
                     }
                     try {
