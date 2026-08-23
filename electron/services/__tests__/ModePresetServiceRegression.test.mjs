@@ -110,7 +110,7 @@ describe('ModePresetService regression coverage', () => {
   test('trigger config updates persist matching transcript policy windows', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' }).mode;
 
     const result = service.updateSettings(mode.id, {
       triggerConfig: {
@@ -141,7 +141,7 @@ describe('ModePresetService regression coverage', () => {
   test('updateSettings persists userPrompt and never writes customContext', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' }).mode;
 
     const result = service.updateSettings(mode.id, { userPrompt: 'keep vampire secret' });
     assert.equal(result.success, true);
@@ -156,7 +156,7 @@ describe('ModePresetService regression coverage', () => {
   test('changing template applies the selected preset settings and note sections', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' });
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
     db.sections.push({ id: 'old-section', modeId: mode.id, title: 'Old', description: 'Old notes', sortOrder: 0 });
 
     const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
@@ -182,7 +182,7 @@ describe('ModePresetService regression coverage', () => {
   test('legacy mode update edits userPrompt, not customContext', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' });
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
 
     const result = service.applyLegacyModeUpdate(mode.id, { userPrompt: 'keep vampire secret' });
 
@@ -326,7 +326,7 @@ describe('ModePresetService regression coverage', () => {
   test('resetToPreset replaces persisted note-section rows with the preset summary sections', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' }).mode;
     const presetTitles = ['Scene state', 'Rulings and consequences', 'NPCs and secrets', 'Pacing and next beats'];
     assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), presetTitles,
       'createFromPreset seeds the preset sections as rows (test precondition)');
@@ -351,7 +351,7 @@ describe('ModePresetService regression coverage', () => {
   test('applyLegacyModeUpdate surfaces a note-section replace failure on template change instead of reporting success', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' });
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
     // The mode-row mutation itself succeeds; the note-section replace fails.
     // Under the swallowed-void contract this returned {success:true}, leaving a
     // half-applied template change that reported success.
@@ -367,7 +367,7 @@ describe('ModePresetService regression coverage', () => {
   test('resetToPreset surfaces a note-section add failure instead of reporting success', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
-    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' }).mode;
     db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
 
     const result = service.resetToPreset(mode.id);
@@ -375,5 +375,85 @@ describe('ModePresetService regression coverage', () => {
     assert.equal(result?.success, false, 'reset with a failed note-section rewrite must be a visible failure');
     assert.equal(result?.error, 'section_add_boom');
     assert.equal(db.mutations.length, 1, 'the mode-row mutation legitimately landed — the failure is the section rewrite');
+  });
+
+  // ── Round 15: mode creation/import failures are visible, never fabricated ──
+  // Pre-fix these paths called the legacy VOID createMode (silent return when
+  // the db is unavailable, swallowed SQL failures), ignored the structured
+  // addNoteSection result, and synthesized a successful mode payload — the IPC
+  // layer could announce/select a mode row that never landed, or persist a
+  // half-seeded mode.
+
+  test('createFromPreset surfaces a create failure instead of synthesizing a successful mode', () => {
+    const db = makeDb();
+    db.createMode = () => ({ success: false, error: 'database_unavailable' });
+    const service = new ModePresetService(db);
+
+    const result = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Ghost' });
+
+    assert.equal(result?.success, false, 'a failed mode create must surface as a structured failure, not a fabricated mode');
+    assert.equal(result?.error, 'database_unavailable');
+    assert.equal(result?.mode, undefined, 'no mode payload may be synthesized for a row that never landed');
+    assert.equal(db.modes.length, 0, 'no mode row landed');
+    assert.equal(db.sections.length, 0, 'note-section seeding must be gated on creation success');
+  });
+
+  test('createFromPreset propagates a note-section seed failure instead of reporting a silently half-seeded mode', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    // The mode-row create succeeds; the seed fails. Pre-fix this returned the
+    // mode payload as success, persisting a mode with missing summary sections.
+    db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
+
+    const result = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Half-Seeded' });
+
+    assert.equal(result?.success, false, 'a failed seed must surface as a structured failure');
+    assert.equal(result?.error, 'section_add_boom');
+  });
+
+  test('createFromPreset prefers the transactional create+seed boundary when the db exposes it, and propagates its failure', () => {
+    const db = makeDb();
+    const calls = [];
+    db.createModeWithNoteSections = (params) => { calls.push(params); return { success: false, error: 'tx_boom' }; };
+    const service = new ModePresetService(db);
+
+    const result = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Transactional Ghost' });
+
+    assert.equal(result?.success, false, 'the transactional creation failure must propagate');
+    assert.equal(result?.error, 'tx_boom');
+    assert.equal(calls.length, 1, 'the atomic creation write boundary is preferred when available');
+    assert.equal(db.modes.length, 0, 'the legacy void create must not run alongside the transactional writer');
+    assert.equal(db.sections.length, 0, 'the legacy seed must not run alongside the transactional writer');
+  });
+
+  // A realistic v2 export payload: the settings blob carries summarySections
+  // (normalizeModeSettings defaults them to [] when absent, so an absent key
+  // would skip seeding entirely and make the gating unobservable).
+  const importPayload = { format: 'iago.mode.v2', mode: { name: 'Imported', settings: { modeKind: 'sales', summarySections: [{ title: 'Account context', description: 'seeded section' }] } } };
+
+  test('importMode surfaces a create failure instead of announcing an imported mode that never landed', () => {
+    const db = makeDb();
+    db.createMode = () => ({ success: false, error: 'database_unavailable' });
+    const service = new ModePresetService(db);
+
+    const result = service.importMode(importPayload);
+
+    assert.equal(result?.success, false, 'a failed import create must surface as a structured failure');
+    assert.equal(result?.error, 'database_unavailable');
+    assert.equal(result?.documentContentsIncluded, false, 'failure results keep the neutral documents contract');
+    assert.equal(result?.mode, undefined, 'no mode payload may be synthesized for a row that never landed');
+    assert.equal(db.modes.length, 0, 'no mode row landed');
+    assert.equal(db.sections.length, 0, 'note-section seeding must be gated on creation success');
+  });
+
+  test('importMode propagates a note-section seed failure as a structured failure', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
+
+    const result = service.importMode(importPayload);
+
+    assert.equal(result?.success, false, 'a failed import seed must surface as a structured failure');
+    assert.equal(result?.error, 'section_add_boom');
   });
 });

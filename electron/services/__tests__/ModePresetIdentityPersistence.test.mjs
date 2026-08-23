@@ -245,13 +245,14 @@ describe('mode preset identity persistence (real DatabaseManager writer)', { ski
     try {
       const service = new ModePresetService(dm);
       const created = service.createFromPreset({ presetId: 'sales', name: 'My Sales Variant' });
-      assert.equal(readModeRow(db, created.id).preset_id, 'sales', 'test precondition: provenance pointer set at creation');
-      assert.equal(classifyLegacyModeRow(readModeRow(db, created.id)).ownership, 'user',
+      assert.equal(created.success, true, 'creation must land (test precondition)');
+      assert.equal(readModeRow(db, created.mode.id).preset_id, 'sales', 'test precondition: provenance pointer set at creation');
+      assert.equal(classifyLegacyModeRow(readModeRow(db, created.mode.id)).ownership, 'user',
         'a createFromPreset row is user-owned (is_builtin=0) even with a provenance pointer');
 
-      const result = service.updateSettings(created.id, { userPrompt: 'shorter answers please' });
+      const result = service.updateSettings(created.mode.id, { userPrompt: 'shorter answers please' });
       assert.equal(result.success, true);
-      const row = readModeRow(db, created.id);
+      const row = readModeRow(db, created.mode.id);
       assert.equal(row.preset_id, 'sales',
         'ordinary edits on a user mode must preserve the provenance pointer');
       assert.equal(classifyLegacyModeRow(row).ownership, 'user');

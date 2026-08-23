@@ -240,10 +240,20 @@ export class ModesManager {
         return this.getPresetService().getPresetLibrary();
     }
 
+    /**
+     * Mode creation from a factory preset. The happy path resolves the raw
+     * Mode (the established caller/test surface). A failed persistence
+     * (database_unavailable / SQL error / failed section seed) THROWS the real
+     * error instead of fabricating a mode payload — the `modes:create*` IPC
+     * handlers convert thrown failures into {success:false}, so the settings
+     * UI never announces/selects a mode row that never landed (mirrors the
+     * throw-to-{success:false} shape of modes:duplicate).
+     */
     public createModeFromPreset(params: { presetId: string; name: string }): Mode {
-        const mode = this.getPresetService().createFromPreset(params);
+        const result = this.getPresetService().createFromPreset(params);
+        if (!result.success || !result.mode) throw new Error(result.error ?? 'mode_create_failed');
         this.invalidateActiveModeCache();
-        return mode;
+        return result.mode;
     }
 
     public getActiveRuntimeSnapshot(): ModeRuntimeSnapshot | null {

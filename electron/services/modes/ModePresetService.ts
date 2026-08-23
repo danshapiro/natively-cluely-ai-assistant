@@ -168,13 +168,14 @@ export class ModePresetService {
         }));
     }
 
-    public createFromPreset(params: { presetId: string; name: string }): any {
+    public createFromPreset(params: { presetId: string; name: string }): { success: true; mode: any; error?: undefined } | { success: false; mode?: undefined; error: string } {
         const preset = this.getPresetLibrary().find(p => p.id === params.presetId) ?? getFactoryPreset(params.presetId);
         const settings = clonePresetToModeSettings(preset);
         const id = `mode_${crypto.randomUUID()}`;
-        this.db.createMode({
+        const name = params.name.trim() || preset.label;
+        const modeRow = {
             id,
-            name: params.name.trim() || preset.label,
+            name,
             templateType: modeKindToTemplateType(settings.modeKind),
             userPrompt: settings.userPrompt,
             settingsJson: JSON.stringify(settings),
@@ -184,17 +185,16 @@ export class ModePresetService {
             modeKind: settings.modeKind,
             description: preset.description,
             icon: preset.icon,
-        });
-        settings.summarySections.forEach((section, i) => {
-            this.db.addNoteSection({
-                id: `ns_${crypto.randomUUID()}`,
-                modeId: id,
-                title: section.title,
-                description: section.description,
-                sortOrder: i,
-            });
-        });
-        return { id, name: params.name.trim() || preset.label, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() };
+        };
+        const noteSections = settings.summarySections.map((section, i) => ({
+            id: `ns_${crypto.randomUUID()}`,
+            title: section.title,
+            description: section.description,
+            sortOrder: i,
+        }));
+        const seedFailed = this.createModeSeeded(modeRow, noteSections);
+        if (seedFailed) return { success: false, error: seedFailed };
+        return { success: true, mode: { id, name, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() } };
     }
 
     public getRuntimeSnapshot(modeId: string): ModeRuntimeSnapshot | null {
@@ -382,7 +382,7 @@ export class ModePresetService {
         const settings = normalizeModeSettings(payload.mode.settings);
         const id = `mode_${crypto.randomUUID()}`;
         const name = String(payload.mode.name || 'Imported mode').trim() || 'Imported mode';
-        this.db.createMode({
+        const seedFailed = this.createModeSeeded({
             id,
             name,
             templateType: modeKindToTemplateType(settings.modeKind),
@@ -394,16 +394,15 @@ export class ModePresetService {
             modeKind: settings.modeKind,
             description: String(payload.mode.description ?? ''),
             icon: String(payload.mode.icon ?? ''),
-        });
-        settings.summarySections.forEach((section, i) => {
-            this.db.addNoteSection({
-                id: `ns_${crypto.randomUUID()}`,
-                modeId: id,
-                title: section.title,
-                description: section.description,
-                sortOrder: i,
-            });
-        });
+        }, settings.summarySections.map((section, i) => ({
+            id: `ns_${crypto.randomUUID()}`,
+            title: section.title,
+            description: section.description,
+            sortOrder: i,
+        })));
+        // Creation/import failures propagate as structured failure — never
+        // announce an imported mode whose row never landed or is half-seeded.
+        if (seedFailed) return { success: false, documentContentsIncluded: false, error: seedFailed };
         const mode = { id, name, templateType: modeKindToTemplateType(settings.modeKind), userPrompt: settings.userPrompt, isActive: false, createdAt: new Date().toISOString() };
         return { success: true, mode, documentContentsIncluded: false };
     }
@@ -424,6 +423,37 @@ export class ModePresetService {
             fastGateWindowSeconds: triggerConfig.fastModelGate?.transcriptWindow ?? policy.fastGateWindowSeconds,
             answerContextWindowSeconds: triggerConfig.bigModel?.transcriptWindow ?? policy.answerContextWindowSeconds,
         };
+    }
+
+    /**
+     * The mode-creation write boundary. Prefers the db's transactional
+     * create+seed (mode row + note sections land in ONE transaction or not at
+     * all — deleteMode's atomic discipline, so the UI can never announce a
+     * half-seeded mode). Older injected/test doubles that lack the
+     * transactional writer fall back to the legacy createMode + addNoteSection
+     * calls with the same structured-failure discipline: creation gates
+     * seeding, and every failure propagates instead of synthesizing a
+     * successful mode payload. Void-returning legacy doubles keep their
+     * previous treated-as-success contract (mirrors replaceNoteSections).
+     * Returns the failure error string, or null on success.
+     */
+    private createModeSeeded(modeRow: Parameters<DatabaseManager['createMode']>[0], noteSections: Array<{ id: string; title: string; description: string; sortOrder: number }>): string | null {
+        const transactional = (this.db as { createModeWithNoteSections?: unknown } | null)?.createModeWithNoteSections;
+        if (typeof transactional === 'function') {
+            const created = (this.db as any).createModeWithNoteSections({ mode: modeRow, noteSections });
+            if (created && created.success === false) return created.error ?? 'mode_create_failed';
+            return null;
+        }
+        const created = this.db.createMode(modeRow);
+        if (created && created.success === false) return created.error ?? 'mode_create_failed';
+        // Seeding is gated on creation success: a mode row that never landed
+        // must not acquire note sections, and a seed failure must propagate
+        // instead of reporting success on a silently half-seeded mode.
+        for (const section of noteSections) {
+            const added = this.db.addNoteSection({ ...section, modeId: modeRow.id });
+            if (added && added.success === false) return added.error ?? 'note_section_add_failed';
+        }
+        return null;
     }
 
     /**

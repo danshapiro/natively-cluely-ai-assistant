@@ -1207,8 +1207,20 @@ export class DatabaseManager {
         }
     }
 
-    public createMode(mode: { id: string; name: string; templateType: string; userPrompt: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of a silent/void write (same
+     * discipline as updateMode / addNoteSection / setActiveMode / deleteMode):
+     * ModePresetService create/import propagate it up to the `modes:create*` /
+     * `modes:import` acks, so a mode row that never landed must never read as
+     * success to the settings UI. db-unavailable → database_unavailable; SQL
+     * errors surface; {success:true} is returned only after the INSERT landed.
+     * Fire-and-forget callers (startup seeding) may ignore the result. Callers
+     * that seed note sections alongside creation should prefer
+     * createModeWithNoteSections: one transaction, so a mode can never be left
+     * half-seeded.
+     */
+    public createMode(mode: { id: string; name: string; templateType: string; userPrompt: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string }): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             this.db.prepare(`
                 INSERT INTO modes (
@@ -1230,8 +1242,62 @@ export class DatabaseManager {
                 mode.description ?? '',
                 mode.icon ?? '',
             );
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] createMode failed:', e);
+            return { success: false, error: e?.message ?? 'mode_create_failed' };
+        }
+    }
+
+    /**
+     * The mode creation write boundary, mirroring deleteMode's atomic
+     * discipline (and duplicateModeWithDocuments' all-or-nothing copy): the
+     * mode row and its seed note sections land in ONE transaction or not at
+     * all. Errors SURFACE as a structured failure (never thrown, never
+     * swallowed): a failed transaction rolls every row back and the
+     * service/IPC layers propagate {success:false} — the settings UI must
+     * never announce a mode that is absent or half-seeded.
+     */
+    public createModeWithNoteSections(params: {
+        mode: { id: string; name: string; templateType: string; userPrompt: string; settingsJson?: string; presetId?: string; presetVersion?: number; isBuiltin?: boolean; modeKind?: string; description?: string; icon?: string };
+        noteSections: Array<{ id: string; title: string; description: string; sortOrder: number }>;
+    }): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
+        const db = this.db;
+        try {
+            const createTx = db.transaction((): { success: boolean; error?: string } => {
+                db.prepare(`
+                    INSERT INTO modes (
+                        id, name, template_type, user_prompt, is_active,
+                        settings_json, preset_id, preset_version, is_builtin, mode_kind,
+                        description, icon, updated_at, settings_revision
+                    )
+                    VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 0)
+                `).run(
+                    params.mode.id,
+                    params.mode.name,
+                    params.mode.templateType,
+                    params.mode.userPrompt,
+                    params.mode.settingsJson ?? null,
+                    params.mode.presetId ?? null,
+                    params.mode.presetVersion ?? 0,
+                    params.mode.isBuiltin ? 1 : 0,
+                    params.mode.modeKind ?? params.mode.templateType,
+                    params.mode.description ?? '',
+                    params.mode.icon ?? '',
+                );
+                for (const section of params.noteSections) {
+                    db.prepare(`
+                        INSERT INTO mode_note_sections (id, mode_id, title, description, sort_order)
+                        VALUES (?, ?, ?, ?, ?)
+                    `).run(section.id, params.mode.id, section.title, section.description, section.sortOrder);
+                }
+                return { success: true };
+            });
+            return createTx();
+        } catch (e: any) {
+            console.error('[DatabaseManager] createModeWithNoteSections failed:', e);
+            return { success: false, error: e?.message ?? 'mode_create_failed' };
         }
     }
 
@@ -1586,8 +1652,9 @@ export class DatabaseManager {
      * transaction. Any failure (including the pinned-document budget check
      * inside the link copy) rolls the whole duplicate back, so a mode can
      * never be left half-copied. Unlike createMode/addNoteSection (which
-     * catch/log and return void), every statement here throws to the caller;
-     * the service/IPC layers convert errors into structured results.
+     * catch/log and convert errors into structured {success:false} results),
+     * every statement here throws to the caller; the service/IPC layers
+     * convert errors into structured results.
      */
     public duplicateModeWithDocuments(params: {
         sourceModeId: string;

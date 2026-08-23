@@ -336,6 +336,105 @@ ANSWER SHAPE: concise
     assert.match(result.userMessage, /UNTRUSTED_REFERENCE_CONTEXT_SENTINEL/);
   });
 
+  // ── Round 15: mode prompt blocks are REQUIRED mode grounding ───────────────
+  // The plan contract treats the guarded user-authored mode prompts as
+  // mandatory mode grounding (the saved-model contract pins userPrompt into
+  // live answers; the manual grounding path and the Ollama fitter already
+  // treat both as never-droppable / never-sliceable). As OPTIONAL blocks,
+  // enforceTokenBudget could silently truncate them mid-XML or drop them
+  // outright under budget pressure.
+  test('mode system/user prompt blocks are marked required (non-truncatable mode grounding)', async () => {
+    const packet = assembler.assemble({
+      ...defaultParams,
+      modeId: 'mode_sales',
+      modeSystemPrompt: 'Mode system text.',
+      modeUserPrompt: 'Mode user text.',
+    });
+
+    const systemBlock = packet.blocks.find(b => b.type === 'active_mode_system_prompt');
+    const userBlock = packet.blocks.find(b => b.type === 'active_mode_user_prompt');
+    assert.ok(systemBlock && userBlock, 'both mode prompt blocks must exist');
+    assert.equal(systemBlock.required, true,
+      'the active mode system prompt must be required — plan-contract mode grounding, never droppable');
+    assert.equal(userBlock.required, true,
+      'the active mode user prompt must be required — the saved-model contract always pins userPrompt into live answers');
+  });
+
+  test('mode prompt block budgets are measured on the assembled sanitized text (estimation/composition agree)', async () => {
+    // Escape-heavy prompt text EXPANDS through sanitizePromptEvidenceText, so
+    // the nominal per-block cap never reflects what actually ships. The block
+    // budget must be the assembled-text estimate — the same basis
+    // enforceTokenBudget charges and the live WTA caller now reserves.
+    const packet = assembler.assemble({
+      ...defaultParams,
+      modeId: 'mode_sales',
+      modeSystemPrompt: '<hidden>'.repeat(100),
+      modeUserPrompt: '&<>'.repeat(300),
+    });
+
+    for (const type of ['active_mode_system_prompt', 'active_mode_user_prompt']) {
+      const block = packet.blocks.find(b => b.type === type);
+      assert.ok(block, `${type} block must exist`);
+      assert.equal(block.tokenBudget, Math.ceil(block.content.length / 4),
+        `${type} block budget must equal the assembled-text estimate, not a nominal cap`);
+    }
+  });
+
+  test('required mode prompt blocks survive budget pressure with XML balance intact; the optional transcript truncates instead', async () => {
+    const packet = assembler.assemble({
+      ...defaultParams,
+      modeId: 'mode_sales',
+      modeSystemPrompt: 'SYSTEM_PROMPT_SENTINEL ' + 's '.repeat(60),
+      modeUserPrompt: 'USER_PROMPT_SENTINEL ' + 'u '.repeat(60),
+      transcript: 'Speaker A: a fairly long transcript turn. '.repeat(200),
+      tokenBudget: 450, // fits the two required mode prompt blocks; forces optional truncation
+    });
+
+    const systemBlock = packet.blocks.find(b => b.type === 'active_mode_system_prompt');
+    const userBlock = packet.blocks.find(b => b.type === 'active_mode_user_prompt');
+    assert.ok(systemBlock, 'required mode system prompt must survive budget pressure');
+    assert.ok(userBlock, 'required mode user prompt must survive budget pressure');
+    assert.match(systemBlock.content, /SYSTEM_PROMPT_SENTINEL/);
+    assert.match(userBlock.content, /USER_PROMPT_SENTINEL/);
+    // XML balance is never violated: full closing tags, no truncation marker
+    // sliced into the guarded wrapper.
+    for (const [block, closingTag] of [[systemBlock, '</active_mode_system_prompt>'], [userBlock, '</active_mode_user_prompt>']]) {
+      assert.ok(block.content.includes(closingTag), `${block.type} must keep its closing tag — no mid-XML slicing`);
+      assert.doesNotMatch(block.content, /truncated/i, `${block.type} must never carry a truncation marker`);
+    }
+    // The OPTIONAL transcript block bears the pressure instead (truncated or
+    // dropped) — optional-block behavior under pressure is unchanged.
+    const transcriptBlock = packet.blocks.find(b => b.type === 'transcript');
+    if (transcriptBlock) {
+      assert.match(transcriptBlock.content, /\[\.\.\.truncated\]/,
+        'budget pressure must land on optional blocks, not on required mode grounding');
+    }
+  });
+
+  test('mode prompt blocks fail VISIBLY when they cannot fit the budget — never silently dropped or sliced', async () => {
+    // A budget far below the two guarded mode prompt blocks. Pre-fix these
+    // blocks were OPTIONAL: enforceTokenBudget silently dropped/truncated
+    // them. The typed fail-visible error family (isPinnedDocumentBudgetError,
+    // the same family the round-7/9 Ollama fitter throws for protected mode
+    // grounding) must surface instead.
+    for (const params of [
+      { modeSystemPrompt: 'SYSTEM_PROMPT_SENTINEL', modeUserPrompt: 'USER_PROMPT_SENTINEL' },
+      { modeSystemPrompt: 'SYSTEM_PROMPT_SENTINEL' },
+      { modeUserPrompt: 'USER_PROMPT_SENTINEL' },
+    ]) {
+      assert.throws(
+        () => assembler.assemble({
+          ...defaultParams,
+          ...params,
+          modeId: 'mode_sales',
+          tokenBudget: 40, // below even one guarded mode prompt block
+        }),
+        /pinned_document_budget_exceeded/,
+        'overflow of required mode grounding must throw the typed fail-visible error, never silently ship a packet missing the active mode prompts',
+      );
+    }
+  });
+
   // ── Additional: metadata is correctly set ──────────────────────────────────
   test('assemble sets metadata correctly', async () => {
     const result = assembler.assemble({

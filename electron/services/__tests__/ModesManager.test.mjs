@@ -1179,6 +1179,86 @@ test('updateNoteSection and deleteNoteSection propagate database failures and su
   }
 });
 
+// ── createModeFromPreset result propagation (round 15) ─────────────────────
+// Mode creation rode the legacy void DatabaseManager.createMode: a
+// db-unavailable/SQL failure was swallowed, note-section seeding ran
+// unconditionally, and a fabricated mode payload resolved as success — the
+// settings UI announced/selected a row that never landed (or kept a
+// half-seeded mode). The manager must surface the real failure; the creation
+// write boundary must be atomic (mode row + seed sections land together or
+// not at all, deleteMode's atomic discipline).
+
+test('createModeFromPreset surfaces a database error visibly and leaves no partial mode behind', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  const modeCountFor = (name) => reader.prepare('SELECT COUNT(*) AS n FROM modes WHERE name = ?').get(name).n;
+  const sectionCount = () => reader.prepare('SELECT COUNT(*) AS n FROM mode_note_sections').get().n;
+  try {
+    const sectionsBefore = sectionCount();
+
+    // Hold an exclusive WAL write lock so the real DatabaseManager creation
+    // transaction fails transiently (SQLITE_BUSY surfaces after the ~5s busy
+    // timeout — expected slow step, same as the delete/activation lock tests).
+    reader.exec('BEGIN EXCLUSIVE');
+    assert.throws(
+      () => manager.createModeFromPreset({ presetId: 'dnd-dm-helper', name: 'Create Lock Victim' }),
+      /.+/,
+      'a failed create must fail visibly — never resolve a fabricated mode payload',
+    );
+    reader.exec('ROLLBACK');
+
+    assert.equal(modeCountFor('Create Lock Victim'), 0, 'no partial mode row remains after a failed create');
+    assert.equal(sectionCount(), sectionsBefore, 'no seed sections remain after a failed create');
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+  }
+});
+
+test('createModeFromPreset succeeds atomically once the database is writable again', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  try {
+    const created = manager.createModeFromPreset({ presetId: 'dnd-dm-helper', name: 'Create Atomic Victim' });
+    assert.ok(created?.id, 'the happy path keeps resolving the mode payload');
+    assert.equal(
+      reader.prepare('SELECT COUNT(*) AS n FROM modes WHERE id = ?').get(created.id).n,
+      1,
+      'the mode row landed',
+    );
+    assert.equal(
+      reader.prepare('SELECT COUNT(*) AS n FROM mode_note_sections WHERE mode_id = ?').get(created.id).n,
+      4,
+      'creation seeds the FULL preset section set atomically — no half-seeded mode',
+    );
+    manager.deleteMode(created.id);
+  } finally {
+    reader.close();
+  }
+});
+
+test('createMode fails visibly on a database error instead of fabricating a mode', () => {
+  const manager = ModesManager.getInstance();
+  const reader = openRealDbReader();
+  try {
+    reader.exec('BEGIN EXCLUSIVE');
+    assert.throws(
+      () => manager.createMode({ name: 'Create Void Victim', templateType: 'sales' }),
+      /.+/,
+      'the legacy facade must fail visibly — the modes:create IPC must never announce {success:true} on a row that never landed',
+    );
+    reader.exec('ROLLBACK');
+    assert.equal(
+      reader.prepare("SELECT COUNT(*) AS n FROM modes WHERE name = 'Create Void Victim'").get().n,
+      0,
+      'no partial mode row remains after a failed create',
+    );
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+  }
+});
+
 test('pinned document block assembly stays within low local latency budget', () => {
   const docDb = new Database(':memory:');
   docDb.exec(`

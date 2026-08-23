@@ -146,7 +146,11 @@ export class PromptAssembler {
      * Blocks are placed in explicit assembly order (global rules → mode system
      * prompt → mode user prompt → pinned documents → retrieved snippets →
      * transcript → screen/browser context). Token budget is enforced with
-     * required (non-truncatable) blocks reserved first.
+     * required (non-truncatable) blocks reserved first: the guarded active-mode
+     * system/user prompts and pinned mode documents are plan-contract mandatory
+     * mode grounding — they are never truncated, dropped, or sliced mid-XML;
+     * an overflow throws the typed pinned_document_budget_exceeded failure
+     * instead of silently shipping a packet missing the active mode's prompts.
      */
     assemble(params: {
         transcript: string;
@@ -170,12 +174,15 @@ export class PromptAssembler {
         /**
          * The active mode's (user-editable) system prompt. Joined as a guarded
          * untrusted context block — never appended to the provider system
-         * message.
+         * message. REQUIRED mode grounding: the block is non-truncatable and
+         * never dropped under budget pressure (assembly fails visibly instead).
          */
         modeSystemPrompt?: string;
         /**
          * The active mode's saved user prompt (the always-pinned "Real-time
-         * prompt"). Same guarded-block treatment as modeSystemPrompt.
+         * prompt"). Same guarded-block treatment as modeSystemPrompt — and the
+         * same REQUIRED, non-truncatable budget discipline (the saved-model
+         * contract pins the mode userPrompt into live answers).
          */
         modeUserPrompt?: string;
         /**
@@ -350,12 +357,17 @@ export class PromptAssembler {
     }
 
     /**
-     * Enforce the token budget. Required blocks (pinned mode documents) are
-     * reserved first and are never truncated or dropped — if they cannot fit,
-     * assembly throws a visible pinned_document_budget_exceeded error so the
-     * user is told to unpin or split a document. Optional blocks are fitted in
-     * trust priority with truncation/dropping, then the final block list is
-     * restored to explicit assembly order.
+     * Enforce the token budget. Required blocks (the guarded active-mode
+     * system/user prompts and pinned mode documents — the plan-contract
+     * mandatory mode grounding) are reserved first and are never truncated or
+     * dropped — if they cannot fit, assembly throws a visible
+     * pinned_document_budget_exceeded error (the fail-visible family the
+     * round-7/9 Ollama fitter throws for protected mode grounding, recognized
+     * by isPinnedDocumentBudgetError) naming the actual overflowing layer,
+     * so the user is told to unpin/split a document or shorten the mode
+     * prompts. Optional blocks are fitted in trust priority with
+     * truncation/dropping, then the final block list is restored to explicit
+     * assembly order.
      */
     private enforceTokenBudget(packet: ContextPacket, maxTokens: number): void {
         let totalTokens = 0;
@@ -366,8 +378,19 @@ export class PromptAssembler {
             if (!block.required) continue;
             const blockTokens = this.estimateTokens(block.content);
             if (totalTokens + blockTokens > maxTokens) {
+                // One typed family, honest layer name: pinned documents keep
+                // their established guidance; mode prompt blocks name their
+                // own remedy so the failure is never masked as a document
+                // problem (and never double-reported — this is the only throw).
+                const isPinnedDocs = block.type === 'active_mode_pinned_documents';
+                const what = isPinnedDocs
+                    ? 'required pinned mode documents need'
+                    : `required mode grounding ${block.type} needs`;
+                const remedy = isPinnedDocs
+                    ? 'unpin or split a document'
+                    : 'shorten the mode prompts';
                 throw new Error(
-                    `pinned_document_budget_exceeded: required pinned mode documents need ~${blockTokens} tokens but the prompt budget is ${maxTokens} tokens — unpin or split a document`,
+                    `pinned_document_budget_exceeded: ${what} ~${blockTokens} tokens but the prompt budget is ${maxTokens} tokens — ${remedy}`,
                 );
             }
             keptBlocks.push(block);
@@ -558,22 +581,36 @@ ${this.escapeUserContent(transcript)}
     }
 
     private buildModeSystemPromptBlock(modeSystemPrompt: string, modeId?: string): ContextBlock {
+        // REQUIRED mode grounding (plan contract, shared with the manual
+        // grounding path and the Ollama fitter): the guarded user-authored mode
+        // prompts are never truncated, never dropped, and never sliced mid-XML
+        // — enforceTokenBudget reserves them first and fails visibly on
+        // overflow. Budget metadata is measured on the ASSEMBLED (sanitized +
+        // wrapped) text — the same basis enforceTokenBudget charges and the
+        // live WTA caller reserves — never a nominal cap.
+        const content = buildActiveModeSystemPromptBlock(modeSystemPrompt);
         return {
             type: 'active_mode_system_prompt',
             trustLevel: TrustLevel.MODE_POLICY,
             source: modeId ? `mode:${modeId}` : 'mode',
-            tokenBudget: 1500,
-            content: buildActiveModeSystemPromptBlock(modeSystemPrompt),
+            tokenBudget: this.estimateTokens(content),
+            required: true,
+            content,
         };
     }
 
     private buildModeUserPromptBlock(modeUserPrompt: string, modeId?: string): ContextBlock {
+        // REQUIRED mode grounding (saved-model contract: the mode's userPrompt
+        // is always pinned into live answers). Same discipline as the sibling
+        // system-prompt block.
+        const content = buildActiveModeUserPromptBlock(modeUserPrompt);
         return {
             type: 'active_mode_user_prompt',
             trustLevel: TrustLevel.MODE_POLICY,
             source: modeId ? `mode:${modeId}` : 'mode',
-            tokenBudget: 1500,
-            content: buildActiveModeUserPromptBlock(modeUserPrompt),
+            tokenBudget: this.estimateTokens(content),
+            required: true,
+            content,
         };
     }
 

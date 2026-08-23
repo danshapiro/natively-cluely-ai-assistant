@@ -373,6 +373,56 @@ test('modes:add-text-document and modes:duplicate never leak raw sqlite error te
   );
 });
 
+test('modes:create-from-preset surfaces a manager-level creation failure as {success:false} with no announcement', async () => {
+  const ipc = fakeIpc();
+  const events = [];
+  const refreshCalls = [];
+  registerModePresetIpcHandlers({
+    ipc,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        // A failed persistence (database_unavailable / SQL error) reaches the
+        // seam as a visible failure from the manager facade — the handler must
+        // resolve {success:false} and never broadcast mode-settings-changed
+        // for a mode row that never landed.
+        createModeFromPreset: () => { throw new Error('database_unavailable'); },
+      }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: (reason, modeId) => refreshCalls.push(`${reason}:${modeId}`),
+      sendToWindows: (channel, payload) => events.push([channel, payload]),
+    },
+  });
+
+  const result = await ipc.handlers.get('modes:create-from-preset')({}, { presetId: 'dnd-dm-helper', name: 'Ghost' });
+  assert.deepEqual(result, { success: false, error: 'database_unavailable' },
+    'a failed creation must resolve the real failure, never {success:true} on a nonexistent mode');
+  assert.deepEqual(events, [], 'no mode-settings-changed broadcast may announce a mode that never landed');
+  assert.deepEqual(refreshCalls, [], 'no active-mode refresh may reference a mode that never landed');
+
+  // The happy path keeps the established {success:true, mode} wire shape and
+  // announces exactly the landed mode id.
+  const ipc2 = fakeIpc();
+  const events2 = [];
+  registerModePresetIpcHandlers({
+    ipc: ipc2,
+    appState: {},
+    deps: {
+      getModesManager: () => ({
+        createModeFromPreset: (payload) => ({ id: 'mode_landed', name: payload.name, templateType: 'dnd-dm-helper' }),
+      }),
+      isProOrTrialActive: () => true,
+      refreshActiveMode: () => {},
+      sendToWindows: (channel, payload) => events2.push([channel, payload]),
+    },
+  });
+  const created = await ipc2.handlers.get('modes:create-from-preset')({}, { presetId: 'dnd-dm-helper', name: 'Landed' });
+  assert.equal(created.success, true, 'happy path wire shape is unchanged');
+  assert.equal(created.mode.id, 'mode_landed');
+  assert.ok(events2.some(([channel, payload]) => channel === 'mode-settings-changed' && payload.modeId === 'mode_landed'),
+    'a landed creation still announces the new mode');
+});
+
 test('modes:delete-document propagates the manager result — structured failure, never unconditional success', async () => {
   const ipc = fakeIpc();
   registerModePresetIpcHandlers({

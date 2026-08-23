@@ -5,7 +5,7 @@ import { estimateTokens } from "./modelCapabilities";
 import { TemporalContext } from "./TemporalContextBuilder";
 import { IntentResult } from "./IntentClassifier";
 import { ScreenContext } from "../services/screen/ScreenContextService";
-import { PromptAssembler, escapeUserContent, INJECTION_REDACTION_MESSAGE, TRUNCATION_SUFFIX } from "../services/context/PromptAssembler";
+import { PromptAssembler, escapeUserContent, INJECTION_REDACTION_MESSAGE, TRUNCATION_SUFFIX, buildActiveModeSystemPromptBlock, buildActiveModeUserPromptBlock } from "../services/context/PromptAssembler";
 import { sanitizePromptEvidenceText } from "../services/context/PromptEvidenceSanitizer";
 import { isPinnedDocumentBudgetError } from "../services/modes/ModeDocumentPrompt";
 import { opsLog, opsErrorClass } from "../services/telemetry/opsLog";
@@ -377,12 +377,18 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 }
             }
 
+            // Mode prompts are REQUIRED assembler blocks: reserve on the
+            // ASSEMBLED (sanitized + guard-wrapped) block text, not the raw
+            // pre-escape prompt. The assembler's enforceTokenBudget charges
+            // estimateTokens(block.content); estimating the raw text here
+            // under-reserves (XML escaping expands) and would turn legitimate
+            // mode prompts into constant visible budget-overflow failures.
             const assemblerBudget = 2000
                 + estimateTokens(intentContext || '')
                 + estimateTokens(modeContextBlock)
                 + estimateTokens(pinnedModeDocuments)
-                + estimateTokens(modeSystemPrompt)
-                + estimateTokens(modeUserPrompt)
+                + (modeSystemPrompt?.trim() ? estimateTokens(buildActiveModeSystemPromptBlock(modeSystemPrompt)) : 0)
+                + (modeUserPrompt?.trim() ? estimateTokens(buildActiveModeUserPromptBlock(modeUserPrompt)) : 0)
                 + estimateTokens(screenContext?.ocrText || '')
                 + domTokenEstimate
                 + estimateTokens((temporalContext?.previousResponses || []).join('\n'));
