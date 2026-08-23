@@ -157,6 +157,15 @@ export class PromptAssembler {
         meetingHistory?: string[];
         priorResponses?: string[];
         intentContext?: string;
+        /**
+         * The sanitized dynamic-action instruction (user-editable saved mode
+         * data), pre-wrapped by the caller in its guarded
+         * <dynamic_action_instruction> block. Assembled as its OWN block at
+         * mode-data trust (same class as pinned documents) — never folded
+         * into the intent context, whose block carries DEVELOPER_POLICY, so
+         * user-editable mode data never receives developer-policy ordering.
+         */
+        dynamicActionInstruction?: string;
         retrievedModeContext?: string;
         /**
          * The active mode's (user-editable) system prompt. Joined as a guarded
@@ -210,6 +219,14 @@ export class PromptAssembler {
         // 1. INTENT CONTEXT — classifier output from trusted app code.
         if (params.intentContext) {
             this.addBlock(packet, this.buildIntentContextBlock(params.intentContext));
+        }
+
+        // 1.5 DYNAMIC-ACTION INSTRUCTION — user-editable saved mode data as
+        // its own guarded block at mode-data trust (see the builder below);
+        // it orders right after the intent context and never inherits the
+        // intent block's developer-policy trust.
+        if (params.dynamicActionInstruction) {
+            this.addBlock(packet, this.buildDynamicActionInstructionBlock(params.dynamicActionInstruction));
         }
 
         // 2. MODE SYSTEM PROMPT — user-editable app data, guarded.
@@ -408,6 +425,24 @@ export class PromptAssembler {
             source: 'intent_classifier',
             tokenBudget: 300,
             content: intentContext,
+        };
+    }
+
+    /**
+     * The sanitized dynamic-action instruction as its own guarded block.
+     * User-editable saved mode data — same trust class as pinned documents
+     * (UNTRUSTED_REFERENCE). The plan contract forbids assigning it
+     * DEVELOPER_POLICY or trusted ordering: it must never ride the
+     * intent_context block (which keeps developer-policy trust for genuine
+     * classifier output).
+     */
+    private buildDynamicActionInstructionBlock(instruction: string): ContextBlock {
+        return {
+            type: 'dynamic_action_instruction',
+            trustLevel: TrustLevel.UNTRUSTED_REFERENCE,
+            source: 'mode_dynamic_action',
+            tokenBudget: 300,
+            content: instruction,
         };
     }
 

@@ -167,7 +167,10 @@ export class WhatToAnswerLLM {
             // Dynamic-action prompt instructions are user-editable saved mode
             // data — same trust class as pinned documents. Neutralize before
             // assembly: never raw-interpolated, never in the provider system
-            // prompt, never assigned developer-policy ordering.
+            // prompt, never assigned developer-policy ordering (the assembler
+            // carries this as its OWN block at mode-data trust via the
+            // dedicated dynamicActionInstruction parameter — never folded
+            // into the intentContext block, which is DEVELOPER_POLICY).
             const instructionContext = promptInstruction?.trim()
                 ? [
                     '<dynamic_action_instruction>',
@@ -186,9 +189,6 @@ ANSWER SHAPE: ${intentResult.answerShape}
             }
             if (answerPlan) {
                 intentContextParts.push(formatAnswerPlanForPrompt(answerPlan, isCodeVerificationEnabled()));
-            }
-            if (instructionContext) {
-                intentContextParts.push(instructionContext);
             }
             if (hasAttachedImages) {
                 intentContextParts.push(SCREEN_DIRECT_VISION_INSTRUCTION);
@@ -403,6 +403,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 domContext: processedDomContext,
                 priorResponses: temporalContext?.hasRecentResponses ? temporalContext.previousResponses : undefined,
                 intentContext,
+                dynamicActionInstruction: instructionContext,
                 modeSystemPrompt: modeSystemPrompt || undefined,
                 modeUserPrompt: modeUserPrompt || undefined,
                 pinnedModeDocuments: pinnedModeDocuments || undefined,

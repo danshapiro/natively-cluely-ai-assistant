@@ -460,9 +460,18 @@ export class ModesManager {
         this.invalidateActiveModeCache();
     }
 
-    public setActiveMode(id: string | null): void {
-        DatabaseManager.getInstance().setActiveMode(id);
+    /**
+     * Resolves with the persistence layer's structured result: a database
+     * error or a stale/unknown id reaches the caller as {success:false}
+     * instead of being swallowed behind a void return, and `modes:set-active`
+     * gates its session-clear / broadcast / runtime-rebind side effects on
+     * this result. Cache invalidation stays unconditional (idempotent and
+     * cheap — a failed write simply recomputes the same state). Never throws.
+     */
+    public setActiveMode(id: string | null): { success: boolean; error?: string } {
+        const result = DatabaseManager.getInstance().setActiveMode(id);
         this.invalidateActiveModeCache();
+        return result;
     }
 
     // ── Mode Documents (Task 5) ───────────────────────────────────

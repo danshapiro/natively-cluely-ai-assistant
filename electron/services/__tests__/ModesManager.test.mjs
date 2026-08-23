@@ -918,6 +918,93 @@ test('updateMode legacy partial fallback surfaces database errors as a structure
   }
 });
 
+// ── setActiveMode result propagation ──────────────────────────────────────
+// setActiveMode must resolve with the persistence layer's structured result.
+// A database error must reach the caller as {success:false,error}; a
+// stale/unknown id must fail mode_not_found WITHOUT clearing the prior active
+// row (the old clear-first-then-warn order left NO active mode while the IPC
+// layer still reported success:true); the success path flips the active row
+// and resolves {success:true}; null keeps the legitimate "no active mode"
+// clear semantics. Before the fix this chain returned void (undefined) at
+// every level.
+
+test('setActiveMode surfaces a database error as {success:false} and leaves the prior active mode active', () => {
+  const manager = ModesManager.getInstance();
+  manager.ensureSeeded();
+  const source = manager.createMode({ name: 'Activation Lock Probe', templateType: 'dnd-dm-helper' });
+  const target = manager.createMode({ name: 'Activation Lock Target', templateType: 'sales' });
+  const reader = openRealDbReader();
+  const activeIds = () => reader.prepare('SELECT id FROM modes WHERE is_active = 1 ORDER BY id').all().map((row) => row.id);
+  try {
+    assert.equal(manager.setActiveMode(source.id)?.success, true, 'setup activation must succeed');
+    assert.deepEqual(activeIds(), [source.id]);
+
+    // Hold an exclusive WAL write lock so the real DatabaseManager write fails
+    // transiently (SQLITE_BUSY surfaces after the ~5s busy timeout — expected
+    // slow step, same as the updateMode legacy-fallback lock test). The old
+    // void resolver swallowed this and modes:set-active reported success anyway.
+    reader.exec('BEGIN EXCLUSIVE');
+    const result = manager.setActiveMode(target.id);
+    assert.equal(result?.success, false, 'a database error must surface as {success:false}, not resolve as void/success');
+    assert.ok(typeof result?.error === 'string' && result.error.length > 0, 'the failure must carry an error message');
+    reader.exec('ROLLBACK');
+
+    assert.deepEqual(activeIds(), [source.id], 'the prior active mode survives a failed activation');
+
+    const recovered = manager.setActiveMode(target.id);
+    assert.equal(recovered?.success, true, 'the same activation succeeds once the database is writable again');
+    assert.deepEqual(activeIds(), [target.id]);
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+    manager.deleteMode(source.id);
+    manager.deleteMode(target.id);
+  }
+});
+
+test('setActiveMode with a stale/unknown id fails structured and leaves the prior active mode intact', () => {
+  const manager = ModesManager.getInstance();
+  manager.ensureSeeded();
+  const source = manager.createMode({ name: 'Activation Stale Source', templateType: 'dnd-dm-helper' });
+  const reader = openRealDbReader();
+  const activeIds = () => reader.prepare('SELECT id FROM modes WHERE is_active = 1 ORDER BY id').all().map((row) => row.id);
+  try {
+    assert.equal(manager.setActiveMode(source.id)?.success, true, 'setup activation must succeed');
+    assert.deepEqual(activeIds(), [source.id]);
+
+    const result = manager.setActiveMode('mode_definitely_stale');
+    assert.equal(result?.success, false, 'a stale/unknown id must return a structured failure, not a void success');
+    assert.equal(result?.error, 'mode_not_found');
+    assert.deepEqual(activeIds(), [source.id],
+      'an unknown id must NOT clear the prior active row (the old clear-first-then-warn order left NO active mode while the IPC layer reported success)');
+  } finally {
+    reader.close();
+    manager.deleteMode(source.id);
+  }
+});
+
+test('setActiveMode success path flips the active row and null keeps the legitimate clear semantics', () => {
+  const manager = ModesManager.getInstance();
+  manager.ensureSeeded();
+  const a = manager.createMode({ name: 'Activation Success A', templateType: 'dnd-dm-helper' });
+  const b = manager.createMode({ name: 'Activation Success B', templateType: 'sales' });
+  const reader = openRealDbReader();
+  const activeIds = () => reader.prepare('SELECT id FROM modes WHERE is_active = 1 ORDER BY id').all().map((row) => row.id);
+  try {
+    assert.deepEqual(manager.setActiveMode(a.id), { success: true });
+    assert.deepEqual(activeIds(), [a.id]);
+    assert.deepEqual(manager.setActiveMode(b.id), { success: true });
+    assert.deepEqual(activeIds(), [b.id], 'switching flips exactly one active row');
+    // Legitimate "no active mode" flow: null clears without failure.
+    assert.deepEqual(manager.setActiveMode(null), { success: true });
+    assert.deepEqual(activeIds(), [], 'null clears the active mode (existing legitimate semantics)');
+  } finally {
+    reader.close();
+    manager.deleteMode(a.id);
+    manager.deleteMode(b.id);
+  }
+});
+
 test('pinned document block assembly stays within low local latency budget', () => {
   const docDb = new Database(':memory:');
   docDb.exec(`

@@ -356,27 +356,54 @@ export class LLMHelper {
    * payload. If what remains still infers a denied scope, the remainder IS that
    * layer and is dropped as a whole — never carried to the cloud.
    */
-  private stripDeniedContextLayers(context: string | undefined, denied: ReadonlySet<ProviderDataScope>): string | undefined {
-    if (!context?.trim()) return undefined;
-    let text = context;
+  /**
+   * Excise denied-scope tagged blocks and denied production label turns from
+   * an outbound payload string. Shared by the opaque-context scrub
+   * (stripDeniedContextLayers) and the primary-message scrub
+   * (stripDeniedMessageLayers). A tagged block is cut whole — including an
+   * UNCLOSED trailing block, which is excised to end-of-string: a truncated
+   * packet must never ride a cloud dispatch.
+   */
+  private stripDeniedTaggedLayers(text: string, denied: ReadonlySet<ProviderDataScope>): string {
     if (denied.has('documents')) {
       text = text
-        .replace(/<active_mode_retrieved_context\b[\s\S]*?<\/active_mode_retrieved_context>/gi, '')
-        .replace(/<active_mode_pinned_documents\b[\s\S]*?<\/active_mode_pinned_documents>/gi, '')
+        .replace(/<active_mode_retrieved_context\b[\s\S]*?(<\/active_mode_retrieved_context>|$)/gi, '')
+        .replace(/<active_mode_pinned_documents\b[\s\S]*?(<\/active_mode_pinned_documents>|$)/gi, '')
         .replace(/<reference_file\b[\s\S]*?(<\/reference_file>|$)/gi, '');
     }
     if (denied.has('prior_assistant_responses')) {
       text = text
-        .replace(/<meeting_history\b[\s\S]*?<\/meeting_history>/gi, '')
-        .replace(/<previous_responses\b[\s\S]*?<\/previous_responses>/gi, '');
+        .replace(/<meeting_history\b[\s\S]*?(<\/meeting_history>|$)/gi, '')
+        .replace(/<previous_responses\b[\s\S]*?(<\/previous_responses>|$)/gi, '');
     }
     if (denied.has('post_call_summary')) {
-      text = text.replace(/<post_call_summary\b[\s\S]*?<\/post_call_summary>/gi, '');
+      text = text.replace(/<post_call_summary\b[\s\S]*?(<\/post_call_summary>|$)/gi, '');
     }
     if (denied.has('transcript')) {
-      text = text.replace(/<live_transcript\b[\s\S]*?<\/live_transcript>/gi, '');
+      text = text.replace(/<live_transcript\b[\s\S]*?(<\/live_transcript>|$)/gi, '');
     }
-    text = this.dropDeniedProductionTurns(text, denied);
+    return this.dropDeniedProductionTurns(text, denied);
+  }
+
+  /**
+   * Remove denied-scope layers from the caller's PRIMARY message. The
+   * WhatToAnswer path assembles the entire context packet — guarded tagged
+   * blocks, including <live_transcript> — into `message` (context stays
+   * undefined), so the denied-scope rebuild in _streamChatInner must scrub
+   * message-carried layers too, not only `context`. Unlike opaque
+   * conversation blobs (stripDeniedContextLayers), the primary message is
+   * caller-curated — a typed question or a fully tagged packet — so
+   * unlabeled lines survive (no transcript allowlist wipe). A deny marker
+   * that persists after excision is caught by the provider-boundary
+   * assertOutboundScopes hard guard.
+   */
+  private stripDeniedMessageLayers(message: string, denied: ReadonlySet<ProviderDataScope>): string {
+    return this.stripDeniedTaggedLayers(message, denied).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  private stripDeniedContextLayers(context: string | undefined, denied: ReadonlySet<ProviderDataScope>): string | undefined {
+    if (!context?.trim()) return undefined;
+    let text = this.stripDeniedTaggedLayers(context, denied);
     if (denied.has('transcript')) {
       text = this.retainNonDeniedRecognizedLayers(text, denied);
     }
@@ -1095,6 +1122,10 @@ export class LLMHelper {
 
   private async generateWithCodexCli(userContent: string, systemPrompt?: string, fastMode = false, imagePaths?: string[], signal?: AbortSignal): Promise<string> {
     if (!this.codexCliConfig.enabled) throw new Error('Codex CLI transport is disabled.');
+    // Final outbound scope guard — the same hard boundary every other provider
+    // has: a denied data-scope layer that survived assembly/earlier scrubs
+    // hard-fails HERE (ProviderScopeError) instead of leaking to the cloud.
+    this.assertOutboundScopes('codex', userContent, imagePaths);
     const model = this.getSelectedCodexCliModel(fastMode);
     return CodexCliService.run(this.codexCliConfig.path, {
       prompt: this.buildCodexCliPrompt(userContent, systemPrompt),
@@ -1111,6 +1142,9 @@ export class LLMHelper {
 
   private async *streamWithCodexCli(userContent: string, systemPrompt?: string, fastMode = false, imagePaths?: string[], signal?: AbortSignal): AsyncGenerator<string, void, unknown> {
     if (!this.codexCliConfig.enabled) throw new Error('Codex CLI transport is disabled.');
+    // Final outbound scope guard — same hard boundary as the non-streaming
+    // twin above and every other provider streamer.
+    this.assertOutboundScopes('codex', userContent, imagePaths);
     const model = this.getSelectedCodexCliModel(fastMode);
     yield* CodexCliService.stream(this.codexCliConfig.path, {
       prompt: this.buildCodexCliPrompt(userContent, systemPrompt),
@@ -1159,6 +1193,77 @@ export class LLMHelper {
     return truncateTranscriptToFit(turns, budget);
   }
 
+  /**
+   * Fit an assembled Ollama payload to the model's REAL context window without
+   * ever touching mandatory mode material. Mode system/user prompt blocks and
+   * pinned-document blocks are user-configured grounding contracts ("pinned
+   * documents are never truncated; fail visibly before provider dispatch"):
+   * they are frozen byte-for-byte and the fitter shrinks only the shrinkable
+   * remainder (transcript etc.), oldest lines first. They assemble BEFORE the
+   * transcript, so the old oldest-lines-first fitter deleted or cut them
+   * MID-XML against 8K/16K Ollama windows.
+   *
+   * If the mandatory content alone exceeds the model's budget, the request
+   * FAILS VISIBLY: a typed pinned_document_budget_exceeded error (the same
+   * fail-visible family the pin/upload-time budget overflow uses, recognized
+   * by isPinnedDocumentBudgetError) naming the oversized mandatory layers —
+   * instead of silently shipping cut mode material to the provider.
+   */
+  private fitOllamaUserContent(userContent: string, systemPrompt: string, ollamaModel: string): string {
+    const maxCtx = getModelCapabilities(ollamaModel, true).maxContextTokens;
+    const fits = (s: string) => estimateTokens(systemPrompt) + estimateTokens(s) + 2000 <= maxCtx;
+    if (fits(userContent)) return userContent;
+    console.warn('[Ollama] context overflow', { model: ollamaModel, total: estimateTokens(systemPrompt) + estimateTokens(userContent) + 2000, max: maxCtx });
+
+    // Partition into mandatory tagged blocks (frozen) and shrinkable gaps,
+    // order preserved. An unclosed trailing mandatory block counts as
+    // mandatory to end-of-string — the fitter must never split one mid-XML.
+    const mandatoryRe = /<(active_mode_system_prompt|active_mode_user_prompt|active_mode_pinned_documents)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
+    const segments: Array<{ mandatory: boolean; tag?: string; text: string }> = [];
+    let cursor = 0;
+    for (const m of userContent.matchAll(mandatoryRe)) {
+      const start = m.index ?? 0;
+      if (start > cursor) segments.push({ mandatory: false, text: userContent.slice(cursor, start) });
+      segments.push({ mandatory: true, tag: String(m[1]).toLowerCase(), text: m[0] });
+      cursor = start + m[0].length;
+    }
+    if (cursor < userContent.length) segments.push({ mandatory: false, text: userContent.slice(cursor) });
+
+    // No mandatory material → legacy behavior: oldest-lines-first over the
+    // whole payload (never returns an empty message).
+    if (!segments.some(s => s.mandatory)) {
+      const lines = userContent.split('\n');
+      while (lines.length > 1 && !fits(lines.join('\n'))) lines.shift();
+      return lines.join('\n');
+    }
+
+    // Shrink the shrinkable gaps oldest-line-first until the payload fits. A
+    // gap may drain to nothing; mandatory segments are never touched.
+    const compose = () => segments.map(s => s.text).filter(t => t.length > 0).join('\n\n');
+    while (!fits(compose())) {
+      const gap = segments.find(s => !s.mandatory && s.text.trim().length > 0);
+      if (!gap) break;
+      const lines = gap.text.split('\n');
+      lines.shift();
+      gap.text = lines.join('\n');
+    }
+    const fitted = compose();
+    if (!fits(fitted)) {
+      // Mandatory content alone exceeds this model's real budget — fail
+      // visibly, naming the oversized mandatory layers.
+      const layerSizes = segments
+        .filter(s => s.mandatory)
+        .map(s => `${s.tag}≈${estimateTokens(s.text)} tokens`)
+        .join(', ');
+      const err = new Error(
+        `pinned_document_budget_exceeded: mandatory mode grounding (${layerSizes}) needs ~${estimateTokens(fitted)} tokens but Ollama model "${ollamaModel}" fits only ~${maxCtx - estimateTokens(systemPrompt) - 2000} tokens of user content (${maxCtx} ctx − output reserve − system prompt) even with all shrinkable context removed — unpin or split a document, or shorten the mode prompts`,
+      );
+      (err as any).code = 'pinned_document_budget_exceeded';
+      throw err;
+    }
+    return fitted;
+  }
+
   private cleanJsonResponse(text: string): string {
     // Remove markdown code block syntax if present
     text = text.replace(/^```(?:json)?\n/, '').replace(/\n```$/, '');
@@ -1185,18 +1290,12 @@ export class LLMHelper {
       }
 
       const sys = systemPrompt ?? TINY_SYSTEM_PROMPT;
-      // Per-request hard guard: trim userContent (never sys) until total fits the model's max ctx.
-      let userContent = prompt;
-      const maxCtx = getModelCapabilities(this.ollamaModel, true).maxContextTokens;
-      let total = estimateTokens(sys) + estimateTokens(userContent) + 2000;
-      if (total > maxCtx) {
-        console.warn('[Ollama] context overflow', { model: this.ollamaModel, total, max: maxCtx });
-        const lines = userContent.split('\n');
-        while (lines.length > 1 && (estimateTokens(sys) + estimateTokens(lines.join('\n')) + 2000) > maxCtx) {
-          lines.shift();
-        }
-        userContent = lines.join('\n');
-      }
+      // Per-request hard guard: fit userContent (never systemPrompt) to the
+      // model's real context window — same mandatory-material contract as the
+      // streaming boundary (mode prompts / pinned documents frozen; overflow
+      // there throws typed pinned_document_budget_exceeded, never silent
+      // mid-XML deletion).
+      const userContent = this.fitOllamaUserContent(prompt, sys, this.ollamaModel);
       const userMessage: any = { role: 'user', content: userContent };
       if (images) userMessage.images = images;
       const messages = [
@@ -1234,6 +1333,9 @@ export class LLMHelper {
       const out = data?.message?.content ?? data?.response ?? '';
       return out;
     } catch (error: any) {
+      // A typed mandatory-budget failure is user-actionable diagnostics, not a
+      // connectivity problem — never mask it as "Failed to connect to Ollama".
+      if (isPinnedDocumentBudgetError(error)) throw error;
       console.error("[LLMHelper] Error calling Ollama:", error?.message || error);
       throw new Error(`Failed to connect to Ollama: ${error.message}. Make sure Ollama is running on ${this.ollamaUrl}`);
     }
@@ -3906,6 +4008,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const strippedCallerContext = this.stripDeniedContextLayers(callerContext, denied);
       if (strippedCallerContext) allowedLayers.push(strippedCallerContext);
       context = allowedLayers.length > 0 ? allowedLayers.join('\n\n') : undefined;
+      // Message-carried layers: callers (WhatToAnswerLLM) may carry the ENTIRE
+      // assembled packet — tagged blocks including <live_transcript> — in
+      // `message` with `context` undefined. The context-only rebuild above
+      // left those message-carried denied layers in place for the cloud
+      // dispatch; excise them here so a denial never rides either channel.
+      message = this.stripDeniedMessageLayers(message, denied);
       if (denied.has('screenshots')) imagePaths = undefined;
       isMultimodal = !!(imagePaths?.length);
     }
@@ -4726,19 +4834,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // actually understood instead of silently dropped.
     const ollamaModel = modelOverride || this.ollamaModel;
     let userContent = context ? `CONTEXT:\n${context}\n\nUSER:\n${message}` : message;
-    // Per-request hard guard: trim userContent (never systemPrompt) until total fits the model's max ctx.
-    {
-      const maxCtx = getModelCapabilities(ollamaModel, true).maxContextTokens;
-      const total = estimateTokens(systemPrompt) + estimateTokens(userContent) + 2000;
-      if (total > maxCtx) {
-        console.warn('[Ollama] context overflow', { model: ollamaModel, total, max: maxCtx });
-        const lines = userContent.split('\n');
-        while (lines.length > 1 && (estimateTokens(systemPrompt) + estimateTokens(lines.join('\n')) + 2000) > maxCtx) {
-          lines.shift();
-        }
-        userContent = lines.join('\n');
-      }
-    }
+    // Per-request hard guard: fit userContent (never systemPrompt) to the
+    // model's real context window. Mandatory mode material (mode prompts,
+    // pinned documents) is frozen byte-for-byte — only shrinkable layers
+    // shrink, and mandatory-only overflow throws a typed
+    // pinned_document_budget_exceeded error BEFORE dispatch instead of
+    // silently deleting mode material mid-XML.
+    userContent = this.fitOllamaUserContent(userContent, systemPrompt, ollamaModel);
 
     let images: string[] | undefined;
     if (imagePaths?.length) {

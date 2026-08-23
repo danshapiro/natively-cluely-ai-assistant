@@ -5602,16 +5602,27 @@ export function initializeIpcHandlers(appState: AppState): void {
         }
       }
       const { ModesManager } = require('./services/ModesManager');
-      // BUG-MODE-BLEEDING fix: clear mode-specific session context BEFORE switching modes
-      // so the prior mode's documents don't bleed into the new mode's responses.
+      // Persist FIRST and resolve with the real result: a failed activation
+      // (database_unavailable / mode_not_found / SQL error) must not clear
+      // session state, broadcast a mode change, or rebind the runtime for a
+      // switch that never landed — the session-clear + broadcast/rebind side
+      // effects below run only when the persistence result is success (same
+      // posture as the round-6 result.success gating for modes:update).
+      const result = ModesManager.getInstance().setActiveMode(id);
+      if (!result.success) {
+        opsLog({ event: 'mode_activation_failed', severity: 'warn', properties: { component: 'IPC', channel: 'modes:set-active', error: result.error } });
+        return result;
+      }
+      // BUG-MODE-BLEEDING fix: clear mode-specific session context immediately
+      // after the successful switch so the prior mode's documents don't bleed
+      // into the new mode's responses (nothing interleaves between the
+      // synchronous persistence above and this clear).
       try {
         const appStateIntMgr = appState.getIntelligenceManager();
         if (appStateIntMgr) appStateIntMgr.clearSessionContext();
       } catch {
         /* non-fatal — session may not exist during startup */
       }
-
-      ModesManager.getInstance().setActiveMode(id);
       // Broadcast mode change to all windows so indicators update immediately
       const activeMode = id ? ModesManager.getInstance().getActiveMode() : null;
       const activeName = activeMode?.name ?? null;
@@ -5670,7 +5681,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           } catch { /* non-fatal */ }
         })();
       }
-      return { success: true };
+      return result;
     } catch (e: any) {
       console.error('[IPC] modes:set-active error:', e);
       return { success: false, error: e.message };

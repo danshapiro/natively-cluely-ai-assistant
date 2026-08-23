@@ -1382,21 +1382,38 @@ export class DatabaseManager {
         deleteModeTx();
     }
 
-    public setActiveMode(id: string | null): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of swallowing the write: mode
+     * activation drives session-clear, broadcast, and runtime rebind side
+     * effects in the IPC layer, so a failed persistence must surface as
+     * {success:false} (mirrors addNoteSection/updateMode). Callers that
+     * fire-and-forget may ignore the result; the method itself never throws.
+     *
+     * A stale/unknown id fails mode_not_found WITHOUT touching the prior
+     * active row: the target row is activated FIRST and the others are
+     * deactivated only when that landed — the old clear-first order turned a
+     * stale id into "no active mode at all" while still reading as success.
+     * `null` keeps the legitimate "no active mode" clear semantics.
+     */
+    public setActiveMode(id: string | null): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
-            const txn = this.db.transaction(() => {
-                this.db!.prepare('UPDATE modes SET is_active = 0').run();
+            const txn = this.db.transaction((): { success: boolean; error?: string } => {
                 if (id) {
                     const result = this.db!.prepare('UPDATE modes SET is_active = 1 WHERE id = ?').run(id);
                     if (result.changes === 0) {
-                        console.warn(`[DatabaseManager] setActiveMode: no mode found with id "${id}" — active mode cleared`);
+                        return { success: false, error: 'mode_not_found' };
                     }
+                    this.db!.prepare('UPDATE modes SET is_active = 0 WHERE id != ?').run(id);
+                } else {
+                    this.db!.prepare('UPDATE modes SET is_active = 0').run();
                 }
+                return { success: true };
             });
-            txn();
-        } catch (e) {
+            return txn();
+        } catch (e: any) {
             console.error('[DatabaseManager] setActiveMode failed:', e);
+            return { success: false, error: e?.message ?? 'mode_activation_failed' };
         }
     }
 

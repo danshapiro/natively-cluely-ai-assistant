@@ -150,4 +150,3 @@ describe('transcript question extractor', () => {
     assert.match(r.relevantTranscriptWindow, /ME/);
   });
 });
-
