@@ -16,8 +16,16 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import { OBSERVER_GLOBAL } from '../lib/modes-live/codexCapture.mjs';
+import {
+  parseCliArgs,
+  resolveRunMode,
+  MODE_LIVE,
+  MODE_OFFLINE,
+  MODE_VERIFY_ONLY,
+} from '../lib/live-modes/cli.mjs';
 import { buildModesLivePipelineFixture, SENTINELS } from '../lib/modes-live/fixture.mjs';
 import {
   runPreflightCaptureLeg,
@@ -396,5 +404,67 @@ describe('gate: answer-content assertions (kept markers)', () => {
   test('abort sentinel constant is exported for observer plumbing', () => {
     assert.equal(typeof ABORT_SENTINEL, 'string');
     assert.ok(ABORT_SENTINEL.length > 8);
+  });
+});
+
+describe('cli: npm-script default is the REAL live call (round-14 realignment)', () => {
+  // The plan-documented verification command is the bare
+  // `npm run verify:modes-live`, and the plan requires the real Codex CLI call
+  // by default ("Do not skip the live call when Codex is installed"). These
+  // tests feed the ACTUAL package.json script line through the REAL parser the
+  // verifier uses, so any drift of the npm entrypoint or the parser default
+  // back to the offline leg is a test failure — no codex call involved.
+
+  /** Extract the flag vector the npm script passes to the verifier script. */
+  function packageScriptFlagVector(scriptName) {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    const cmd = pkg.scripts?.[scriptName] ?? '';
+    const marker = 'scripts/verify-modes-live-pipeline.mjs';
+    const idx = cmd.indexOf(marker);
+    assert.ok(idx >= 0, `package.json script "${scriptName}" must invoke ${marker}`);
+    return cmd.slice(idx + marker.length).trim().split(/\s+/).filter(Boolean);
+  }
+
+  test('REGRESSION (round 14): bare `npm run verify:modes-live` resolves to the LIVE mode', () => {
+    const argv = packageScriptFlagVector('verify:modes-live');
+    const cli = parseCliArgs(argv);
+    assert.equal(cli.error, undefined, `npm-script flags must parse cleanly: ${cli.error}`);
+    // The pinned contract: the documented default command performs the real
+    // Codex CLI call. Fails while the default resolves to the offline leg.
+    assert.equal(resolveRunMode(cli), MODE_LIVE);
+  });
+
+  test('direct invocation with no flags also defaults to live', () => {
+    const cli = parseCliArgs([]);
+    assert.equal(cli.error, undefined);
+    assert.equal(resolveRunMode(cli), MODE_LIVE);
+  });
+
+  test('explicit --offline opt-out keeps the pure-preflight offline mode', () => {
+    const cli = parseCliArgs(['--offline']);
+    assert.equal(cli.error, undefined);
+    assert.equal(resolveRunMode(cli), MODE_OFFLINE);
+    // The opt-out is what the artifact's run-config records as offline: true
+    // (verifier computes offline = runMode !== 'liveRequired').
+    assert.equal(resolveRunMode(cli) !== MODE_LIVE, true);
+  });
+
+  test('--liveRequired remains an accepted explicit alias of the default', () => {
+    const cli = parseCliArgs(['--liveRequired']);
+    assert.equal(cli.error, undefined);
+    assert.equal(resolveRunMode(cli), MODE_LIVE);
+  });
+
+  test('--verifyOnly mode is unchanged', () => {
+    assert.equal(resolveRunMode(parseCliArgs(['--verifyOnly'])), MODE_VERIFY_ONLY);
+  });
+
+  test('--offline and --liveRequired stay mutually exclusive; unknown flags still error', () => {
+    assert.match(parseCliArgs(['--offline', '--liveRequired']).error ?? '', /mutually exclusive/);
+    assert.match(parseCliArgs(['--bogus']).error ?? '', /unknown flag --bogus/);
+    // Long-standing precedence: --help wins over flag conflicts; unknown flags
+    // are rejected even when --help is present.
+    assert.equal(parseCliArgs(['--help', '--offline', '--liveRequired']).help, true);
+    assert.match(parseCliArgs(['--help', '--bogus']).error ?? '', /unknown flag/);
   });
 });

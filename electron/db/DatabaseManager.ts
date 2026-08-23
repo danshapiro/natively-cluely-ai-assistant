@@ -1378,32 +1378,55 @@ export class DatabaseManager {
         }
     }
 
-    public deleteMode(id: string): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of a silent/void write (mirrors
+     * setActiveMode / updateMode / addNoteSection): the `modes:delete` IPC ack
+     * resolves with this result, so a deletion that did not land must never
+     * read as success to the settings UI. db-unavailable → database_unavailable;
+     * a stale/unknown id → mode_not_found WITHOUT deleting anything; a SQL
+     * error rolls the whole transaction back and surfaces as {success:false}.
+     * Success means every row was actually deleted inside the one transaction.
+     */
+    public deleteMode(id: string): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         const db = this.db;
-        const hasDocumentLinks = Boolean(
-            db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_documents'").get(),
-        );
-        // Never rely on ON DELETE CASCADE alone: foreign-key enforcement
-        // may be unavailable on a connection, so document link removal and
-        // unlinked-document pruning are explicit and transactional.
-        //
-        // Errors PROPAGATE: swallowing a failed transaction here would make the
-        // IPC handler report success on a deletion that never landed (and the
-        // 'modes' write would be the only surviving evidence either way).
-        const documentRepository = hasDocumentLinks ? new ModeDocumentRepository(db) : null;
-        const deleteModeTx = db.transaction(() => {
-            if (documentRepository) {
-                const linkedDocumentIds = (db.prepare('SELECT document_id FROM mode_documents WHERE mode_id = ?').all(id) as any[])
-                    .map((row) => String(row.document_id));
-                db.prepare('DELETE FROM mode_documents WHERE mode_id = ?').run(id);
-                db.prepare('DELETE FROM modes WHERE id = ?').run(id);
-                for (const documentId of linkedDocumentIds) documentRepository.pruneUnlinkedDocument(documentId);
-            } else {
-                db.prepare('DELETE FROM modes WHERE id = ?').run(id);
-            }
-        });
-        deleteModeTx();
+        try {
+            const hasDocumentLinks = Boolean(
+                db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_documents'").get(),
+            );
+            // Never rely on ON DELETE CASCADE alone: foreign-key enforcement
+            // may be unavailable on a connection, so document link removal and
+            // unlinked-document pruning are explicit and transactional.
+            //
+            // Errors SURFACE as a structured failure (never thrown, never
+            // swallowed): a failed transaction rolls every row back and the
+            // IPC handler propagates {success:false} — the settings UI must be
+            // able to report and retry a deletion that never landed.
+            const documentRepository = hasDocumentLinks ? new ModeDocumentRepository(db) : null;
+            const deleteModeTx = db.transaction((): { success: boolean; error?: string } => {
+                // A stale/unknown id fails INSIDE the transaction before any
+                // destructive statement runs — the destructive mirror of
+                // setActiveMode's verify-then-mutate guard: nothing is touched
+                // and the caller gets mode_not_found instead of a fabricated
+                // success.
+                const modeRow = db.prepare('SELECT 1 FROM modes WHERE id = ?').get(id);
+                if (!modeRow) return { success: false, error: 'mode_not_found' };
+                if (documentRepository) {
+                    const linkedDocumentIds = (db.prepare('SELECT document_id FROM mode_documents WHERE mode_id = ?').all(id) as any[])
+                        .map((row) => String(row.document_id));
+                    db.prepare('DELETE FROM mode_documents WHERE mode_id = ?').run(id);
+                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+                    for (const documentId of linkedDocumentIds) documentRepository.pruneUnlinkedDocument(documentId);
+                } else {
+                    db.prepare('DELETE FROM modes WHERE id = ?').run(id);
+                }
+                return { success: true };
+            });
+            return deleteModeTx();
+        } catch (e: any) {
+            console.error('[DatabaseManager] deleteMode failed:', e);
+            return { success: false, error: e?.message ?? 'mode_delete_failed' };
+        }
     }
 
     /**
@@ -1475,8 +1498,15 @@ export class DatabaseManager {
         }
     }
 
-    public updateNoteSection(id: string, updates: { title?: string; description?: string; sortOrder?: number; compiledPrompt?: string }): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of swallowing the write (same
+     * discipline as addNoteSection): ModesManager propagates it to
+     * `modes:update-note-section`, so the renderer's result-inspection must
+     * see the truth. Fire-and-forget callers (the section prompt compiler)
+     * may ignore the result.
+     */
+    public updateNoteSection(id: string, updates: { title?: string; description?: string; sortOrder?: number; compiledPrompt?: string }): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             if (updates.title !== undefined) {
                 this.db.prepare('UPDATE mode_note_sections SET title = ? WHERE id = ?').run(updates.title, id);
@@ -1490,8 +1520,10 @@ export class DatabaseManager {
             if (updates.compiledPrompt !== undefined) {
                 try { this.db.prepare('UPDATE mode_note_sections SET compiled_prompt = ? WHERE id = ?').run(updates.compiledPrompt, id); } catch { /* column may not exist on very old DB */ }
             }
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] updateNoteSection failed:', e);
+            return { success: false, error: e?.message ?? 'note_section_update_failed' };
         }
     }
 
@@ -1512,12 +1544,20 @@ export class DatabaseManager {
         }
     }
 
-    public deleteNoteSection(id: string): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of swallowing the write (same
+     * discipline as deleteAllNoteSections): ModesManager propagates it to
+     * `modes:delete-note-section` so the settings UI keeps the row on failure
+     * instead of silently dropping a section that survived the delete.
+     */
+    public deleteNoteSection(id: string): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             this.db.prepare('DELETE FROM mode_note_sections WHERE id = ?').run(id);
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] deleteNoteSection failed:', e);
+            return { success: false, error: e?.message ?? 'note_section_delete_failed' };
         }
     }
 

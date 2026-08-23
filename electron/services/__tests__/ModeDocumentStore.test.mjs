@@ -277,10 +277,16 @@ test('DatabaseManager.deleteMode surfaces transaction failures and leaves every 
   const dm = Object.create(DatabaseManager.prototype);
   dm.db = db;
   dm.dbPath = dbPath;
-  assert.throws(
-    () => dm.deleteMode('mode_sales'),
+  const failed = dm.deleteMode('mode_sales');
+  assert.equal(
+    failed?.success,
+    false,
+    'a failed deletion must surface a structured {success:false} so the IPC handler resolves success:false, never a fabricated success',
+  );
+  assert.match(
+    String(failed?.error ?? ''),
     /document_id|no such column|no such table/i,
-    'a failed deletion must THROW so the IPC handler returns success:false',
+    'the failure must carry the underlying database error message',
   );
   // Single transaction → full rollback: mode row and its link both survive.
   assert.ok(db.prepare('SELECT 1 FROM modes WHERE id = ?').get('mode_sales'), 'mode row intact after failed delete');
@@ -308,7 +314,11 @@ test('mode deletion removes mode_documents links and prunes unlinked documents e
   const dm = Object.create(DatabaseManager.prototype);
   dm.db = db;
   dm.dbPath = dbPath;
-  dm.deleteMode('mode_sales');
+  assert.deepEqual(
+    dm.deleteMode('mode_sales'),
+    { success: true },
+    'a successful deletion resolves exactly {success:true} — success means the rows were actually deleted',
+  );
 
   assert.equal(db.prepare('SELECT 1 FROM modes WHERE id = ?').get('mode_sales'), undefined);
   assert.equal(countRows(db, 'mode_documents'), 1, 'only the foreign-mode link survives');

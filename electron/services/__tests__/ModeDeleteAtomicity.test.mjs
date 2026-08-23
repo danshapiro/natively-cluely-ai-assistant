@@ -10,7 +10,9 @@
 // Fault injection: dropping mode_document_index_state makes every unlinked-doc
 // prune throw mid-delete. Pre-fix observable state after the "successful"
 // delete: mode row intact, one shared-doc link already stripped (silent partial
-// data loss). Post-fix: a thrown error, and every row left untouched.
+// data loss). Post-fix: a structured {success:false} result (failure surfaces
+// up the manager/IPC seams as the modes:delete ack — never fabricated
+// success), and every row left untouched.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,7 +52,7 @@ function distUrl(rel) {
   return pathToFileURL(path.resolve(repoRoot, 'dist-electron', rel)).href;
 }
 
-test('mode deletion is atomic end-to-end: a mid-delete failure throws and strips nothing', async (t) => {
+test('mode deletion is atomic end-to-end: a mid-delete failure surfaces as {success:false} and strips nothing', async (t) => {
   if (!sqliteAvailable) return t.skip('better-sqlite3 needs the Electron-ABI runner');
 
   const { ModesManager } = await import(distUrl('electron/services/ModesManager.js'));
@@ -79,10 +81,16 @@ test('mode deletion is atomic end-to-end: a mid-delete failure throws and strips
   probe.exec('DROP TABLE IF EXISTS mode_document_index_state; CREATE TABLE mode_document_index_state (bogus TEXT)');
   probe.close();
 
-  assert.throws(
-    () => mgr.deleteMode(mode.id),
+  const result = mgr.deleteMode(mode.id);
+  assert.equal(
+    result?.success,
+    false,
+    'a failing delete must surface a structured failure — IPC resolves success:false, not a fabricated success',
+  );
+  assert.match(
+    String(result?.error ?? ''),
     /document_id|no such column|no such table/i,
-    'a failing delete must surface the error — IPC must return success:false, not a swallowed success',
+    'the failure must carry the underlying database error message',
   );
 
   // Every row untouched: the mode survived, and no document link was stripped.

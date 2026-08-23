@@ -446,15 +446,21 @@ export class ModesManager {
         return DatabaseManager.getInstance().updateMode(id, updates);
     }
 
-    public deleteMode(id: string): void {
-        // Atomic end-to-end: DatabaseManager.deleteMode runs link removal +
-        // unlinked-document pruning + the mode-row delete in ONE transaction and
-        // throws on failure — the previous non-atomic pre-pass (separate store
-        // transaction per link, results ignored, failures swallowed) could
-        // strip documents while leaving the mode behind and still report
-        // success. Errors propagate so the IPC handler returns success:false.
-        DatabaseManager.getInstance().deleteMode(id);
+    /**
+     * Resolves with the persistence layer's structured result (mirrors
+     * setActiveMode): database_unavailable / mode_not_found / SQL errors reach
+     * the caller as {success:false} instead of being swallowed behind a void
+     * return, and `modes:delete` resolves with it directly so the settings UI
+     * can report and retry a failed deletion. Atomicity lives in
+     * DatabaseManager.deleteMode's single transaction (link removal +
+     * unlinked-document pruning + the mode-row delete). Cache invalidation
+     * stays unconditional (idempotent and cheap — a failed delete simply
+     * recomputes the same state). Never throws.
+     */
+    public deleteMode(id: string): { success: boolean; error?: string } {
+        const result = DatabaseManager.getInstance().deleteMode(id);
         this.invalidateActiveModeCache();
+        return result;
     }
 
     /**
@@ -641,32 +647,51 @@ export class ModesManager {
         return this.getModesDatabase().getNoteSections(modeId).map(rowToSection);
     }
 
-    public addNoteSection(params: { modeId: string; title: string; description: string }): ModeNoteSection {
+    /**
+     * Resolves with the persistence layer's structured result: a failed INSERT
+     * (database_unavailable / SQL error) propagates as {success:false} instead
+     * of being discarded behind a fabricated section payload, so
+     * `modes:add-note-section` — and the settings UI, which keeps the draft
+     * inputs on failure — sees the truth.
+     */
+    public addNoteSection(params: { modeId: string; title: string; description: string }): { success: boolean; section?: ModeNoteSection; error?: string } {
         const existingSections = this.getNoteSections(params.modeId);
         const sortOrder = existingSections.length;
         const id = `ns_${crypto.randomUUID()}`;
-        DatabaseManager.getInstance().addNoteSection({
+        const result = DatabaseManager.getInstance().addNoteSection({
             id,
             modeId: params.modeId,
             title: params.title,
             description: params.description,
             sortOrder,
         });
+        if (!result.success) return result;
         // Fire-and-forget: compile a tailored extraction instruction for this section so
         // future summaries fill it faithfully. Never blocks the caller / UI.
         this.compileSectionPromptAsync(id, params.modeId, params.title, params.description);
         return {
-            id,
-            modeId: params.modeId,
-            title: params.title,
-            description: params.description,
-            sortOrder,
-            createdAt: new Date().toISOString(),
+            success: true,
+            section: {
+                id,
+                modeId: params.modeId,
+                title: params.title,
+                description: params.description,
+                sortOrder,
+                createdAt: new Date().toISOString(),
+            },
         };
     }
 
-    public updateNoteSection(id: string, updates: { title?: string; description?: string; compiledPrompt?: string }): void {
-        DatabaseManager.getInstance().updateNoteSection(id, updates);
+    /**
+     * Resolves with the persistence layer's structured result (a failed UPDATE
+     * propagates as {success:false} rather than being swallowed behind a void
+     * success). The instruction recompile fires only once the write landed —
+     * compiling against an unwritten title/description would cache an
+     * instruction for a section row that never changed.
+     */
+    public updateNoteSection(id: string, updates: { title?: string; description?: string; compiledPrompt?: string }): { success: boolean; error?: string } {
+        const result = DatabaseManager.getInstance().updateNoteSection(id, updates);
+        if (!result.success) return result;
         // If the section's meaning changed (title/description), recompile its instruction.
         // Skip when we are only writing the compiledPrompt itself (avoids a loop).
         if ((updates.title !== undefined || updates.description !== undefined) && updates.compiledPrompt === undefined) {
@@ -675,10 +700,16 @@ export class ModesManager {
                 this.compileSectionPromptAsync(id, owner.modeId, updates.title ?? owner.title, updates.description ?? owner.description);
             }
         }
+        return result;
     }
 
-    public deleteNoteSection(id: string): void {
-        DatabaseManager.getInstance().deleteNoteSection(id);
+    /**
+     * Resolves with the persistence layer's structured result so
+     * `modes:delete-note-section` reports {success:false} and the settings UI
+     * keeps a section that survived the delete.
+     */
+    public deleteNoteSection(id: string): { success: boolean; error?: string } {
+        return DatabaseManager.getInstance().deleteNoteSection(id);
     }
 
     /**
@@ -756,8 +787,14 @@ export class ModesManager {
         ModesManager.llmHelperForCompiler = llmHelper;
     }
 
-    public removeAllNoteSections(modeId: string): void {
-        DatabaseManager.getInstance().deleteAllNoteSections(modeId);
+    /**
+     * Same wrapper discipline as the single-section seams: the bulk delete
+     * resolves with DatabaseManager's structured result so
+     * `modes:remove-all-note-sections` surfaces a failed rewrite instead of
+     * fabricated success.
+     */
+    public removeAllNoteSections(modeId: string): { success: boolean; error?: string } {
+        return DatabaseManager.getInstance().deleteAllNoteSections(modeId);
     }
 
     // ── LLM Context ───────────────────────────────────────────────

@@ -1005,6 +1005,180 @@ test('setActiveMode success path flips the active row and null keeps the legitim
   }
 });
 
+// ── deleteMode result propagation ─────────────────────────────────────────
+// deleteMode must resolve with the persistence layer's structured result: the
+// `modes:delete` IPC ack resolves with it directly and the settings UI (which
+// already result-inspects deletes) can only report/retry a failed deletion
+// when failure actually crosses the seam. Before the fix the whole chain
+// returned void (undefined): a database error silently no-op'd the write, and
+// a stale/unknown id deleted nothing yet still read as success to the
+// renderer. Transactional atomicity is unchanged (the DatabaseManager delete
+// runs in ONE transaction; a mid-delete failure rolls every row back).
+
+test('deleteMode surfaces a database error as {success:false} and leaves every row intact', () => {
+  const manager = ModesManager.getInstance();
+  const victim = manager.createMode({ name: 'Delete Lock Victim', templateType: 'dnd-dm-helper' });
+  const doc = manager.addTextDocument({ modeId: victim.id, displayName: 'lock-victim-doc.md', content: 'lock victim delete doc bytes' });
+  const reader = openRealDbReader();
+  const modeRowCount = () => reader.prepare('SELECT COUNT(*) AS n FROM modes WHERE id = ?').get(victim.id).n;
+  const linkCount = () => reader.prepare('SELECT COUNT(*) AS n FROM mode_documents WHERE mode_id = ?').get(victim.id).n;
+  try {
+    // Hold an exclusive WAL write lock so the real DatabaseManager delete
+    // transaction fails transiently (SQLITE_BUSY surfaces after the ~5s busy
+    // timeout — expected slow step, same as the setActiveMode lock test). The
+    // old void seam swallowed this state and the IPC handler fabricated
+    // success.
+    reader.exec('BEGIN EXCLUSIVE');
+    const result = manager.deleteMode(victim.id);
+    assert.equal(result?.success, false, 'a database error must surface as {success:false}, not resolve as void/success');
+    assert.ok(typeof result?.error === 'string' && result.error.length > 0, 'the failure must carry an error message');
+    reader.exec('ROLLBACK');
+
+    assert.equal(modeRowCount(), 1, 'mode row survives a failed deletion (atomic rollback)');
+    assert.equal(linkCount(), 1, 'document link survives a failed deletion (no partial strip)');
+
+    const recovered = manager.deleteMode(victim.id);
+    assert.deepEqual(recovered, { success: true }, 'the same deletion succeeds once the database is writable again');
+    assert.equal(modeRowCount(), 0, 'recovered deletion removes the mode row');
+    assert.equal(linkCount(), 0, 'recovered deletion removes the document link');
+    assert.equal(
+      reader.prepare('SELECT COUNT(*) AS n FROM documents WHERE id = ?').get(doc.documentId).n,
+      0,
+      'unlinked document bytes are pruned by the recovered deletion',
+    );
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+    try { manager.deleteMode(victim.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
+test('deleteMode with a stale/unknown id fails structured mode_not_found and deletes nothing', () => {
+  const manager = ModesManager.getInstance();
+  const keeper = manager.createMode({ name: 'Delete Stale Keeper', templateType: 'sales' });
+  const reader = openRealDbReader();
+  const keeperCount = () => reader.prepare('SELECT COUNT(*) AS n FROM modes WHERE id = ?').get(keeper.id).n;
+  try {
+    const result = manager.deleteMode('mode_definitely_stale');
+    assert.equal(result?.success, false, 'a stale/unknown id must return a structured failure, not a void success');
+    assert.equal(result?.error, 'mode_not_found');
+    assert.equal(keeperCount(), 1, 'an unknown id must delete nothing');
+  } finally {
+    reader.close();
+    try { manager.deleteMode(keeper.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
+test('deleteMode happy path deletes mode + document rows and resolves {success:true}', () => {
+  const manager = ModesManager.getInstance();
+  const victim = manager.createMode({ name: 'Delete Happy Victim', templateType: 'sales' });
+  const keeper = manager.createMode({ name: 'Delete Happy Keeper', templateType: 'team-meet' });
+  const doc = manager.addTextDocument({ modeId: victim.id, displayName: 'happy-victim-doc.md', content: 'happy path delete doc bytes' });
+  const reader = openRealDbReader();
+  try {
+    const result = manager.deleteMode(victim.id);
+    assert.deepEqual(result, { success: true }, 'a successful deletion resolves exactly {success:true}');
+    assert.equal(reader.prepare('SELECT 1 FROM modes WHERE id = ?').get(victim.id), undefined, 'mode row deleted');
+    assert.equal(reader.prepare('SELECT COUNT(*) AS n FROM mode_documents WHERE mode_id = ?').get(victim.id).n, 0, 'document links deleted');
+    assert.equal(
+      reader.prepare('SELECT COUNT(*) AS n FROM documents WHERE id = ?').get(doc.documentId).n,
+      0,
+      'unlinked document bytes pruned',
+    );
+    assert.equal(reader.prepare('SELECT id FROM modes WHERE id = ?').get(keeper.id)?.id, keeper.id, 'unrelated modes untouched');
+  } finally {
+    reader.close();
+    try { manager.deleteMode(keeper.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
+// ── Note-section write result propagation ──────────────────────────────────
+// DatabaseManager.addNoteSection was already restructured to return
+// {success,error?} but the manager DISCARDED it and fabricated the section
+// payload as success; updateNoteSection/deleteNoteSection swallowed their
+// database errors outright inside void seams. The IPC acks resolve with the
+// manager result and the settings UI already result-inspects add/delete — a
+// failed write must cross the seam as {success:false}.
+
+test('addNoteSection surfaces a database error as {success:false} and yields the success payload once writable', () => {
+  const manager = ModesManager.getInstance();
+  const mode = manager.createMode({ name: 'Note Section Add Victim', templateType: 'dnd-dm-helper' });
+  const reader = openRealDbReader();
+  try {
+    const beforeCount = manager.getNoteSections(mode.id).length;
+    assert.ok(beforeCount > 0, 'preset mode must seed note sections');
+
+    // Hold an exclusive WAL write lock so the underlying INSERT fails
+    // transiently (~5s busy timeout). Pre-fix the manager discarded the
+    // structured failure and fabricated the section payload as success.
+    reader.exec('BEGIN EXCLUSIVE');
+    const failed = manager.addNoteSection({ modeId: mode.id, title: 'Locked Probe', description: 'must not persist' });
+    assert.equal(failed?.success, false, 'a database error must surface as {success:false}, not a fabricated section');
+    assert.ok(typeof failed?.error === 'string' && failed.error.length > 0, 'the failure must carry an error message');
+    reader.exec('ROLLBACK');
+
+    assert.equal(manager.getNoteSections(mode.id).length, beforeCount, 'no section row lands from the failed add');
+
+    const added = manager.addNoteSection({ modeId: mode.id, title: 'Locked Probe', description: 'must not persist' });
+    assert.equal(added?.success, true, 'the same add succeeds once the database is writable again');
+    assert.ok(added?.section, 'the success payload keeps the section for UI consumers');
+    assert.equal(added.section.modeId, mode.id);
+    assert.equal(added.section.title, 'Locked Probe');
+    assert.equal(added.section.description, 'must not persist');
+    assert.equal(added.section.sortOrder, beforeCount, 'sortOrder counts the post-failure section set');
+    assert.ok(typeof added.section.id === 'string' && added.section.id.length > 0);
+    assert.ok(typeof added.section.createdAt === 'string' && added.section.createdAt.length > 0);
+    assert.equal(manager.getNoteSections(mode.id).length, beforeCount + 1);
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+    try { manager.deleteMode(mode.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
+test('updateNoteSection and deleteNoteSection propagate database failures and succeed once writable', () => {
+  const manager = ModesManager.getInstance();
+  const mode = manager.createMode({ name: 'Note Section Write Victim', templateType: 'dnd-dm-helper' });
+  const reader = openRealDbReader();
+  const sections = () => manager.getNoteSections(mode.id);
+  try {
+    assert.ok(sections().length > 0, 'preset mode must seed note sections');
+    const target = sections()[0];
+
+    // Hold an exclusive WAL write lock so the underlying UPDATE/DELETE fail
+    // transiently (~5s busy timeout each). Pre-fix these seams returned void
+    // (undefined) whatever the database did, so the IPC layer fabricated
+    // {success:true}.
+    reader.exec('BEGIN EXCLUSIVE');
+    const failedUpdate = manager.updateNoteSection(target.id, { title: 'Locked Rename' });
+    assert.equal(failedUpdate?.success, false, 'an UPDATE database error must surface as {success:false}');
+    assert.ok(typeof failedUpdate?.error === 'string' && failedUpdate.error.length > 0, 'the update failure must carry an error message');
+    const failedDelete = manager.deleteNoteSection(target.id);
+    assert.equal(failedDelete?.success, false, 'a DELETE database error must surface as {success:false}');
+    assert.ok(typeof failedDelete?.error === 'string' && failedDelete.error.length > 0, 'the delete failure must carry an error message');
+    reader.exec('ROLLBACK');
+
+    assert.equal(sections().find(s => s.id === target.id)?.title, target.title, 'failed update must not change the row');
+    assert.ok(sections().some(s => s.id === target.id), 'failed delete must not remove the row');
+
+    const updated = manager.updateNoteSection(target.id, { title: 'Locked Rename' });
+    assert.deepEqual(updated, { success: true });
+    assert.equal(sections().find(s => s.id === target.id)?.title, 'Locked Rename', 'recovered update lands');
+
+    const deleted = manager.deleteNoteSection(target.id);
+    assert.deepEqual(deleted, { success: true });
+    assert.equal(
+      reader.prepare('SELECT COUNT(*) AS n FROM mode_note_sections WHERE id = ?').get(target.id).n,
+      0,
+      'recovered delete removes the row',
+    );
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+    try { manager.deleteMode(mode.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
 test('pinned document block assembly stays within low local latency budget', () => {
   const docDb = new Database(':memory:');
   docDb.exec(`

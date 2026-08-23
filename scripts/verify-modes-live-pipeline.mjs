@@ -18,15 +18,22 @@
 //     → JSONL artifact (no real user data, no full prompts)
 //
 // CLI (manual use):
-//   [default]            preflightAnswer — OFFLINE and SAFE: capture+abort both
-//                        legs pre-spawn, run the deterministic battery, exit.
-//                        No codex binary or network needed.
-//   --liveRequired       force the real provider leg: ONE pass-through Codex
-//                        invocation whose captured packet is validated pre-spawn
-//                        (inside the observer) and then sent unchanged; the
-//                        answer is byte-bound to the validated packet.
-//   --offline            explicit offline mode (the default); may not combine
-//                        with --liveRequired.
+//   [default]            liveRequired — the plan-authoritative shape of
+//                        `npm run verify:modes-live`: the REAL provider leg,
+//                        ONE pass-through Codex invocation whose captured
+//                        packet is validated pre-spawn (inside the observer)
+//                        and then sent unchanged; the answer is byte-bound to
+//                        the validated packet. Requires the Codex CLI: when it
+//                        is unavailable the run is recorded loudly as degraded
+//                        (no_codex_cli) in the artifact and exits NON-ZERO —
+//                        the live call is never silently skipped.
+//   --liveRequired       explicit alias of the default, kept so existing
+//                        invocations keep working. May not combine with --offline.
+//   --offline            explicit opt-OUT: preflightAnswer — OFFLINE and SAFE,
+//                        capture+abort both legs pre-spawn, run the
+//                        deterministic battery, exit. No codex binary or
+//                        network needed. Recorded verbatim in the artifact's
+//                        run-config (mode + offline: true).
 //   --writeSession       make session writes explicit. The harness runs on a
 //                        temp in-memory DB with NO session persistence surface;
 //                        the flag records explicit intent in the artifact.
@@ -34,8 +41,8 @@
 //                        electron bundles, no DB, no codex). Plain-node demo.
 //   --help               usage
 //
-// Run: npm run verify:modes-live                       (default: preflightAnswer)
-//      ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/verify-modes-live-pipeline.mjs --liveRequired
+// Run: npm run verify:modes-live                       (default: the REAL Codex CLI call)
+//      ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/verify-modes-live-pipeline.mjs --offline
 // Env: CODEX_CLI_PATH (default 'codex'), CODEX_LIVE_MODEL (empty → omit
 //      --model and use the Codex CLI's own configured default, proven via the
 //      observer capture).
@@ -54,6 +61,7 @@ import {
   makeModesRuntimeDeps,
 } from './lib/modes-live/tempRuntimeDb.mjs';
 import { runPreflightCaptureLeg, runLiveLeg } from './lib/live-modes/runner.mjs';
+import { parseCliArgs, resolveRunMode, MODE_LIVE, MODE_OFFLINE, MODE_VERIFY_ONLY } from './lib/live-modes/cli.mjs';
 import {
   PacketBindingError,
   computePacketDigest,
@@ -78,28 +86,20 @@ function distEntry(rel) {
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
-// Default mode is preflightAnswer: OFFLINE and SAFE. --liveRequired opts into
-// the real provider call. Kept deliberately small — Dan's manual contract.
-function parseCliArgs(argv) {
-  const flags = new Set(argv.filter((a) => a.startsWith('--')));
-  for (const f of flags) {
-    if (!['--liveRequired', '--offline', '--writeSession', '--verifyOnly', '--help'].includes(f)) {
-      return { error: `unknown flag ${f}` };
-    }
-  }
-  return {
-    help: flags.has('--help'),
-    verifyOnly: flags.has('--verifyOnly'),
-    liveRequired: flags.has('--liveRequired'),
-    offline: flags.has('--offline'),
-    writeSession: flags.has('--writeSession'),
-  };
-}
+// Default mode is liveRequired: the real provider call (plan: "The live script
+// should use Codex CLI by default"; "Do not skip the live call when Codex is
+// installed"). --offline is the explicit opt-OUT. Parser + mode resolution
+// live in scripts/lib/live-modes/cli.mjs so the npm-script default contract is
+// unit-testable. Mode names ('liveRequired' / 'preflightAnswer' / 'verifyOnly')
+// are artifact-stable strings.
 const cli = parseCliArgs(process.argv.slice(2));
 const USAGE = `Usage: verify-modes-live-pipeline.mjs [--liveRequired] [--offline] [--writeSession] [--verifyOnly] [--help]
-  default          preflightAnswer (offline, SAFE): capture+abort pre-spawn, deterministic battery only
-  --liveRequired   force the real provider leg (ONE bound Codex invocation)
-  --offline        explicit offline intent; cannot combine with --liveRequired
+  default          liveRequired: the REAL provider leg — ONE bound Codex CLI invocation,
+                   validated pre-spawn and byte-bound to the answer. Exits non-zero
+                   when the Codex CLI is unavailable (recorded as no_codex_cli).
+  --liveRequired   explicit alias of the default; cannot combine with --offline
+  --offline        explicit opt-OUT: preflightAnswer (offline, SAFE) — capture+abort
+                   pre-spawn, deterministic battery only, no codex/network
   --writeSession   record explicit session-write intent (harness persists nothing by default)
   --verifyOnly     gate self-check over synthetic canaries (no electron/DB/codex)
   --help           this message`;
@@ -109,12 +109,7 @@ if (cli.error) {
   console.error(cli.error + '\n' + USAGE);
   process.exit(2);
 }
-if (cli.offline && cli.liveRequired) {
-  process.exitCode = 2;
-  console.error('--offline and --liveRequired are mutually exclusive\n' + USAGE);
-  process.exit(2);
-}
-const runMode = cli.verifyOnly ? 'verifyOnly' : (cli.liveRequired ? 'liveRequired' : 'preflightAnswer');
+const runMode = resolveRunMode(cli);
 
 // ── JSONL artifact ──────────────────────────────────────────────────────────
 // One JSON object per line. Never carries prompt bodies or transcript text —
@@ -142,7 +137,7 @@ process.on('unhandledRejection', (err) => {
 
 record('run-config', {
   mode: runMode,
-  offline: runMode !== 'liveRequired',
+  offline: runMode !== MODE_LIVE,
   sessionWrites: cli.writeSession ? 'explicit-enabled' : 'disabled',
   // The harness never opens a real user DB; the mode runtime is a private
   // temp in-memory handle that is never migrated from disk.
@@ -153,7 +148,7 @@ record('run-config', {
 // No electron bundles, no DB, no codex — the deterministic gate itself is the
 // unit under test. Each negative demo MUST fail its named assertion; a
 // quietly-passing sabotage case is a gate regression.
-if (runMode === 'verifyOnly') {
+if (runMode === MODE_VERIFY_ONLY) {
   const demoFixture = buildModesLivePipelineFixture({
     turns: 900,
     answerContextWindowSeconds: 420,
@@ -232,7 +227,7 @@ if (runMode === 'verifyOnly') {
   if (demoFailures.length) {
     failHard(`--verifyOnly gate self-check failed: ${demoFailures.join('; ')}`);
   } else {
-    record('verdict', { pass: true, exitCode: 0, mode: runMode });
+    record('verdict', { pass: true, exitCode: 0, mode: runMode, liveCallPerformed: false });
     console.log(`[verify:modes-live] PASS (verifyOnly) — artifact: ${artifactPath}`);
   }
   jsonl.end(() => process.exit(demoFailures.length ? 1 : 0));
@@ -248,14 +243,31 @@ watchdog.unref?.();
 
 // ── Codex availability preflight (never skip silently) ──────────────────────
 // Only the live leg needs the binary: offline runs abort pre-spawn and never
-// resolve a codex executable.
+// resolve a codex executable. liveRequired is the DEFAULT, so this probe runs
+// for bare `npm run verify:modes-live`: when Codex is missing the run is
+// recorded loudly as degraded and exits NON-ZERO — a machine without codex
+// must not report green from the documented live-gate command; the honest
+// preflight-only path is the explicit --offline opt-out.
 const codexPath = process.env.CODEX_CLI_PATH || 'codex';
 const codexLiveModel = process.env.CODEX_LIVE_MODEL || '';
 const useCliDefaultModel = codexLiveModel.trim() === '';
-if (runMode === 'liveRequired') {
+if (runMode === MODE_LIVE) {
   const versionProbe = spawnSync(codexPath, ['--version'], { encoding: 'utf8', timeout: 15_000 });
   if (versionProbe.error || versionProbe.status !== 0) {
-    failHard(`Codex CLI unavailable at "${codexPath}": ${versionProbe.error?.message ?? (versionProbe.stderr || versionProbe.stdout || `exit ${versionProbe.status}`).slice(0, 400)}`, { codexPath });
+    const probeFailure = versionProbe.error?.message ?? String(versionProbe.stderr || versionProbe.stdout || `exit ${versionProbe.status}`).slice(0, 400);
+    record('codex-env', {
+      codexPath,
+      codexVersion: null,
+      liveCallPerformed: false,
+      degradedMode: 'no_codex_cli',
+      probeFailure,
+      remedy: 'install the Codex CLI, point CODEX_CLI_PATH at it, or opt out explicitly with --offline',
+      modelPathUsed: useCliDefaultModel ? 'cli-default' : 'explicit',
+      codexLiveModel: useCliDefaultModel ? null : codexLiveModel,
+    });
+    console.error(`[verify:modes-live] DEGRADED live_call_performed=false degraded_mode=no_codex_cli codexPath=${JSON.stringify(codexPath)} — exiting non-zero; use --offline for an intentional preflight-only run`);
+    failHard(`Codex CLI unavailable at "${codexPath}": ${probeFailure}`, { codexPath, liveCallPerformed: false, degradedMode: 'no_codex_cli' });
+    await new Promise(() => {}); // halt: failHard exits via the artifact stream-end callback
   }
   const codexVersion = String(versionProbe.stdout || '').trim();
   record('codex-env', {
@@ -269,7 +281,7 @@ if (runMode === 'liveRequired') {
     codexPath,
     codexVersion: null,
     skipped: true,
-    reason: `${runMode} mode is offline — no provider call, no codex probe`,
+    reason: `${runMode} mode is offline (explicit --offline opt-out) — no provider call, no codex probe`,
     modelPathUsed: useCliDefaultModel ? 'cli-default' : 'explicit',
     codexLiveModel: useCliDefaultModel ? null : codexLiveModel,
   });
@@ -440,7 +452,7 @@ function batteryForPacket(obs) {
   return battery;
 }
 
-if (runMode === 'preflightAnswer') {
+if (runMode === MODE_OFFLINE) {
   // ── Offline answer leg ─────────────────────────────────────────────────────
   // Capture+abort PRE-SPAWN: zero provider traffic, zero session-history
   // coupling (nothing is sent after this leg, so the graceful-fallback state
@@ -597,6 +609,6 @@ if (runMode === 'preflightAnswer') {
 try { engine.stopSilenceTimer(); } catch { /* best effort */ }
 try { db.close(); } catch { /* best effort */ }
 clearTimeout(watchdog);
-record('verdict', { pass: true, exitCode: 0, mode: runMode });
+record('verdict', { pass: true, exitCode: 0, mode: runMode, liveCallPerformed: runMode === MODE_LIVE });
 console.log(`[verify:modes-live] PASS (mode=${runMode}) — artifact: ${artifactPath}`);
 jsonl.end(() => process.exit(0));

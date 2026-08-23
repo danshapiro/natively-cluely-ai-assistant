@@ -5581,8 +5581,11 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteMode(id);
-      return { success: true };
+      // Resolve with the real persistence result: a failed deletion
+      // (database_unavailable / mode_not_found / SQL error) must surface to
+      // the settings UI as {success:false} so it can report and retry —
+      // never fabricated success on a deletion that never landed.
+      return ModesManager.getInstance().deleteMode(id);
     } catch (e: any) {
       console.error('[IPC] modes:delete error:', e);
       return { success: false, error: e.message };
@@ -6028,8 +6031,10 @@ export function initializeIpcHandlers(appState: AppState): void {
       try {
         if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
         const { ModesManager } = require('./services/ModesManager');
-        const section = ModesManager.getInstance().addNoteSection({ modeId, title, description });
-        return { success: true, section };
+        // The manager propagates the persistence result — a failed INSERT
+        // reaches the renderer as {success:false} so the settings UI keeps
+        // the draft inputs, never a fabricated section payload.
+        return ModesManager.getInstance().addNoteSection({ modeId, title, description });
       } catch (e: any) {
         console.error('[IPC] modes:add-note-section error:', e);
         return { success: false, error: e.message };
@@ -6043,8 +6048,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       try {
         if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
         const { ModesManager } = require('./services/ModesManager');
-        ModesManager.getInstance().updateNoteSection(id, updates);
-        return { success: true };
+        return ModesManager.getInstance().updateNoteSection(id, updates);
       } catch (e: any) {
         console.error('[IPC] modes:update-note-section error:', e);
         return { success: false, error: e.message };
@@ -6056,8 +6060,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().deleteNoteSection(id);
-      return { success: true };
+      return ModesManager.getInstance().deleteNoteSection(id);
     } catch (e: any) {
       console.error('[IPC] modes:delete-note-section error:', e);
       return { success: false, error: e.message };
@@ -6068,8 +6071,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       if (!isProOrTrialActive()) return { success: false, error: 'pro_required' };
       const { ModesManager } = require('./services/ModesManager');
-      ModesManager.getInstance().removeAllNoteSections(modeId);
-      return { success: true };
+      return ModesManager.getInstance().removeAllNoteSections(modeId);
     } catch (e: any) {
       console.error('[IPC] modes:remove-all-note-sections error:', e);
       return { success: false, error: e.message };
