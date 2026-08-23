@@ -241,6 +241,54 @@ describe('LLMHelper final-payload scope inference (additive)', () => {
       assert.ok(denied.includes('transcript'), `structural transcript header must be recognized; denied=${denied.join(',') || '∅'}`);
     }
   });
+
+  // Round-12 Finding 1 — post_call_summary marker inference is the round-10
+  // transcript-marker class of bug: it must be anchored to ONLY the structural
+  // forms production actually emits when summaries are composed/passed
+  // (`<post_call_summary>` tags; the "You are a silent meeting summarizer." /
+  // "You are a silent meeting note-taker." opening declarations of the
+  // MeetingPersistence summary prompts + GROQ_SUMMARY_JSON_PROMPT —
+  // generateMeetingSummary itself needs no inference: it DECLARES
+  // ['post_call_summary', 'transcript'] on every payload). A bare
+  // case-insensitive "meeting summary" substring false-positives on benign
+  // prose — a typed question, a system prompt, or a mode prompt/document
+  // describing meeting-summary behavior — falsely routing-local/rejecting
+  // requests under a post_call_summary:false policy.
+  test('system-prompt prose containing the phrase "meeting summary" is NOT post_call_summary-scoped', () => {
+    // System-prompt-shaped prose (mode prompts/documents reach the same scan):
+    // the phrase appears, but no summary material is being composed.
+    const payload = 'You are a concise interview assistant. If the user asks how their answers will be summarized later, explain that a meeting summary is generated after the call.';
+    assert.ok(/meeting summary/i.test(payload), 'control: the benign payload must itself contain the phrase meeting summary');
+    const helper = makeHelperWithScopes({ post_call_summary: false });
+    const denied = helper.getDeniedOutboundScopes(payload, [], []);
+    assert.ok(!denied.includes('post_call_summary'), `benign system-prompt prose must not classify as post_call_summary; denied=${denied.join(',') || '∅'}`);
+  });
+
+  test('user questions about meeting summaries are NOT post_call_summary-scoped', () => {
+    const helper = makeHelperWithScopes({ post_call_summary: false });
+    for (const payload of [
+      'How should I structure a meeting summary?',
+      'Can you explain what a meeting summary is?',
+    ]) {
+      const denied = helper.getDeniedOutboundScopes(payload, [], []);
+      assert.ok(!denied.includes('post_call_summary'), `benign prose misclassified as post_call_summary: "${payload}"; denied=${denied.join(',') || '∅'}`);
+    }
+  });
+
+  test('structural post_call_summary markers still classify as post_call_summary', () => {
+    const helper = makeHelperWithScopes({ post_call_summary: false });
+    for (const payload of [
+      // Explicit tag declaration (pair of stripDeniedTaggedLayers' excision).
+      '<post_call_summary>Weekly sync — shipped the rollout plan.</post_call_summary>',
+      // MeetingPersistence default summary prompt + GROQ_SUMMARY_JSON_PROMPT shape.
+      'You are a silent meeting summarizer. Convert this conversation into concise internal meeting notes.',
+      // MeetingPersistence mode-specific summary prompt shape.
+      'You are a silent meeting note-taker. Extract structured notes from the conversation transcript below.',
+    ]) {
+      const denied = helper.getDeniedOutboundScopes(payload, [], []);
+      assert.ok(denied.includes('post_call_summary'), `structural post_call_summary marker must be recognized: "${payload.slice(0, 60)}"; denied=${denied.join(',') || '∅'}`);
+    }
+  });
 });
 
 describe('generateMeetingSummary enforces the final outbound scope contract', () => {

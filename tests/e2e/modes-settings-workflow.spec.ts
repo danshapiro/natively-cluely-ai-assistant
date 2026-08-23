@@ -955,3 +955,42 @@ test('jump-in trigger priority keeps fractional 0..1 precision end-to-end and re
     const revAfter = (await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId))?.revision;
     expect(revAfter).toBe(revBefore);
 });
+
+test('jump-in trigger priority rejects numeric-prefix trailing garbage (strict full-string validation)', async () => {
+    // Round-12 Finding 2: parseFloat("0.8oops") === 0.8, so without a strict
+    // full-string check the mixed case was silently ACCEPTED — error cleared,
+    // save queued — violating the visible-rejection contract the purely
+    // non-numeric ("abc") and out-of-range ("80") cases already follow.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+
+    const persistedPriority = async (type: string) => {
+        const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+        return (r?.settings?.dynamicActions ?? []).find((a: any) => a.type === type)?.priority;
+    };
+    // The round-11 priority test (serial predecessor) left the row at 0.8.
+    expect(await persistedPriority('dm_rules_question')).toBe(0.8);
+
+    const labels = page.locator('input[placeholder="Trigger label…"]');
+    const idx = await labels.evaluateAll(
+        (nodes, wanted) => nodes.findIndex(n => (n as HTMLInputElement).value === wanted),
+        'Help with ruling',
+    );
+    expect(idx, 'trigger row labelled "Help with ruling" must be rendered').toBeGreaterThanOrEqual(0);
+    const rulesCard = labels.nth(idx).locator('..').locator('..');
+    const priorityInput = rulesCard.locator('input[title="Priority"]');
+    await expect(priorityInput).toHaveValue('0.8', { timeout: 15000 });
+
+    // Rejected entries must queue NOTHING (debounce is 800ms — wait past it,
+    // then prove no write landed by revision + value).
+    const revBefore = (await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId))?.revision;
+    expect(typeof revBefore).toBe('number');
+
+    await priorityInput.fill('0.8oops');
+    await expect(rulesCard.getByText(/between 0 and 1/i)).toBeVisible({ timeout: 5000 });
+
+    await page.waitForTimeout(1500); // > 800ms save-queue debounce
+    expect(await persistedPriority('dm_rules_question')).toBe(0.8);
+    const revAfter = (await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId))?.revision;
+    expect(revAfter).toBe(revBefore);
+});

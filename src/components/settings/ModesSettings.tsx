@@ -749,10 +749,16 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     // a per-row inline error and never reach the save queue; accepted values
     // keep two-decimal precision and clamp into [0, 1] as the final guard.
     const PRIORITY_ERROR_MESSAGE = 'Priority must be a number between 0 and 1 (e.g. 0.9).';
+    // Strict full-string numeric gate (plain decimals only): parseFloat silently
+    // accepts a numeric prefix ("0.8oops" → 0.8), which would clear the visible
+    // error and queue a save for invalid text — every character must be part of
+    // the number before it is parsed and rounded.
+    const PRIORITY_NUMERIC_RE = /^\d+\.?\d*$|^\.\d+$/;
     const handleDynamicActionPriorityChange = (actionId: string, raw: string) => {
-        const parsed = parseFloat(raw);
+        const trimmed = raw.trim();
+        const parsed = PRIORITY_NUMERIC_RE.test(trimmed) ? Number(trimmed) : NaN;
         const rounded = Math.round(parsed * 100) / 100;
-        if (!raw.trim() || !Number.isFinite(parsed) || rounded < 0 || rounded > 1) {
+        if (!trimmed || !Number.isFinite(parsed) || rounded < 0 || rounded > 1) {
             setPriorityErrors(prev => ({ ...prev, [actionId]: PRIORITY_ERROR_MESSAGE }));
             return;
         }

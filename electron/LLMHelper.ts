@@ -154,6 +154,26 @@ const CLAUDE_MAX_OUTPUT_TOKENS = 64000
 // transcript:false policy.
 const TRANSCRIPT_PAYLOAD_MARKER_RE = /<live_transcript|^\s*LATEST QUESTION\s*:|^\s*\[RECENT TRANSCRIPT\]\s*$|^\s*RECENT TRANSCRIPT\s*:/im;
 
+// ── Post-call-summary payload marker recognition (scope inference) ──────────
+// post_call_summary material in an outbound payload is recognized ONLY by the
+// structural forms production actually emits when summaries are composed/
+// passed:
+//   1. `<post_call_summary ...>` tags — the explicit declaration form (paired
+//      with stripDeniedTaggedLayers' excision of the same tag).
+//   2. `silent meeting summarizer` / `silent meeting note-taker` — the opening
+//      declarations of the summary system prompts production composes
+//      (MeetingPersistence default + mode-specific summaryPrompts, prompts.ts
+//      GROQ_SUMMARY_JSON_PROMPT).
+// generateMeetingSummary itself needs no marker — it DECLARES
+// ['post_call_summary', 'transcript'] on every summary payload.
+// A bare case-insensitive `meeting summary` substring is NOT a marker: benign
+// prose (a typed question like "How should I structure a meeting summary?",
+// or a mode system prompt/document mentioning summaries) must not classify a
+// payload as post_call_summary material — that misclassification falsely
+// routed local / rejected chat requests under a post_call_summary:false
+// policy (round-12 Finding 1; same class as the round-10 transcript marker).
+const POST_CALL_SUMMARY_PAYLOAD_MARKER_RE = /<post_call_summary|silent meeting summarizer|silent meeting note-taker/i;
+
 // ── Deterministic sampling for interview/coding answers (REPORT §22 D1) ──────
 // The text streaming methods previously used scattered temperatures (0.3/0.4/
 // 0.7/1.0) and no seed, so the same question produced structurally different
@@ -349,7 +369,7 @@ export class LLMHelper {
     // this shape with an empty explicit-scope array, so marker recognition here
     // is the only prior-responses-denial enforcement on that path.
     if (/<meeting_history|<previous_responses|\[RECENT ASSISTANT RESPONSES\]|^\s*\[ASSISTANT \(PREVIOUS SUGGESTION\)\]:/im.test(context)) scopes.push('prior_assistant_responses');
-    if (/<post_call_summary|meeting summary|silent meeting summarizer|silent meeting note-taker/i.test(context)) scopes.push('post_call_summary');
+    if (POST_CALL_SUMMARY_PAYLOAD_MARKER_RE.test(context)) scopes.push('post_call_summary');
     // Production transcript markers (SessionTracker.formatContextItems /
     // getFullSessionContext): [INTERVIEWER]: / [ME]: turn lines. Same rationale
     // — without this, a transcript:false denial is silently bypassed on the
