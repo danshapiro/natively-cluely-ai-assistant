@@ -861,6 +861,63 @@ test('mode import rejects legacy reference-files export payloads with a clear er
   }
 });
 
+// ── updateMode result propagation (revisioned writer vs legacy partial writer) ──
+// updateMode must resolve with the revisioned writer's structured result. A
+// structured failure (missing mode, db error) must reach the caller; the legacy
+// partial writer is only legitimately reachable when the revisioned writer is
+// ABSENT (live-verification read port), and its database errors must surface.
+
+test('updateMode propagates the revisioned writer structured failure and never falls through to the legacy partial writer', () => {
+  const manager = ModesManager.getInstance();
+  // Spy on the ONLY legacy-partial-writer sink. A structured revisioned failure
+  // (here: mode_not_found for a missing mode) must return as-is without ever
+  // invoking the fallback — the fallback's blind partial row writes are what
+  // used to leave template_type inconsistent with settings_json/mode_kind.
+  const partialCalls = [];
+  manager.applyPartialModeUpdate = (id, updates) => { partialCalls.push([id, updates]); return { success: true }; };
+  try {
+    const result = manager.updateMode('mode_definitely_missing', { name: 'Ghost' });
+    assert.equal(result?.success, false, 'revisioned mode_not_found must propagate, not resolve as void/success');
+    assert.equal(result?.error, 'mode_not_found');
+    assert.deepEqual(partialCalls, [], 'legacy partial writer must NOT run on a structured revisioned failure');
+  } finally {
+    delete manager.applyPartialModeUpdate;
+  }
+});
+
+test('updateMode legacy partial fallback surfaces database errors as a structured failure', () => {
+  const manager = ModesManager.getInstance();
+  const previousDeps = globalThis.__iagoModesLiveRuntimeDeps;
+  // Inject a live-verification read port WITHOUT the revisioned writer — the
+  // only legitimate legacy-fallback case. Mode-row writes then route to the
+  // real DatabaseManager directly (see the ModesManager header comment).
+  globalThis.__iagoModesLiveRuntimeDeps = {
+    database: {
+      getModes: () => [],
+      getActiveMode: () => null,
+      getNoteSections: () => [],
+    },
+  };
+  const reader = openRealDbReader();
+  try {
+    // Hold an exclusive WAL write lock so the real DatabaseManager partial
+    // writer fails transiently (SQLITE_BUSY surfaces after the ~5s busy
+    // timeout — expected slow step). The old void resolver swallowed this.
+    reader.exec('BEGIN EXCLUSIVE');
+    const result = manager.updateMode('mode_live_seam_probe', { name: 'Should Fail' });
+    assert.equal(result?.success, false, 'a legacy-fallback DB error must surface as {success:false}, not resolve as success');
+    assert.ok(typeof result?.error === 'string' && result.error.length > 0, 'the failure must carry an error message');
+    reader.exec('ROLLBACK');
+    const okResult = manager.updateMode('mode_live_seam_probe', { name: 'Fine' });
+    assert.equal(okResult?.success, true, 'the same fallback succeeds once the database is writable again');
+  } finally {
+    try { reader.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    reader.close();
+    if (previousDeps === undefined) delete globalThis.__iagoModesLiveRuntimeDeps;
+    else globalThis.__iagoModesLiveRuntimeDeps = previousDeps;
+  }
+});
+
 test('pinned document block assembly stays within low local latency budget', () => {
   const docDb = new Database(':memory:');
   docDb.exec(`

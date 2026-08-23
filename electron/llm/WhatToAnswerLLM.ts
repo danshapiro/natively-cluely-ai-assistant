@@ -242,7 +242,17 @@ ANSWER SHAPE: ${intentResult.answerShape}
                 // Task 8: the PINNED documents block rides the same documents route —
                 // a coding route must never see any mode material (pinned included).
                 const pinnedAllowed = !answerPlan || isLayerAllowed(answerPlan, MODE_DOCUMENTS_LAYER);
-                if (documentsAllowed || await this.llmHelper.canUseLocalFallback(false)) {
+                // Availability of an Ollama server (canUseLocalFallback) is NOT
+                // authorization: when the SELECTED provider is a cloud transport
+                // (e.g. Codex CLI), the request never resolves locally and the
+                // retrieved documents would ride packet.userMessage onto a cloud
+                // provider — the message path has no downstream scope scrub for
+                // message-carried layers. Gate on the provider RESOLUTION
+                // instead: retrieval proceeds only when the request will
+                // genuinely be served by the local fallback (the scope
+                // resolver's ollama=local semantics; same signal the engine's
+                // denied-scope escape hatch uses).
+                if (documentsAllowed || await this.llmHelper.resolvesToLocalProvider(false)) {
                     if (!documentsAllowed) {
                         opsLog({ event: 'documents_scope_denied', severity: 'warn', properties: { component: 'ScopeFallback', action: 'route_ollama' } });
                     }

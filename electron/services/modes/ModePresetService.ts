@@ -249,6 +249,16 @@ export class ModePresetService {
         return result;
     }
 
+    /**
+     * True when the backing database exposes the revisioned settings writer
+     * (applyModeSettingsMutation). The live-verification read port does not;
+     * mode-row writes must then route through the legacy partial writer
+     * instead of a revisioned mutation.
+     */
+    public supportsRevisionedUpdates(): boolean {
+        return typeof (this.db as { applyModeSettingsMutation?: unknown } | null)?.applyModeSettingsMutation === 'function';
+    }
+
     public applyLegacyModeUpdate(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
         const row = this.db.getModes().find((m: any) => m.id === id);
         if (!row) return { success: false, error: 'mode_not_found' };
@@ -278,7 +288,13 @@ export class ModePresetService {
             presetVersion: templateChanged ? nextPreset.version : undefined,
         });
         if (result.success && templateChanged) {
-            this.replaceNoteSections(id, settings.summarySections);
+            const sectionsReplaced = this.replaceNoteSections(id, settings.summarySections);
+            if (!sectionsReplaced.success) {
+                // The mode-row mutation landed but the note-section rewrite did
+                // not. Fail visibly: reporting success here would hide a
+                // half-applied template change behind a green ack.
+                return { success: false, revision: result.revision, error: sectionsReplaced.error ?? 'note_sections_replace_failed' };
+            }
         }
         return result;
     }
@@ -301,8 +317,13 @@ export class ModePresetService {
             // Same discipline as the template-change path: the runtime adapter
             // prefers nonempty persisted note-section rows over
             // settings.summarySections, so leaving customized rows behind would
-            // keep them active despite the reset.
-            this.replaceNoteSections(modeId, settings.summarySections);
+            // keep them active despite the reset. A failed rewrite surfaces as a
+            // structured failure rather than a half-applied reset that reports
+            // success.
+            const sectionsReplaced = this.replaceNoteSections(modeId, settings.summarySections);
+            if (!sectionsReplaced.success) {
+                return { success: false, revision: result.revision, error: sectionsReplaced.error ?? 'note_sections_replace_failed' };
+            }
         }
         return result;
     }
@@ -405,16 +426,26 @@ export class ModePresetService {
         };
     }
 
-    private replaceNoteSections(modeId: string, sections: ModeSettings['summarySections']): void {
-        this.db.deleteAllNoteSections(modeId);
-        sections.forEach((section, i) => {
-            this.db.addNoteSection({
+    /**
+     * The template-change / reset note-section rewrite, as a structured result.
+     * The db helpers now return {success, error?} instead of swallowing their
+     * errors; older injected/test doubles may still return void, which is
+     * treated as success (their previous contract).
+     */
+    private replaceNoteSections(modeId: string, sections: ModeSettings['summarySections']): { success: boolean; error?: string } {
+        const deleted = this.db.deleteAllNoteSections(modeId);
+        if (deleted && deleted.success === false) return { success: false, error: deleted.error ?? 'note_sections_delete_failed' };
+        for (let i = 0; i < sections.length; i++) {
+            const section = sections[i];
+            const added = this.db.addNoteSection({
                 id: `ns_${crypto.randomUUID()}`,
                 modeId,
                 title: section.title,
                 description: section.description,
                 sortOrder: i,
             });
-        });
+            if (added && added.success === false) return { success: false, error: added.error ?? 'note_section_add_failed' };
+        }
+        return { success: true };
     }
 }

@@ -120,7 +120,7 @@ function setScopePolicy(policy) {
 
 // Runs a manual chat stream exactly as the gemini-chat-stream IPC handler does
 // and captures the outbound user content at the Gemini cascade boundary.
-async function captureManualChat(question) {
+async function captureManualChat(question, chatContext = 'TRANSCRIPT_SENTINEL') {
   const answerPlan = planAnswer({ question });
   const helper = new LLMHelper(undefined, false); // Ollama unavailable → the omission path
   helper.client = { stub: true };
@@ -133,7 +133,7 @@ async function captureManualChat(question) {
   for await (const chunk of helper.streamChat(
     question,
     undefined,
-    'TRANSCRIPT_SENTINEL',
+    chatContext,
     CHAT_MODE_PROMPT,
     false,
     false,
@@ -199,6 +199,53 @@ describe('manual grounding drops ONLY the denied scope layers (additive scope co
       assert.doesNotMatch(userContent, /PINNED_DOC_SENTINEL/);
       assert.doesNotMatch(userContent, /RETRIEVED_DOC_SENTINEL/);
       assert.doesNotMatch(userContent, /TRANSCRIPT_SENTINEL/);
+    } finally { restoreMode(); restorePolicy(); }
+  });
+
+  // Production transcript shape (SessionTracker.formatContextItems →
+  // getFormattedContext / getFormattedContextWithInterim — the exact string the
+  // phone chat path at ipcHandlers forwards with an empty explicit-scope
+  // array). Marker recognition is the ONLY enforcement on that path.
+  const PRODUCTION_CONTEXT = [
+    '[INTERVIEWER]: What excites you about INTERVIEWER_SENTINEL?',
+    '[ME]: My ME_SENTINEL latency work.',
+    '[ASSISTANT (PREVIOUS SUGGESTION)]: Mention the PRIOR_SENTINEL KV cache rewrite.',
+  ].join('\n');
+
+  test('transcript denied: production [INTERVIEWER]/[ME] lines are dropped, prior-suggestion + mode prompts survive', async () => {
+    const restoreMode = stubActiveMode(ModesManager.getInstance());
+    const restorePolicy = setScopePolicy({ transcript: false });
+    try {
+      const { userContent } = await captureManualChat('Explain GraphQL', PRODUCTION_CONTEXT);
+      assert.doesNotMatch(userContent, /INTERVIEWER_SENTINEL/, 'denied transcript layer: interviewer turns must not reach the cloud');
+      assert.doesNotMatch(userContent, /ME_SENTINEL/, 'denied transcript layer: user turns must not reach the cloud');
+      assert.match(userContent, /PRIOR_SENTINEL/, 'allowed prior-suggestion layer must survive a transcript-only denial');
+      assert.match(userContent, /USER_PROMPT_SENTINEL/, 'mode prompts must survive a transcript-only denial');
+      assert.match(userContent, /PINNED_DOC_SENTINEL/, 'allowed documents layer must survive a transcript-only denial');
+    } finally { restoreMode(); restorePolicy(); }
+  });
+
+  test('prior_assistant_responses denied: production prior-suggestion lines dropped, transcript + mode prompts survive', async () => {
+    const restoreMode = stubActiveMode(ModesManager.getInstance());
+    const restorePolicy = setScopePolicy({ prior_assistant_responses: false });
+    try {
+      const { userContent } = await captureManualChat('Explain GraphQL', PRODUCTION_CONTEXT);
+      assert.doesNotMatch(userContent, /PRIOR_SENTINEL/, 'denied prior-suggestion layer must not reach the cloud');
+      assert.match(userContent, /INTERVIEWER_SENTINEL/, 'allowed transcript layer must survive a prior-responses-only denial');
+      assert.match(userContent, /ME_SENTINEL/, 'allowed transcript layer must survive a prior-responses-only denial');
+      assert.match(userContent, /USER_PROMPT_SENTINEL/, 'mode prompts must survive a prior-responses-only denial');
+    } finally { restoreMode(); restorePolicy(); }
+  });
+
+  test('production context, all scopes allowed (control): every production layer reaches the provider', async () => {
+    const restoreMode = stubActiveMode(ModesManager.getInstance());
+    const restorePolicy = setScopePolicy({});
+    try {
+      const { userContent } = await captureManualChat('Explain GraphQL', PRODUCTION_CONTEXT);
+      assert.match(userContent, /INTERVIEWER_SENTINEL/);
+      assert.match(userContent, /ME_SENTINEL/);
+      assert.match(userContent, /PRIOR_SENTINEL/);
+      assert.match(userContent, /USER_PROMPT_SENTINEL/);
     } finally { restoreMode(); restorePolicy(); }
   });
 });

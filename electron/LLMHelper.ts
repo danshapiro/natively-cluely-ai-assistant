@@ -327,8 +327,17 @@ export class LLMHelper {
     if (!context?.trim()) return scopes;
     // Legacy <reference_file is migration-only while the old tag is phased out.
     if (/<reference_file|<active_mode_retrieved_context|<active_mode_pinned_documents|mode_retrieval/i.test(context)) scopes.push('documents');
-    if (/<meeting_history|<previous_responses|\[RECENT ASSISTANT RESPONSES\]/i.test(context)) scopes.push('prior_assistant_responses');
+    // Production prior-suggestion marker (SessionTracker.formatContextItems):
+    // [ASSISTANT (PREVIOUS SUGGESTION)]: lines. The phone chat path forwards
+    // this shape with an empty explicit-scope array, so marker recognition here
+    // is the only prior-responses-denial enforcement on that path.
+    if (/<meeting_history|<previous_responses|\[RECENT ASSISTANT RESPONSES\]|^\s*\[ASSISTANT \(PREVIOUS SUGGESTION\)\]:/im.test(context)) scopes.push('prior_assistant_responses');
     if (/<post_call_summary|meeting summary|silent meeting summarizer|silent meeting note-taker/i.test(context)) scopes.push('post_call_summary');
+    // Production transcript markers (SessionTracker.formatContextItems /
+    // getFullSessionContext): [INTERVIEWER]: / [ME]: turn lines. Same rationale
+    // — without this, a transcript:false denial is silently bypassed on the
+    // phone / formatted-context paths.
+    if (/^\s*\[(?:INTERVIEWER|ME)\]:/im.test(context)) scopes.push('transcript');
     return scopes;
   }
 
@@ -337,9 +346,15 @@ export class LLMHelper {
    * cloud data-scope toggles are independent and additive: a denied layer is
    * dropped on its own; allowed layers (including mode prompts, which carry no
    * data scope) always survive. Tagged blocks for a denied scope are excised;
-   * if what remains still infers a denied scope (untagged material of that
-   * kind, e.g. plain transcript lines), the remainder IS that layer and is
-   * dropped as a whole — never carried to the cloud.
+   * production conversation turns ([INTERVIEWER]: / [ME]: /
+   * [ASSISTANT (PREVIOUS SUGGESTION)]: + continuation lines — the SessionTracker
+   * formatContextItems shape) are dropped whole when their scope is denied.
+   * With the transcript layer denied, retention is then strictly allowlisted:
+   * only recognized non-denied layers (tagged blocks for other scopes, mode
+   * prompt blocks, allowed label turns) survive; any unclassifiable remainder
+   * is unmarked conversation context and must not be retained into a cloud
+   * payload. If what remains still infers a denied scope, the remainder IS that
+   * layer and is dropped as a whole — never carried to the cloud.
    */
   private stripDeniedContextLayers(context: string | undefined, denied: ReadonlySet<ProviderDataScope>): string | undefined {
     if (!context?.trim()) return undefined;
@@ -361,6 +376,10 @@ export class LLMHelper {
     if (denied.has('transcript')) {
       text = text.replace(/<live_transcript\b[\s\S]*?<\/live_transcript>/gi, '');
     }
+    text = this.dropDeniedProductionTurns(text, denied);
+    if (denied.has('transcript')) {
+      text = this.retainNonDeniedRecognizedLayers(text, denied);
+    }
     text = text.replace(/\n{3,}/g, '\n\n').trim();
     if (!text) return undefined;
     const residual = new Set(this.inferContextScopes(text));
@@ -369,6 +388,105 @@ export class LLMHelper {
       if (denied.has(scope)) return undefined;
     }
     return text;
+  }
+
+  /**
+   * Production conversation contexts (SessionTracker.formatContextItems) are
+   * sequences of label-led turns: a `[LABEL]:` line followed by any
+   * unlabeled continuation lines (assistant suggestions are multi-line). This
+   * drops the WHOLE turn — label line + continuations — when the label's scope
+   * is denied. A tagged-block line ends any open turn.
+   */
+  private dropDeniedProductionTurns(text: string, denied: ReadonlySet<ProviderDataScope>): string {
+    const out: string[] = [];
+    let dropping = false;
+    let inBlock = false;
+    const anyCloseRe = /<\/[a-z_]+\s*>/i;
+    for (const line of text.split('\n')) {
+      if (inBlock) {
+        // Block interiors are scoped by the block, not by line labels — a
+        // `[ME]:`-looking line inside an allowed documents block stays.
+        out.push(line);
+        if (anyCloseRe.test(line)) inBlock = false;
+        continue;
+      }
+      const scope = this.labelLineScope(line);
+      if (scope) {
+        dropping = denied.has(scope);
+        if (!dropping) out.push(line);
+        continue;
+      }
+      if (/^\s*<[a-z_]+\b/i.test(line)) {
+        dropping = false;
+        out.push(line);
+        if (!anyCloseRe.test(line)) inBlock = true;
+        continue;
+      }
+      if (!dropping) out.push(line);
+    }
+    return out.join('\n');
+  }
+
+  /**
+   * Transcript-denied retention allowlist: keep ONLY recognized layers whose
+   * scope is not denied — tagged blocks (mode prompt blocks carry no data
+   * scope and always survive) and label-led production turns for other allowed
+   * scopes (e.g. prior-suggestion turns when only transcript is denied).
+   * Everything else is unmarked conversation context and is dropped.
+   */
+  private retainNonDeniedRecognizedLayers(text: string, denied: ReadonlySet<ProviderDataScope>): string {
+    const out: string[] = [];
+    let keepingTurn = false;
+    let blockKeep: boolean | null = null; // null = outside any tagged block
+    const anyCloseRe = /<\/[a-z_]+\s*>/i;
+    for (const line of text.split('\n')) {
+      if (blockKeep !== null) {
+        if (blockKeep) out.push(line);
+        if (anyCloseRe.test(line)) blockKeep = null;
+        continue;
+      }
+      const labelScope = this.labelLineScope(line);
+      if (labelScope) {
+        keepingTurn = !denied.has(labelScope);
+        if (keepingTurn) out.push(line);
+        continue;
+      }
+      const open = line.match(/^\s*<([a-z_]+)\b/i);
+      if (open) {
+        keepingTurn = false;
+        const scope = this.scopeForContextTag(open[1].toLowerCase());
+        blockKeep = !scope || !denied.has(scope);
+        if (blockKeep) out.push(line);
+        if (new RegExp(`</${open[1]}\\s*>`, 'i').test(line)) blockKeep = null;
+        continue;
+      }
+      // Unlabeled, non-tag line: keep only as a continuation of a retained turn.
+      if (keepingTurn) out.push(line);
+    }
+    return out.join('\n');
+  }
+
+  /** Scope of a tagged context block; undefined = no data scope (mode prompts). */
+  private scopeForContextTag(tag: string): ProviderDataScope | undefined {
+    switch (tag) {
+      case 'live_transcript': return 'transcript';
+      case 'reference_file':
+      case 'active_mode_retrieved_context':
+      case 'active_mode_pinned_documents': return 'documents';
+      case 'meeting_history':
+      case 'previous_responses': return 'prior_assistant_responses';
+      case 'post_call_summary': return 'post_call_summary';
+      default: return undefined;
+    }
+  }
+
+  /** Scope of a production `[LABEL]:` turn line; undefined = not a label line. */
+  private labelLineScope(line: string): ProviderDataScope | undefined {
+    const m = line.match(/^\s*\[([^\]]+)\]:/);
+    if (!m) return undefined;
+    if (m[1] === 'INTERVIEWER' || m[1] === 'ME') return 'transcript';
+    if (m[1] === 'ASSISTANT (PREVIOUS SUGGESTION)') return 'prior_assistant_responses';
+    return undefined;
   }
 
   /**
@@ -1123,6 +1241,26 @@ export class LLMHelper {
 
   public async canUseLocalFallback(needsVision = false): Promise<boolean> {
     return this.checkOllamaAvailable(needsVision);
+  }
+
+  /**
+   * Authorization signal for scope-gated retrieval (e.g. the WhatToAnswerLLM
+   * documents gate): true only when the request that follows will genuinely be
+   * served by a LOCAL transport with no cloud egress — today: Ollama is the
+   * SELECTED provider AND a reachable server accepts the request. This is the
+   * same gate the engine's denied-scope escape hatch uses (_streamChatInner /
+   * chatWithGemini route a denied-scope payload to Ollama under exactly this
+   * condition), and it mirrors the scope resolver's ollama=local semantics
+   * (ollama is the only provider exempt from cloud data-scope denials in
+   * routeLLMProviders).
+   *
+   * Distinct from canUseLocalFallback(): that reports mere AVAILABILITY of an
+   * Ollama server on this machine. Authorizing retrieval on availability alone
+   * leaks denied-scope material when the resolved provider is a cloud transport
+   * (e.g. Codex CLI selected): the payload never goes near the local server.
+   */
+  public async resolvesToLocalProvider(needsVision = false): Promise<boolean> {
+    return this.useOllama && await this.checkOllamaAvailable(needsVision);
   }
 
   private async checkOllamaAvailable(needsVision = false): Promise<boolean> {
@@ -1944,8 +2082,15 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const outboundScopes = this.scopesForPayload(outboundText || message, imagePaths, contextScopes);
       const scopePolicy = this.getProviderScopePolicy();
       const deniedOutboundScopes = this.getDeniedOutboundScopes(outboundText || message, imagePaths, contextScopes);
-      const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'documents' || scope === 'prior_assistant_responses' || scope === 'post_call_summary');
-      const cloudContext = shouldOmitContext ? undefined : context;
+      // Additive per-layer filtering — identical to _streamChatInner: drop ONLY
+      // the denied layers; allowed mode prompts / transcript / documents
+      // survive. The old whole-context drop (shouldOmitContext) let a single
+      // denial (e.g. documents) silently strip allowed transcript + mode
+      // prompts too, shipping silently ungrounded cloud answers. The no-denial
+      // case is untouched (context passed through byte-identical).
+      const cloudContext = deniedOutboundScopes.length > 0
+        ? this.stripDeniedContextLayers(context, new Set<ProviderDataScope>(deniedOutboundScopes))
+        : context;
       const buildCloudMessage = (systemPrompt: string) => {
         if (skipSystemPrompt) {
           return cloudContext
@@ -2031,7 +2176,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           cloudCombinedMessages.gemini,
           customSystemPrompt,
           message,
-          shouldOmitContext ? "" : context || "",
+          cloudContext ?? "",
           cloudImagePaths?.[0]
         );
         return this.processResponse(response);

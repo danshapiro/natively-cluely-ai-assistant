@@ -1235,8 +1235,15 @@ export class DatabaseManager {
         }
     }
 
-    public updateMode(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): void {
-        if (!this.db) return;
+    /**
+     * Legacy partial row writer (name/template_type/user_prompt columns only,
+     * no settings_json/mode_kind/preset-identity consistency). Callers must
+     * prefer the revisioned writer (applyModeSettingsMutation) whenever it is
+     * available; this writer's database errors surface as a structured
+     * {success:false} instead of being swallowed behind a void return.
+     */
+    public updateMode(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             if (updates.name !== undefined) {
                 this.db.prepare('UPDATE modes SET name = ? WHERE id = ?').run(updates.name, id);
@@ -1248,8 +1255,10 @@ export class DatabaseManager {
                 this.db.prepare('UPDATE modes SET user_prompt = ? WHERE id = ?').run(updates.userPrompt, id);
             }
             try { this.db.prepare("UPDATE modes SET updated_at = datetime('now') WHERE id = ?").run(id); } catch { /* older schema */ }
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] updateMode failed:', e);
+            return { success: false, error: e?.message ?? 'mode_update_failed' };
         }
     }
 
@@ -1405,15 +1414,23 @@ export class DatabaseManager {
         }
     }
 
-    public addNoteSection(section: { id: string; modeId: string; title: string; description: string; sortOrder: number }): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of swallowing the write: template
+     * change / preset reset paths replace a mode's note sections wholesale and
+     * must surface a failed rewrite instead of reporting success on a
+     * half-applied state. Callers that fire-and-forget may ignore the result.
+     */
+    public addNoteSection(section: { id: string; modeId: string; title: string; description: string; sortOrder: number }): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             this.db.prepare(`
                 INSERT INTO mode_note_sections (id, mode_id, title, description, sort_order)
                 VALUES (?, ?, ?, ?, ?)
             `).run(section.id, section.modeId, section.title, section.description, section.sortOrder);
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] addNoteSection failed:', e);
+            return { success: false, error: e?.message ?? 'note_section_add_failed' };
         }
     }
 
@@ -1463,12 +1480,19 @@ export class DatabaseManager {
         }
     }
 
-    public deleteAllNoteSections(modeId: string): void {
-        if (!this.db) return;
+    /**
+     * Returns a structured result instead of swallowing the write (same
+     * discipline as addNoteSection): a failed bulk delete during a template
+     * change / preset reset must not report success on a half-applied state.
+     */
+    public deleteAllNoteSections(modeId: string): { success: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
             this.db.prepare('DELETE FROM mode_note_sections WHERE mode_id = ?').run(modeId);
-        } catch (e) {
+            return { success: true };
+        } catch (e: any) {
             console.error('[DatabaseManager] deleteAllNoteSections failed:', e);
+            return { success: false, error: e?.message ?? 'note_sections_delete_failed' };
         }
     }
 

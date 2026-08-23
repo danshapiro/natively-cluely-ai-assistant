@@ -148,9 +148,13 @@ export function registerModePresetIpcHandlers(params: {
         const blocked = requirePro();
         if (blocked) return blocked;
         try {
-            const result = deps.getModesManager().applyLegacyModeUpdate
-                ? deps.getModesManager().applyLegacyModeUpdate(modeId, updates)
-                : (deps.getModesManager().updateMode(modeId, updates), { success: true });
+            // updateMode itself resolves with the structured result (revisioned
+            // writer, or the legacy partial writer's visible failure when the
+            // revisioned writer is absent) — no void-resolution success here.
+            const manager = deps.getModesManager();
+            const result = manager.applyLegacyModeUpdate
+                ? manager.applyLegacyModeUpdate(modeId, updates)
+                : manager.updateMode(modeId, updates);
             if (result.success) {
                 notifySettings(modeId, 'legacy-mode-updated');
                 // A templateType change replaces the preset-derived settings

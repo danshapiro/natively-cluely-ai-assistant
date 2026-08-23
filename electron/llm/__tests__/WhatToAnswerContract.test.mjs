@@ -103,6 +103,7 @@ function makeEchoHelper() {
     getCapabilities: () => ({ outputBudgetTokens: 1000 }),
     fitContextForCurrentModel: (t) => t,
     canUseLocalFallback: async () => false,
+    resolvesToLocalProvider: async () => false,
     async *streamChat(userMessage) {
       yield userMessage;
     },

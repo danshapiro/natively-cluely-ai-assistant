@@ -418,10 +418,35 @@ export class ModesManager {
         return mode;
     }
 
-    public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; userPrompt?: string }): void {
-        const result = this.applyLegacyModeUpdate(id, updates);
-        if (!result.success) DatabaseManager.getInstance().updateMode(id, updates);
+    /**
+     * Row-neutral mode update (name / templateType / userPrompt). Resolves with
+     * the revisioned writer's structured result: a structured failure (missing
+     * mode, revision conflict, db error) is returned to the caller and NEVER
+     * falls through to the legacy partial writer — a partial retry after a
+     * failed (or template-changing) revisioned write can leave template_type
+     * inconsistent with settings_json, mode_kind, preset identity, and note
+     * sections while reporting success. The legacy partial writer is only
+     * reachable when the revisioned writer is ABSENT (the live-verification
+     * read port); its database errors surface as {success:false} too.
+     */
+    public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; userPrompt?: string }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const result = this.getPresetService().supportsRevisionedUpdates()
+            ? this.applyLegacyModeUpdate(id, updates)
+            : this.applyPartialModeUpdate(id, updates);
         this.invalidateActiveModeCache();
+        return result;
+    }
+
+    /**
+     * The legacy partial-writer sink (spy-able seam for tests). Only invoked
+     * when the revisioned settings writer is unavailable on the preset
+     * service's backing database — e.g. the live-verification read port, where
+     * mode-row writes deliberately hit the real DatabaseManager (see the
+     * class-header comment). Errors propagate as a structured result; nothing
+     * is swallowed here.
+     */
+    private applyPartialModeUpdate(id: string, updates: { name?: string; templateType?: string; userPrompt?: string }): { success: boolean; error?: string } {
+        return DatabaseManager.getInstance().updateMode(id, updates);
     }
 
     public deleteMode(id: string): void {

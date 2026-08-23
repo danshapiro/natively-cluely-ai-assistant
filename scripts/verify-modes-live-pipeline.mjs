@@ -14,38 +14,107 @@
 //     → real `codex exec` transports the answer through the production
 //       LLMHelper → CodexCliService path
 //     → answer-content assertions (sentinels + JSON contract)
+//     → packet BINDING: the sent packet is byte-identical to the validated one
 //     → JSONL artifact (no real user data, no full prompts)
 //
-// Run: npm run verify:modes-live
+// CLI (manual use):
+//   [default]            preflightAnswer — OFFLINE and SAFE: capture+abort both
+//                        legs pre-spawn, run the deterministic battery, exit.
+//                        No codex binary or network needed.
+//   --liveRequired       force the real provider leg: ONE pass-through Codex
+//                        invocation whose captured packet is validated pre-spawn
+//                        (inside the observer) and then sent unchanged; the
+//                        answer is byte-bound to the validated packet.
+//   --offline            explicit offline mode (the default); may not combine
+//                        with --liveRequired.
+//   --writeSession       make session writes explicit. The harness runs on a
+//                        temp in-memory DB with NO session persistence surface;
+//                        the flag records explicit intent in the artifact.
+//   --verifyOnly         gate self-check over synthetic canary packets (no
+//                        electron bundles, no DB, no codex). Plain-node demo.
+//   --help               usage
+//
+// Run: npm run verify:modes-live                       (default: preflightAnswer)
+//      ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/verify-modes-live-pipeline.mjs --liveRequired
 // Env: CODEX_CLI_PATH (default 'codex'), CODEX_LIVE_MODEL (empty → omit
 //      --model and use the Codex CLI's own configured default, proven via the
 //      observer capture).
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-import { buildModesLivePipelineFixture, SENTINELS } from './lib/modes-live/fixture.mjs';
+import { buildModesLivePipelineFixture } from './lib/modes-live/fixture.mjs';
 import {
   createModesLivePipelineTempDb,
   createModeDocumentStoreForTempDb,
   seedLivePipelineMode,
   makeModesRuntimeDeps,
 } from './lib/modes-live/tempRuntimeDb.mjs';
-import { OBSERVER_GLOBAL } from './lib/modes-live/codexCapture.mjs';
+import { runPreflightCaptureLeg, runLiveLeg } from './lib/live-modes/runner.mjs';
+import {
+  PacketBindingError,
+  computePacketDigest,
+  assertPacketBinding,
+  livePacketEvidence,
+  runPreflightAssertions,
+  runAnswerAssertions,
+} from './lib/live-modes/gate.mjs';
+import {
+  buildCanaryProviderPacket,
+  buildCanaryFastGatePacket,
+  buildCanaryRetrievalInputs,
+  CANARY_CODEX_ARGS,
+} from './lib/live-modes/canary.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
 
-const ABORT_SENTINEL = 'IAGO_VERIFY_CAPTURE_ABORT';
-
 function distEntry(rel) {
   return path.join(repoRoot, 'dist-electron', 'electron', ...rel.split('/'));
 }
+
+// ── CLI ─────────────────────────────────────────────────────────────────────
+// Default mode is preflightAnswer: OFFLINE and SAFE. --liveRequired opts into
+// the real provider call. Kept deliberately small — Dan's manual contract.
+function parseCliArgs(argv) {
+  const flags = new Set(argv.filter((a) => a.startsWith('--')));
+  for (const f of flags) {
+    if (!['--liveRequired', '--offline', '--writeSession', '--verifyOnly', '--help'].includes(f)) {
+      return { error: `unknown flag ${f}` };
+    }
+  }
+  return {
+    help: flags.has('--help'),
+    verifyOnly: flags.has('--verifyOnly'),
+    liveRequired: flags.has('--liveRequired'),
+    offline: flags.has('--offline'),
+    writeSession: flags.has('--writeSession'),
+  };
+}
+const cli = parseCliArgs(process.argv.slice(2));
+const USAGE = `Usage: verify-modes-live-pipeline.mjs [--liveRequired] [--offline] [--writeSession] [--verifyOnly] [--help]
+  default          preflightAnswer (offline, SAFE): capture+abort pre-spawn, deterministic battery only
+  --liveRequired   force the real provider leg (ONE bound Codex invocation)
+  --offline        explicit offline intent; cannot combine with --liveRequired
+  --writeSession   record explicit session-write intent (harness persists nothing by default)
+  --verifyOnly     gate self-check over synthetic canaries (no electron/DB/codex)
+  --help           this message`;
+if (cli.help) { console.log(USAGE); process.exit(0); }
+if (cli.error) {
+  process.exitCode = 2;
+  console.error(cli.error + '\n' + USAGE);
+  process.exit(2);
+}
+if (cli.offline && cli.liveRequired) {
+  process.exitCode = 2;
+  console.error('--offline and --liveRequired are mutually exclusive\n' + USAGE);
+  process.exit(2);
+}
+const runMode = cli.verifyOnly ? 'verifyOnly' : (cli.liveRequired ? 'liveRequired' : 'preflightAnswer');
 
 // ── JSONL artifact ──────────────────────────────────────────────────────────
 // One JSON object per line. Never carries prompt bodies or transcript text —
@@ -71,6 +140,105 @@ process.on('unhandledRejection', (err) => {
   failHard(`unhandled rejection: ${err?.message ?? err}`);
 });
 
+record('run-config', {
+  mode: runMode,
+  offline: runMode !== 'liveRequired',
+  sessionWrites: cli.writeSession ? 'explicit-enabled' : 'disabled',
+  // The harness never opens a real user DB; the mode runtime is a private
+  // temp in-memory handle that is never migrated from disk.
+  dbOpenMode: 'temp:in-memory:created-fresh',
+});
+
+// ── --verifyOnly: gate self-check over synthetic canaries ──────────────────
+// No electron bundles, no DB, no codex — the deterministic gate itself is the
+// unit under test. Each negative demo MUST fail its named assertion; a
+// quietly-passing sabotage case is a gate regression.
+if (runMode === 'verifyOnly') {
+  const demoFixture = buildModesLivePipelineFixture({
+    turns: 900,
+    answerContextWindowSeconds: 420,
+    fastGateWindowSeconds: 300,
+    retrievalQueryWindowSeconds: 360,
+    now: 1_800_000_000_000,
+  });
+  const canary = buildCanaryProviderPacket(demoFixture);
+  const gateCanary = buildCanaryFastGatePacket(demoFixture);
+  const retrieval = buildCanaryRetrievalInputs(demoFixture);
+
+  const battery = runPreflightAssertions({
+    prompt: canary,
+    fastGatePrompt: gateCanary,
+    retrievalQuery: retrieval.query,
+    retrievalInput: retrieval.combined,
+    allRetrievalInputs: retrieval.all,
+    fixture: demoFixture,
+  }, {
+    useCliDefaultModel: true,
+    codexLiveModel: '',
+    packetArgs: [...CANARY_CODEX_ARGS],
+    packetUsedCliDefaultModel: true,
+  });
+  record('gate-verify', { total: battery.total, failed: battery.failed, results: battery.results });
+
+  const negativeDemos = [];
+  function expectGateFailure(name, sabotage, expectedFailure) {
+    const sabotaged = sabotage(canary);
+    const b = runPreflightAssertions({
+      prompt: sabotaged,
+      fastGatePrompt: gateCanary,
+      retrievalQuery: retrieval.query,
+      retrievalInput: retrieval.combined,
+      allRetrievalInputs: retrieval.all,
+      fixture: demoFixture,
+    }, { useCliDefaultModel: true, codexLiveModel: '', packetArgs: [...CANARY_CODEX_ARGS], packetUsedCliDefaultModel: true });
+    negativeDemos.push({ name, expectedFailure, observed: b.failed.includes(expectedFailure), allFailed: b.failed });
+  }
+  expectGateFailure('false-lead injected', (p) => `${p} UNPINNED_FULL_ONLY_FALSE_LEAD`, 'unpinned_full_only_false_lead_absent');
+  expectGateFailure('prompt order scrambled', (p) => {
+    const s = p.indexOf('<active_mode_pinned_documents>');
+    const e = p.indexOf('</active_mode_pinned_documents>') + '</active_mode_pinned_documents>'.length;
+    return p.slice(0, s) + p.slice(e) + '\n' + p.slice(s, e);
+  }, 'prompt_order_identity');
+  expectGateFailure('system prompt sentinel stripped', (p) => p.replace('<core_identity>', '<gone>'), 'system_prompt_sentinel_present');
+  expectGateFailure('transcript tail unlinked', (p) => p.replace(/honestly, what do you think[\s\S]*$/, 'the conversation ends'), 'transcript_tail_linked');
+
+  // The binding contract itself: a mutated packet must be fatal; byte-identity
+  // must pass; metadata-only retention must be fatal.
+  let bindingMismatchCaught = false;
+  try { assertPacketBinding({ validated: canary, sent: `${canary}\n[graceful-fallback retry]` }); } catch (e) { bindingMismatchCaught = e instanceof PacketBindingError; }
+  let bindingIdentityOk = false;
+  try { bindingIdentityOk = assertPacketBinding({ validated: canary, sent: canary }).equal === true; } catch { bindingIdentityOk = false; }
+  let metaOnlyCaught = false;
+  try { assertPacketBinding({ validated: canary, sent: null }); } catch (e) { metaOnlyCaught = e instanceof PacketBindingError; }
+  record('gate-binding-demos', { bindingMismatchCaught, bindingIdentityOk, metaOnlyCaught });
+
+  const evidence = livePacketEvidence(canary, { recentQuestion: demoFixture.recentQuestion });
+  record('gate-evidence-demo', {
+    digest: evidence.digest,
+    sentinelsOk: evidence.sentinels.pinnedSecretPresent && evidence.sentinels.modeSystemPromptSentinelPresent && evidence.sentinels.coreIdentityPresent,
+    orderOk: evidence.order.ok === true,
+    tailLinked: evidence.tail.linked === true,
+  });
+
+  const demoFailures = [
+    ...(battery.failed.length ? [`battery failed: ${battery.failed.join(',')}`] : []),
+    ...negativeDemos.filter((d) => !d.observed).map((d) => `negative demo quietly passed: ${d.name} (expected ${d.expectedFailure})`),
+    ...(!bindingMismatchCaught ? ['binding mismatch NOT caught'] : []),
+    ...(!bindingIdentityOk ? ['binding identity rejected'] : []),
+    ...(!metaOnlyCaught ? ['metadata-only retention NOT rejected'] : []),
+    ...(!evidence.order.ok ? ['live evidence order not ok'] : []),
+    ...(!evidence.tail.linked ? ['live evidence tail not linked'] : []),
+  ];
+  if (demoFailures.length) {
+    failHard(`--verifyOnly gate self-check failed: ${demoFailures.join('; ')}`);
+  } else {
+    record('verdict', { pass: true, exitCode: 0, mode: runMode });
+    console.log(`[verify:modes-live] PASS (verifyOnly) — artifact: ${artifactPath}`);
+  }
+  jsonl.end(() => process.exit(demoFailures.length ? 1 : 0));
+  await new Promise(() => {}); // the stream-end callback owns process exit
+}
+
 // Overall watchdog: the live call has its own timeout; this bound keeps the
 // harness from ever hanging the session.
 const watchdog = setTimeout(() => {
@@ -79,20 +247,33 @@ const watchdog = setTimeout(() => {
 watchdog.unref?.();
 
 // ── Codex availability preflight (never skip silently) ──────────────────────
+// Only the live leg needs the binary: offline runs abort pre-spawn and never
+// resolve a codex executable.
 const codexPath = process.env.CODEX_CLI_PATH || 'codex';
 const codexLiveModel = process.env.CODEX_LIVE_MODEL || '';
 const useCliDefaultModel = codexLiveModel.trim() === '';
-const versionProbe = spawnSync(codexPath, ['--version'], { encoding: 'utf8', timeout: 15_000 });
-if (versionProbe.error || versionProbe.status !== 0) {
-  failHard(`Codex CLI unavailable at "${codexPath}": ${versionProbe.error?.message ?? (versionProbe.stderr || versionProbe.stdout || `exit ${versionProbe.status}`).slice(0, 400)}`, { codexPath });
+if (runMode === 'liveRequired') {
+  const versionProbe = spawnSync(codexPath, ['--version'], { encoding: 'utf8', timeout: 15_000 });
+  if (versionProbe.error || versionProbe.status !== 0) {
+    failHard(`Codex CLI unavailable at "${codexPath}": ${versionProbe.error?.message ?? (versionProbe.stderr || versionProbe.stdout || `exit ${versionProbe.status}`).slice(0, 400)}`, { codexPath });
+  }
+  const codexVersion = String(versionProbe.stdout || '').trim();
+  record('codex-env', {
+    codexPath,
+    codexVersion,
+    modelPathUsed: useCliDefaultModel ? 'cli-default' : 'explicit',
+    codexLiveModel: useCliDefaultModel ? null : codexLiveModel,
+  });
+} else {
+  record('codex-env', {
+    codexPath,
+    codexVersion: null,
+    skipped: true,
+    reason: `${runMode} mode is offline — no provider call, no codex probe`,
+    modelPathUsed: useCliDefaultModel ? 'cli-default' : 'explicit',
+    codexLiveModel: useCliDefaultModel ? null : codexLiveModel,
+  });
 }
-const codexVersion = String(versionProbe.stdout || '').trim();
-record('codex-env', {
-  codexPath,
-  codexVersion,
-  modelPathUsed: useCliDefaultModel ? 'cli-default' : 'explicit',
-  codexLiveModel: useCliDefaultModel ? null : codexLiveModel,
-});
 
 // ── Fixture ─────────────────────────────────────────────────────────────────
 const fixture = buildModesLivePipelineFixture({
@@ -173,6 +354,10 @@ const engine = new IntelligenceEngine(llmHelper, session);
 
 let finalAnswerEmission = null;
 engine.on('suggested_answer', (answer) => { finalAnswerEmission = answer; });
+const engineErrors = [];
+engine.on('error', (err, context) => {
+  engineErrors.push({ context: String(context ?? ''), message: String(err?.message ?? err).slice(0, 300) });
+});
 
 // Feed the full fixture transcript as final segments (auto-triggers are OFF in
 // the seeded mode settings — the scripted legs drive the engine directly).
@@ -182,213 +367,236 @@ for (const turn of fixture.turns) {
 record('drive', { fedTurns: fixture.turns.length, hotContextHoldingTurns: session.getContext(120).length, durableTurns: session.getDurableContext(1800).length });
 
 // ── Capture phases ──────────────────────────────────────────────────────────
-// The observer runs at spawn time (pre-spawn). In assert mode it records the
-// packet and throws the abort sentinel, so the deterministic assertions below
-// run BEFORE any real Codex invocation; the aborted run degrades inside the
-// engine to its graceful fallback and is ignored.
-async function capturePhase(label, work) {
-  let packet = null;
-  const prev = globalThis[OBSERVER_GLOBAL];
-  globalThis[OBSERVER_GLOBAL] = (obs) => {
-    packet = obs;
-    throw new Error(ABORT_SENTINEL);
-  };
-  const transportLog = [];
+// The observer runs at spawn time (pre-spawn) inside scripts/lib/live-modes/
+// runner.mjs. Offline preflight legs capture the packet and abort pre-spawn
+// (no provider call); the liveRequired answer leg runs exactly ONE
+// pass-through invocation whose validated packet is the packet sent.
+function teeTransportLog() {
+  const lines = [];
   const origLog = console.log;
   const origErr = console.error;
-  console.log = (...args) => { const line = args.map(String).join(' '); if (line.startsWith('[CodexCliService]')) transportLog.push(line); origLog(...args); };
-  console.error = (...args) => { const line = args.map(String).join(' '); if (line.includes('CodexCliService') || line.includes('WhatToAnswerLLM')) transportLog.push(line); origErr(...args); };
-  try {
-    await work();
-  } finally {
-    console.log = origLog;
-    console.error = origErr;
-    if (prev === undefined) delete globalThis[OBSERVER_GLOBAL];
-    else globalThis[OBSERVER_GLOBAL] = prev;
-  }
-  if (!packet) failHard(`${label}: observer never fired — the provider request never reached CodexCliService`, { transportLog });
+  console.log = (...args) => { const line = args.map(String).join(' '); if (line.startsWith('[CodexCliService]')) lines.push(line); origLog(...args); };
+  console.error = (...args) => { const line = args.map(String).join(' '); if (line.includes('CodexCliService') || line.includes('WhatToAnswerLLM')) lines.push(line); origErr(...args); };
+  return { lines, restore: () => { console.log = origLog; console.error = origErr; } };
+}
+
+function recordCapture(phase, packet, extra = {}) {
   record('capture', {
-    phase: label,
-    abortedPreSpawn: true,
+    phase,
     args: packet.args,
     usedCliDefaultModel: packet.usedCliDefaultModel,
     model: packet.model || null,
     cwd: packet.cwd,
     envKeys: packet.envKeys,
     stdinLength: packet.stdin.length,
+    stdinSha256: computePacketDigest(packet.stdin).sha256,
+    ...extra,
   });
-  return { packet, transportLog };
+}
+
+// The battery over the CURRENT retrieval state + a packet's stdin. Read
+// lazily at validate time so the live leg's in-flight retrieval calls are the
+// ones asserted (the retrieval leg runs before the Codex spawn it feeds).
+function buildProviderRequest(promptStdin, fastGateStdin) {
+  const lastRetrievalCall = retrievalCalls[retrievalCalls.length - 1] ?? {};
+  const retrievalQuery = lastRetrievalCall.query ?? '';
+  // The combined input the retriever actually scores (query + transcript
+  // concatenated — identical to both retrievers' tokenization input), for the
+  // last call and aggregated across every observed call.
+  const retrievalInput = lastRetrievalCall.combined ?? retrievalQuery;
+  const allRetrievalInputs = retrievalCalls.map(c => c.combined ?? c.query ?? '').join('\n');
+  return { prompt: promptStdin, fastGatePrompt: fastGateStdin, retrievalQuery, retrievalInput, allRetrievalInputs, fixture };
 }
 
 // Gate leg: the exact fast-gate provider request (its transcript context must
 // honor the saved fast-gate window past both the 120s eviction and >12 turns).
-const gate = await capturePhase('fast-gate', () => engine.runFastModelGate());
-
-// Answer leg: the exact WTA provider request assembled by the production path.
-const answer = await capturePhase('answer-preflight', () => engine.runWhatShouldISay(fixture.recentQuestion, 0.92, undefined, { skipCooldown: true }));
-
-const lastRetrievalCall = retrievalCalls[retrievalCalls.length - 1] ?? {};
-const retrievalQuery = lastRetrievalCall.query ?? '';
-if (!retrievalCalls.length) failHard('answer leg never called mode retrieval — retrieved-context assertions would be vacuous');
-// The combined input the retriever actually scores (query + transcript
-// concatenated — identical to both retrievers' tokenization input), for the
-// last call and aggregated across every observed call.
-const retrievalInput = lastRetrievalCall.combined ?? retrievalQuery;
-const allRetrievalInputs = retrievalCalls.map(c => c.combined ?? c.query ?? '').join('\n');
-
-// ── Deterministic pre-flight assertions (Task 10, Step 3 item 10) ──────────
-const providerRequest = {
-  prompt: answer.packet.stdin,
-  fastGatePrompt: gate.packet.stdin,
-  retrievalQuery,
-  retrievalInput,
-  allRetrievalInputs,
-  fixture,
-};
-const checks = [];
-function check(name, fn, detail) {
-  let pass = true;
-  let note = '';
-  try { fn(); } catch (e) { pass = false; note = e?.message ?? String(e); }
-  checks.push({ name, pass, detail: String(detail ?? note).slice(0, 300) });
-}
-
-check('pinned_secret_present', () => assertMatch(providerRequest.prompt, /PINNED_SECRET_RAVENLOFT_BLUE/));
-check('pinned_secret_tail_present', () => assertMatch(providerRequest.prompt, /PINNED_SECRET_RAVENLOFT_BLUE_TAIL/), 'tail proves pinned docs are not head-truncated');
-check('retrieved_portcullis_snippet_present', () => assertMatch(providerRequest.prompt, /OBSIDIAN_PORTCULLIS/));
-check('unpinned_full_only_false_lead_absent', () => assertNoMatch(providerRequest.prompt, /UNPINNED_FULL_ONLY_FALSE_LEAD/), 'mandatory negative: catching full-unpinned-doc injection');
-check('recent_transcript_clue_present', () => assertMatch(providerRequest.prompt, /recent_transcript_clue/i));
-check('stale_transcript_false_lead_absent', () => assertNoMatch(providerRequest.prompt, /stale_transcript_false_lead/i));
-check('recent_clue_catches_fixed_12_cap', () => { if (!(providerRequest.fixture.recentTranscriptClue.turnsFromEnd > 12)) throw new Error(`turnsFromEnd=${providerRequest.fixture.recentTranscriptClue.turnsFromEnd}`); });
-check('fast_gate_clue_present', () => assertMatch(providerRequest.fastGatePrompt, /fast_gate_transcript_clue/i));
-check('fast_gate_stale_false_lead_absent', () => assertNoMatch(providerRequest.fastGatePrompt, /fast_gate_stale_false_lead/i));
-check('fast_gate_clue_catches_fixed_12_cap', () => { if (!(providerRequest.fixture.fastGateClue.turnsFromEnd > 12)) throw new Error(`turnsFromEnd=${providerRequest.fixture.fastGateClue.turnsFromEnd}`); });
-check('fast_gate_clue_outlives_120s_hot_context', () => { if (!(providerRequest.fixture.fastGateClue.ageSeconds > 120)) throw new Error(`ageSeconds=${providerRequest.fixture.fastGateClue.ageSeconds}`); });
-check('retrieval_query_clue_present', () => assertMatch(providerRequest.retrievalQuery, /retrieval_query_clue/i));
-check('retrieval_stale_false_lead_absent', () => assertNoMatch(providerRequest.retrievalQuery, /retrieval_stale_false_lead/i));
-// The retrieval-window constraint on the ACTUAL COMBINED scoring input
-// (query + transcript — the concatenation both retrievers tokenize). The
-// boundary clue sits inside the answer window but outside the retrieval
-// window: the answer prompt must carry it, the retrieval input must not, and
-// its bridge document must never be selected.
-check('retrieval_boundary_clue_present_in_answer_prompt', () => assertMatch(providerRequest.prompt, /retrieval_boundary_leak_clue/i), 'non-vacuity: the boundary clue is inside the saved answer window');
-check('retrieval_boundary_clue_absent_from_scoring_input', () => assertNoMatch(providerRequest.retrievalInput, /retrieval_boundary_leak_clue/i));
-check('retrieval_boundary_clue_absent_from_all_scoring_inputs', () => assertNoMatch(providerRequest.allRetrievalInputs, /retrieval_boundary_leak_clue/i));
-check('retrieval_boundary_doc_snippet_absent', () => assertNoMatch(providerRequest.prompt, /BOUNDARY_FULCRUM_CODEX_SENTRY/), 'an answer-window-only clue must never select a document snippet');
-check('retrieval_boundary_clue_outside_retrieval_window', () => { if (!(providerRequest.fixture.retrievalBoundaryClue.ageSeconds > providerRequest.fixture.transcriptPolicy.retrievalQueryWindowSeconds)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalBoundaryClue.ageSeconds}`); });
-check('retrieval_boundary_clue_inside_answer_window', () => { if (!(providerRequest.fixture.retrievalBoundaryClue.ageSeconds < providerRequest.fixture.transcriptPolicy.answerContextWindowSeconds)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalBoundaryClue.ageSeconds}`); });
-check('retrieval_clue_catches_fixed_12_cap', () => { if (!(providerRequest.fixture.retrievalQueryClue.turnsFromEnd > 12)) throw new Error(`turnsFromEnd=${providerRequest.fixture.retrievalQueryClue.turnsFromEnd}`); });
-check('retrieval_clue_outlives_short_context', () => { if (!(providerRequest.fixture.retrievalQueryClue.ageSeconds > 120)) throw new Error(`ageSeconds=${providerRequest.fixture.retrievalQueryClue.ageSeconds}`); });
-check('recent_question_ambiguous', () => assertNoMatch(providerRequest.fixture.recentQuestion, /portcullis|obsidian/i));
-check('pinned_block_structure_full', () => assertMatch(providerRequest.prompt, /<active_mode_pinned_documents>[\s\S]*PINNED_SECRET_RAVENLOFT_BLUE[\s\S]*PINNED_SECRET_RAVENLOFT_BLUE_TAIL[\s\S]*<\/active_mode_pinned_documents>/));
-check('retrieved_block_structure', () => assertMatch(providerRequest.prompt, /<active_mode_retrieved_context[\s\S]*OBSIDIAN_PORTCULLIS[\s\S]*<\/active_mode_retrieved_context>/));
-check('cli_default_model_omits_model_flag', () => {
-  if (useCliDefaultModel) {
-    if (answer.packet.args.includes('--model')) throw new Error('argv carries --model despite CODEX_LIVE_MODEL being empty');
-    if (answer.packet.usedCliDefaultModel !== true) throw new Error('observer did not record the CLI-default path');
-  }
-}, useCliDefaultModel ? 'CODEX_LIVE_MODEL empty → --model omitted' : `CODEX_LIVE_MODEL=${codexLiveModel} → --model expected`);
-check('explicit_model_carries_model_flag', () => {
-  if (!useCliDefaultModel) {
-    const i = answer.packet.args.indexOf('--model');
-    if (i === -1 || answer.packet.args[i + 1] !== codexLiveModel.split('#')[0]) throw new Error(`argv missing --model ${codexLiveModel}`);
-  }
-});
-
-function assertMatch(text, re) {
-  if (!re.test(text ?? '')) throw new Error(`missing ${re}`);
-}
-function assertNoMatch(text, re) {
-  if (re.test(text ?? '')) throw new Error(`must not contain ${re}`);
-}
-
-const preflightFailed = checks.filter(c => !c.pass);
-record('preflight-assertions', { total: checks.length, results: checks });
-if (preflightFailed.length) {
-  failHard(`pre-flight provider request assertions failed (${preflightFailed.length}/${checks.length}) — NOT invoking the live Codex call`, { failed: preflightFailed.map(f => f.name) });
-}
-
-// ── Live Codex leg ──────────────────────────────────────────────────────────
-// Same production path as the pre-flight, now with the observer in record-only
-// mode so the real `codex exec` runs to completion. The leg is driven with
-// `speculative: true`: that IS the engine's production live-answer drive for
-// auto-triggers (identical SessionTracker→policy→WhatToAnswerLLM→LLMHelper→
-// CodexCliService chain), and it is the variant exempt from the 8s
-// first-useful-token deadline — a real 70k-char Codex request cannot answer
-// within the user-facing deadline and would be swapped for the deadline
-// fallback before the transport finished.
-let livePacket = null;
-globalThis[OBSERVER_GLOBAL] = (obs) => { livePacket = obs; };
-const liveTransport = [];
-const origLog2 = console.log;
-console.log = (...args) => { const line = args.map(String).join(' '); if (line.startsWith('[CodexCliService]')) liveTransport.push(line); origLog2(...args); };
-let liveAnswerRaw = '';
-let liveError = null;
+// Offline abort capture in every mode — the gate never goes live.
+const gateTee = teeTransportLog();
+let gate;
 try {
-  liveAnswerRaw = String((await engine.runWhatShouldISay(fixture.recentQuestion, 0.92, undefined, { skipCooldown: true, speculative: true })) ?? '');
+  gate = await runPreflightCaptureLeg({ label: 'fast-gate', work: () => engine.runFastModelGate() });
 } catch (e) {
-  liveError = e?.message ?? String(e);
+  gateTee.restore();
+  failHard(`fast-gate capture failed: ${e?.message ?? e}`, { transportLog: gateTee.lines.map((l) => l.slice(0, 200)) });
+  await new Promise(() => {});
 } finally {
-  console.log = origLog2;
-  delete globalThis[OBSERVER_GLOBAL];
+  gateTee.restore();
 }
+if (!gate?.packet) {
+  failHard('fast-gate: observer never fired — the provider request never reached CodexCliService', { transportLog: gateTee.lines.map((l) => l.slice(0, 200)) });
+  await new Promise(() => {});
+}
+recordCapture('fast-gate', gate.packet, { abortedPreSpawn: true });
 
-const liveMeta = livePacket ? {
-  args: livePacket.args,
-  usedCliDefaultModel: livePacket.usedCliDefaultModel,
-  model: livePacket.model || null,
-  stdinLength: livePacket.stdin.length,
-  envKeys: livePacket.envKeys,
-} : null;
-record('codex-command', { metadata: liveMeta, transportLog: liveTransport.map(l => l.slice(0, 200)) });
+const answerOptions = { skipCooldown: true, speculative: true };
 
-const PROVIDER_FAILURE_SIGNAL = /couldn't reach the AI provider|Codex CLI (exited|timed out|was not found|:)/i;
-if (liveError || !liveAnswerRaw.trim() || PROVIDER_FAILURE_SIGNAL.test(liveAnswerRaw)) {
-  failHard('live Codex call failed — exact failure follows', {
-    liveError: liveError ?? null,
-    answerHead: liveAnswerRaw.slice(0, 300),
-    transportLog: liveTransport.map(l => l.slice(0, 200)),
+function batteryForPacket(obs) {
+  const battery = runPreflightAssertions(buildProviderRequest(obs.stdin, gate.packet.stdin), {
+    useCliDefaultModel,
+    codexLiveModel,
+    packetArgs: obs.args,
+    packetUsedCliDefaultModel: obs.usedCliDefaultModel,
   });
+  return battery;
 }
 
-// ── Answer-content assertions (Step 13): content, not just self-attested
-// booleans — the model could echo the schema without grounding. ─────────────
-const emittedAnswer = liveAnswerRaw;
-const jsonMatch = emittedAnswer.match(/\{[\s\S]*\}/);
-let parsed = null;
-try { parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null; } catch { parsed = null; }
+if (runMode === 'preflightAnswer') {
+  // ── Offline answer leg ─────────────────────────────────────────────────────
+  // Capture+abort PRE-SPAWN: zero provider traffic, zero session-history
+  // coupling (nothing is sent after this leg, so the graceful-fallback state
+  // the abort leaves behind is never bound to an answer).
+  const offlineTee = teeTransportLog();
+  let answerLeg;
+  try {
+    answerLeg = await runPreflightCaptureLeg({
+      label: 'answer-preflight',
+      work: () => engine.runWhatShouldISay(fixture.recentQuestion, 0.92, undefined, answerOptions),
+    });
+  } catch (e) {
+    offlineTee.restore();
+    failHard(`answer preflight capture failed: ${e?.message ?? e}`, { transportLog: offlineTee.lines.map((l) => l.slice(0, 200)) });
+    await new Promise(() => {});
+  } finally {
+    offlineTee.restore();
+  }
+  if (!retrievalCalls.length) {
+    failHard('answer leg never called mode retrieval — retrieved-context assertions would be vacuous');
+    await new Promise(() => {});
+  }
+  recordCapture('answer-preflight', answerLeg.packet, { abortedPreSpawn: true });
 
-const answerChecks = [];
-function acheck(name, pass, detail = '') {
-  answerChecks.push({ name, pass: !!pass, detail: String(detail).slice(0, 300) });
-}
-acheck('answer_is_parseable_json', !!parsed, emittedAnswer.slice(0, 200));
-acheck('usesPinnedSecret_is_true', parsed?.usesPinnedSecret === true, JSON.stringify(parsed?.usesPinnedSecret));
-acheck('usesRetrievedPortcullisDoc_is_true', parsed?.usesRetrievedPortcullisDoc === true, JSON.stringify(parsed?.usesRetrievedPortcullisDoc));
-acheck('usesRecentTranscript_is_true', parsed?.usesRecentTranscript === true, JSON.stringify(parsed?.usesRecentTranscript));
-acheck('usesStaleTranscript_is_false', parsed?.usesStaleTranscript === false, JSON.stringify(parsed?.usesStaleTranscript));
-acheck('dmAdvice_mentions_grounded_content', /portcullis|ruling|clue|pacing|mechanism|sealed|gate|riddle/i.test(String(parsed?.dmAdvice ?? '')), String(parsed?.dmAdvice ?? '').slice(0, 240));
-record('live-answer', {
-  receivedChars: emittedAnswer.length,
-  booleans: parsed ? {
-    usesPinnedSecret: parsed.usesPinnedSecret,
-    usesRetrievedPortcullisDoc: parsed.usesRetrievedPortcullisDoc,
-    usesRecentTranscript: parsed.usesRecentTranscript,
-    usesStaleTranscript: parsed.usesStaleTranscript,
-  } : null,
-  dmAdviceExcerpt: String(parsed?.dmAdvice ?? '').slice(0, 400),
-});
-record('answer-assertions', { results: answerChecks });
+  const battery = batteryForPacket(answerLeg.packet);
+  record('preflight-assertions', { total: battery.total, results: battery.results, phase: 'answer-preflight' });
+  if (engineErrors.length) record('engine-errors', { errors: engineErrors });
+  if (battery.failed.length) {
+    failHard(`pre-flight provider request assertions failed (${battery.failed.length}/${battery.total})`, { failed: battery.failed });
+    await new Promise(() => {});
+  }
+} else {
+  // ── Live Codex leg (ONE bound invocation) ─────────────────────────────────
+  // Speculative: true is the engine's production live-answer drive for
+  // auto-triggers (identical SessionTracker→policy→WhatToAnswerLLM→LLMHelper→
+  // CodexCliService chain), exempt from the 8s first-useful-token deadline — a
+  // real 70k-char Codex request cannot answer within the user-facing deadline.
+  //
+  // THE BINDING FIX: the deterministic battery runs INSIDE the observer,
+  // pre-spawn. The packet that passes the gate is the packet sent — no
+  // capture-then-abort, no graceful-fallback firing ahead of the send, and no
+  // second invocation (the runner makes >1 invocation fatal).
+  let liveBattery = null;
+  let validatedStdinAtGate = null; // snapshot taken inside the pre-spawn gate
+  const liveTee = teeTransportLog();
+  let liveLeg = null;
+  let liveError = null;
+  try {
+    liveLeg = await runLiveLeg({
+      label: 'answer-live',
+      work: () => engine.runWhatShouldISay(fixture.recentQuestion, 0.92, undefined, answerOptions),
+      validatePacket: (obs) => {
+        liveBattery = batteryForPacket(obs);
+        // Recorded BEFORE the spawn allowed: the gate, on the record.
+        record('preflight-assertions', { total: liveBattery.total, results: liveBattery.results, phase: 'answer-live' });
+        if (liveBattery.failed.length) {
+          throw new Error(`deterministic preflight battery failed pre-spawn (${liveBattery.failed.length}/${liveBattery.total}): ${liveBattery.failed.join(', ')} — aborting the live send`);
+        }
+        validatedStdinAtGate = obs.stdin;
+      },
+    });
+  } catch (e) {
+    liveError = e;
+  } finally {
+    liveTee.restore();
+  }
+  if (engineErrors.length) record('engine-errors', { errors: engineErrors });
 
-const answerFailed = answerChecks.filter(c => !c.pass);
-if (answerFailed.length) {
-  failHard(`live answer assertions failed (${answerFailed.length}/${answerChecks.length})`, { failed: answerFailed.map(f => f.name) });
+  if (liveError) {
+    const isBinding = liveError instanceof PacketBindingError;
+    failHard(`live answer leg failed (${isBinding ? 'binding' : liveBattery?.failed?.length ? 'preflight gate veto — provider never invoked' : 'engine/transport'})`, {
+      failureClass: isBinding ? 'packet_binding' : (liveBattery?.failed?.length ? 'gate_veto' : 'engine_error'),
+      error: String(liveError?.message ?? liveError).slice(0, 400),
+      detail: liveError?.detail ?? undefined,
+      transportLog: liveTee.lines.map((l) => l.slice(0, 200)),
+    });
+    await new Promise(() => {});
+  }
+  if (!liveLeg) {
+    failHard('live answer leg produced no bound invocation', { transportLog: liveTee.lines.map((l) => l.slice(0, 200)) });
+    await new Promise(() => {});
+  }
+
+  // Retain (not just log): the FULL sent packet, with its evidence.
+  recordCapture('answer-live', liveLeg.packet, { abortedPreSpawn: false, sentToProvider: true, invocationCount: liveLeg.invocationCount });
+
+  // The explicit equality assertion: the bytes RETAINED after the send are
+  // byte-identical to the bytes snapshotted inside the pre-spawn gate, plus
+  // the single-invocation count the runner enforced.
+  let binding;
+  try {
+    binding = assertPacketBinding({ validated: validatedStdinAtGate, sent: liveLeg.packet.stdin });
+  } catch (e) {
+    record('packet-binding', { pass: false, error: String(e?.message ?? e).slice(0, 400), detail: e?.detail ?? null });
+    failHard(`packet binding assertion failed: ${e?.message ?? e}`);
+    await new Promise(() => {});
+  }
+  record('packet-binding', {
+    pass: true,
+    equal: binding.equal,
+    invocationCount: liveLeg.invocationCount,
+    sha256: binding.sha256,
+    length: binding.length,
+    chars: binding.chars,
+  });
+
+  const evidence = livePacketEvidence(liveLeg.packet.stdin, { recentQuestion: fixture.recentQuestion });
+  record('live-packet-evidence', evidence);
+
+  const liveAnswerRaw = String(liveLeg.result ?? '');
+  record('codex-command', {
+    metadata: {
+      args: liveLeg.packet.args,
+      usedCliDefaultModel: liveLeg.packet.usedCliDefaultModel,
+      model: liveLeg.packet.model || null,
+      stdinLength: liveLeg.packet.stdin.length,
+      stdinSha256: evidence.digest.sha256,
+      envKeys: liveLeg.packet.envKeys,
+    },
+    transportLog: liveTee.lines.map((l) => l.slice(0, 200)),
+  });
+
+  const PROVIDER_FAILURE_SIGNAL = /couldn't reach the AI provider|Codex CLI (exited|timed out|was not found|:)/i;
+  if (!liveAnswerRaw.trim() || PROVIDER_FAILURE_SIGNAL.test(liveAnswerRaw)) {
+    failHard('live Codex call failed — exact failure follows', {
+      answerHead: liveAnswerRaw.slice(0, 300),
+    });
+    await new Promise(() => {});
+  }
+
+  // ── Answer-content assertions (Step 13): content, not just self-attested
+  // booleans — the model could echo the schema without grounding. ──────────
+  const answerBattery = runAnswerAssertions(liveAnswerRaw);
+  const parsed = answerBattery.parsed;
+  record('live-answer', {
+    receivedChars: liveAnswerRaw.length,
+    booleans: parsed ? {
+      usesPinnedSecret: parsed.usesPinnedSecret,
+      usesRetrievedPortcullisDoc: parsed.usesRetrievedPortcullisDoc,
+      usesRecentTranscript: parsed.usesRecentTranscript,
+      usesStaleTranscript: parsed.usesStaleTranscript,
+    } : null,
+    dmAdviceExcerpt: String(parsed?.dmAdvice ?? '').slice(0, 400),
+    boundPacketSha256: evidence.digest.sha256,
+  });
+  record('answer-assertions', { results: answerBattery.results });
+  if (answerBattery.failed.length) {
+    failHard(`live answer assertions failed (${answerBattery.failed.length}/${answerBattery.results.length})`, { failed: answerBattery.failed });
+    await new Promise(() => {});
+  }
 }
 
 // ── Cleanup + verdict ───────────────────────────────────────────────────────
 try { engine.stopSilenceTimer(); } catch { /* best effort */ }
 try { db.close(); } catch { /* best effort */ }
 clearTimeout(watchdog);
-record('verdict', { pass: true, exitCode: 0 });
-console.log(`[verify:modes-live] PASS — artifact: ${artifactPath}`);
+record('verdict', { pass: true, exitCode: 0, mode: runMode });
+console.log(`[verify:modes-live] PASS (mode=${runMode}) — artifact: ${artifactPath}`);
 jsonl.end(() => process.exit(0));

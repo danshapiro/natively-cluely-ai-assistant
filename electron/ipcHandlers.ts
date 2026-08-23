@@ -5551,13 +5551,16 @@ export function initializeIpcHandlers(appState: AppState): void {
             return { success: false, error: 'pro_required' };
           }
         }
-        mgr.updateMode(id, updates);
+        // The channel resolves with the revisioned writer's structured result:
+        // a missing mode or failed template mutation must ack failure, never an
+        // unconditional success.
+        const result = mgr.updateMode(id, updates);
         // A templateType change replaces the mode's preset-derived settings
         // wholesale (prompts, trigger policy, dynamicActions). When the changed
         // mode is the ACTIVE one, refresh both live subsystems immediately —
         // the running detector/trigger config must not keep serving the old
         // preset until a mode switch or a new meeting.
-        if (updates.templateType !== undefined) {
+        if (result.success && updates.templateType !== undefined) {
           try { appState.getIntelligenceManager()?.reloadTriggerConfig?.(); } catch { /* non-fatal */ }
           try {
             const active = mgr.getActiveMode();
@@ -5566,7 +5569,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             }
           } catch { /* non-fatal — refresh must not break the update ack */ }
         }
-        return { success: true };
+        return result;
       } catch (e: any) {
         console.error('[IPC] modes:update error:', e);
         return { success: false, error: e.message };

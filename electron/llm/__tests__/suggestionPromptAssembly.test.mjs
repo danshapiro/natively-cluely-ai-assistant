@@ -34,6 +34,7 @@ function makeLLMHelper(calls) {
     fitContextForCurrentModel: text => text,
     thinkingBudgetForAnswerType: () => 0,
     canUseLocalFallback: async () => false,
+    resolvesToLocalProvider: async () => false,
     async *streamChat(...args) {
       calls.push(args);
       yield 'ok';

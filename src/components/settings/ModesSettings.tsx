@@ -442,20 +442,27 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         }
         try {
             const result = await API()?.modesResetToPreset?.(modeId, selectedMode.modeKind || selectedMode.templateType);
-            if (result?.success) {
-                // Reset rewrites the mode's complete saved settings AND its
-                // note-section rows; the selection effect keys on selectedModeId
-                // (unchanged) so it never re-fires. Re-drive the exact same
-                // full editor-state load a mode switch uses (prompts, trigger
-                // config, transcript policy, dynamic actions, validation
-                // warnings, note sections, documents) — fed with the fresh
-                // post-reset row — instead of the old partial inline reload
-                // (which never refreshed trigger config, warnings, or note
-                // sections, leaving stale state under the new preset).
-                await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
+            if (!result?.success) {
+                // Routine failures (e.g. pro_required) RESOLVE
+                // {success:false,error} instead of rejecting — the catch below
+                // never runs for them, so the result must be inspected and the
+                // failure surfaced on the inline error banner.
+                setError(result?.error ?? 'mode_reset_failed');
+                return;
             }
+            // Reset rewrites the mode's complete saved settings AND its
+            // note-section rows; the selection effect keys on selectedModeId
+            // (unchanged) so it never re-fires. Re-drive the exact same
+            // full editor-state load a mode switch uses (prompts, trigger
+            // config, transcript policy, dynamic actions, validation
+            // warnings, note sections, documents) — fed with the fresh
+            // post-reset row — instead of the old partial inline reload
+            // (which never refreshed trigger config, warnings, or note
+            // sections, leaving stale state under the new preset).
+            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
         } catch (e) {
             console.error('Failed to reset mode:', e);
+            setError(e instanceof Error ? e.message : 'mode_reset_failed');
         }
     };
 
@@ -473,32 +480,56 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleSetActive = async (id: string | null) => {
         try {
-            await window.electronAPI?.modesSetActive?.(id);
+            const result = await window.electronAPI?.modesSetActive?.(id);
+            if (!result?.success) {
+                // Activation failures resolve {success:false,error} (e.g.
+                // pro_required) rather than rejecting; surface them on the
+                // inline error banner instead of silently refetching.
+                setError(result?.error ?? 'mode_activation_failed');
+                return;
+            }
             await fetchModes();
         } catch (e) {
             console.error('Failed to set active mode:', e);
+            setError(e instanceof Error ? e.message : 'mode_activation_failed');
         }
     };
 
     const handleDeleteMode = async (id: string) => {
         try {
-            await window.electronAPI?.modesDelete?.(id);
+            const result = await window.electronAPI?.modesDelete?.(id);
+            if (!result?.success) {
+                // Delete failures resolve {success:false,error} (e.g.
+                // pro_required) rather than rejecting. A failed deletion must
+                // NOT deselect the still-existing mode — surface the failure.
+                setError(result?.error ?? 'mode_delete_failed');
+                return;
+            }
             await fetchModes();
             if (selectedModeId === id) {
                 setSelectedModeId(null);
             }
         } catch (e) {
             console.error('Failed to delete mode:', e);
+            setError(e instanceof Error ? e.message : 'mode_delete_failed');
         }
     };
 
     const handleSaveName = async () => {
         if (!selectedMode || !editName.trim()) return;
         try {
-            await window.electronAPI?.modesUpdate?.(selectedMode.id, { name: editName.trim() });
+            const result = await window.electronAPI?.modesUpdate?.(selectedMode.id, { name: editName.trim() });
+            if (!result?.success) {
+                // Rename failures resolve {success:false,error} rather than
+                // rejecting; surface them. The typed name stays in place so
+                // the user can retry after fixing the cause.
+                setError(result?.error ?? 'mode_rename_failed');
+                return;
+            }
             await fetchModes();
         } catch (e) {
             console.error('Failed to update mode name:', e);
+            setError(e instanceof Error ? e.message : 'mode_rename_failed');
         }
     };
 
@@ -515,9 +546,19 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             setError(flushErr instanceof Error ? flushErr.message : 'settings_save_failed');
             return;
         }
-        setEditTemplate(template);
+        // No optimistic selector move: editTemplate only changes after the
+        // mutation succeeds. The reload below feeds the fresh post-mutation
+        // row into loadModeState, which sets editTemplate from the persisted
+        // templateType — on failure the selector stays on the current template.
         try {
-            await window.electronAPI?.modesUpdate?.(modeId, { templateType: template });
+            const result = await window.electronAPI?.modesUpdate?.(modeId, { templateType: template });
+            if (!result?.success) {
+                // Template-update failures resolve {success:false,error}
+                // (e.g. pro_required) rather than rejecting; surface them on
+                // the inline error banner.
+                setError(result?.error ?? 'mode_template_update_failed');
+                return;
+            }
             // A template change replaces the mode's saved settings and
             // note-section rows wholesale; the selection effect never re-fires
             // for the same selectedModeId, so without this the editor keeps
@@ -527,6 +568,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
         } catch (e) {
             console.error('Failed to update template:', e);
+            setError(e instanceof Error ? e.message : 'mode_template_update_failed');
         }
     };
 
@@ -717,25 +759,37 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const handleAddSection = async () => {
         if (!selectedMode || !newSectionTitle.trim()) return;
         try {
-            await window.electronAPI?.modesAddNoteSection?.(selectedMode.id, newSectionTitle.trim(), newSectionDesc.trim());
+            const result = await window.electronAPI?.modesAddNoteSection?.(selectedMode.id, newSectionTitle.trim(), newSectionDesc.trim());
+            if (!result?.success) {
+                // Section-add failures resolve {success:false,error} rather
+                // than rejecting; surface them and keep the draft inputs.
+                setError(result?.error ?? 'note_section_add_failed');
+                return;
+            }
             const sections = await window.electronAPI?.modesGetNoteSections?.(selectedMode.id);
             setNoteSections((sections || []) as NoteSection[]);
             setNewSectionTitle('');
             setNewSectionDesc('');
         } catch (e) {
             console.error('Failed to add note section:', e);
+            setError(e instanceof Error ? e.message : 'note_section_add_failed');
         }
     };
 
     const handleDeleteSection = async (sectionId: string) => {
         try {
-            await window.electronAPI?.modesDeleteNoteSection?.(sectionId);
+            const result = await window.electronAPI?.modesDeleteNoteSection?.(sectionId);
+            if (!result?.success) {
+                setError(result?.error ?? 'note_section_delete_failed');
+                return;
+            }
             if (selectedMode) {
                 const sections = await window.electronAPI?.modesGetNoteSections?.(selectedMode.id);
                 setNoteSections((sections || []) as NoteSection[]);
             }
         } catch (e) {
             console.error('Failed to delete note section:', e);
+            setError(e instanceof Error ? e.message : 'note_section_delete_failed');
         }
     };
 

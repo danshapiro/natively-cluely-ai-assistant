@@ -181,6 +181,30 @@ describe('LLMHelper final-payload scope inference (additive)', () => {
     const deniedBracket = helper.getDeniedOutboundScopes('[RECENT ASSISTANT RESPONSES]\nEarlier', [], []);
     assert.ok(deniedBracket.includes('prior_assistant_responses'));
   });
+
+  // Production transcript formatting (SessionTracker.formatContextItems /
+  // getFormattedContextWithInterim) emits [INTERVIEWER]: / [ME]: /
+  // [ASSISTANT (PREVIOUS SUGGESTION)]: lines — the phone path forwards exactly
+  // this shape with an empty explicit-scope array, so marker recognition is
+  // the ONLY thing standing between a denial and a cloud leak.
+  test('production [INTERVIEWER]/[ME] transcript lines scope to transcript', () => {
+    const helper = makeHelperWithScopes({ transcript: false });
+    const payload = '[INTERVIEWER]: What excites you about inference?\n[ME]: Latency work at scale.';
+    const denied = helper.getDeniedOutboundScopes(payload, [], []);
+    assert.ok(denied.includes('transcript'), `production transcript markers must be recognized; denied=${denied.join(',') || '∅'}`);
+  });
+
+  test('production [ASSISTANT (PREVIOUS SUGGESTION)] lines scope to prior_assistant_responses', () => {
+    const helper = makeHelperWithScopes({ prior_assistant_responses: false });
+    const denied = helper.getDeniedOutboundScopes('[ASSISTANT (PREVIOUS SUGGESTION)]: Mention the KV cache work', [], []);
+    assert.ok(denied.includes('prior_assistant_responses'), `production prior-suggestion marker must be recognized; denied=${denied.join(',') || '∅'}`);
+  });
+
+  test('production markers are retained (not denied) when the corresponding scope is allowed', () => {
+    const helper = makeHelperWithScopes({ transcript: true, prior_assistant_responses: true });
+    const denied = helper.getDeniedOutboundScopes('[INTERVIEWER]: q\n[ME]: a\n[ASSISTANT (PREVIOUS SUGGESTION)]: s', [], []);
+    assert.deepEqual(denied, [], 'allowed production context must not be denied');
+  });
 });
 
 describe('generateMeetingSummary enforces the final outbound scope contract', () => {

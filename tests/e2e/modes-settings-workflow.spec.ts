@@ -68,6 +68,52 @@ const launcherPage = async (a: ElectronApplication): Promise<Page> => {
     throw new Error('launcher window (?window=launcher) never appeared');
 };
 
+// IPC mock/restore seam (main-process side). The launcher runs with
+// contextIsolation, so the contextBridge window.electronAPI object is
+// non-configurable and the only injection point is the ipcMain handler itself.
+// Handler REPLACEMENT must stash the original first: re-implementing the real
+// logic in app.evaluate is impossible because that scope has neither `require`
+// ("require is not defined") nor dynamic import() ("A dynamic import callback
+// was not specified") under the current build. ipcMain._invokeHandlers is
+// Electron's internal handler registry (present in the bundled Electron here);
+// stashing the registered fn before removeHandler lets restoreIpcHandler
+// re-register the GENUINE original (pro gate, mode broadcasts, detector
+// refresh — everything the app shipped).
+const mockIpcFailure = async (
+    a: ElectronApplication,
+    channel: string,
+    error: string,
+    delayMs = 0,
+): Promise<void> => {
+    await a.evaluate(
+        ({ ipcMain }, payload: { channel: string; error: string; delayMs: number }) => {
+            const anyIpc = ipcMain as any;
+            const stash: Record<string, any> = ((globalThis as any).__iagoE2eHandlerStash ??= {});
+            if (!(payload.channel in stash)) {
+                const orig = anyIpc._invokeHandlers?.get?.(payload.channel);
+                if (orig) stash[payload.channel] = orig;
+            }
+            ipcMain.removeHandler(payload.channel);
+            ipcMain.handle(payload.channel, async () => {
+                if (payload.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, payload.delayMs));
+                return { success: false, error: payload.error };
+            });
+        },
+        { channel, error, delayMs },
+    );
+};
+
+const restoreIpcHandler = async (a: ElectronApplication, channel: string): Promise<void> => {
+    await a.evaluate(
+        ({ ipcMain }, ch: string) => {
+            const stash: Record<string, any> = (globalThis as any).__iagoE2eHandlerStash ?? {};
+            ipcMain.removeHandler(ch);
+            if (stash[ch]) ipcMain.handle(ch, stash[ch]);
+        },
+        channel,
+    );
+};
+
 test.beforeAll(async () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-modes-'));
     fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ meetingDetectionEnabled: false }));
@@ -395,13 +441,10 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
     // keeps the failed save IN FLIGHT at click time (filling the User Prompt
     // flushes IMMEDIATELY, not just on the 800ms debounce), so
     // handleSelectMode's awaited flush observes the rejection deterministically.
-    await app.evaluate(({ ipcMain }) => {
-        ipcMain.removeHandler('modes:update-settings');
-        ipcMain.handle('modes:update-settings', async () => {
-            await new Promise((resolve) => setTimeout(resolve, 500));
-            return { success: false, error: 'simulated_disk_full' };
-        });
-    });
+    // The original handler is stashed so the finally below can restore the REAL
+    // one — later tests flush the requeued sentinel patch through it when they
+    // switch away from 'Curse of Strahd'.
+    await mockIpcFailure(app, 'modes:update-settings', 'simulated_disk_full', 500);
     try {
         await page.getByText('Curse of Strahd', { exact: true }).first().click();
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
@@ -419,20 +462,90 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
         await expect(page.getByText('simulated_disk_full').first()).toBeVisible({ timeout: 15000 });
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd');
     } finally {
-        // Restore a genuine handler delegating to the real ModesManager write
-        // path (dist-electron mirrors electron/; app.getAppPath() is the repo
-        // root that the app was launched from).
-        await app.evaluate(({ ipcMain, app: electronApp }) => {
-            ipcMain.removeHandler('modes:update-settings');
-            ipcMain.handle('modes:update-settings', async (_event: unknown, modeId: string, settings: unknown, expectedRevision?: number) => {
-                try {
-                    // eslint-disable-next-line @typescript-eslint/no-var-requires
-                    const { ModesManager } = require(require('path').join(electronApp.getAppPath(), 'dist-electron', 'electron', 'services', 'ModesManager.js'));
-                    return ModesManager.getInstance().updateModeSettings(modeId, settings, expectedRevision);
-                } catch (e: any) {
-                    return { success: false, error: e?.message ?? 'mode_settings_update_failed' };
-                }
-            });
-        });
+        // Restore the GENUINE original handler captured before the mock was
+        // installed. (The require()-based re-implementation this replaced was
+        // dead code: app.evaluate scope has no `require`, so the "restore"
+        // handler failed with `require is not defined` on every subsequent
+        // save — that only stayed hidden because no later test flushed a save
+        // through it.)
+        await restoreIpcHandler(app, 'modes:update-settings');
+    }
+});
+
+test('a failed mode deletion keeps the mode selected and surfaces the inline error', async () => {
+    // modes:delete RESOLVES {success:false,error} on routine failures (e.g.
+    // pro_required) — it does not reject — so the UI must inspect the result
+    // object. Mock at ipcMain (the contextBridge surface is non-configurable;
+    // see mockIpcFailure above for the stash-restore rationale).
+    await mockIpcFailure(app, 'modes:delete', 'simulated_delete_blocked');
+    try {
+        // Select the duplicate (a disposable copy of 'Curse of Strahd').
+        await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy', { timeout: 15000 });
+
+        await page.getByRole('button', { name: 'Delete this mode' }).click();
+
+        // The structured failure must surface on the shared inline error
+        // surface inside the open editor panel.
+        await expect(page.getByText('simulated_delete_blocked').first()).toBeVisible({ timeout: 15000 });
+        // The still-existing mode must remain selected in the editor...
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy');
+        // ...and in the sidebar list...
+        await expect(page.getByText('Curse of Strahd Copy', { exact: true }).first()).toBeVisible();
+        // ...and must still exist in the persisted mode list.
+        const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+        expect(modes.some((m: any) => m.id === duplicateModeId)).toBe(true);
+    } finally {
+        await restoreIpcHandler(app, 'modes:delete');
+    }
+});
+
+test('a failed activation surfaces the inline error and does not activate the mode', async () => {
+    await mockIpcFailure(app, 'modes:set-active', 'simulated_activation_blocked');
+    try {
+        // Cycle the selection through another mode so the panel reloads and any
+        // stale banner from the previous test clears, then re-select the copy.
+        await page.getByText('Looking for work', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+        await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy', { timeout: 15000 });
+
+        await page.getByRole('button', { name: 'Set Active', exact: true }).click();
+
+        await expect(page.getByText('simulated_activation_blocked').first()).toBeVisible({ timeout: 15000 });
+        const active = await page.evaluate(() => (window as any).electronAPI.modesGetActive());
+        expect(active?.id ?? null).not.toBe(duplicateModeId);
+    } finally {
+        await restoreIpcHandler(app, 'modes:set-active');
+    }
+});
+
+test('a failed template change keeps the selector on the current template and surfaces the inline error', async () => {
+    await mockIpcFailure(app, 'modes:update', 'simulated_template_blocked');
+    try {
+        await page.getByText('Curse of Strahd', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+
+        const beforeModes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+        const templateBefore = beforeModes.find((m: any) => m.id === createdModeId)?.templateType;
+        expect(templateBefore).toBeTruthy();
+
+        // Click a DIFFERENT template tile. The grid tiles share labels with the
+        // sidebar mode rows, so scope to the template grid container.
+        const recruitingTile = page.locator('div.grid.grid-cols-2').getByRole('button', { name: 'Recruiting' });
+        await recruitingTile.click();
+
+        // The structured failure must surface on the shared inline error
+        // surface; without a result check the UI treats the resolved
+        // {success:false} as success and reloads unchanged state.
+        await expect(page.getByText('simulated_template_blocked').first()).toBeVisible({ timeout: 15000 });
+        // The selector must not optimistically move to Recruiting: the tile
+        // never gains the active styling...
+        await expect(recruitingTile).not.toHaveClass(/bg-bg-item-active/);
+        // ...and the persisted template type is untouched.
+        const afterModes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+        expect(afterModes.find((m: any) => m.id === createdModeId)?.templateType).toBe(templateBefore);
+    } finally {
+        await restoreIpcHandler(app, 'modes:update');
     }
 });

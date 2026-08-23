@@ -341,4 +341,33 @@ describe('ModePresetService regression coverage', () => {
     assert.deepEqual(service.getRuntimeSnapshot(mode.id).summarySections.map(s => s.title), presetTitles,
       'the runtime snapshot must re-resolve to the preset sections after reset');
   });
+
+  test('applyLegacyModeUpdate surfaces a note-section replace failure on template change instead of reporting success', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' });
+    // The mode-row mutation itself succeeds; the note-section replace fails.
+    // Under the swallowed-void contract this returned {success:true}, leaving a
+    // half-applied template change that reported success.
+    db.deleteAllNoteSections = () => ({ success: false, error: 'section_delete_boom' });
+
+    const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'sales' });
+
+    assert.equal(result?.success, false, 'a failed note-section replace must surface as a structured failure');
+    assert.equal(result?.error, 'section_delete_boom');
+    assert.equal(db.mutations.length, 1, 'the mode-row mutation legitimately landed — the failure is the section rewrite');
+  });
+
+  test('resetToPreset surfaces a note-section add failure instead of reporting success', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' });
+    db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
+
+    const result = service.resetToPreset(mode.id);
+
+    assert.equal(result?.success, false, 'reset with a failed note-section rewrite must be a visible failure');
+    assert.equal(result?.error, 'section_add_boom');
+    assert.equal(db.mutations.length, 1, 'the mode-row mutation legitimately landed — the failure is the section rewrite');
+  });
 });
