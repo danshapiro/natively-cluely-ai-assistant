@@ -432,10 +432,16 @@ class FixtureModeDb {
     `).run(preset.id, preset.version, preset.modeKind, preset.label, preset.description, preset.icon, preset.category, preset.settingsJson, preset.isFactory ? 1 : 0);
   }
 
+  // Mirrors DatabaseManager.applyModeSettingsMutation EXACTLY, including its
+  // three-state preset identity: undefined omits the preset_id assignment
+  // (durable column untouched), explicit null clears, a value sets. Fidelity
+  // is proven against the real writer by
+  // ModePresetIdentityPersistence.test.mjs.
   applyModeSettingsMutation(params) {
     const existing = this.db.prepare('SELECT settings_revision FROM modes WHERE id = ?').get(params.modeId);
     if (!existing) return { success: false, error: 'mode_not_found' };
     const nextRevision = Number(existing.settings_revision ?? 0) + 1;
+    const presetIdSpecified = params.presetId !== undefined;
     this.db.prepare(`
       UPDATE modes
       SET
@@ -446,7 +452,7 @@ class FixtureModeDb {
         name = COALESCE(?, name),
         description = COALESCE(?, description),
         icon = COALESCE(?, icon),
-        preset_id = ?,
+        ${presetIdSpecified ? 'preset_id = ?,' : ''}
         preset_version = COALESCE(?, preset_version),
         updated_at = datetime('now'),
         settings_revision = ?
@@ -459,7 +465,7 @@ class FixtureModeDb {
       params.name ?? null,
       params.description ?? null,
       params.icon ?? null,
-      params.presetId ?? null,
+      ...(presetIdSpecified ? [params.presetId ?? null] : []),
       params.presetVersion ?? null,
       nextRevision,
       params.modeId,

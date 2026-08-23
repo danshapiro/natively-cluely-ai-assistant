@@ -1294,6 +1294,27 @@ export class DatabaseManager {
         }
     }
 
+    /**
+     * The revisioned settings writer. Every ordinary column uses COALESCE
+     * (undefined → keep the stored value); preset identity is THREE-STATE:
+     *
+     *   - presetId === undefined → the preset_id assignment is omitted from the
+     *     UPDATE entirely, so the durable column is left UNTOUCHED. Ordinary
+     *     settings edits (ModePresetService.updateSettings, rename/description/
+     *     prompt-only applyLegacyModeUpdate calls) never carry preset identity
+     *     and must not erase it — an unconditional `preset_id = ?` turned that
+     *     omission into NULL and reclassified the row user-owned.
+     *   - presetId === null → explicit clear. Only deliberate normalizations do
+     *     this: ModePresetService.ensureSeeded's repair arm writes `null` for
+     *     rows classifyLegacyModeRow marks user-owned (a user row must not
+     *     keep claiming factory builtin identity).
+     *   - presetId === string → explicit set. Template changes, preset resets,
+     *     and ensureSeeded's builtin repair arm re-point the identity.
+     *
+     * (Creation-time identity is a separate literal path — createMode /
+     * importMode / duplicateModeWithDocuments — and duplicates are always
+     * inserted preset-unlinked per the plan's copy rules.)
+     */
     public applyModeSettingsMutation(params: {
         modeId: string;
         settingsJson: string;
@@ -1316,6 +1337,9 @@ export class DatabaseManager {
                 return { success: false, conflict: true, revision: currentRevision };
             }
             const nextRevision = currentRevision + 1;
+            // Three-state preset identity: undefined omits the assignment (the
+            // stored column survives verbatim); null binds an explicit clear.
+            const presetIdSpecified = params.presetId !== undefined;
             const tx = this.db.transaction(() => {
                 this.db!.prepare(`
                     UPDATE modes
@@ -1327,7 +1351,7 @@ export class DatabaseManager {
                         name = COALESCE(?, name),
                         description = COALESCE(?, description),
                         icon = COALESCE(?, icon),
-                        preset_id = ?,
+                        ${presetIdSpecified ? 'preset_id = ?,' : ''}
                         preset_version = COALESCE(?, preset_version),
                         updated_at = datetime('now'),
                         settings_revision = ?
@@ -1340,7 +1364,7 @@ export class DatabaseManager {
                     params.name ?? null,
                     params.description ?? null,
                     params.icon ?? null,
-                    params.presetId ?? null,
+                    ...(presetIdSpecified ? [params.presetId ?? null] : []),
                     params.presetVersion ?? null,
                     nextRevision,
                     params.modeId,

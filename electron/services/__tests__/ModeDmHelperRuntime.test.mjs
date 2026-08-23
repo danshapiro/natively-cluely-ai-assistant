@@ -5,12 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const plannerPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/AnswerPlanner.js');
-const classifierPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modeUserPromptClassifier.js');
+const retrieverPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModeContextRetriever.js');
 const routerPath = path.resolve(__dirname, '../../../dist-electron/electron/intelligence/ContextRouter.js');
 const modeProfilesPath = path.resolve(__dirname, '../../../dist-electron/electron/llm/modeProfiles.js');
 
 const planner = await import(pathToFileURL(plannerPath).href);
-const classifier = await import(pathToFileURL(classifierPath).href);
+const retriever = await import(pathToFileURL(retrieverPath).href);
 const router = await import(pathToFileURL(routerPath).href);
 const modeProfiles = await import(pathToFileURL(modeProfilesPath).href);
 
@@ -42,14 +42,43 @@ describe('D&D DM Helper runtime routing', () => {
     assert.match(plan.responseTemplate, /Dungeon Master/);
   });
 
-  test('DM advice may include campaign-secret user-prompt context while coding remains forbidden', () => {
-    const classified = classifier.classifyModeUserPrompt('Do not reveal the villain yet. Secret chapel password is DUSK.');
-    const dm = classifier.selectModeUserPromptForAnswer(classified, 'dm_advice_answer');
-    const coding = classifier.selectModeUserPromptForAnswer(classified, 'coding_question_answer');
+  test('campaign-secret DM instructions face no topic gate; route policy alone governs user_prompt', () => {
+    // The modeUserPromptClassifier (renamed customContextClassifier) was removed
+    // per docs/plans/2026-07-04-modes-profile-unification.md ("remove
+    // customContextClassifier and negotiation sensitivity scoping"). No
+    // answer-type topic/sensitivity scoping of user-authored mode prompts may
+    // remain — deleted reachable surface, not bypassed code.
+    assert.equal(typeof retriever.scopeModePromptTextForAnswer, 'undefined',
+      'scopeModePromptTextForAnswer must not exist: user-authored mode prompts compose without topic gating');
 
-    assert.equal(dm.included.length, 1);
-    assert.match(dm.included[0].text, /villain/);
-    assert.equal(coding.included.length, 0);
+    // 'Do not reveal the villain yet. Secret chapel password is DUSK.' is
+    // exactly the text the retired classifier tagged "sensitive". With no
+    // content gate left, campaign-secret instructions reach DM answers because
+    // the dm_advice plan REQUIRES the user_prompt layer...
+    const dmPlan = planner.planAnswer({
+      question: 'The players found the chapel door and seem stuck. What should I do?',
+      source: 'what_to_answer',
+      activeMode: dmActiveModeInfo,
+    });
+    assert.equal(dmPlan.answerType, 'dm_advice_answer');
+    assert.ok(dmPlan.requiredContextLayers.includes('user_prompt'),
+      'dm_advice_answer must require user_prompt so mode instructions (secrets included) compose');
+    assert.ok(!dmPlan.forbiddenContextLayers.includes('user_prompt'),
+      'dm_advice_answer must not forbid user_prompt');
+
+    // ...while route-level leak invariants are untouched: an explicit coding
+    // question — even inside a DM mode — still forbids user_prompt + documents
+    // (plan's own contract; ModeProfiles W1-6).
+    const codingPlan = planner.planAnswer({
+      question: 'write a SQL query to find duplicate emails',
+      source: 'what_to_answer',
+      speakerPerspective: 'interviewer',
+      activeMode: dmActiveModeInfo,
+    });
+    assert.ok(['coding_question_answer', 'dsa_question_answer'].includes(codingPlan.answerType),
+      `expected a coding answer type, got ${codingPlan.answerType}`);
+    assert.ok(codingPlan.forbiddenContextLayers.includes('user_prompt'));
+    assert.ok(codingPlan.forbiddenContextLayers.includes('documents'));
   });
 
   test('context router exposes a dm_advice answer contract', () => {

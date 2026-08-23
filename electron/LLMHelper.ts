@@ -1722,7 +1722,15 @@ export class LLMHelper {
    */
   private async generateContent(contents: any[], modelIdOverride?: string): Promise<string> {
     if (!this.client) throw new Error("Gemini client not initialized")
-    this.assertOutboundScopes('gemini', JSON.stringify(contents));
+    // The legacy non-streaming vision callers embed image bytes as inlineData
+    // parts inside `contents` instead of passing imagePaths, so scopesForPayload
+    // never saw the screenshots scope (round-13 bypass). Declare it from the
+    // observable payload itself: any inlineData/inline_data part — top-level or
+    // nested under a role entry — is screenshot material for scope purposes.
+    const carriesImageBytes = Array.isArray(contents) && contents.some(part =>
+      part?.inlineData || part?.inline_data ||
+      (Array.isArray(part?.parts) && part.parts.some((p: any) => p?.inlineData || p?.inline_data)));
+    this.assertOutboundScopes('gemini', JSON.stringify(contents), undefined, carriesImageBytes ? ['screenshots'] : []);
 
     const targetModel = modelIdOverride || this.geminiModel;
     console.log(`[LLMHelper] Calling ${targetModel}...`)
@@ -3042,6 +3050,11 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   private async generateWithClaude(userMessage: string, systemPrompt?: string, imagePaths?: string[], modelId?: string): Promise<string> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.claudeClient) throw new Error("Claude client not initialized");
+    // Final outbound scope guard — same hard boundary as streamWithClaudeMultimodal
+    // and every other provider transport: a denied data-scope layer (e.g.
+    // screenshots) hard-fails HERE (ProviderScopeError) instead of leaking to
+    // the cloud (round 13).
+    this.assertOutboundScopes('claude', userMessage, imagePaths);
 
     await this.rateLimiters.claude.acquire();
 
@@ -3295,6 +3308,11 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    */
   private async generateWithGroqMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string): Promise<string> {
     if (!this.groqClient) throw new Error("Groq client not initialized");
+    // Final outbound scope guard — same hard boundary as streamWithGroqMultimodal
+    // and every other provider transport: a denied data-scope layer (e.g.
+    // screenshots) hard-fails HERE (ProviderScopeError) instead of leaking to
+    // the cloud (round 13).
+    this.assertOutboundScopes('groq', userMessage, imagePaths);
 
     await this.rateLimiters.groq.acquire();
 
@@ -3339,6 +3357,30 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   private async generateWithVisionFallback(systemPrompt: string, userPrompt: string, imagePaths: string[] = []): Promise<string> {
     type ProviderAttempt = { name: string; execute: () => Promise<string> };
     const isMultimodal = imagePaths.length > 0;
+
+    // ──────────────────────────────────────────────────────────────────
+    // Outbound scope routing — same contract as the streaming/chat paths
+    // (round 13): a screenshots-bearing payload with the screenshots scope
+    // denied must NEVER egress to a cloud provider. Route to the local Ollama
+    // escape when reachable (identical local-Ollama exception semantics as
+    // _streamChatInner / chatWithGemini); otherwise hard-fail with
+    // ProviderScopeError instead of silently dispatching to the cloud tiers
+    // below. The per-wrapper assertOutboundScopes guards further down remain
+    // as defense-in-depth for every rung of the tier rotation.
+    // ──────────────────────────────────────────────────────────────────
+    if (isMultimodal) {
+      const combinedOutbound = `${systemPrompt}\n\n${userPrompt}`;
+      const deniedOutboundScopes = this.getDeniedOutboundScopes(combinedOutbound, imagePaths);
+      if (deniedOutboundScopes.includes('screenshots')) {
+        const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable(true);
+        if (ollamaAvailable) {
+          this.logScopeFallback('screenshots', 'routing');
+          return await this.callOllama(combinedOutbound, imagePaths);
+        }
+        console.warn('[ScopeFallback] screenshots denied for cloud; Ollama unavailable — refusing cloud dispatch');
+        throw new ProviderScopeError('vision_fallback', deniedOutboundScopes);
+      }
+    }
 
     // Helper: build a provider attempt for a given family + model ID
     const buildProviderForFamily = (family: ModelFamily, modelId: string): ProviderAttempt | null => {

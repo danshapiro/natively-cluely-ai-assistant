@@ -82,10 +82,16 @@ test('buildSummarySafeModeContextBlock returns the mode user prompt only when do
   }
 });
 
-test('buildSummarySafeModeContextBlock DROPS sensitive user-prompt content (salary) from the summary', async () => {
-  // The summary path is not a sales answer type; a salary/comp chunk in the
-  // mode's user prompt must not land in a stored meeting summary, while a
-  // benign chunk in the same blob is preserved.
+test('buildSummarySafeModeContextBlock includes the mode user prompt verbatim (no topic/sensitivity filtering)', async () => {
+  // Plan contract (docs/plans/2026-07-04-modes-profile-unification.md):
+  // ModeContextRetriever must "remove `customContextClassifier` and negotiation
+  // sensitivity scoping", and user-authored mode prompts "are added as ordered
+  // context blocks" — content of the user prompt must compose additively into
+  // summary/answer contexts. Summary safety comes from the provider data-scope
+  // contract in generateMeetingSummary (post_call_summary + final-payload scope
+  // inference), never from silently omitting user-authored mode instructions by
+  // topic. A comp-style line in the saved user prompt must therefore reach the
+  // summary context block verbatim, like any other line.
   const distPath = path.resolve(__dirname, '../../../dist-electron/electron/services/ModesManager.js');
   const url = (await import('node:url')).pathToFileURL(distPath).href;
   const mod = await import(url);
@@ -96,7 +102,7 @@ test('buildSummarySafeModeContextBlock DROPS sensitive user-prompt content (sala
     id: FAKE_MODE_ID,
     name: 'Fake Sensitive',
     templateType: 'recruiting',
-    // Two chunks: one benign style note, one sensitive salary line.
+    // Two chunks: one style note, one comp note the retired classifier used to drop.
     userPrompt: 'Keep answers concise and structured.\n\nMy current CTC is 30 LPA and target is 45 LPA.',
     isCustom: true,
     createdAt: Date.now(),
@@ -105,8 +111,6 @@ test('buildSummarySafeModeContextBlock DROPS sensitive user-prompt content (sala
     isActive: false,
   };
 
-  // Task 5 note: legacy `getReferenceFiles` stub removed with the reference-
-  // file surface cutover; the summary path has not read it since Task 3.
   const originalGetModes = mgr.getModes.bind(mgr);
   mgr.getModes = () => [fakeMode];
 
@@ -116,8 +120,9 @@ test('buildSummarySafeModeContextBlock DROPS sensitive user-prompt content (sala
       transcript: 'short transcript',
       includeDocumentSnippets: false,
     });
-    assert.ok(summary.includes('concise and structured'), 'benign user-prompt chunk must be preserved');
-    assert.ok(!/30 LPA|45 LPA|CTC/.test(summary), 'sensitive salary chunk must be dropped from the summary');
+    assert.ok(summary.includes('concise and structured'), 'style chunk must be present');
+    assert.ok(/My current CTC is 30 LPA and target is 45 LPA\./.test(summary),
+      'the full user-authored mode prompt must reach summary composition — silent topic-based omission is the retired negotiation-scoping behavior');
   } finally {
     mgr.getModes = originalGetModes;
   }

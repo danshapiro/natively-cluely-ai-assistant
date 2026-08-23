@@ -64,12 +64,15 @@ test('routeLLMProviders keeps providers available when scopes are allowed', asyn
 test('LLMHelper guards every outbound provider with assertOutboundScopes', () => {
   const src = read('electron/LLMHelper.ts');
 
+  // NOTE: the 'iago' (SaaS proxy) provider row was removed — that provider was
+  // deleted as dead code in 73c6e13 ("remove dead SaaS service tier"), so a
+  // guard assertion for it was a false stale reference.
+
   for (const guardSite of [
     "this.assertOutboundScopes('groq'",
     "this.assertOutboundScopes('openai'",
     "this.assertOutboundScopes('claude'",
     "this.assertOutboundScopes('gemini'",
-    "this.assertOutboundScopes('iago'",
     "this.assertOutboundScopes('custom_curl'",
     "this.assertOutboundScopes('custom_provider'",
   ]) {
@@ -80,8 +83,61 @@ test('LLMHelper guards every outbound provider with assertOutboundScopes', () =>
 test('LLMHelper passes data scopes and policy to routeLLMProviders for fallback rotation', () => {
   const src = read('electron/LLMHelper.ts');
 
-  assert.match(src, /dataScopes: outboundScopes/);
+  // Round-8/9 renamed `outboundScopes` → `cloudOutboundScopes`: the router is
+  // given the scopes of the STRIPPED packet that will actually egress (see the
+  // comment block at the call site and ManualScopeMixedGroundingNonStreaming).
+  assert.match(src, /dataScopes: cloudOutboundScopes/);
   assert.match(src, /scopePolicy,/);
+});
+
+// Round-13 (CRITICAL): the plain-text scan above passed while the legacy
+// non-streaming vision fallback (generateWithVisionFallback — rolling script /
+// image-analysis IPC) still leaked denied screenshots: the Gemini rungs never
+// declared the screenshots scope and the Claude/Groq multimodal wrappers had
+// no guard at all. Pin the guard INSIDE each specific wrapper body (the guard
+// sits in the first few lines, before the transport call). The behavioral
+// twin is electron/llm/__tests__/VisionFallbackScopeBoundary.test.mjs.
+test('legacy non-streaming vision fallback wrappers each carry a final outbound scope guard (round 13)', () => {
+  const src = read('electron/LLMHelper.ts');
+
+  // The guard must appear in the head of each wrapper, before any transport
+  // call — hence a bounded window after the signature, not a file-wide match.
+  const head = (signature, windowChars = 700) => {
+    const idx = src.indexOf(signature);
+    assert.ok(idx >= 0, `LLMHelper missing ${signature}`);
+    return src.slice(idx, idx + windowChars);
+  };
+
+  assert.match(
+    head('private async generateWithClaude('),
+    /this\.assertOutboundScopes\('claude', userMessage, imagePaths\)/,
+    'generateWithClaude must assert outbound scopes with imagePaths before dispatch',
+  );
+  assert.match(
+    head('private async generateWithGroqMultimodal('),
+    /this\.assertOutboundScopes\('groq', userMessage, imagePaths\)/,
+    'generateWithGroqMultimodal must assert outbound scopes with imagePaths before dispatch',
+  );
+  assert.match(
+    head('private async generateContent(', 1100),
+    /this\.assertOutboundScopes\('gemini', JSON\.stringify\(contents\), undefined, .*\['screenshots'\].*\)/s,
+    'generateContent must declare the screenshots scope from observable inline image bytes in `contents`',
+  );
+  assert.match(
+    head('private async generateWithVisionFallback(', 2600),
+    /deniedOutboundScopes\.includes\('screenshots'\)/,
+    'generateWithVisionFallback must consult the policy for screenshots BEFORE the cloud tier rotation',
+  );
+  assert.match(
+    head('private async generateWithVisionFallback(', 2600),
+    /throw new ProviderScopeError\('vision_fallback', deniedOutboundScopes\)/,
+    'screenshots denied + no local route must hard-fail (ProviderScopeError), never dispatch',
+  );
+  assert.match(
+    head('private async generateWithVisionFallback(', 2600),
+    /return await this\.callOllama\(combinedOutbound, imagePaths\)/,
+    'screenshots denied + reachable local Ollama must route the full payload locally',
+  );
 });
 
 test('Embedding provider resolver fails closed when embeddings scope is denied', () => {

@@ -62,6 +62,12 @@ function makeDb() {
       if (params.name !== undefined) mode.name = params.name;
       if (params.description !== undefined) mode.description = params.description;
       if (params.icon !== undefined) mode.icon = params.icon;
+      // Mirrors the production writer's three-state preset identity:
+      // undefined leaves the durable column UNTOUCHED, explicit null clears,
+      // a value sets. This fake previously promised that semantic while the
+      // real writer unconditionally wrote NULL — ModePresetIdentityPersistence
+      // .test.mjs now drives the REAL DatabaseManager so a production
+      // regression here fails against the real SQL, not just this model.
       if (params.presetId !== undefined) mode.preset_id = params.presetId;
       if (params.presetVersion !== undefined) mode.preset_version = params.presetVersion;
       mode.settings_revision = Number(mode.settings_revision ?? 0) + 1;

@@ -1,20 +1,9 @@
 import * as crypto from 'crypto';
 import { DatabaseManager } from '../db/DatabaseManager';
-import { ModeContextRetriever, scopeModePromptTextForAnswer } from './ModeContextRetriever';
+import { ModeContextRetriever } from './ModeContextRetriever';
 import type { EmbeddingPipeline } from '../rag/EmbeddingPipeline';
 import type { ModeRetrievedContext } from './modes/ModeHybridRetriever';
-import type { AnswerType } from '../llm/AnswerPlanner';
 import type { ActiveModeInfo } from '../llm/modeProfiles';
-
-/**
- * Drop sensitive (salary/pricing/strategy) chunks from a raw mode user-prompt
- * blob for a non-negotiation context. Used by the summary path so sensitive
- * notes don't end up in a stored meeting summary. Returns the original blob
- * unchanged when there is nothing sensitive.
- */
-function dropSensitiveModePromptText(raw: string, answerType: AnswerType = 'general_meeting_answer'): string {
-    return scopeModePromptTextForAnswer(raw, answerType);
-}
 import {
     buildPinnedModeDocumentsBlock,
 } from './modes/ModeDocumentPrompt';
@@ -917,11 +906,13 @@ export class ModesManager {
 
         const parts: string[] = [];
 
-        // Summary path is non-negotiation by nature — drop sensitive user-prompt
-        // chunks (salary/pricing/strategy) so they can't land in a stored summary.
-        const summaryUserPrompt = dropSensitiveModePromptText(mode.userPrompt);
-        if (summaryUserPrompt) {
-            parts.push(buildActiveModeUserPromptBlock(summaryUserPrompt));
+        // The mode's saved user prompt composes verbatim as a guarded untrusted
+        // block. No topic/sensitivity scoping: the classifier-based negotiation
+        // scoping was removed per the modes/profile unification plan; summary
+        // safety comes from the provider data-scope contract enforced by
+        // LLMHelper.generateMeetingSummary on the final outbound payload.
+        if (mode.userPrompt?.trim()) {
+            parts.push(buildActiveModeUserPromptBlock(mode.userPrompt.trim()));
         }
 
         const includeDocumentSnippets = options?.includeDocumentSnippets !== false;

@@ -7,35 +7,6 @@ import { sanitizePromptEvidenceText, sanitizePromptEvidenceMetadata } from './co
 import { VectorStore } from '../rag/VectorStore';
 import { EmbeddingPipeline } from '../rag/EmbeddingPipeline';
 import { DatabaseManager } from '../db/DatabaseManager';
-// Imported from the leaf module (not the ../llm barrel) to avoid a require cycle.
-import { classifyModeUserPrompt, selectModeUserPromptForAnswer } from '../llm/modeUserPromptClassifier';
-import type { AnswerType } from '../llm/AnswerPlanner';
-
-/**
- * Gate a raw user-authored context blob by answer type (Phase 3). Returns only
- * the chunks the answer type may see — sensitive chunks (salary/pricing/private
- * strategy) are dropped unless the answer is a sales or DM-advice answer (see
- * SENSITIVE_ALLOWED_TYPES in modeUserPromptClassifier.ts). When `answerType` is
- * undefined the full blob is returned unchanged (backward compatible). Returns
- * `{ text, sensitiveDropped }` so the caller can record safety telemetry.
- */
-function scopeUserPromptText(raw: string, answerType?: AnswerType): { text: string; sensitiveDropped: boolean } {
-    const trimmed = raw.trim();
-    if (!trimmed || !answerType) return { text: trimmed, sensitiveDropped: false };
-    const classified = classifyModeUserPrompt(trimmed);
-    const selection = selectModeUserPromptForAnswer(classified, answerType);
-    const sensitiveDropped = classified.sensitive.length > 0 && !selection.sensitiveIncluded;
-    return { text: selection.included.map(c => c.text).join('\n'), sensitiveDropped };
-}
-
-/**
- * Answer-type scoping for a mode's saved user-authored prompt text (pinned and
- * summary paths). Keeps the classifier behind the retrieval boundary so mode
- * manager code never names the legacy classifier module directly.
- */
-export function scopeModePromptTextForAnswer(raw: string, answerType?: AnswerType): string {
-    return scopeUserPromptText(raw, answerType).text;
-}
 
 /**
  * A single mode document presented to prompt assembly. Task 3: the only

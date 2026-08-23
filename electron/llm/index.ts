@@ -95,14 +95,6 @@ export type { Verdict, VerificationOutcome, VerifyLanguage, TestCase, RunResult,
 export { extractVerificationSpec, parseProblemExamples, extractCodeBlock } from "./codeVerification/extractTests";
 export { buildContextRoute, isLayerAllowed, summarizeContextRoute } from "./contextRoute";
 export type { ContextRoute, ContextRouteLayer } from "./contextRoute";
-export {
-    classifyModeUserPrompt,
-    splitModeUserPromptChunks,
-    selectModeUserPromptForAnswer,
-    buildScopedModeUserPrompt,
-    summarizeModeUserPromptSelection,
-} from "./modeUserPromptClassifier";
-export type { ModeUserPromptCategory, ModeUserPromptChunk, ClassifiedModeUserPrompt, ModeUserPromptSelection } from "./modeUserPromptClassifier";
 export { routeLLMProviders } from "./ProviderRouter";
 export type { LLMProviderId, ProviderAttempt, ProviderAttemptStatus, ProviderAvailabilityState, ProviderCapability, ProviderModelState, ProviderRouteOptions, ProviderUnavailableReason } from "./ProviderRouter";
 export { MODE_CONFIGS } from "./types";
