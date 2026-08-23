@@ -465,11 +465,23 @@ export class LLMHelper {
     const out: string[] = [];
     let keepingTurn = false;
     let blockKeep: boolean | null = null; // null = outside any tagged block
-    const anyCloseRe = /<\/[a-z_]+\s*>/i;
+    // Tag-matching retention (round 9): a block ends at ITS OWN matching
+    // closing tag, not at the first closing tag of any name — mode prompt
+    // blocks (</text>, </mode_prompt_guard>) and production pinned-document
+    // blocks (</document>) nest interior closing tags, so a blanket
+    // first-close-tag rule ended retention early and dropped the OUTER
+    // closing tag, shipping malformed unbalanced grounding boundaries.
+    // Same-tag nesting is tracked with a depth counter.
+    let blockTag = '';
+    let blockDepth = 0;
+    const opensFor = (line: string, tag: string) => (line.match(new RegExp(`<${tag}(?=[\\s/>])`, 'gi')) || []).length;
+    const closesFor = (line: string, tag: string) => (line.match(new RegExp(`</${tag}\\s*>`, 'gi')) || []).length;
+    const closeBlock = () => { blockKeep = null; blockTag = ''; blockDepth = 0; };
     for (const line of text.split('\n')) {
       if (blockKeep !== null) {
         if (blockKeep) out.push(line);
-        if (anyCloseRe.test(line)) blockKeep = null;
+        blockDepth += opensFor(line, blockTag) - closesFor(line, blockTag);
+        if (blockDepth <= 0) closeBlock();
         continue;
       }
       const labelScope = this.labelLineScope(line);
@@ -481,10 +493,12 @@ export class LLMHelper {
       const open = line.match(/^\s*<([a-z_]+)\b/i);
       if (open) {
         keepingTurn = false;
-        const scope = this.scopeForContextTag(open[1].toLowerCase());
+        const tagName = open[1].toLowerCase();
+        const scope = this.scopeForContextTag(tagName);
         blockKeep = !scope || !denied.has(scope);
         if (blockKeep) out.push(line);
-        if (new RegExp(`</${open[1]}\\s*>`, 'i').test(line)) blockKeep = null;
+        blockDepth = opensFor(line, tagName) - closesFor(line, tagName);
+        if (blockDepth <= 0) closeBlock(); else blockTag = tagName;
         continue;
       }
       // Unlabeled, non-tag line: keep only as a continuation of a retained turn.
@@ -1206,9 +1220,16 @@ export class LLMHelper {
    *     <intent_and_shape>, <screen_direct_vision_instruction>. They assemble
    *     BEFORE the mode blocks, so an equal-priority gap drainer deletes the
    *     answer contract FIRST in production packets.
-   *   - The question being answered: the manual `USER QUESTION:` tail. A
+   *   - The question being answered (round 9): production packets carry it in
+   *     TWO shapes. The streaming path composes
+   *     `CONTEXT:\n…\n\nUSER:\n<question>` and passes the question segment
+   *     EXPLICITLY as `protectedQuestion` (a byte-exact suffix — positional,
+   *     never marker-matched, so transcript text reading `USER:` cannot
+   *     hijack the protected tail). WhatToAnswer packets carry the question
+   *     as the FINAL utterance inside the last <live_transcript> block; that
+   *     utterance is protected in place (with the block's closing tag). A
    *     request that ships mode material with neither its answer contract nor
-   *     its question is never valid.
+   *     its question is never valid: it fails visibly instead.
    *
    * Only genuinely shrinkable layers drain — transcript gaps, retrieved
    * snippets, screen/DOM evidence — oldest lines first. Protected blocks
@@ -1222,23 +1243,36 @@ export class LLMHelper {
    * isPinnedDocumentBudgetError) naming the oversized protected layers —
    * instead of silently shipping cut mandatory material to the provider.
    */
-  private fitOllamaUserContent(userContent: string, systemPrompt: string, ollamaModel: string): string {
+  private fitOllamaUserContent(userContent: string, systemPrompt: string, ollamaModel: string, protectedQuestion?: string): string {
     const maxCtx = getModelCapabilities(ollamaModel, true).maxContextTokens;
     const fits = (s: string) => estimateTokens(systemPrompt) + estimateTokens(s) + 2000 <= maxCtx;
     if (fits(userContent)) return userContent;
     console.warn('[Ollama] context overflow', { model: ollamaModel, total: estimateTokens(systemPrompt) + estimateTokens(userContent) + 2000, max: maxCtx });
 
-    // Split off the question being answered: the manual path composes
-    // `CONTEXT:\n...\n\nUSER QUESTION:\n<question>`. The question is protected
-    // alongside the mandatory blocks — but it must not be pattern-matched as
-    // an XML block below (a transcript line could contain the marker), so it
-    // is removed before partitioning and re-appended as a protected segment.
+    // Split off the question being answered. Preferred (round 9): the caller
+    // passes the question segment EXPLICITLY as a byte-exact suffix of the
+    // payload — positional and unspoofable by transcript text, since it is
+    // never marker-matched inside the content. Fallback (round 8): the manual
+    // path composes `CONTEXT:\n...\n\nUSER QUESTION:\n<question>`; the
+    // app-composed marker is always the FINAL occurrence, so lastIndexOf is
+    // safe there. The question is protected alongside the mandatory blocks —
+    // but it must not be pattern-matched as an XML block below (a transcript
+    // line could contain a marker), so it is removed before partitioning and
+    // re-appended as a protected segment.
     let questionTail = '';
     let body = userContent;
-    const questionIdx = userContent.lastIndexOf('\n\nUSER QUESTION:\n');
-    if (questionIdx >= 0) {
-      body = userContent.slice(0, questionIdx);
-      questionTail = userContent.slice(questionIdx + 2); // 'USER QUESTION:\n...'
+    if (protectedQuestion && userContent.endsWith(protectedQuestion)) {
+      body = userContent.slice(0, userContent.length - protectedQuestion.length).replace(/\n+$/, '');
+      questionTail = protectedQuestion;
+    } else {
+      if (protectedQuestion) {
+        console.warn('[Ollama] fitter: caller-provided protected question is not a suffix of the payload — falling back to marker recognition');
+      }
+      const questionIdx = userContent.lastIndexOf('\n\nUSER QUESTION:\n');
+      if (questionIdx >= 0) {
+        body = userContent.slice(0, questionIdx);
+        questionTail = userContent.slice(questionIdx + 2); // 'USER QUESTION:\n...'
+      }
     }
 
     // Partition into protected tagged blocks (frozen) and shrinkable gaps,
@@ -1254,6 +1288,16 @@ export class LLMHelper {
       cursor = start + m[0].length;
     }
     if (cursor < body.length) segments.push({ mandatory: false, text: body.slice(cursor) });
+    // WTA-shaped packets (WhatToAnswerLLM passes the assembled packet as the
+    // primary message; context stays undefined) carry the question being
+    // answered as the FINAL utterance inside the last <live_transcript> block
+    // — there is no separate question segment to split off. Protect that
+    // final utterance (with the block's closing tag) IN PLACE, so pressure
+    // drains the older transcript and any trailing evidence, never the
+    // question; if the request still cannot fit, the protected-overflow
+    // typed error below fails visibly instead of dispatching a request
+    // missing what is being answered.
+    if (!questionTail) this.protectFinalTranscriptUtterance(segments);
     if (questionTail) segments.push({ mandatory: true, tag: 'user_question', text: questionTail });
 
     // No protected material → legacy behavior: oldest-lines-first over the
@@ -1292,6 +1336,55 @@ export class LLMHelper {
     return fitted;
   }
 
+  /**
+   * WTA-shaped packets carry the question being answered as the FINAL
+   * utterance inside the LAST <live_transcript> block (WhatToAnswerLLM
+   * assembles transcript-in-block; there is no separate question segment).
+   * The live_transcript block is a shrinkable gap, so an unmodified
+   * oldest-lines-first drain can consume the question itself and dispatch
+   * mode material with nothing to answer. This splits the gap that contains
+   * the last live_transcript block IN PLACE — order preserved — protecting
+   * exactly the final utterance line plus the block's closing tag; the
+   * older turns and everything after the block stay shrinkable. No-op when
+   * no closed live_transcript block exists or its interior is empty.
+   */
+  private protectFinalTranscriptUtterance(segments: Array<{ mandatory: boolean; tag?: string; text: string }>): void {
+    const blockRe = /<live_transcript\b[\s\S]*?<\/live_transcript\s*>/gi;
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      if (seg.mandatory) continue;
+      let last: RegExpExecArray | null = null;
+      for (const m of seg.text.matchAll(blockRe)) last = m;
+      if (!last || last.index === undefined) continue;
+      const blockText = last[0];
+      const blockStart = last.index;
+      const blockEnd = blockStart + blockText.length;
+      const openEnd = blockText.indexOf('>');
+      const closeMatch = blockText.match(/<\/live_transcript\s*>$/i);
+      if (openEnd < 0 || !closeMatch) return; // malformed — leave the gap shrinkable
+      const closeStart = blockText.length - closeMatch[0].length;
+      const interiorLines = blockText.slice(openEnd + 1, closeStart).split('\n');
+      let u = interiorLines.length - 1;
+      while (u >= 0 && interiorLines[u].trim().length === 0) u--;
+      if (u < 0) return; // empty transcript — nothing to protect
+      // Split the gap at the final utterance, in place:
+      //   head (shrinkable): everything before the utterance line;
+      //   middle (protected): the utterance line + the closing tag;
+      //   tail (shrinkable): everything after the block.
+      const headText = seg.text.slice(0, blockStart)
+        + blockText.slice(0, openEnd + 1)
+        + interiorLines.slice(0, u).join('\n');
+      const middleText = interiorLines[u] + '\n' + blockText.slice(closeStart);
+      const tailText = seg.text.slice(blockEnd);
+      segments.splice(i, 1,
+        { mandatory: false, text: headText },
+        { mandatory: true, tag: 'live_transcript_final_utterance', text: middleText },
+        { mandatory: false, text: tailText },
+      );
+      return;
+    }
+  }
+
   private cleanJsonResponse(text: string): string {
     // Remove markdown code block syntax if present
     text = text.replace(/^```(?:json)?\n/, '').replace(/\n```$/, '');
@@ -1300,7 +1393,7 @@ export class LLMHelper {
     return text;
   }
 
-  private async callOllama(prompt: string, imagePath?: string | string[], systemPrompt?: string): Promise<string> {
+  private async callOllama(prompt: string, imagePath?: string | string[], systemPrompt?: string, protectedQuestion?: string): Promise<string> {
     try {
       let images: string[] | undefined;
       const imagePaths = Array.isArray(imagePath) ? imagePath : imagePath ? [imagePath] : [];
@@ -1322,8 +1415,11 @@ export class LLMHelper {
       // model's real context window — same mandatory-material contract as the
       // streaming boundary (mode prompts / pinned documents frozen; overflow
       // there throws typed pinned_document_budget_exceeded, never silent
-      // mid-XML deletion).
-      const userContent = this.fitOllamaUserContent(prompt, sys, this.ollamaModel);
+      // mid-XML deletion). Callers that compose a dedicated question tail
+      // (e.g. generateSuggestion's `USER QUESTION:` segment) pass it
+      // EXPLICITLY so the fitter protects it positionally (round 9); other
+      // call sites keep the round-8 app-composed-marker fallback.
+      const userContent = this.fitOllamaUserContent(prompt, sys, this.ollamaModel, protectedQuestion);
       const userMessage: any = { role: 'user', content: userContent };
       if (images) userMessage.images = images;
       const messages = [
@@ -1936,7 +2032,22 @@ ANSWER DIRECTLY:`;
         }
       }
       if (this.useOllama) {
-        return await this.callOllama(promptMessage, undefined, systemPrompt);
+        // Direct-Ollama suggestion: dispatch the SAME assembled suggestion
+        // context the other provider branches consume — guarded mode prompts,
+        // pinned/retrieved documents, and the transcript — never a bare
+        // latest-question prompt (round-9: Ollama suggestions must not bypass
+        // the personalization system). The user content mirrors the shape
+        // _streamChatInner builds for the cloud branches
+        // (`CONTEXT:\n…\n\nUSER QUESTION:\n…`). No additive denied-layer
+        // stripping applies here: the local Ollama route is the legitimate
+        // denied-layer destination (scope-resolver local exception).
+        // callOllama still runs the mandatory-content fitter, so the mode
+        // material and the question are protected (never truncated) and a
+        // mandatory-only overflow fails visibly before the wire.
+        const ollamaUserContent = suggestionContext
+          ? `CONTEXT:\n${suggestionContext}\n\nUSER QUESTION:\n${promptMessage}`
+          : promptMessage;
+        return await this.callOllama(ollamaUserContent, undefined, systemPrompt, `USER QUESTION:\n${promptMessage}`);
       } else if (this.customProvider || this.activeCurlProvider) {
         let fullResponse = '';
         // skipModeInjection=true: this call carries its own grounded context.
@@ -2244,8 +2355,16 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // `outboundScopes` would let a denied (and already-excised) layer disable
       // every cloud provider, dead-ending an allowed-layer-only request as
       // "No AI providers configured" even though the cloud-bound packet carries
-      // none of the denied material.
-      const cloudContextScopes = cloudContext ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(cloudContext)] : [];
+      // none of the denied material. Symmetric converse (round 9): the opaque
+      // "any surviving context is transcript-bearing" rule only applies when
+      // transcript was NOT denied — a transcript denial excises that layer
+      // above, so blanket re-adding 'transcript' here would tell the router
+      // the stripped packet still carries the denied scope and disable every
+      // cloud provider even though only allowed layers will egress.
+      const transcriptSurvived = cloudContext !== undefined && !deniedOutboundScopes.includes('transcript');
+      const cloudContextScopes = transcriptSurvived
+        ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(cloudContext)]
+        : this.inferContextScopes(cloudContext);
       const cloudOutboundText = [cloudContext, message].filter(Boolean).join('\n\n');
       const cloudOutboundScopes = this.scopesForPayload(cloudOutboundText || message, cloudImagePaths, cloudContextScopes);
       const ollamaAvailable = this.useOllama && await this.checkOllamaAvailable(deniedOutboundScopes.includes('screenshots'));
@@ -4870,13 +4989,21 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // actually understood instead of silently dropped.
     const ollamaModel = modelOverride || this.ollamaModel;
     let userContent = context ? `CONTEXT:\n${context}\n\nUSER:\n${message}` : message;
+    // The question tail this function just composed, passed to the fitter
+    // EXPLICITLY (round 9): the fitter verifies it as a byte-exact suffix —
+    // positional, never marker-matched — so transcript text reading `USER:`
+    // cannot hijack the protected question. When context is undefined the
+    // message IS the packet (WhatToAnswer shape): the question lives inside
+    // the packet's <live_transcript> tail and the fitter protects that final
+    // utterance in place instead.
+    const protectedQuestion = context && message ? `USER:\n${message}` : undefined;
     // Per-request hard guard: fit userContent (never systemPrompt) to the
     // model's real context window. Mandatory mode material (mode prompts,
     // pinned documents) is frozen byte-for-byte — only shrinkable layers
     // shrink, and mandatory-only overflow throws a typed
     // pinned_document_budget_exceeded error BEFORE dispatch instead of
     // silently deleting mode material mid-XML.
-    userContent = this.fitOllamaUserContent(userContent, systemPrompt, ollamaModel);
+    userContent = this.fitOllamaUserContent(userContent, systemPrompt, ollamaModel, protectedQuestion);
 
     let images: string[] | undefined;
     if (imagePaths?.length) {

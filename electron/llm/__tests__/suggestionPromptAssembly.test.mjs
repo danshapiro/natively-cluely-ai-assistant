@@ -352,3 +352,71 @@ describe('generateSuggestion uses the guarded mode prompt/document assembly', ()
     }
   });
 });
+
+// Round-9 finding (Major): the DIRECT-Ollama branch of generateSuggestion()
+// discarded the assembled suggestionContext (guarded mode prompts + pinned /
+// retrieved documents + transcript) and dispatched callOllama with only the
+// latest-question prompt + a generic system prompt — Ollama suggestions
+// bypassed the single personalization system entirely (plan contract: the
+// same guarded Modes context on every provider path; the local Ollama route
+// is the legitimate denied-layer destination, so no additive stripping
+// applies to it). Assert the BYTES reaching the Ollama transport carry every
+// grounded layer.
+describe('generateSuggestion direct-Ollama path dispatches the assembled suggestion context', () => {
+  test('mode prompts + pinned/retrieved documents + transcript reach the Ollama wire; system prompt carries no mode text', async () => {
+    const manager = ModesManager.getInstance();
+    const prior = {
+      getActiveModeSystemPrompt: manager.getActiveModeSystemPrompt,
+      getActiveModeUserPrompt: manager.getActiveModeUserPrompt,
+      buildPinnedActiveModeDocumentsBlock: manager.buildPinnedActiveModeDocumentsBlock,
+      buildRetrievedActiveModeContextBlock: manager.buildRetrievedActiveModeContextBlock,
+    };
+    manager.getActiveModeSystemPrompt = () => 'MODE_SYSTEM_SENTINEL';
+    manager.getActiveModeUserPrompt = () => 'USER_PROMPT_SENTINEL';
+    manager.buildPinnedActiveModeDocumentsBlock = () => '<active_mode_pinned_documents>\nPINNED_SUGGESTION_SENTINEL\n</active_mode_pinned_documents>';
+    manager.buildRetrievedActiveModeContextBlock = async () => '<active_mode_retrieved_context>\nRETRIEVED_SUGGESTION_SENTINEL\n</active_mode_retrieved_context>';
+
+    const helper = new LLMHelper(undefined, false);
+    helper.useOllama = true;
+    helper.ollamaModel = 'llama3';
+    helper.ollamaUrl = 'http://127.0.0.1:9'; // unreachable — the fetch stub intercepts first
+
+    const priorFetch = globalThis.fetch;
+    const fetchBodies = [];
+    globalThis.fetch = async (_url, options) => {
+      fetchBodies.push(JSON.parse(options.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ message: { content: 'OLLAMA_SUGGESTION_OK' } }),
+        text: async () => '',
+      };
+    };
+
+    try {
+      const result = await helper.generateSuggestion('TRANSCRIPT_CONTEXT_SENTINEL', 'What should I say about OLLAMA_QUESTION_SENTINEL?');
+      assert.match(result, /OLLAMA_SUGGESTION_OK/);
+      assert.equal(fetchBodies.length, 1, 'the suggestion must reach the Ollama transport exactly once');
+
+      const messages = fetchBodies[0].messages;
+      assert.equal(messages[0].role, 'system');
+      assert.equal(messages[1].role, 'user');
+      const systemContent = messages[0].content;
+      const userContent = messages[1].content;
+
+      assert.match(userContent, /<active_mode_system_prompt[\s\S]*MODE_SYSTEM_SENTINEL/, 'the guarded mode system prompt block must reach the direct-Ollama dispatch');
+      assert.match(userContent, /<active_mode_user_prompt[\s\S]*USER_PROMPT_SENTINEL/, 'the guarded mode user prompt block must reach the direct-Ollama dispatch');
+      assert.match(userContent, /<active_mode_pinned_documents[\s\S]*PINNED_SUGGESTION_SENTINEL/, 'pinned documents must reach the direct-Ollama dispatch');
+      assert.match(userContent, /<active_mode_retrieved_context[\s\S]*RETRIEVED_SUGGESTION_SENTINEL/, 'retrieved mode context must reach the direct-Ollama dispatch');
+      assert.match(userContent, /TRANSCRIPT_CONTEXT_SENTINEL/, 'the conversation transcript must reach the direct-Ollama dispatch');
+      assert.match(userContent, /OLLAMA_QUESTION_SENTINEL/, 'the latest question prompt must still be carried');
+      assert.doesNotMatch(systemContent, /MODE_SYSTEM_SENTINEL|USER_PROMPT_SENTINEL|PINNED_SUGGESTION_SENTINEL|RETRIEVED_SUGGESTION_SENTINEL/, 'mode text never rides the provider system prompt');
+    } finally {
+      globalThis.fetch = priorFetch;
+      manager.getActiveModeSystemPrompt = prior.getActiveModeSystemPrompt;
+      manager.getActiveModeUserPrompt = prior.getActiveModeUserPrompt;
+      manager.buildPinnedActiveModeDocumentsBlock = prior.buildPinnedActiveModeDocumentsBlock;
+      manager.buildRetrievedActiveModeContextBlock = prior.buildRetrievedActiveModeContextBlock;
+    }
+  });
+});

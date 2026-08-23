@@ -114,6 +114,79 @@ const restoreIpcHandler = async (a: ElectronApplication, channel: string): Promi
     );
 };
 
+// Out-of-order-load gate (main-process). Same stash/restore discipline as
+// mockIpcFailure/restoreIpcHandler above: the genuine originals come from
+// ipcMain._invokeHandlers — the ONLY IPC seam under contextIsolation, since
+// assigning wrappers onto the non-configurable contextBridge window.electronAPI
+// surface from the page is a silent no-op — and restoreIpcHandler puts the same
+// stashed functions back. The installed wrapper passes every invocation to the
+// real handler, but for calls whose modeId === gateForId the RESULT's
+// fulfillment is parked in a release list (the real work still runs, the
+// response is just delivered late), so the test can hold a mode-A load in
+// flight, switch to mode B, let B settle, and only then deliver A's stale
+// data. Per-channel invocation/gated counters on globalThis.__iagoE2eOooGate
+// are the tamper-evidence: if the replacement ever silently stops running (a
+// future bridge/preload change), the counts stay 0 and the polls/assertions
+// that read them fail instead of the test passing vacuously.
+const installOutOfOrderLoadGate = async (
+    a: ElectronApplication,
+    gateForId: string,
+    channels: string[],
+): Promise<void> => {
+    await a.evaluate(
+        ({ ipcMain }, payload: { gateForId: string; channels: string[] }) => {
+            const anyIpc = ipcMain as any;
+            const stash: Record<string, any> = ((globalThis as any).__iagoE2eHandlerStash ??= {});
+            const ooo = ((globalThis as any).__iagoE2eOooGate = {
+                calls: {} as Record<string, number>,
+                gated: {} as Record<string, number>,
+                held: [] as Array<() => void>,
+            });
+            for (const channel of payload.channels) {
+                ooo.calls[channel] = 0;
+                ooo.gated[channel] = 0;
+                if (!(channel in stash)) {
+                    const orig = anyIpc._invokeHandlers?.get?.(channel);
+                    if (orig) stash[channel] = orig;
+                }
+                const real = stash[channel];
+                if (!real) throw new Error(`installOutOfOrderLoadGate: no original handler stashed for ${channel}`);
+                ipcMain.removeHandler(channel);
+                ipcMain.handle(channel, (event: any, ...args: any[]) => {
+                    ooo.calls[channel] += 1;
+                    const result = Promise.resolve().then(() => real(event, ...args));
+                    if (args[0] !== payload.gateForId) return result;
+                    ooo.gated[channel] += 1;
+                    return new Promise((resolve, reject) => {
+                        ooo.held.push(() => { result.then(resolve, reject); });
+                    });
+                });
+            }
+        },
+        { gateForId, channels },
+    );
+};
+
+// Delivers every parked (gated) handler result. Idempotent: safe to call in a
+// test's finally even when the race window already released everything.
+const releaseOutOfOrderLoadGate = async (a: ElectronApplication): Promise<void> => {
+    await a.evaluate(() => {
+        const ooo = (globalThis as any).__iagoE2eOooGate;
+        if (!ooo) return;
+        const held = ooo.held.splice(0);
+        for (const release of held) release();
+    });
+};
+
+const outOfOrderLoadGateCounts = async (
+    a: ElectronApplication,
+): Promise<{ calls: Record<string, number>; gated: Record<string, number> }> => {
+    return a.evaluate(() => {
+        const ooo = (globalThis as any).__iagoE2eOooGate ?? { calls: {}, gated: {} };
+        return { calls: { ...ooo.calls }, gated: { ...ooo.gated } };
+    });
+};
+
 test.beforeAll(async () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iago-e2e-modes-'));
     fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ meetingDetectionEnabled: false }));
@@ -391,50 +464,198 @@ test('switch modes after a pending edit never applies it to the other mode', asy
 });
 
 test('out-of-order load completion: a slow mode-A load never overwrites mode-B state', async () => {
-    // Currently on 'Curse of Strahd Copy'; switch back to the ORIGINAL so its
-    // load starts, but delay ONLY that load's IPC responses in the page, then
-    // switch to 'Looking for Work' (a mode with no documents). Releasing A's
-    // stale responses afterwards must leave B's editor/documents authoritative.
+    // Mode A = 'Curse of Strahd' (has documents; its persisted User Prompt
+    // carries the SWITCH- marker from the previous test); mode B = the seeded
+    // 'Looking for work' preset (no documents, different prompts). The race:
+    // park A's settings/documents load responses IN FLIGHT at the ipcMain
+    // handler, switch to B and let B's faster load fully settle, then deliver
+    // A's stale data — the modeStateLoader token guard must discard it, leaving
+    // B's editor/documents authoritative.
+    //
+    // The gating MUST live in the main process: the launcher window runs with
+    // contextIsolation, so the contextBridge window.electronAPI object is
+    // non-configurable and assigning wrappers onto window.electronAPI.modesGet*
+    // from the page is a silent no-op (the earlier shape of this test did
+    // exactly that — the deferred resolvers were never reached and the test
+    // passed vacuously; see the mockIpcFailure comment for the full
+    // non-configurable-bridge rationale). The gate's per-channel counters are
+    // the tamper-evidence: if the injection is ever neutered again, the polls
+    // below FAIL instead of the test passing without gating anything.
     await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
     await expect(page.getByText('Castle Ravenloft.md')).toBeVisible({ timeout: 15000 });
+    // If a stale A response were ever delivered over B's state, the User Prompt
+    // textarea would show this marker — verify A actually carries it up front.
+    await expect(page.locator('textarea').nth(1)).toHaveValue(/SWITCH-/, { timeout: 15000 });
 
-    await page.evaluate((aId) => {
+    // Ground truth for B through the REAL handlers, before any gating.
+    const bMode = await page.evaluate(async () => {
+        const modes = await (window as any).electronAPI.modesGetAll();
+        const b = modes.find((m: any) => m.name === 'Looking for work');
+        if (!b) return null;
+        const settings = await (window as any).electronAPI.modesGetSettings(b.id);
+        return { id: b.id as string, settings };
+    });
+    expect(bMode?.id).toBeTruthy();
+    expect(bMode?.settings?.success).toBe(true);
+    expect(typeof bMode?.settings?.revision).toBe('number');
+    const bSystemPrompt = String(bMode.settings.settings.systemPrompt ?? '');
+    const bUserPrompt = String(bMode.settings.settings.userPrompt ?? '');
+    // B's prompts must discriminate "B delivered" from "editor blanked by the
+    // switch" / "A delivered late": non-empty system prompt, no A markers.
+    expect(bSystemPrompt.length).toBeGreaterThan(0);
+    expect(bSystemPrompt).not.toContain('SWITCH-');
+    expect(bUserPrompt).not.toContain('SWITCH-');
+    expect(bUserPrompt).not.toContain('barovia-first');
+
+    const gatedChannels = ['modes:get-settings', 'modes:get-documents'];
+    await installOutOfOrderLoadGate(app, createdModeId, gatedChannels);
+    try {
+        // Clicking the already-selected mode is a setSelectedModeId no-op (the
+        // load effect keys on selectedModeId), so A must first be LEFT to arm a
+        // fresh re-entrant load. Step to B (passes through the gate — only A's
+        // id is deferred) and let B settle through the pass-through…
+        await page.getByText('Looking for work', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+        await expect(page.locator('textarea').nth(0)).toHaveValue(bSystemPrompt, { timeout: 15000 });
+
+        // …now start a NEW load for A whose fulfillment the gate parks.
+        await page.getByText('Curse of Strahd', { exact: true }).first().click();
+
+        // Deterministic in-flight proof: the gate saw AND deferred both
+        // channels for A before we switch to B. If the injection is ever
+        // neutered (e.g. back to no-op page-side assignments) this poll times
+        // out — the test cannot pass with a dead gate.
+        await expect
+            .poll(async () => {
+                const { gated } = await outOfOrderLoadGateCounts(app);
+                return gatedChannels.every((ch) => (gated[ch] ?? 0) >= 1);
+            }, { timeout: 15000 })
+            .toBe(true);
+
+        // Switch to B while A's responses are still parked. B's (pass-through)
+        // load must fully settle BEFORE A's stale data is released.
+        await page.getByText('Looking for work', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+        await expect(page.locator('textarea').nth(0)).toHaveValue(bSystemPrompt, { timeout: 15000 });
+        await expect(page.locator('textarea').nth(1)).toHaveValue(bUserPrompt, { timeout: 15000 });
+
+        // Deliver A's stale settings/documents NOW — out of order, after B's
+        // load completed — and give the discarded deliveries a window in which
+        // they would (wrongly) render. Everything visible must stay B's.
+        await releaseOutOfOrderLoadGate(app);
+        await page.waitForTimeout(500);
+        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work');
+        await expect(page.locator('textarea').nth(0)).toHaveValue(bSystemPrompt);
+        const userPromptValue = await page.locator('textarea').nth(1).inputValue();
+        expect(userPromptValue).toBe(bUserPrompt);
+        expect(userPromptValue).not.toContain('SWITCH-');
+        expect(userPromptValue).not.toContain('barovia-first');
+        await expect(page.getByText('Castle Ravenloft.md')).toHaveCount(0);
+        await expect(page.getByText('Campaign notes.md')).toHaveCount(0);
+
+        // Injection audit: the injected handler RAN (calls) and actually
+        // deferred ≥1 response per gated channel (gated). A future bridge
+        // change that restores the silent-no-op shape keeps these at 0 and
+        // fails here.
+        const { calls, gated } = await outOfOrderLoadGateCounts(app);
+        for (const ch of gatedChannels) {
+            expect(calls[ch] ?? 0, `${ch}: injected handler must have been invoked`).toBeGreaterThanOrEqual(1);
+            expect(gated[ch] ?? 0, `${ch}: ≥1 response for mode A must have been deferred`).toBeGreaterThanOrEqual(1);
+        }
+
+        // The persisted-revision half of the guarantee: after the stale storm,
+        // an edit to B still saves through the revision-checked queue and the
+        // persisted revision advances by exactly that save — no phantom write
+        // from A's late state ever landed either (a stale deliver would also
+        // have failed the field assertions above).
+        const editMarker = `OOO-B-${Date.now()}`;
+        await page.locator('textarea').nth(1).fill(bUserPrompt ? `${bUserPrompt} ${editMarker}` : editMarker);
+        await expect
+            .poll(async () => {
+                const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), bMode.id);
+                return String(r?.settings?.userPrompt ?? '');
+            }, { timeout: 15000 })
+            .toContain(editMarker);
+        const bAfter = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), bMode.id);
+        expect(bAfter?.revision).toBeGreaterThan(bMode.settings.revision);
+
+        // Leave B exactly as found (later tests navigate through this preset).
+        await page.locator('textarea').nth(1).fill(bUserPrompt);
+        await expect
+            .poll(async () => {
+                const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), bMode.id);
+                return String(r?.settings?.userPrompt ?? '');
+            }, { timeout: 15000 })
+            .toBe(bUserPrompt);
+    } finally {
+        // Release anything still parked (idempotent — a failure above must not
+        // wedge later tests), then put the GENUINE originals back.
+        await releaseOutOfOrderLoadGate(app);
+        for (const ch of gatedChannels) await restoreIpcHandler(app, ch);
+    }
+});
+
+test('out-of-order load gate: the main-process injection seam is verifiably live', async () => {
+    // Guard for the race test above: that test reads the gate's per-channel
+    // counters to prove its injection actually ran. If a future bridge/preload
+    // change silently neuters ipcMain handler replacement, THIS test fails on
+    // its own — the race test's counter poll can then never pass vacuously.
+    // Fully self-sufficient: one raw bridge invoke through the gate, no UI
+    // navigation beyond having the panel open, no ordering dependency on
+    // earlier tests.
+    if (!(await page.getByText('User Prompt').first().isVisible().catch(() => false))) {
+        await page.locator('button[title="Modes"]').first().click();
+        await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+    }
+
+    const probeId = await page.evaluate(async () => {
         const api = (window as any).electronAPI;
-        const orig = {
-            docs: api.modesGetDocuments.bind(api),
-            sections: api.modesGetNoteSections.bind(api),
-            settings: api.modesGetSettings.bind(api),
-        };
-        const resolvers: Array<() => void> = [];
-        const delayFor = (id: string, p: Promise<any>) => {
-            if (id !== aId) return p;
-            return new Promise((resolve) => { resolvers.push(() => resolve(p)); });
-        };
-        api.modesGetDocuments = (id: string) => delayFor(id, orig.docs(id));
-        api.modesGetNoteSections = (id: string) => delayFor(id, orig.sections(id));
-        api.modesGetSettings = (id: string) => delayFor(id, orig.settings(id));
-        (window as any).__releaseStaleA = () => resolvers.forEach((release) => release());
-    }, createdModeId);
+        const existing = (await api.modesGetAll()).find((m: any) => m.name === 'E2E OOO Gate Probe');
+        return (existing ?? (await api.modesCreateFromPreset({ presetId: 'dnd-dm-helper', name: 'E2E OOO Gate Probe' }))?.mode)?.id as string;
+    });
+    expect(probeId).toBeTruthy();
 
-    // The wrapper was installed AFTER A's initial load resolved, so no A loads
-    // are pending yet. Trigger a NEW A load whose responses will be gated, then
-    // IMMEDIATELY back to B before A's gated responses are released.
-    await page.getByText('Curse of Strahd', { exact: true }).first().click();
-    await page.getByText('Looking for Work').first().click();
+    const channel = 'modes:get-settings';
+    await installOutOfOrderLoadGate(app, probeId, [channel]);
+    try {
+        // Kick off a raw bridge invoke for the probe: the gate MUST defer it.
+        await page.evaluate((id) => {
+            const state: any = { settled: false, value: undefined };
+            void (window as any).electronAPI.modesGetSettings(id).then(
+                (v: any) => { state.settled = true; state.value = v; },
+                (e: any) => { state.settled = true; state.value = { success: false, error: String(e) }; },
+            );
+            (window as any).__oooGateProbe = state;
+        }, probeId);
 
-    // Wait for B's (fast, ungated) load to settle, THEN release A's stale ones.
-    await page.waitForTimeout(1000);
-    await page.evaluate(() => (window as any).__releaseStaleA?.());
-    await page.waitForTimeout(500);
+        // Replacement-active proof: the injected handler ran AND is holding the
+        // probe's result. (With the old page-side no-op shape this poll times
+        // out — the counters only ever move inside the real ipcMain wrapper.)
+        await expect
+            .poll(async () => (await outOfOrderLoadGateCounts(app)).gated[channel] ?? 0, { timeout: 15000 })
+            .toBeGreaterThanOrEqual(1);
+        // Deferral proof: even given a generous delivery window, the invoke
+        // stays pending while parked (a leaking gate would resolve it).
+        await page.waitForTimeout(500);
+        expect(await page.evaluate(() => (window as any).__oooGateProbe.settled)).toBe(false);
 
-    // B's editor state must stay authoritative: the User Prompt textarea shows
-    // B's content (never A's late-overwritten prompt), and none of A's document
-    // rows render against the B selection.
-    const userPromptValue = await page.locator('textarea').nth(1).inputValue();
-    expect(userPromptValue).not.toContain('SWITCH-');
-    expect(userPromptValue).not.toContain('barovia-first');
-    await expect(page.getByText('Castle Ravenloft.md')).toHaveCount(0);
-    await expect(page.getByText('Campaign notes.md')).toHaveCount(0);
+        // Release: the GENUINE handler's data flows through to the renderer.
+        await releaseOutOfOrderLoadGate(app);
+        await expect
+            .poll(async () => page.evaluate(() => (window as any).__oooGateProbe.settled), { timeout: 15000 })
+            .toBe(true);
+        const value = await page.evaluate(() => (window as any).__oooGateProbe.value);
+        expect(value?.success).toBe(true);
+        expect(String(value?.settings?.systemPrompt ?? '').length).toBeGreaterThan(0);
+
+        const { calls, gated } = await outOfOrderLoadGateCounts(app);
+        expect(calls[channel] ?? 0, `${channel}: injected handler must have been invoked`).toBeGreaterThanOrEqual(1);
+        expect(gated[channel] ?? 0, `${channel}: ≥1 response for the probe must have been deferred`).toBeGreaterThanOrEqual(1);
+    } finally {
+        await releaseOutOfOrderLoadGate(app);
+        await restoreIpcHandler(app, channel);
+    }
 });
 
 test('a pin budget failure renders the error beside the affected document row', async () => {

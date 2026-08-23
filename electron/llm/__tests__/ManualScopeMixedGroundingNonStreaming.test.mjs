@@ -174,6 +174,43 @@ describe('non-streaming cloud path drops ONLY the denied scope layers (additive 
     assert.doesNotMatch(outbound, /ROADMAP_SENTINEL/, 'unmarked transcript material must never ride a transcript-denied cloud payload');
   });
 
+  // Round-9 finding (Minor): the transcript-denied retention parser ended an
+  // allowed outer block at the FIRST closing tag of ANY name. Mode prompt
+  // blocks (</text>, </mode_prompt_guard>) and production pinned-document
+  // blocks (</document>) contain NESTED closing tags, so retention stopped
+  // early and the outer closing tag was dropped — malformed, unbalanced
+  // grounding boundaries rode the transcript-denied non-streaming dispatch.
+  test('transcript denied: retained mode/document blocks are well-formed (balanced XML tags — actual nesting check, not sentinel presence only)', async () => {
+    // Production pinned-document shape: a nested <document>…</document>
+    // wrapper inside the outer pinned-documents block.
+    const nestedPinned = [
+      '<active_mode_pinned_documents>',
+      '  <document>',
+      'PINNED_NESTED_NS_SENTINEL',
+      '  </document>',
+      '</active_mode_pinned_documents>',
+    ].join('\n');
+    const context = [MODE_SYSTEM_BLOCK, nestedPinned, TRANSCRIPT_LINES].join('\n\n');
+    const { result, outbound } = await captureNonStreaming({ transcript: false }, context);
+    assert.equal(result, 'NS_OK');
+    const opensOf = (tag) => (outbound.match(new RegExp(`<${tag}(?=[\\s/>])`, 'g')) || []).length;
+    const closesOf = (tag) => (outbound.match(new RegExp(`</${tag}\\s*>`, 'g')) || []).length;
+    assert.ok(
+      opensOf('active_mode_system_prompt') >= 1 &&
+      opensOf('active_mode_system_prompt') === closesOf('active_mode_system_prompt'),
+      `the retained mode system prompt block must keep its MATCHING closing tag — nested </text>/</mode_prompt_guard> must not end retention early (opens=${opensOf('active_mode_system_prompt')} closes=${closesOf('active_mode_system_prompt')})`,
+    );
+    assert.ok(
+      opensOf('active_mode_pinned_documents') >= 1 &&
+      opensOf('active_mode_pinned_documents') === closesOf('active_mode_pinned_documents'),
+      `the retained pinned documents block must keep its MATCHING closing tag — nested </document> must not end retention early (opens=${opensOf('active_mode_pinned_documents')} closes=${closesOf('active_mode_pinned_documents')})`,
+    );
+    assert.match(outbound, /MODE_SYSTEM_NS_SENTINEL/);
+    assert.match(outbound, /PINNED_NESTED_NS_SENTINEL/);
+    assert.match(outbound, /PRIOR_NS_SENTINEL/, 'allowed prior-suggestion layer still survives');
+    assert.doesNotMatch(outbound, /INTERVIEWER_NS_SENTINEL/, 'denied transcript layer still never rides the cloud packet');
+  });
+
   test('unmarked conversation context without denials flows unchanged (control)', async () => {
     const { result, outbound } = await captureNonStreaming({}, 'my manager asked about ROADMAP_SENTINEL yesterday');
     assert.equal(result, 'NS_OK');
@@ -214,6 +251,24 @@ describe('fallback router is given the scopes of the STRIPPED outbound packet, n
     assert.match(outbound, /INTERVIEWER_NS_SENTINEL/, 'allowed transcript layer reaches the cloud provider');
     assert.match(outbound, /ME_NS_SENTINEL/, 'allowed transcript layer reaches the cloud provider');
     assert.doesNotMatch(outbound, /PINNED_NS_SENTINEL/, 'denied pinned documents must never ride the cloud packet');
+  });
+
+  // Round-9 finding (Major, converse of the round-8 fix): after the additive
+  // per-layer strip, cloudOutboundScopes re-added 'transcript' unconditionally
+  // whenever ANY allowed context remained. With transcript denied but a
+  // permitted mode prompt/document present, the router saw the STRIPPED packet
+  // as transcript-bearing and disabled every cloud provider — dead-ending an
+  // allowed-layer-only request instead of sending the stripped packet. The
+  // router's scope view must reflect the layers the stripped payload ACTUALLY
+  // carries: transcript only when a transcript layer survived the strip.
+  test('transcript denied + mode prompts/documents allowed, default Gemini config: a cloud provider IS selected and receives the stripped packet (no transcript lines)', async () => {
+    const { result, outbound } = await captureFallback({ transcript: false });
+    assert.equal(result, 'CLOUD_OK', 'an allowed-layer-only request must still route to a cloud provider — not dead-end as "No AI providers configured"');
+    assert.match(outbound, /MODE_SYSTEM_NS_SENTINEL/, 'mode prompts are mode content — they survive a transcript-only denial and must reach the cloud provider');
+    assert.match(outbound, /PINNED_NS_SENTINEL/, 'the allowed documents layer survives a transcript-only denial and must reach the cloud provider');
+    assert.match(outbound, /PRIOR_NS_SENTINEL/, 'the allowed prior-suggestion layer survives a transcript-only denial');
+    assert.doesNotMatch(outbound, /INTERVIEWER_NS_SENTINEL/, 'the denied transcript layer must never ride the cloud packet');
+    assert.doesNotMatch(outbound, /ME_NS_SENTINEL/, 'the denied transcript layer must never ride the cloud packet');
   });
 
   test('all content scopes denied + NO providers configured: "No AI providers configured" message preserved', async () => {
