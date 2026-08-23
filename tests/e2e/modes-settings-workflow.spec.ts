@@ -881,3 +881,77 @@ test('a failed settings load surfaces the inline error, inerts the settings cont
     expect(after?.settings?.userPrompt).toBe(before.settings.userPrompt);
     expect(after?.revision).toBe(before.revision);
 });
+
+test('jump-in trigger priority keeps fractional 0..1 precision end-to-end and rejects invalid entries visibly', async () => {
+    // The persisted priority model is fractional in 0..1 (the electron
+    // normalizer: clampNumber(t.priority, 0.5, 0, 1)) and the shipped D&D
+    // triggers carry 0.9 / 0.86. UI contract (chosen to match the model, NOT
+    // a percentage): the field shows the raw 0..1 value; accepted edits are
+    // parsed with parseFloat, kept at two-decimal precision, and clamped into
+    // [0, 1]; empty/non-numeric text AND out-of-range numbers (e.g.
+    // percentage-style "80") are REJECTED with a per-row inline error and
+    // never reach the save queue.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+
+    const persistedPriority = async (type: string) => {
+        const r = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+        return (r?.settings?.dynamicActions ?? []).find((a: any) => a.type === type)?.priority;
+    };
+    // dm_rules_question ships first in the D&D preset with priority 0.9.
+    expect(await persistedPriority('dm_rules_question')).toBe(0.9);
+
+    // Locate the dm_rules_question row by its label input's current value
+    // ('Help with ruling'): label input's parent = the trigger's header row;
+    // its parent = the row card that also owns the per-row error area (same
+    // shape as the document pin-budget row above).
+    const triggerCardByLabel = async (labelText: string) => {
+        const labels = page.locator('input[placeholder="Trigger label…"]');
+        const idx = await labels.evaluateAll(
+            (nodes, wanted) => nodes.findIndex(n => (n as HTMLInputElement).value === wanted),
+            labelText,
+        );
+        expect(idx, `trigger row labelled "${labelText}" must be rendered`).toBeGreaterThanOrEqual(0);
+        return labels.nth(idx).locator('..').locator('..');
+    };
+    const rulesCard = await triggerCardByLabel('Help with ruling');
+    const priorityInput = rulesCard.locator('input[title="Priority"]');
+    // Display contract: raw model value, not truncated to an integer.
+    await expect(priorityInput).toHaveValue('0.9');
+
+    // Fractional edit 0.9 → 0.8: parseInt('0.8') would queue 0 — assert the
+    // persisted value keeps the two-decimal precision through the real save.
+    await priorityInput.fill('0.8');
+    await expect
+        .poll(() => persistedPriority('dm_rules_question'), { timeout: 15000 })
+        .toBe(0.8);
+
+    // Reload the mode's settings through the REAL read path (switching away
+    // and back re-drives modesGetSettings into the editor): the field must
+    // reflect the stored value, not a reparse artifact.
+    await page.getByText('Looking for work', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+    await expect(priorityInput).toHaveValue('0.8', { timeout: 15000 });
+
+    // Snapshot the persisted revision: rejected entries must queue NOTHING
+    // (the save queue's debounce is 800ms — wait past it, then prove no
+    // write landed by revision + value).
+    const revBefore = (await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId))?.revision;
+    expect(typeof revBefore).toBe('number');
+
+    // Percentage-style entry is out of the 0..1 contract: visible per-row
+    // rejection beside the edited row, no queued save.
+    await priorityInput.fill('80');
+    await expect(rulesCard.getByText(/between 0 and 1/i)).toBeVisible({ timeout: 5000 });
+
+    // Non-numeric entry: same rejection path, still nothing queued.
+    await priorityInput.fill('abc');
+    await expect(rulesCard.getByText(/between 0 and 1/i)).toBeVisible({ timeout: 5000 });
+
+    await page.waitForTimeout(1500); // > 800ms save-queue debounce
+    expect(await persistedPriority('dm_rules_question')).toBe(0.8);
+    const revAfter = (await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId))?.revision;
+    expect(revAfter).toBe(revBefore);
+});

@@ -199,6 +199,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [error, setError] = useState<string | null>(null);
     // Per-document-row failures (pin budget, delete) — shown NEXT TO the affected row.
     const [documentErrors, setDocumentErrors] = useState<Record<string, string>>({});
+    // Per-trigger-row priority parse rejections — same next-to-the-row surface.
+    const [priorityErrors, setPriorityErrors] = useState<Record<string, string>>({});
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
     const [transcriptPolicy, setTranscriptPolicy] = useState<TranscriptPolicyState>(DEFAULT_TRANSCRIPT_POLICY);
     const [dynamicActions, setDynamicActions] = useState<DynamicActionTrigger[]>([]);
@@ -322,6 +324,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             setTranscriptPolicy({ ...DEFAULT_TRANSCRIPT_POLICY });
             setDynamicActions([]);
             setDynamicActionWarnings([]);
+            setPriorityErrors({});
             setSettingsLoadState('loading');
             setSavingSystemPrompt(false);
             setSavingUserPrompt(false);
@@ -739,6 +742,29 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         updateDynamicActions(dynamicActions.map(a => a.id === actionId ? { ...a, ...updates } : a));
     };
 
+    // Priority contract: a plain fractional 0..1 decimal — the persisted model
+    // (electron normalize clamps into 0..1 with fallback 0.5; the shipped D&D
+    // triggers carry 0.9 / 0.86) — NOT a percentage. Empty/non-numeric text
+    // and out-of-range numbers (e.g. percentage-style "80") are REJECTED with
+    // a per-row inline error and never reach the save queue; accepted values
+    // keep two-decimal precision and clamp into [0, 1] as the final guard.
+    const PRIORITY_ERROR_MESSAGE = 'Priority must be a number between 0 and 1 (e.g. 0.9).';
+    const handleDynamicActionPriorityChange = (actionId: string, raw: string) => {
+        const parsed = parseFloat(raw);
+        const rounded = Math.round(parsed * 100) / 100;
+        if (!raw.trim() || !Number.isFinite(parsed) || rounded < 0 || rounded > 1) {
+            setPriorityErrors(prev => ({ ...prev, [actionId]: PRIORITY_ERROR_MESSAGE }));
+            return;
+        }
+        setPriorityErrors(prev => {
+            if (!(actionId in prev)) return prev;
+            const next = { ...prev };
+            delete next[actionId];
+            return next;
+        });
+        updateDynamicAction(actionId, { priority: Math.min(1, Math.max(0, rounded)) });
+    };
+
     const updateDynamicActionPattern = (actionId: string, patternId: string, updates: Partial<DynamicActionPattern>) => {
         const action = dynamicActions.find(a => a.id === actionId);
         if (!action) return;
@@ -775,6 +801,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const removeDynamicAction = (actionId: string) => {
+        setPriorityErrors(prev => {
+            if (!(actionId in prev)) return prev;
+            const next = { ...prev };
+            delete next[actionId];
+            return next;
+        });
         updateDynamicActions(dynamicActions.filter(a => a.id !== actionId));
     };
 
@@ -1220,11 +1252,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[12px] text-text-primary focus:outline-none focus:border-accent-primary"
                                                     />
                                                     <input
-                                                        type="number"
+                                                        type="text"
+                                                        inputMode="decimal"
                                                         value={action.priority}
-                                                        onChange={e => updateDynamicAction(action.id, { priority: parseInt(e.target.value) || 0 })}
+                                                        onChange={e => handleDynamicActionPriorityChange(action.id, e.target.value)}
                                                         title="Priority"
-                                                        className="w-14 bg-bg-input border border-border-muted rounded-md px-1.5 py-1 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary"
+                                                        className={`w-14 bg-bg-input border rounded-md px-1.5 py-1 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary ${priorityErrors[action.id] ? 'border-red-400' : 'border-border-muted'}`}
                                                     />
                                                     <button
                                                         onClick={() => removeDynamicAction(action.id)}
@@ -1233,6 +1266,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         <Trash2 size={12} />
                                                     </button>
                                                 </div>
+                                                {priorityErrors[action.id] && (
+                                                    <p className="text-[10px] text-red-400">{priorityErrors[action.id]}</p>
+                                                )}
                                                 <textarea
                                                     value={action.promptInstruction}
                                                     onChange={e => updateDynamicAction(action.id, { promptInstruction: e.target.value })}
