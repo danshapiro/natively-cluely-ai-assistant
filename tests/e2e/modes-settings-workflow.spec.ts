@@ -741,9 +741,32 @@ test('a failed mode deletion keeps the mode selected and surfaces the inline err
     // see mockIpcFailure above for the stash-restore rationale).
     await mockIpcFailure(app, 'modes:delete', 'simulated_delete_blocked');
     try {
-        // Select the duplicate (a disposable copy of 'Curse of Strahd').
-        await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
-        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy', { timeout: 15000 });
+        // The previous test leaves its sentinel patch pending on 'Curse of
+        // Strahd': the blocked switch is the point there, so its failed save
+        // was requeued with the 800ms debounce still armed. Whether that
+        // debounce-redriven retry was dispatched through the still-installed
+        // mock (fails again at T+~1300ms; requeued with no timer left) or
+        // through the just-restored real handler (lands; the queue drains)
+        // races THIS test's start — a copy-row click that lands while the
+        // mocked redrive is still in flight observes its failure and the
+        // selection switch blocks BY DESIGN (that blocking is precisely what
+        // the previous test proves), leaving the source selected for the full
+        // assertion timeout. Drain the leftover deterministically: each
+        // copy-row click is a flush trigger; once the in-flight mocked redrive
+        // settles, the next flush saves through the real handler, the sentinel
+        // lands in the persisted settings, and the selection reaches the copy.
+        const leftoverPrompt = await page.locator('textarea').nth(1).inputValue();
+        await expect
+            .poll(async () => {
+                await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
+                const persisted = await page.evaluate(
+                    (id) => (window as any).electronAPI.modesGetSettings(id).then((r: any) => String(r?.settings?.userPrompt ?? '')),
+                    createdModeId,
+                );
+                const nameNow = await page.getByLabel('Mode name').inputValue();
+                return persisted === leftoverPrompt && nameNow === 'Curse of Strahd Copy';
+            }, { timeout: 15000 })
+            .toBe(true);
 
         await page.getByRole('button', { name: 'Delete this mode' }).click();
 
