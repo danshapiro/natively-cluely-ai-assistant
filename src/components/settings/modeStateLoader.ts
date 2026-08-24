@@ -90,6 +90,13 @@ export interface ReloadSelectedModeAfterMutationOpts<T extends ModeRowLike> {
     refreshModes: () => Promise<T[] | undefined | null>;
     /** The exact same full editor-state load a mode selection change drives. */
     loadModeState: (mode: T) => void;
+    /**
+     * Live-selection probe — the panel's selectedModeRef discipline
+     * (`() => selectedModeRef.current?.id === modeId`). Evaluated when the
+     * refresh resolves, right BEFORE any result is applied: a mutation whose
+     * mode was deselected mid-flight must no-op rather than drive a load.
+     */
+    isStillSelected: () => boolean;
 }
 
 /**
@@ -100,13 +107,24 @@ export interface ReloadSelectedModeAfterMutationOpts<T extends ModeRowLike> {
  * validation warnings / note sections, and later edits can write those stale
  * values back over the new preset rows. This re-runs exactly the state-loading
  * path a mode switch uses, fed with the fresh post-mutation mode row. Returns
- * false when the mode vanished (e.g. deleted concurrently) — no load driven.
+ * false — driving no load — when the mode vanished (e.g. deleted concurrently)
+ * OR when it is no longer the live selection: switching modes mid-mutation
+ * already drove the newly selected mode's own load, so a stale reload landing
+ * now would earn the loader's newest token and populate the editor with THIS
+ * mode's state while selectedModeId/selectedModeRef identify a DIFFERENT mode
+ * (a subsequent edit would then save this mode's displayed prompts/settings
+ * into the newly selected mode).
  */
 export async function reloadSelectedModeAfterMutation<T extends ModeRowLike>(
     modeId: string,
     opts: ReloadSelectedModeAfterMutationOpts<T>,
 ): Promise<boolean> {
     const modes = await opts.refreshModes();
+    // Selection-consistency gate: checked after the refresh resolves, before
+    // anything is applied. The `false` return reports that no load ran, so the
+    // stale reload neither repopulates the editor nor steals the newest load
+    // token from the mode the user actually switched to.
+    if (!opts.isStillSelected()) return false;
     const fresh = (modes ?? []).find(m => m.id === modeId);
     if (!fresh) return false;
     opts.loadModeState(fresh);

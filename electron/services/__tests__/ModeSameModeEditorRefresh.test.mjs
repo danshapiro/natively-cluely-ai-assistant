@@ -34,6 +34,17 @@
 // post-mutation settings carry an invalid regex row that must surface its
 // warning from the reload read WITHOUT any update call.
 //
+// Round-16 follow-up: the post-mutation reload is only safe while the mutated
+// mode REMAINS the live selection. A template change / reset whose flush+IPC+
+// refresh window spans a selection switch must NO-OP when the refresh resolves
+// (never driving loadModeState, never earning the loader's newest token) — a
+// stale reload would populate the editor with mode A's state while
+// selectedModeId/selectedModeRef identify mode B, and a follow-up edit would
+// save A's displayed settings into B. The seam therefore takes a
+// selection-consistency probe (isStillSelected) — the same selectedModeRef
+// discipline the panel uses for its other async writes — and the panel
+// emulator mirrors that wiring via a selection sheet + select() helper below.
+//
 // Pre-fix (red): the seam export does not exist — the template-change scenario
 // fails because nothing re-drives the same-mode editor state load.
 //
@@ -95,6 +106,16 @@ const NEW_SETTINGS = {
   }],
 };
 
+// Mode B's sheets for the selection-switch scenarios: distinct name, prompts,
+// revision, sections and documents so "editor bound to B" is unambiguous.
+const B_SETTINGS = {
+  systemPrompt: 'B_SYSTEM_PROMPT',
+  userPrompt: 'B_USER_PROMPT',
+  triggerConfig: null,
+  transcriptPolicy: { fastGateWindowSeconds: 10, answerContextWindowSeconds: 20, retrievalQueryWindowSeconds: 30 },
+  dynamicActions: [],
+};
+
 // A panel emulator whose sheets of state + sink wiring mirror ModesSettings.tsx
 // 1:1, driving the REAL loader seam against a mutable fake backend.
 function makePanelHarness() {
@@ -103,20 +124,36 @@ function makePanelHarness() {
     'modeStateLoader must export reloadSelectedModeAfterMutation — the same-mode post-mutation editor refresh seam (delta round 5)');
 
   const backend = {
-    modeRows: [{ id: 'mode-1', name: 'Sales-ish', templateType: 'sales', userPrompt: OLD_SETTINGS.userPrompt }],
-    settings: OLD_SETTINGS,
-    revision: 10,
-    sections: [{ id: 'old-sec', modeId: 'mode-1', title: 'Old section', description: 'old', sortOrder: 0 }],
-    docs: [{ id: 'old-doc', modeId: 'mode-1' }],
-    // The wholesale mutation: template change or reset rewrites EVERYTHING.
-    applyWholesalePreset() {
-      this.modeRows[0] = { id: 'mode-1', name: 'Sales-ish', templateType: 'dnd-dm-helper', userPrompt: NEW_SETTINGS.userPrompt };
-      this.settings = NEW_SETTINGS;
-      this.revision = 11;
-      this.sections = [{ id: 'new-sec', modeId: 'mode-1', title: 'Scene state', description: 'new preset section', sortOrder: 0 }];
-      this.docs = [{ id: 'new-doc', modeId: 'mode-1' }];
+    rows: {
+      'mode-1': { id: 'mode-1', name: 'Sales-ish', templateType: 'sales', userPrompt: OLD_SETTINGS.userPrompt },
+      'mode-2': { id: 'mode-2', name: 'Interview-2', templateType: 'technical-interview', userPrompt: B_SETTINGS.userPrompt },
     },
-    deleteMode() { this.modeRows = []; },
+    data: {
+      'mode-1': {
+        settings: OLD_SETTINGS,
+        revision: 10,
+        sections: [{ id: 'old-sec', modeId: 'mode-1', title: 'Old section', description: 'old', sortOrder: 0 }],
+        docs: [{ id: 'old-doc', modeId: 'mode-1' }],
+      },
+      'mode-2': {
+        settings: B_SETTINGS,
+        revision: 7,
+        sections: [{ id: 'b-sec', modeId: 'mode-2', title: 'B section', description: 'b', sortOrder: 0 }],
+        docs: [{ id: 'b-doc', modeId: 'mode-2' }],
+      },
+    },
+    get modeRows() { return Object.values(this.rows); },
+    // The wholesale mutation: template change or reset rewrites EVERYTHING (mode-1).
+    applyWholesalePreset() {
+      this.rows['mode-1'] = { id: 'mode-1', name: 'Sales-ish', templateType: 'dnd-dm-helper', userPrompt: NEW_SETTINGS.userPrompt };
+      this.data['mode-1'] = {
+        settings: NEW_SETTINGS,
+        revision: 11,
+        sections: [{ id: 'new-sec', modeId: 'mode-1', title: 'Scene state', description: 'new preset section', sortOrder: 0 }],
+        docs: [{ id: 'new-doc', modeId: 'mode-1' }],
+      };
+    },
+    deleteMode() { delete this.rows['mode-1']; delete this.data['mode-1']; },
   };
 
   // Editor state sheets, shaped exactly like the component's.
@@ -130,18 +167,22 @@ function makePanelHarness() {
   const events = [];
 
   const loader = createModeStateLoader({
-    modesGetDocuments: (id) => Promise.resolve(backend.docs),
-    modesGetNoteSections: (id) => Promise.resolve(backend.sections),
+    modesGetDocuments: (id) => Promise.resolve(backend.data[id]?.docs),
+    modesGetNoteSections: (id) => Promise.resolve(backend.data[id]?.sections),
     // Mirrors the fixed getModeSettings service read: row-level dynamic-action
     // validation warnings are RECOMPUTED from the persisted settings on EVERY
     // read (the exact update-time compiler), so an on-disk invalid regex
     // surfaces its warning without any update call.
-    modesGetSettings: (id) => Promise.resolve({
-      success: true,
-      settings: backend.settings,
-      revision: backend.revision,
-      dynamicActionWarnings: compileSavedDynamicActionTriggers(backend.settings.dynamicActions).warnings,
-    }),
+    modesGetSettings: (id) => {
+      const d = backend.data[id];
+      if (!d) return Promise.resolve({ success: false, error: 'mode_not_found' });
+      return Promise.resolve({
+        success: true,
+        settings: d.settings,
+        revision: d.revision,
+        dynamicActionWarnings: compileSavedDynamicActionTriggers(d.settings.dynamicActions).warnings,
+      });
+    },
   }, {
     // Mirrors the component's onSwitch: clear mode-async state before fresh data lands.
     onSwitch: () => {
@@ -180,15 +221,32 @@ function makePanelHarness() {
   // Mirrors the component's fetchModes: refreshes rows, resolves with them.
   const refreshModes = async () => { events.push('fetchModes'); return backend.modeRows; };
 
+  // Live-selection sheet mirroring the component's selectedModeId /
+  // selectedModeRef discipline: select() is the selection-effect path (the id
+  // changes, then the full state load is driven) — exactly the ordering the
+  // real panel follows.
+  const selection = { selectedId: null };
+  const select = (row) => { selection.selectedId = row.id; loadModeState(row); };
+  // Mirrors the component call sites 1:1: refresh + load + the
+  // selection-consistency probe (`() => selectedModeRef.current?.id === modeId`
+  // in ModesSettings.tsx). `refresh` is overridable so a test can hold the
+  // post-mutation refresh leg in flight across a selection switch.
+  const reloadPostMutation = (modeId, { refresh = refreshModes } = {}) =>
+    reloadSelectedModeAfterMutation(modeId, {
+      refreshModes: refresh,
+      loadModeState,
+      isStillSelected: () => selection.selectedId === modeId,
+    });
+
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { backend, editor, events, loader, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle };
+  return { backend, editor, events, loader, loadModeState, refreshModes, reloadSelectedModeAfterMutation, selection, select, reloadPostMutation, settle };
 }
 
 test('template change / reset re-drives the full same-mode editor load with the fresh row', async () => {
-  const { backend, editor, events, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle } = makePanelHarness();
+  const { backend, editor, events, select, reloadPostMutation, settle } = makePanelHarness();
 
   // Initial selection: editor loads the OLD preset state (mode-switch path).
-  loadModeState(backend.modeRows[0]);
+  select(backend.modeRows[0]);
   await settle();
   assert.equal(editor.editSystemPrompt, 'OLD_SYSTEM_PROMPT');
   assert.equal(editor.editTemplate, 'sales');
@@ -203,7 +261,7 @@ test('template change / reset re-drives the full same-mode editor load with the 
   // Wholesale mutation succeeds (template change OR preset reset — identical
   // refresh contract), then the handler's success path runs.
   backend.applyWholesalePreset();
-  const reloaded = await reloadSelectedModeAfterMutation('mode-1', { refreshModes, loadModeState });
+  const reloaded = await reloadPostMutation('mode-1');
   assert.equal(reloaded, true, 'the same-mode refresh must run after the mutation');
   await settle();
 
@@ -235,14 +293,66 @@ test('template change / reset re-drives the full same-mode editor load with the 
 });
 
 test('a mode that vanished mid-mutation (deleted concurrently) drives no load', async () => {
-  const { backend, editor, events, loadModeState, refreshModes, reloadSelectedModeAfterMutation, settle } = makePanelHarness();
-  loadModeState(backend.modeRows[0]);
+  const { backend, editor, events, select, reloadPostMutation, settle } = makePanelHarness();
+  select(backend.modeRows[0]);
   await settle();
   backend.deleteMode();
-  const reloaded = await reloadSelectedModeAfterMutation('mode-1', { refreshModes, loadModeState });
+  const reloaded = await reloadPostMutation('mode-1');
   assert.equal(reloaded, false, 'no state load for a mode that no longer exists');
   await settle();
   assert.deepEqual(events.filter((e) => e.startsWith('load:')).length, 1,
     'only the initial selection load ran — the refresh did not resurrect the deleted mode');
   assert.equal(editor.editSystemPrompt, 'OLD_SYSTEM_PROMPT', 'editor untouched');
+});
+
+test('a post-mutation reload for a mode deselected mid-flight no-ops and never steals the newest load token', async () => {
+  const { backend, editor, events, select, reloadPostMutation, settle } = makePanelHarness();
+
+  // Selection on mode-1; its full load settles (OLD preset sheets).
+  select(backend.modeRows[0]);
+  await settle();
+  assert.equal(editor.editName, 'Sales-ish');
+  assert.equal(editor.editSystemPrompt, 'OLD_SYSTEM_PROMPT');
+
+  // The wholesale mutation (template change / preset reset) succeeds; the
+  // post-mutation reload's refresh leg is HELD in flight…
+  backend.applyWholesalePreset();
+  let releaseRefresh;
+  const heldRefresh = () => new Promise((resolve) => { releaseRefresh = () => resolve(backend.modeRows); });
+  const reloadedPromise = reloadPostMutation('mode-1', { refresh: heldRefresh });
+
+  // …and the user switches to mode-2 MID-FLIGHT: mode-2's own state load runs
+  // through the SAME loader seam and fully settles while mode-1's refresh is
+  // still parked.
+  select(backend.rows['mode-2']);
+  await settle();
+  assert.equal(editor.editName, 'Interview-2');
+  assert.equal(editor.editTemplate, 'technical-interview');
+  assert.equal(editor.editSystemPrompt, 'B_SYSTEM_PROMPT');
+  assert.equal(editor.editUserPrompt, 'B_USER_PROMPT');
+  assert.equal(editor.settingsRevision, 7);
+  assert.deepEqual(editor.noteSections.map((s) => s.title), ['B section']);
+  assert.deepEqual(editor.documents.map((d) => d.id), ['b-doc']);
+  assert.equal(editor.knownRevisions['mode-2'], 7);
+
+  // The held refresh resolves LATE, when mode-1 is no longer the live
+  // selection: the stale post-mutation reload must NO-OP — no load driven,
+  // no newest-token earned, every editor sheet stays bound to mode-2.
+  releaseRefresh();
+  const reloaded = await reloadedPromise;
+  assert.equal(reloaded, false, 'a stale post-mutation reload must report that no load ran');
+  await settle();
+
+  assert.deepEqual(events.filter((e) => e.startsWith('load:')),
+    ['load:mode-1:sales', 'load:mode-2:technical-interview'],
+    'the stale reload must never drive a third load — driving loader.load here would steal the newest token from mode-2');
+  assert.equal(editor.editName, 'Interview-2', 'name field stays bound to mode-2, not the reloaded mode-1 row');
+  assert.equal(editor.editTemplate, 'technical-interview');
+  assert.equal(editor.editSystemPrompt, 'B_SYSTEM_PROMPT');
+  assert.equal(editor.editUserPrompt, 'B_USER_PROMPT');
+  assert.equal(editor.settingsRevision, 7,
+    'editor revision stays mode-2\u2019s — a follow-up edit saves against mode-2, never mode-1\u2019s reloaded state');
+  assert.equal(editor.knownRevisions['mode-2'], 7, 'save-queue known revision for mode-2 intact');
+  assert.deepEqual(editor.noteSections.map((s) => s.title), ['B section']);
+  assert.deepEqual(editor.documents.map((d) => d.id), ['b-doc']);
 });

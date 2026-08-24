@@ -484,7 +484,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             // post-reset row — instead of the old partial inline reload
             // (which never refreshed trigger config, warnings, or note
             // sections, leaving stale state under the new preset).
-            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
+            // isStillSelected: if the user switched modes mid-mutation, the
+            // reload no-ops instead of populating the editor with this mode's
+            // state under the new selection.
+            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState, isStillSelected: () => selectedModeRef.current?.id === modeId });
         } catch (e) {
             console.error('Failed to reset mode:', e);
             setError(e instanceof Error ? e.message : 'mode_reset_failed');
@@ -589,8 +592,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             // for the same selectedModeId, so without this the editor keeps
             // showing the PREVIOUS template's prompts/triggers/policy/actions/
             // warnings/sections (and later edits could write them back).
-            // Re-drive the same full editor-state load a mode switch uses.
-            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState });
+            // Re-drive the same full editor-state load a mode switch uses —
+            // gated on this mode still being the live selection (a mid-flight
+            // switch already drove the new selection's own load).
+            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState, isStillSelected: () => selectedModeRef.current?.id === modeId });
         } catch (e) {
             console.error('Failed to update template:', e);
             setError(e instanceof Error ? e.message : 'mode_template_update_failed');
@@ -671,15 +676,22 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleUploadFile = async () => {
         if (!selectedMode) return;
+        const modeId = selectedMode.id;
         setUploadingFile(true);
         try {
-            const result = await API()?.modesUploadDocument?.(selectedMode.id);
+            const result = await API()?.modesUploadDocument?.(modeId);
             if (result?.success) {
+                // Selection-consistency gate (the selectedModeRef discipline
+                // the settings loads already use): if the user switched modes
+                // while the upload/refetch was in flight, this mode's rows
+                // must not land under the newly selected mode's editor.
+                if (selectedModeRef.current?.id !== modeId) return;
                 const indexStatus = result.indexStatus;
                 if (indexStatus?.modeDocumentId && indexStatus.status) {
                     setDocIndexStatus(prev => ({ ...prev, [indexStatus.modeDocumentId]: indexStatus.status }));
                 }
-                const files = await API()?.modesGetDocuments?.(selectedMode.id);
+                const files = await API()?.modesGetDocuments?.(modeId);
+                if (selectedModeRef.current?.id !== modeId) return;
                 setDocuments((files || []) as ModeDocument[]);
             } else if (result?.error) {
                 setError(result.error);
@@ -692,6 +704,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const handleDeleteDocument = async (modeDocumentId: string) => {
+        // Capture the selection at click time: the post-delete refetch must
+        // only be applied while that same mode is STILL selected.
+        const modeId = selectedModeRef.current?.id;
         try {
             const result = await API()?.modesDeleteDocument?.(modeDocumentId);
             if (result && result.success === false) {
@@ -699,9 +714,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 return;
             }
             setDocumentErrors(prev => { const next = { ...prev }; delete next[modeDocumentId]; return next; });
-            if (selectedMode) {
-                const files = await API()?.modesGetDocuments?.(selectedMode.id);
-                setDocuments((files || []) as ModeDocument[]);
+            if (modeId) {
+                const files = await API()?.modesGetDocuments?.(modeId);
+                if (selectedModeRef.current?.id === modeId) setDocuments((files || []) as ModeDocument[]);
             }
         } catch (e) {
             setDocumentErrors(prev => ({ ...prev, [modeDocumentId]: e instanceof Error ? e.message : 'document_delete_failed' }));
@@ -709,12 +724,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const handleToggleDocumentPinned = async (doc: ModeDocument) => {
+        const modeId = selectedModeRef.current?.id;
         try {
             const result = await API()?.modesSetDocumentPinned?.(doc.id, !doc.pinned);
-            if (result?.success && selectedMode) {
+            if (result?.success && modeId) {
                 setDocumentErrors(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
-                const files = await API()?.modesGetDocuments?.(selectedMode.id);
-                setDocuments((files || []) as ModeDocument[]);
+                const files = await API()?.modesGetDocuments?.(modeId);
+                // Apply only if this mode remains the live selection — a
+                // mid-flight switch must not receive the old mode's rows.
+                if (selectedModeRef.current?.id === modeId) setDocuments((files || []) as ModeDocument[]);
             } else if (result?.error) {
                 // Pin failures (e.g. pinned document over budget) render NEXT TO
                 // the affected document row — not in a global/distant location.
@@ -818,18 +836,23 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleAddSection = async () => {
         if (!selectedMode || !newSectionTitle.trim()) return;
+        const modeId = selectedMode.id;
         try {
-            const result = await window.electronAPI?.modesAddNoteSection?.(selectedMode.id, newSectionTitle.trim(), newSectionDesc.trim());
+            const result = await window.electronAPI?.modesAddNoteSection?.(modeId, newSectionTitle.trim(), newSectionDesc.trim());
             if (!result?.success) {
                 // Section-add failures resolve {success:false,error} rather
                 // than rejecting; surface them and keep the draft inputs.
                 setError(result?.error ?? 'note_section_add_failed');
                 return;
             }
-            const sections = await window.electronAPI?.modesGetNoteSections?.(selectedMode.id);
-            setNoteSections((sections || []) as NoteSection[]);
-            setNewSectionTitle('');
-            setNewSectionDesc('');
+            const sections = await window.electronAPI?.modesGetNoteSections?.(modeId);
+            // Apply only while this mode is still the live selection (a
+            // mid-flight switch must not receive the old mode's rows).
+            if (selectedModeRef.current?.id === modeId) {
+                setNoteSections((sections || []) as NoteSection[]);
+                setNewSectionTitle('');
+                setNewSectionDesc('');
+            }
         } catch (e) {
             console.error('Failed to add note section:', e);
             setError(e instanceof Error ? e.message : 'note_section_add_failed');
@@ -837,15 +860,19 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const handleDeleteSection = async (sectionId: string) => {
+        // Same selection-consistency discipline as the document handlers.
+        const modeId = selectedModeRef.current?.id;
         try {
             const result = await window.electronAPI?.modesDeleteNoteSection?.(sectionId);
             if (!result?.success) {
                 setError(result?.error ?? 'note_section_delete_failed');
                 return;
             }
-            if (selectedMode) {
-                const sections = await window.electronAPI?.modesGetNoteSections?.(selectedMode.id);
-                setNoteSections((sections || []) as NoteSection[]);
+            if (modeId) {
+                const sections = await window.electronAPI?.modesGetNoteSections?.(modeId);
+                if (selectedModeRef.current?.id === modeId) {
+                    setNoteSections((sections || []) as NoteSection[]);
+                }
             }
         } catch (e) {
             console.error('Failed to delete note section:', e);

@@ -658,6 +658,202 @@ test('out-of-order load gate: the main-process injection seam is verifiably live
     }
 });
 
+test('a pinned-document refetch held across a mode switch never lands mode-A rows under mode B', async () => {
+    // Round-16 Finding 2: the document mutation handlers refetch with the mode
+    // captured at click time and write the returned collection WITHOUT
+    // re-checking the live selection. Pin a mode-A document, hold the
+    // post-mutation refetch IN FLIGHT at the ipcMain gate, switch to mode B
+    // and let B's pass-through load settle, then deliver A's stale rows — the
+    // handler must discard them (B's editor keeps B's rows).
+    //
+    // Probe mode B with its own uniquely named document, created through the
+    // REAL handlers (same self-sufficient pattern as the load-failure probe
+    // test: the set-active toggle drives the mode-changed broadcast that
+    // refreshes the sidebar).
+    const probeB = await page.evaluate(async () => {
+        const api = (window as any).electronAPI;
+        const existing = (await api.modesGetAll()).find((m: any) => m.name === 'E2E Stale Refetch Probe');
+        const created = existing ?? (await api.modesCreateFromPreset({ presetId: 'general', name: 'E2E Stale Refetch Probe' }))?.mode;
+        const activeBefore = await api.modesGetActive();
+        await api.modesSetActive(created.id);
+        if (activeBefore?.id && activeBefore.id !== created.id) await api.modesSetActive(activeBefore.id);
+        const docs = await api.modesGetDocuments(created.id);
+        if (!docs.some((d: any) => d.displayName === 'probe-b-doc.md')) {
+            const add = await api.modesAddTextDocument({
+                modeId: created.id, displayName: 'probe-b-doc.md', content: 'probe b content', pinned: false,
+            });
+            if (!add?.success) throw new Error(`probe doc seed failed: ${add?.error}`);
+        }
+        return created.id as string;
+    });
+    expect(probeB).toBeTruthy();
+    await expect(page.getByText('E2E Stale Refetch Probe', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+
+    // Select mode A and let its documents fully render BEFORE the gate is
+    // installed — the gate parks only modes:get-documents(A) calls made after
+    // this point (the mutation's refetch); B's own loads pass through.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+    await expect(page.getByText('Castle Ravenloft.md')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Campaign notes.md')).toBeVisible({ timeout: 15000 });
+
+    const channel = 'modes:get-documents';
+    await installOutOfOrderLoadGate(app, createdModeId, [channel]);
+    try {
+        // Pin A's document: the pin mutation channel is NOT gated, so the
+        // mutation succeeds against A immediately; only the post-mutation
+        // REFETCH (modes:get-documents(A)) is parked.
+        const aRow = page.getByText('Castle Ravenloft.md').locator('..');
+        await aRow.hover();
+        await aRow.locator('button[title="Pin document"]').click();
+
+        // Tamper-evidence: the refetch for A was invoked AND is being held —
+        // if the injection is ever neutered this poll times out instead of the
+        // test passing without gating anything (same discipline as the
+        // out-of-order load tests above).
+        await expect
+            .poll(async () => (await outOfOrderLoadGateCounts(app)).gated[channel] ?? 0, { timeout: 15000 })
+            .toBeGreaterThanOrEqual(1);
+
+        // Switch to B while A's refetch is still parked. B's load passes the
+        // gate (different modeId) and fully settles.
+        await page.getByText('E2E Stale Refetch Probe', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('E2E Stale Refetch Probe', { timeout: 15000 });
+        await expect(page.getByText('probe-b-doc.md')).toBeVisible({ timeout: 15000 });
+
+        // Deliver A's stale refetch NOW — after B settled. The handler must
+        // confirm A is still the selection (it is not) and drop the rows: no
+        // A row may render under B's editor, and B's own row must stay put.
+        await releaseOutOfOrderLoadGate(app);
+        await page.waitForTimeout(500);
+        await expect(page.getByLabel('Mode name')).toHaveValue('E2E Stale Refetch Probe');
+        await expect(page.getByText('Castle Ravenloft.md')).toHaveCount(0);
+        await expect(page.getByText('Campaign notes.md')).toHaveCount(0);
+        await expect(page.getByText('probe-b-doc.md')).toBeVisible();
+
+        // Follow-up action on B targets B's row ids only: pin B's document
+        // through the UI and confirm the persisted pin lands on B.
+        const bRow = page.getByText('probe-b-doc.md').locator('..');
+        await bRow.hover();
+        await bRow.locator('button[title="Pin document"]').click();
+        await expect
+            .poll(async () => {
+                const docs = await page.evaluate((id) => (window as any).electronAPI.modesGetDocuments(id), probeB);
+                return docs.find((d: any) => d.displayName === 'probe-b-doc.md')?.pinned;
+            }, { timeout: 15000 })
+            .toBe(true);
+
+        // Restore the genuine handler BEFORE any further read of A's channel:
+        // while the gate is installed, modes:get-documents(A) invocations are
+        // still parked — a raw persisted-state read through the page would
+        // deadlock the test (nothing is left to release them until the
+        // finally). The gate's race-scenario work is done at this point.
+        await restoreIpcHandler(app, channel);
+
+        // A's rows were never mutated by anything after the switch.
+        const aDocs = await page.evaluate((id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
+        // The pre-switch pin legitimately landed on A itself (A was selected
+        // at click time); every other A row must be exactly as before.
+        expect(aDocs.find((d: any) => d.displayName === 'Castle Ravenloft.md')?.pinned).toBe(true);
+        expect(aDocs.some((d: any) => d.displayName === 'Campaign notes.md')).toBe(true);
+    } finally {
+        await releaseOutOfOrderLoadGate(app);
+        await restoreIpcHandler(app, channel);
+    }
+});
+
+test('a note-section delete refetch held across a mode switch never lands mode-A sections under mode B', async () => {
+    // Round-16 Finding 2, note-section half: handleDeleteSection refetches with
+    // the click-time mode and wrote the returned rows without a selection
+    // check. Same gate discipline as the document test above. Probe mode B
+    // uses the SALES preset so its seeded section titles ('Account context',
+    // 'Pain points', …) differ from mode A's dnd-dm-helper-seeded titles
+    // ('Scene state', 'Rulings and consequences', …) — the DOM assertions
+    // discriminate.
+    const probeB = await page.evaluate(async () => {
+        const api = (window as any).electronAPI;
+        const existing = (await api.modesGetAll()).find((m: any) => m.name === 'E2E Stale Sections Probe');
+        const created = existing ?? (await api.modesCreateFromPreset({ presetId: 'sales', name: 'E2E Stale Sections Probe' }))?.mode;
+        const activeBefore = await api.modesGetActive();
+        await api.modesSetActive(created.id);
+        if (activeBefore?.id && activeBefore.id !== created.id) await api.modesSetActive(activeBefore.id);
+        return created.id as string;
+    });
+    expect(probeB).toBeTruthy();
+    await expect(page.getByText('E2E Stale Sections Probe', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+
+    // Select mode A and let its seeded sections render BEFORE gating.
+    await page.getByText('Curse of Strahd', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
+    await expect(page.getByText('Scene state', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Rulings and consequences', { exact: true })).toBeVisible({ timeout: 15000 });
+
+    const channel = 'modes:get-note-sections';
+    await installOutOfOrderLoadGate(app, createdModeId, [channel]);
+    try {
+        // Delete A's 'Rulings and consequences' section: the delete channel is
+        // NOT gated, so the mutation succeeds against A; only the
+        // post-mutation REFETCH (modes:get-note-sections(A)) is parked. The
+        // section row holds exactly one button (the hover-revealed delete
+        // affordance).
+        const aRow = page.getByText('Rulings and consequences', { exact: true }).locator('..').locator('..');
+        await aRow.hover();
+        await aRow.locator('button').click();
+
+        // Tamper-evidence: the refetch for A was invoked AND is being held.
+        await expect
+            .poll(async () => (await outOfOrderLoadGateCounts(app)).gated[channel] ?? 0, { timeout: 15000 })
+            .toBeGreaterThanOrEqual(1);
+
+        // Switch to B while A's refetch is parked; B's pass-through load of
+        // its OWN sections fully settles.
+        await page.getByText('E2E Stale Sections Probe', { exact: true }).first().click();
+        await expect(page.getByLabel('Mode name')).toHaveValue('E2E Stale Sections Probe', { timeout: 15000 });
+        await expect(page.getByText('Account context', { exact: true })).toBeVisible({ timeout: 15000 });
+        await expect(page.getByText('Pain points', { exact: true })).toBeVisible({ timeout: 15000 });
+
+        // Deliver A's stale refetch NOW: B's editor must keep B's sections —
+        // no A-titled row may appear.
+        await releaseOutOfOrderLoadGate(app);
+        await page.waitForTimeout(500);
+        await expect(page.getByLabel('Mode name')).toHaveValue('E2E Stale Sections Probe');
+        await expect(page.getByText('Scene state', { exact: true })).toHaveCount(0);
+        await expect(page.getByText('NPCs and secrets', { exact: true })).toHaveCount(0);
+        await expect(page.getByText('Account context', { exact: true })).toBeVisible();
+
+        // Follow-up action on B targets B's section ids only: delete B's
+        // 'Pain points' through the UI; the persisted B sections lose exactly
+        // that row, and A's persisted sections are untouched by anything after
+        // the switch (only the pre-switch 'Rulings and consequences' delete
+        // landed on A).
+        const bRow = page.getByText('Pain points', { exact: true }).locator('..').locator('..');
+        await bRow.hover();
+        await bRow.locator('button').click();
+        await expect
+            .poll(async () => {
+                const sections = await page.evaluate((id) => (window as any).electronAPI.modesGetNoteSections(id), probeB);
+                const titles = (sections ?? []).map((s: any) => s.title);
+                return titles.includes('Account context') && !titles.includes('Pain points');
+            }, { timeout: 15000 })
+            .toBe(true);
+
+        // Restore the genuine handler BEFORE any further read of A's channel:
+        // while the gate is installed, modes:get-note-sections(A) invocations
+        // are still parked — a raw persisted-state read through the page would
+        // deadlock the test (nothing is left to release them until the
+        // finally). The gate's race-scenario work is done at this point.
+        await restoreIpcHandler(app, channel);
+
+        const aSections = await page.evaluate((id) => (window as any).electronAPI.modesGetNoteSections(id), createdModeId);
+        const aTitles = (aSections ?? []).map((s: any) => s.title);
+        expect(aTitles).toContain('Scene state');
+        expect(aTitles).not.toContain('Rulings and consequences'); // the pre-switch delete legitimately landed on A itself
+    } finally {
+        await releaseOutOfOrderLoadGate(app);
+        await restoreIpcHandler(app, channel);
+    }
+});
+
 test('a pin budget failure renders the error beside the affected document row', async () => {
     // Seed an unpinned document whose content exceeds the per-document pinned
     // limit (24,000 chars), then pin it through the UI. The pin must fail AND
