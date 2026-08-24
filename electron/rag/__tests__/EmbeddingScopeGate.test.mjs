@@ -70,7 +70,10 @@ async function makePipeline() {
   const db = new Database(dbPath);
   db.exec(`
     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE meetings (id TEXT PRIMARY KEY, embedding_provider TEXT, embedding_dimensions INTEGER, embedding_space TEXT);
+    CREATE TABLE meetings (id TEXT PRIMARY KEY, is_processed INTEGER DEFAULT 0, embedding_provider TEXT, embedding_dimensions INTEGER, embedding_space TEXT, created_at TEXT);
+    CREATE TABLE chunks (id INTEGER PRIMARY KEY, meeting_id TEXT, cleaned_text TEXT, embedding BLOB);
+    CREATE TABLE chunk_summaries (meeting_id TEXT PRIMARY KEY, summary_text TEXT, embedding BLOB);
+    CREATE TABLE embedding_queue (id INTEGER PRIMARY KEY, meeting_id TEXT, chunk_id INTEGER, status TEXT, retry_count INTEGER DEFAULT 0, error_message TEXT, created_at TEXT DEFAULT (datetime('now')), processed_at TEXT);
   `);
   const vectorStore = new vsMod.VectorStore(db, dbPath, '');
   return new EmbeddingPipeline(db, vectorStore);
@@ -125,4 +128,126 @@ test('a disabled-embeddings scope change takes effect: initialize() re-resolves 
   const initRuns = logs.filter((l) => l.includes('Initializing with config')).length;
   assert.equal(initRuns, 2,
     'a providerDataScopes change with UNCHANGED keys must re-run provider resolution (was: "config unchanged" short-circuit kept the old provider)');
+});
+
+test('blanket embeddings scope: embeddings:false blocks EVERY provenance shape to the cloud provider (incl. mode-document indexing)', async () => {
+  // The exact finding-17 shape: provenance-scoped payloads allowed, blanket
+  // embeddings scope denied. Every production caller shape must be blocked.
+  // Scope state is driven through the test seam (scopePolicyOverride): the
+  // compiled bundle inlines a second SettingsManager singleton that cannot
+  // observe mid-process writes (see the first test's header note).
+  let policy = { embeddings: false, documents: true, transcript: true };
+
+  const pipeline = await makePipeline();
+  const cloud = makeCloudProvider('gemini');
+  pipeline.provider = cloud; // the still-selected stale cloud provider
+  pipeline.scopePolicyOverride = () => policy;
+
+  const shapes = [
+    ['documents'],                  // ModeHybridRetriever indexDocument / hot-path re-embed
+    ['documents', 'transcript'],    // ModeHybridRetriever live-transcript question
+    ['transcript'],                 // LiveRAGIndexer / RAGRetriever
+    ['embeddings'],                 // default provenance
+  ];
+  for (const provenance of shapes) {
+    await assert.rejects(() => pipeline.getEmbeddings(['mode document chunk text'], provenance),
+      /blocked by data scope policy/,
+      `embeddings:false must block provenance [${provenance.join(', ')}] — caller must not be able to omit the blanket scope`);
+  }
+  assert.equal(cloud.calls.length, 0, 'no bytes left the device through ANY provenance shape');
+
+  // State correctness after the settings change is re-resolved: the pipeline's
+  // provider must demote off-cloud (ollama down here → bundled local).
+  await pipeline.initialize({
+    openaiKey: 'sk-test', geminiKey: 'gk-test',
+    ollamaUrl: 'http://127.0.0.1:9', providerDataScopes: { embeddings: false },
+  });
+  assert.ok(!['openai', 'gemini'].includes(pipeline.getActiveProviderName()),
+    `after re-resolution with embeddings:false the active provider must be on-device (got ${pipeline.getActiveProviderName()})`);
+
+  // Positive control (c): embeddings allowed + cloud provider → normal dispatch.
+  // Re-assign the cloud provider (post-resolution state above is the on-device
+  // demotion): the gate must not over-block allowed payloads.
+  pipeline.provider = cloud;
+  policy = { embeddings: true, documents: true, transcript: true };
+  await assert.doesNotReject(() => pipeline.getEmbeddings(['mode document chunk text'], ['documents']),
+    'embeddings allowed must still dispatch document payloads to the cloud provider');
+  policy = undefined; // scope unset = default allow
+  await assert.doesNotReject(() => pipeline.getEmbeddings(['mode document chunk text'], ['documents']),
+    'unset embeddings scope must default-allow');
+  assert.equal(cloud.calls.filter((c) => c === 'embedBatch').length, 2, 'allowed payloads reached the cloud provider');
+});
+
+test('settings-change race: no cloud egress while re-resolution is pending; a stale init completion cannot outrank the latest scope verdict', async () => {
+  // Deterministic async control: the compiled pipeline bundle inlines its own
+  // EmbeddingProviderResolver copy, so the resolver module cannot be patched
+  // from outside — resolution is controlled through the resolveProviderOverride
+  // test seam, scope transitions through scopePolicyOverride.
+  const cloud = makeCloudProvider('gemini');
+  const cloudLate = makeCloudProvider('gemini');
+  const onDevice = makeCloudProvider('ollama');  // on-device name: the per-call gate only blocks openai/gemini
+  const onDevice2 = makeCloudProvider('ollama');
+  const deferreds = [];
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  try {
+    let policy = { embeddings: true };
+    const pipeline = await makePipeline();
+    // Scope transitions are driven through the test seam: the per-call gate
+    // reads the CURRENT policy source per call, so flipping `policy` mirrors an
+    // acknowledged SettingsManager write exactly.
+    pipeline.scopePolicyOverride = () => policy;
+    pipeline.resolveProviderOverride = () => new Promise((res) => deferreds.push({ res }));
+
+    // Baseline: embeddings allowed → cloud provider selected.
+    const init1 = pipeline.initialize({ openaiKey: 'sk-x', ollamaUrl: 'http://127.0.0.1:9', providerDataScopes: { embeddings: true } });
+    assert.equal(deferreds.length, 1, 'first init starts one resolution');
+    deferreds[0].res(cloud);
+    await init1;
+    assert.equal(pipeline.getActiveProviderName(), 'gemini', 'cloud provider selected while embeddings allowed');
+
+    // User flips embeddings OFF. The write is acknowledged synchronously
+    // (SettingsManager.set, mirrored by the seam flip) while provider
+    // re-resolution is still pending.
+    policy = { embeddings: false };
+    const init2 = pipeline.initialize({ openaiKey: 'sk-x', ollamaUrl: 'http://127.0.0.1:9', providerDataScopes: { embeddings: false } });
+    assert.equal(deferreds.length, 2, 'scope change started re-resolution');
+    assert.equal(pipeline.getActiveProviderName(), 'gemini', 'stale cloud provider still assigned during the async probe window (documented race)');
+
+    // An embedding call landing in that window must fail visibly — never egress
+    // through the stale cloud provider.
+    await assert.rejects(() => pipeline.getEmbeddings(['confidential mode doc'], ['documents']),
+      /blocked by data scope policy/,
+      'acknowledged embeddings:false must gate the still-selected cloud provider immediately');
+    assert.equal(cloud.calls.length, 0, 'no egress through the stale cloud provider while re-resolution is pending');
+
+    // Re-resolution lands: on-device provider; payloads flow again, locally.
+    deferreds[1].res(onDevice);
+    await init2;
+    assert.equal(pipeline.getActiveProviderName(), 'ollama', 'latest scope verdict demoted the provider off-cloud');
+    await pipeline.getEmbeddings(['confidential mode doc'], ['documents']);
+    assert.equal(onDevice.calls.filter((c) => c === 'embedBatch').length, 1, 'post-resolution payloads embed on-device');
+    assert.equal(cloud.calls.length, 0, 'cloud provider never saw a payload');
+
+    // Latest-wins ordering: an OLDER resolution completing AFTER a newer one
+    // must be discarded (init-3 allowed→cloud slow; init-4 denied→on-device fast).
+    policy = { embeddings: true };
+    const init3 = pipeline.initialize({ openaiKey: 'sk-x', ollamaUrl: 'http://127.0.0.1:9', providerDataScopes: { embeddings: true } });
+    policy = { embeddings: false };
+    const init4 = pipeline.initialize({ openaiKey: 'sk-x', ollamaUrl: 'http://127.0.0.1:9', providerDataScopes: { embeddings: false } });
+    assert.equal(deferreds.length, 4, 'both overlapping resolutions are in flight');
+    deferreds[3].res(onDevice2);
+    await init4;
+    assert.equal(pipeline.getActiveProviderName(), 'ollama', 'newer verdict (embeddings off) applied');
+    deferreds[2].res(cloudLate); // stale init-1-of-the-pair completes LAST
+    await init3;
+    assert.equal(pipeline.getActiveProviderName(), 'ollama',
+      'a stale resolution completing late must NOT overwrite the latest scope verdict');
+    assert.equal(cloudLate.calls.length, 0, 'the outranked cloud provider is never used');
+    assert.ok(logs.some((l) => l.includes('Discarding stale provider resolution')),
+      'stale-resolution discard must be logged for auditability');
+  } finally {
+    console.log = origLog;
+  }
 });

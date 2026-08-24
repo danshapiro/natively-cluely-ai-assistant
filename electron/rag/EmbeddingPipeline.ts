@@ -9,7 +9,7 @@ import { VectorStore } from './VectorStore';
 import { EmbeddingProviderResolver, AppAPIConfig } from './EmbeddingProviderResolver';
 import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
 import { LocalEmbeddingProvider } from './providers/LocalEmbeddingProvider';
-import { assertProviderDataScopes, type ProviderDataScope } from '../llm/ProviderRouter';
+import { assertProviderDataScopes, type ProviderDataScope, type ProviderDataScopePolicy } from '../llm/ProviderRouter';
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_BASE_MS = 2000;
@@ -40,6 +40,33 @@ export class EmbeddingPipeline {
     private initPromise: Promise<void> | null = null;
     /** Tracks the config used in the most recent successful initialize() call to enable idempotency. */
     private _lastConfig: AppAPIConfig | null = null;
+    /**
+     * Monotonic initialize() generation. Overlapping resolutions (e.g. a scope
+     * flip while a cloud probe is still in flight) MUST apply the newest scope
+     * verdict: a resolution completing with seq !== _initSeq is discarded
+     * without touching provider/space state.
+     */
+    private _initSeq = 0;
+    /**
+     * Test seam: optional override for the live policy source the per-call
+     * outbound gate consults. Production leaves this null — the gate reads
+     * SettingsManager on EVERY call so an acknowledged scope flip takes effect
+     * immediately, mirroring LLMHelper.getProviderScopePolicy() (per-call gate
+     * reading current settings, LLMHelper.ts:584-587). The compiled dist bundle
+     * inlines a second SettingsManager copy whose singleton cannot observe
+     * mid-process test writes, so scope-transition tests inject a controllable
+     * source here instead.
+     */
+    public scopePolicyOverride: (() => ProviderDataScopePolicy | undefined) | null = null;
+    /**
+     * Test seam: optional override for provider RESOLUTION inside
+     * _doInitialize. Production leaves this null — the real
+     * EmbeddingProviderResolver.resolve() runs. The compiled dist bundle inlines
+     * its own resolver copy, so tests that need deterministic async control of
+     * resolution (the overlapping-init latest-wins race) cannot patch the
+     * resolver module from outside and inject a controllable resolve here.
+     */
+    public resolveProviderOverride: ((config: AppAPIConfig) => Promise<IEmbeddingProvider>) | null = null;
 
     constructor(db: Database.Database, vectorStore: VectorStore) {
         this.db = db;
@@ -69,7 +96,8 @@ export class EmbeddingPipeline {
             geminiEmbeddingModel: config.geminiEmbeddingModel || null,
             geminiEmbeddingDims: config.geminiEmbeddingDims || null,
         });
-        this.initPromise = this._doInitialize(config);
+        const seq = ++this._initSeq;
+        this.initPromise = this._doInitialize(config, seq);
         return this.initPromise;
     }
 
@@ -100,26 +128,41 @@ export class EmbeddingPipeline {
      * against the CURRENT settings what the payload actually carries:
      * transcript-derived content requires scope 'transcript', mode-document
      * content requires scope 'documents' — additive, so a payload carrying both
-     * requires both. Only CLOUD providers send bytes off-device; ollama/local
-     * embeddings stay on-machine and are not scope-gated here.
+     * requires both.
+     *
+     * The blanket 'embeddings' scope is composed into the required set HERE,
+     * centrally, so a caller's provenance list can never bypass it: when
+     * embeddings:false, ANY embedding content headed to a cloud provider throws
+     * ProviderScopeError (fail visibly — the same disposition documents/transcript
+     * denials use on embedding paths, and the same hard-fail-not-leak contract
+     * LLMHelper.assertOutboundScopes uses). Denial of the blanket scope while the
+     * stale pre-re-resolution cloud provider is still assigned is exactly the
+     * settings-flip race window; after re-resolution the on-device provider is
+     * selected and calls no longer reach this gate's cloud check.
+     *
+     * Only CLOUD providers send bytes off-device; ollama/local embeddings stay
+     * on-machine and are not scope-gated here.
      */
     private assertOutboundProvenanceScopes(provenance: ProviderDataScope[]): void {
         const provider = this.provider;
         if (!provider) return; // init guard: the outer entry points throw first
         if (provider.name !== 'openai' && provider.name !== 'gemini') return;
-        const policy = (() => {
-            try {
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const { SettingsManager } = require('../services/SettingsManager');
-                return SettingsManager.getInstance().get('providerDataScopes');
-            } catch {
-                return undefined;
-            }
-        })();
-        assertProviderDataScopes(`${provider.name}_embeddings`, provenance, policy);
+        const policy = this.scopePolicyOverride
+            ? this.scopePolicyOverride()
+            : (() => {
+                try {
+                    // eslint-disable-next-line @typescript-eslint/no-var-requires
+                    const { SettingsManager } = require('../services/SettingsManager');
+                    return SettingsManager.getInstance().get('providerDataScopes');
+                } catch {
+                    return undefined;
+                }
+            })();
+        const required: ProviderDataScope[] = ['embeddings', ...provenance.filter(s => s !== 'embeddings')];
+        assertProviderDataScopes(`${provider.name}_embeddings`, required, policy);
     }
 
-    private async _doInitialize(config: AppAPIConfig): Promise<void> {
+    private async _doInitialize(config: AppAPIConfig, seq: number): Promise<void> {
         // Construct the local fallback up front, but do NOT call isAvailable() here.
         // LocalEmbeddingProvider construction is cheap (paths + static dimensions/space);
         // isAvailable() loads the MiniLM ONNX model via transformers.js and can stall
@@ -132,7 +175,18 @@ export class EmbeddingPipeline {
         // local, the resolver's instance becomes both primary and fallback so the model
         // is loaded at most once in local-only mode.
         try {
-            this.provider = await EmbeddingProviderResolver.resolve(config);
+            const resolveProvider = this.resolveProviderOverride ?? ((c: AppAPIConfig) => EmbeddingProviderResolver.resolve(c));
+            const resolved = await resolveProvider(config);
+            // Latest-wins guard: while this resolution's probes were in flight a
+            // newer initialize() may have started (e.g. a scope flip). Applying a
+            // stale verdict would re-select a provider the newer SETTINGS already
+            // rejected — discard it without touching provider/space state; the
+            // newer init applies its own verdict (and flushes the queue).
+            if (seq !== this._initSeq) {
+                console.log(`[EmbeddingPipeline] Discarding stale provider resolution (${resolved.name}) — superseded by a newer initialize(); latest scope verdict wins`);
+                return;
+            }
+            this.provider = resolved;
             console.log(`[EmbeddingPipeline] Ready with provider: ${this.provider.name} (${this.provider.dimensions}d)`);
 
             // If the primary IS local, point fallbackProvider at the same instance to avoid
@@ -162,6 +216,13 @@ export class EmbeddingPipeline {
             this.db.prepare("INSERT OR REPLACE INTO app_state (key, value) VALUES ('last_embedding_space', ?)").run(activeSpace);
 
         } catch (err) {
+            // A stale init that failed must NOT promote the local fallback over
+            // the provider a newer initialize() is selecting (same latest-wins
+            // rule as the success path above).
+            if (seq !== this._initSeq) {
+                console.warn('[EmbeddingPipeline] Stale initialization failed; ignoring — a newer initialize() owns provider state:', (err as any)?.message ?? err);
+                return;
+            }
             console.error('[EmbeddingPipeline] Failed to initialize primary provider:', err);
             console.warn('[EmbeddingPipeline] Falling back to local-only mode for all meetings.');
             // Promote fallback as the primary so isReady() returns true and queueing works.
