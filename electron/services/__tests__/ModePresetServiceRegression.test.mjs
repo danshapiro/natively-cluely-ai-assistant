@@ -14,6 +14,7 @@ function makeDb() {
     sections: [],
     presets: [],
     mutations: [],
+    compositeCalls: [],
     getModes() {
       return this.modes;
     },
@@ -79,6 +80,35 @@ function makeDb() {
     },
     deleteAllNoteSections(modeId) {
       this.sections = this.sections.filter(section => section.modeId !== modeId);
+    },
+    // The round-16 composite double mirrors the REAL writer's all-or-nothing
+    // transaction: the row mutation and the section rewrite land together or
+    // not at all. Snapshot/restore makes a mid-rewrite section failure roll
+    // the row mutation back exactly like the SQLite transaction does.
+    applyModeSettingsMutationWithNoteSections(params) {
+      this.compositeCalls.push({ ...params });
+      const mode = this.modes.find(row => row.id === params.modeId);
+      if (!mode) return { success: false, error: 'mode_not_found' };
+      const snapshot = {
+        modes: JSON.parse(JSON.stringify(this.modes)),
+        sections: JSON.parse(JSON.stringify(this.sections)),
+        mutations: JSON.parse(JSON.stringify(this.mutations)),
+      };
+      const applied = this.applyModeSettingsMutation(params);
+      if (!applied.success) return applied;
+      const deleted = this.deleteAllNoteSections(params.modeId);
+      if (deleted && deleted.success === false) {
+        Object.assign(this, snapshot);
+        return { success: false, error: deleted.error ?? 'note_sections_delete_failed' };
+      }
+      for (const section of params.noteSections ?? []) {
+        const added = this.addNoteSection({ ...section, modeId: params.modeId });
+        if (added && added.success === false) {
+          Object.assign(this, snapshot);
+          return { success: false, error: added.error ?? 'note_section_add_failed' };
+        }
+      }
+      return { success: true, revision: applied.revision };
     },
     getNoteSections(modeId) {
       return this.sections.filter(section => section.modeId === modeId);
@@ -348,33 +378,115 @@ describe('ModePresetService regression coverage', () => {
       'the runtime snapshot must re-resolve to the preset sections after reset');
   });
 
-  test('applyLegacyModeUpdate surfaces a note-section replace failure on template change instead of reporting success', () => {
+  // ── Round 16: template change / preset reset are ONE atomic transaction ──
+  // Pre-fix the mode-row mutation committed BEFORE the separately-autocommitted
+  // delete+inserts of replaceNoteSections, so a section failure left the row
+  // mutated (new kind/settings) with stale or half-rewritten sections — and a
+  // template-change retry saw templateChanged=false and REPORTED SUCCESS while
+  // never repairing the sections. These tests flipped from codifying that
+  // partial state (`mutations.length === 1` "legitimately landed") to the
+  // atomic contract: nothing lands unless everything lands.
+
+  test('a failed note-section rewrite rolls the WHOLE template change back — mode row and sections stay untouched', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
     const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
-    // The mode-row mutation itself succeeds; the note-section replace fails.
-    // Under the swallowed-void contract this returned {success:true}, leaving a
-    // half-applied template change that reported success.
+    const rowBefore = { ...db.modes.find(item => item.id === mode.id) };
+    const titlesBefore = db.getNoteSections(mode.id).map(section => section.title);
+    assert.ok(titlesBefore.length > 0, 'seeded sections exist (test precondition)');
     db.deleteAllNoteSections = () => ({ success: false, error: 'section_delete_boom' });
 
     const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'sales' });
 
     assert.equal(result?.success, false, 'a failed note-section replace must surface as a structured failure');
     assert.equal(result?.error, 'section_delete_boom');
-    assert.equal(db.mutations.length, 1, 'the mode-row mutation legitimately landed — the failure is the section rewrite');
+    assert.equal(db.compositeCalls.length, 1, 'the template change rides the single composite transaction');
+    assert.equal(db.mutations.length, 0, 'the mode-row mutation must NOT survive a failed section rewrite');
+    const row = db.modes.find(item => item.id === mode.id);
+    assert.equal(row.mode_kind, rowBefore.mode_kind, 'mode kind rolled back');
+    assert.equal(row.template_type, rowBefore.template_type, 'template type rolled back');
+    assert.equal(row.settings_json, rowBefore.settings_json, 'settings blob rolled back');
+    assert.equal(row.preset_id, rowBefore.preset_id, 'preset identity rolled back');
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), titlesBefore,
+      'the persisted sections stay untouched on a failed rewrite');
   });
 
-  test('resetToPreset surfaces a note-section add failure instead of reporting success', () => {
+  test('a failed note-section rewrite rolls the WHOLE preset reset back — settings row and sections stay untouched', () => {
     const db = makeDb();
     const service = new ModePresetService(db);
     const mode = service.createFromPreset({ presetId: 'dnd-dm-helper', name: 'Campaign' }).mode;
+    const settingsBefore = db.modes.find(item => item.id === mode.id).settings_json;
+    const titlesBefore = db.getNoteSections(mode.id).map(section => section.title);
+    assert.ok(titlesBefore.length > 0, 'seeded sections exist (test precondition)');
     db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
 
     const result = service.resetToPreset(mode.id);
 
     assert.equal(result?.success, false, 'reset with a failed note-section rewrite must be a visible failure');
     assert.equal(result?.error, 'section_add_boom');
-    assert.equal(db.mutations.length, 1, 'the mode-row mutation legitimately landed — the failure is the section rewrite');
+    assert.equal(db.compositeCalls.length, 1, 'the preset reset rides the single composite transaction');
+    assert.equal(db.mutations.length, 0, 'the settings-reset mutation must NOT survive a failed section rewrite');
+    assert.equal(db.modes.find(item => item.id === mode.id).settings_json, settingsBefore,
+      'the saved settings blob stays untouched on a failed reset');
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), titlesBefore,
+      'the persisted sections stay untouched on a failed reset');
+  });
+
+  test('a template change retried after a failed section rewrite re-applies the FULL change — the retry redoes sections', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
+    // One-shot section-write failure: the first attempt fails mid-rewrite,
+    // the second is clean.
+    const realAdd = db.addNoteSection.bind(db);
+    let failedOnce = false;
+    db.addNoteSection = (section) => {
+      if (!failedOnce) { failedOnce = true; return { success: false, error: 'section_add_boom' }; }
+      return realAdd(section);
+    };
+    const dndTitles = ['Scene state', 'Rulings and consequences', 'NPCs and secrets', 'Pacing and next beats'];
+
+    const first = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
+    assert.equal(first?.success, false, 'the injected section failure surfaces on the first attempt');
+
+    const retry = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
+    assert.equal(retry?.success, true, 'the retry succeeds once the failure clears');
+    assert.equal(db.modes.find(item => item.id === mode.id).mode_kind, 'dnd-dm-helper',
+      'the retry lands the mode-row change');
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title), dndTitles,
+      'the retry REDOES the section rewrite — a retry reporting success with pre-change (or missing) sections is the retry wedge');
+  });
+
+  test('template changes prefer the atomic composite write boundary when the db exposes it (round-14/15 capability check)', () => {
+    const db = makeDb();
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
+
+    const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
+
+    assert.equal(result.success, true);
+    assert.equal(db.compositeCalls.length, 1, 'the composite carries the row mutation + section rewrite in one call');
+    const noteSections = db.compositeCalls[0].noteSections;
+    assert.ok(Array.isArray(noteSections) && noteSections.length === 4, 'the composite receives the full preset section set');
+    assert.ok(noteSections.every(section => typeof section.id === 'string' && section.id.startsWith('ns_')),
+      'the service mints section ids at the composite boundary (identity stays out of the db)');
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title),
+      ['Scene state', 'Rulings and consequences', 'NPCs and secrets', 'Pacing and next beats']);
+  });
+
+  test('legacy doubles without the composite still apply template changes through the capability fallback', () => {
+    const db = makeDb();
+    delete db.applyModeSettingsMutationWithNoteSections;
+    const service = new ModePresetService(db);
+    const mode = service.createFromPreset({ presetId: 'general', name: 'General-ish' }).mode;
+
+    const result = service.applyLegacyModeUpdate(mode.id, { templateType: 'dnd-dm-helper' });
+
+    assert.equal(result.success, true);
+    assert.equal(db.modes.find(item => item.id === mode.id).mode_kind, 'dnd-dm-helper');
+    assert.deepEqual(db.getNoteSections(mode.id).map(section => section.title),
+      ['Scene state', 'Rulings and consequences', 'NPCs and secrets', 'Pacing and next beats'],
+      'the legacy fallback still performs the section rewrite after the row mutation');
   });
 
   // ── Round 15: mode creation/import failures are visible, never fabricated ──

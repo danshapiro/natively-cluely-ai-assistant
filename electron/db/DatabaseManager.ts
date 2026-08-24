@@ -1445,6 +1445,94 @@ export class DatabaseManager {
     }
 
     /**
+     * The composite write boundary for template changes and preset resets:
+     * the revisioned mode-row mutation AND the wholesale note-section
+     * replacement land in ONE transaction or not at all (deleteMode's atomic
+     * discipline; createModeWithNoteSections' composite shape). A
+     * section-rewrite failure rolls the row mutation back too, so the mode
+     * can never be left with new kind/settings but stale or half-rewritten
+     * sections — and a retry after a failed attempt re-applies the full
+     * change because nothing pre-landed. When `noteSections` is undefined the
+     * section tables are untouched (pure settings mutation, still one
+     * transaction). Revision/conflict semantics and the three-state preset
+     * identity are identical to applyModeSettingsMutation; errors surface as
+     * a structured {success:false}, never thrown.
+     */
+    public applyModeSettingsMutationWithNoteSections(params: {
+        modeId: string;
+        settingsJson: string;
+        userPrompt?: string;
+        templateType?: string;
+        modeKind?: string;
+        name?: string;
+        description?: string;
+        icon?: string;
+        presetId?: string | null;
+        presetVersion?: number;
+        expectedRevision?: number;
+        noteSections?: Array<{ id: string; title: string; description: string; sortOrder: number }>;
+    }): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        if (!this.db) return { success: false, error: 'database_unavailable' };
+        try {
+            const existing = this.db.prepare('SELECT settings_revision FROM modes WHERE id = ?').get(params.modeId) as { settings_revision?: number } | undefined;
+            if (!existing) return { success: false, error: 'mode_not_found' };
+            const currentRevision = Number(existing.settings_revision ?? 0);
+            if (params.expectedRevision !== undefined && params.expectedRevision !== currentRevision) {
+                return { success: false, conflict: true, revision: currentRevision };
+            }
+            const nextRevision = currentRevision + 1;
+            // Three-state preset identity: undefined omits the assignment (the
+            // stored column survives verbatim); null binds an explicit clear.
+            const presetIdSpecified = params.presetId !== undefined;
+            const db = this.db;
+            const tx = db.transaction(() => {
+                db.prepare(`
+                    UPDATE modes
+                    SET
+                        settings_json = ?,
+                        user_prompt = COALESCE(?, user_prompt),
+                        template_type = COALESCE(?, template_type),
+                        mode_kind = COALESCE(?, mode_kind),
+                        name = COALESCE(?, name),
+                        description = COALESCE(?, description),
+                        icon = COALESCE(?, icon),
+                        ${presetIdSpecified ? 'preset_id = ?,' : ''}
+                        preset_version = COALESCE(?, preset_version),
+                        updated_at = datetime('now'),
+                        settings_revision = ?
+                    WHERE id = ?
+                `).run(
+                    params.settingsJson,
+                    params.userPrompt ?? null,
+                    params.templateType ?? null,
+                    params.modeKind ?? null,
+                    params.name ?? null,
+                    params.description ?? null,
+                    params.icon ?? null,
+                    ...(presetIdSpecified ? [params.presetId ?? null] : []),
+                    params.presetVersion ?? null,
+                    nextRevision,
+                    params.modeId,
+                );
+                if (params.noteSections !== undefined) {
+                    db.prepare('DELETE FROM mode_note_sections WHERE mode_id = ?').run(params.modeId);
+                    for (const section of params.noteSections) {
+                        db.prepare(`
+                            INSERT INTO mode_note_sections (id, mode_id, title, description, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                        `).run(section.id, params.modeId, section.title, section.description, section.sortOrder);
+                    }
+                }
+            });
+            tx();
+            return { success: true, revision: nextRevision };
+        } catch (e: any) {
+            console.error('[DatabaseManager] applyModeSettingsMutationWithNoteSections failed:', e);
+            return { success: false, error: e?.message ?? 'mutation_failed' };
+        }
+    }
+
+    /**
      * Returns a structured result instead of a silent/void write (mirrors
      * setActiveMode / updateMode / addNoteSection): the `modes:delete` IPC ack
      * resolves with this result, so a deletion that did not land must never
@@ -1570,22 +1658,32 @@ export class DatabaseManager {
      * `modes:update-note-section`, so the renderer's result-inspection must
      * see the truth. Fire-and-forget callers (the section prompt compiler)
      * may ignore the result.
+     *
+     * All present fields are written by ONE UPDATE statement (a multi-field
+     * edit can never commit one field and lose another), and the affected-row
+     * count gates success: a stale/unknown id matches zero rows and reports
+     * note_section_not_found instead of a fabricated success (setActiveMode's
+     * changes()===0 guard, applyModeSettingsMutation's mode_not_found seam).
      */
     public updateNoteSection(id: string, updates: { title?: string; description?: string; sortOrder?: number; compiledPrompt?: string }): { success: boolean; error?: string } {
         if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
-            if (updates.title !== undefined) {
-                this.db.prepare('UPDATE mode_note_sections SET title = ? WHERE id = ?').run(updates.title, id);
+            const assignments: string[] = [];
+            const values: Array<string | number> = [];
+            if (updates.title !== undefined) { assignments.push('title = ?'); values.push(updates.title); }
+            if (updates.description !== undefined) { assignments.push('description = ?'); values.push(updates.description); }
+            if (updates.sortOrder !== undefined) { assignments.push('sort_order = ?'); values.push(updates.sortOrder); }
+            if (updates.compiledPrompt !== undefined) { assignments.push('compiled_prompt = ?'); values.push(updates.compiledPrompt); }
+            if (assignments.length === 0) {
+                // Nothing to write — existence still gates success, so a stale
+                // id never reports success either way.
+                const row = this.db.prepare('SELECT 1 FROM mode_note_sections WHERE id = ?').get(id);
+                return row ? { success: true } : { success: false, error: 'note_section_not_found' };
             }
-            if (updates.description !== undefined) {
-                this.db.prepare('UPDATE mode_note_sections SET description = ? WHERE id = ?').run(updates.description, id);
-            }
-            if (updates.sortOrder !== undefined) {
-                this.db.prepare('UPDATE mode_note_sections SET sort_order = ? WHERE id = ?').run(updates.sortOrder, id);
-            }
-            if (updates.compiledPrompt !== undefined) {
-                try { this.db.prepare('UPDATE mode_note_sections SET compiled_prompt = ? WHERE id = ?').run(updates.compiledPrompt, id); } catch { /* column may not exist on very old DB */ }
-            }
+            const result = this.db
+                .prepare(`UPDATE mode_note_sections SET ${assignments.join(', ')} WHERE id = ?`)
+                .run(...values, id);
+            if (result.changes === 0) return { success: false, error: 'note_section_not_found' };
             return { success: true };
         } catch (e: any) {
             console.error('[DatabaseManager] updateNoteSection failed:', e);
@@ -1614,12 +1712,16 @@ export class DatabaseManager {
      * Returns a structured result instead of swallowing the write (same
      * discipline as deleteAllNoteSections): ModesManager propagates it to
      * `modes:delete-note-section` so the settings UI keeps the row on failure
-     * instead of silently dropping a section that survived the delete.
+     * instead of silently dropping a section that survived the delete. The
+     * affected-row count gates success: removing a stale/unknown id matches
+     * zero rows and reports note_section_not_found rather than a fabricated
+     * success (mirrors updateNoteSection and deleteMode's stale-id guard).
      */
     public deleteNoteSection(id: string): { success: boolean; error?: string } {
         if (!this.db) return { success: false, error: 'database_unavailable' };
         try {
-            this.db.prepare('DELETE FROM mode_note_sections WHERE id = ?').run(id);
+            const result = this.db.prepare('DELETE FROM mode_note_sections WHERE id = ?').run(id);
+            if (result.changes === 0) return { success: false, error: 'note_section_not_found' };
             return { success: true };
         } catch (e: any) {
             console.error('[DatabaseManager] deleteNoteSection failed:', e);

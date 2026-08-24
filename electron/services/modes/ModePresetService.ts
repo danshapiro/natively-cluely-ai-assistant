@@ -275,7 +275,7 @@ export class ModePresetService {
                 templateType: modeKindToTemplateType(nextKind),
                 userPrompt: updates.userPrompt ?? row.user_prompt ?? '',
             }, fallback.settings);
-        const result = this.db.applyModeSettingsMutation({
+        const mutation = {
             modeId: id,
             settingsJson: JSON.stringify(settings),
             userPrompt: settings.userPrompt,
@@ -286,17 +286,18 @@ export class ModePresetService {
             icon: templateChanged ? nextPreset.icon : undefined,
             presetId: templateChanged ? nextPreset.id : undefined,
             presetVersion: templateChanged ? nextPreset.version : undefined,
-        });
-        if (result.success && templateChanged) {
-            const sectionsReplaced = this.replaceNoteSections(id, settings.summarySections);
-            if (!sectionsReplaced.success) {
-                // The mode-row mutation landed but the note-section rewrite did
-                // not. Fail visibly: reporting success here would hide a
-                // half-applied template change behind a green ack.
-                return { success: false, revision: result.revision, error: sectionsReplaced.error ?? 'note_sections_replace_failed' };
-            }
+        };
+        // A template change replaces the persisted note-section rows with the
+        // new preset's summary sections — and it must do so ATOMICALLY with
+        // the mode-row mutation: the composite write boundary lands both in
+        // one transaction or not at all, so a failed rewrite can neither
+        // leave the row mutated with stale sections nor wedge a retry into
+        // "success without repair" (nothing landed, so templateChanged stays
+        // true and the retry redoes the whole change).
+        if (templateChanged) {
+            return this.applyModeMutationWithNoteSections(mutation, settings.summarySections);
         }
-        return result;
+        return this.db.applyModeSettingsMutation(mutation);
     }
 
     public resetToPreset(modeId: string, presetId?: string): { success: boolean; revision?: number; error?: string } {
@@ -304,7 +305,12 @@ export class ModePresetService {
         if (!row) return { success: false, error: 'mode_not_found' };
         const preset = presetId ? getFactoryPreset(presetId) : this.findPresetForRow(row);
         const settings = clonePresetToModeSettings(preset);
-        const result = this.db.applyModeSettingsMutation({
+        // Same atomicity discipline as the template-change path: the runtime
+        // adapter prefers nonempty persisted note-section rows over
+        // settings.summarySections, so the section rewrite rides in the SAME
+        // transaction as the mode-row mutation — a failed rewrite rolls the
+        // whole reset back instead of leaving a half-applied reset behind.
+        return this.applyModeMutationWithNoteSections({
             modeId,
             settingsJson: JSON.stringify(settings),
             userPrompt: settings.userPrompt,
@@ -312,20 +318,7 @@ export class ModePresetService {
             modeKind: settings.modeKind,
             presetId: preset.id,
             presetVersion: preset.version,
-        });
-        if (result.success) {
-            // Same discipline as the template-change path: the runtime adapter
-            // prefers nonempty persisted note-section rows over
-            // settings.summarySections, so leaving customized rows behind would
-            // keep them active despite the reset. A failed rewrite surfaces as a
-            // structured failure rather than a half-applied reset that reports
-            // success.
-            const sectionsReplaced = this.replaceNoteSections(modeId, settings.summarySections);
-            if (!sectionsReplaced.success) {
-                return { success: false, revision: result.revision, error: sectionsReplaced.error ?? 'note_sections_replace_failed' };
-            }
-        }
-        return result;
+        }, settings.summarySections);
     }
 
     public exportMode(modeId: string): ModeExportPayload {
@@ -457,10 +450,44 @@ export class ModePresetService {
     }
 
     /**
+     * The template-change / preset-reset write boundary. Prefers the db's
+     * transactional composite (applyModeSettingsMutationWithNoteSections: the
+     * mode-row mutation + section replace land in ONE transaction or not at
+     * all — deleteMode's round-14 atomic discipline, createModeWithNoteSections'
+     * round-15 composite shape). Older injected/test doubles that lack the
+     * composite fall back to the legacy mutation-then-replace sequencing with
+     * the same structured-failure discipline: a failed section rewrite
+     * surfaces as {success:false} instead of reporting success on a
+     * half-applied change. Section ids are minted here at the service edge
+     * (identical to createModeSeeded), never inside the db.
+     */
+    private applyModeMutationWithNoteSections(mutation: Parameters<DatabaseManager['applyModeSettingsMutation']>[0], sections: ModeSettings['summarySections']): { success: boolean; revision?: number; conflict?: boolean; error?: string } {
+        const composite = (this.db as { applyModeSettingsMutationWithNoteSections?: unknown } | null)?.applyModeSettingsMutationWithNoteSections;
+        if (typeof composite === 'function') {
+            const noteSections = sections.map((section, i) => ({
+                id: `ns_${crypto.randomUUID()}`,
+                title: section.title,
+                description: section.description,
+                sortOrder: i,
+            }));
+            return (this.db as any).applyModeSettingsMutationWithNoteSections({ ...mutation, noteSections });
+        }
+        const result = this.db.applyModeSettingsMutation(mutation);
+        if (!result.success) return result;
+        const sectionsReplaced = this.replaceNoteSections(mutation.modeId, sections);
+        if (!sectionsReplaced.success) {
+            return { success: false, revision: result.revision, error: sectionsReplaced.error ?? 'note_sections_replace_failed' };
+        }
+        return result;
+    }
+
+    /**
      * The template-change / reset note-section rewrite, as a structured result.
      * The db helpers now return {success, error?} instead of swallowing their
      * errors; older injected/test doubles may still return void, which is
-     * treated as success (their previous contract).
+     * treated as success (their previous contract). Only reachable through the
+     * legacy fallback arm of applyModeMutationWithNoteSections — the real db
+     * routes the whole change through the transactional composite.
      */
     private replaceNoteSections(modeId: string, sections: ModeSettings['summarySections']): { success: boolean; error?: string } {
         const deleted = this.db.deleteAllNoteSections(modeId);

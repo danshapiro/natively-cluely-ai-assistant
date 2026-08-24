@@ -1179,6 +1179,71 @@ test('updateNoteSection and deleteNoteSection propagate database failures and su
   }
 });
 
+// ── Round 16: stale section ids are visible failures; multi-field updates are ONE statement ──
+// Pre-fix, DatabaseManager.updateNoteSection ran one autocommitted UPDATE PER
+// FIELD and never inspected changes(), so updating a stale/nonexistent
+// section id reported {success:true} — and a failure between field statements
+// left earlier fields committed. deleteNoteSection likewise never checked
+// whether a row was actually removed.
+
+test('updateNoteSection and deleteNoteSection on a nonexistent section report note_section_not_found', () => {
+  const manager = ModesManager.getInstance();
+  const mode = manager.createMode({ name: 'Stale Section Victim', templateType: 'dnd-dm-helper' });
+  try {
+    const staleId = `ns_missing_${Date.now()}`;
+    const updated = manager.updateNoteSection(staleId, { title: 'Never Existed' });
+    assert.deepEqual(updated, { success: false, error: 'note_section_not_found' },
+      'an UPDATE that matches no row must surface note_section_not_found, not fabricated success');
+    const deleted = manager.deleteNoteSection(staleId);
+    assert.deepEqual(deleted, { success: false, error: 'note_section_not_found' },
+      'a DELETE that removes no row must surface note_section_not_found, not fabricated success');
+  } finally {
+    try { manager.deleteMode(mode.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
+test('a multi-field note-section update is one statement: a mid-update failure commits nothing', () => {
+  const manager = ModesManager.getInstance();
+  const mode = manager.createMode({ name: 'Atomic Section Update Victim', templateType: 'dnd-dm-helper' });
+  const reader = openRealDbReader();
+  const sections = () => manager.getNoteSections(mode.id);
+  try {
+    assert.ok(sections().length > 0, 'preset mode must seed note sections');
+    const target = sections()[0];
+
+    // Inject a fault that trips only when the description column is written.
+    // Pre-fix the title UPDATE had already autocommitted in its own statement,
+    // so the failure left title changed with description stale; a single
+    // statement aborts as a whole.
+    reader.exec(`
+      CREATE TRIGGER fail_section_description_update
+      AFTER UPDATE OF description ON mode_note_sections
+      BEGIN
+        SELECT RAISE(ABORT, 'injected_section_description_update_failure');
+      END;
+    `);
+    const failed = manager.updateNoteSection(target.id, { title: 'Atomic Rename', description: 'Atomic Description' });
+    assert.equal(failed?.success, false, 'the injected description-write failure surfaces as {success:false}');
+    assert.match(String(failed?.error ?? ''), /injected_section_description_update_failure|note_section/i,
+      'the failure carries the underlying error');
+    const row = reader.prepare('SELECT title, description FROM mode_note_sections WHERE id = ?').get(target.id);
+    assert.equal(row.title, target.title,
+      'a failed multi-field update must not commit ANY field (pre-fix: the title statement had already landed)');
+    assert.equal(row.description, target.description, 'the description write is rolled back with the statement');
+    reader.exec('DROP TRIGGER IF EXISTS fail_section_description_update');
+
+    const updated = manager.updateNoteSection(target.id, { title: 'Atomic Rename', description: 'Atomic Description' });
+    assert.deepEqual(updated, { success: true }, 'the same multi-field update succeeds once the fault clears');
+    const landed = reader.prepare('SELECT title, description FROM mode_note_sections WHERE id = ?').get(target.id);
+    assert.equal(landed.title, 'Atomic Rename');
+    assert.equal(landed.description, 'Atomic Description');
+  } finally {
+    try { reader.exec('DROP TRIGGER IF EXISTS fail_section_description_update'); } catch { /* best-effort cleanup */ }
+    reader.close();
+    try { manager.deleteMode(mode.id); } catch { /* best-effort cleanup */ }
+  }
+});
+
 // ── createModeFromPreset result propagation (round 15) ─────────────────────
 // Mode creation rode the legacy void DatabaseManager.createMode: a
 // db-unavailable/SQL failure was swallowed, note-section seeding ran
