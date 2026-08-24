@@ -376,3 +376,4 @@ docs/
 
 # Audio fixture generator — raw PCM snippet cache (not fixture output; regenerable)
 tools/audio-fixtures/.cache/
+.kata.local.toml
