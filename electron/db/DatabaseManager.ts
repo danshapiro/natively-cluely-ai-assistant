@@ -1527,7 +1527,7 @@ export class DatabaseManager {
             tx();
             return { success: true, revision: nextRevision };
         } catch (e: any) {
-            console.error('[DatabaseManager] applyModeSettingsMutationWithNoteSections failed:', e);
+            opsLog({ event: 'mode_settings_mutation_with_sections_failed', severity: 'error', properties: { component: 'DatabaseManager', errorClass: opsErrorClass(e) } });
             return { success: false, error: e?.message ?? 'mutation_failed' };
         }
     }
@@ -1578,7 +1578,7 @@ export class DatabaseManager {
             });
             return deleteModeTx();
         } catch (e: any) {
-            console.error('[DatabaseManager] deleteMode failed:', e);
+            opsLog({ event: 'mode_delete_failed', severity: 'error', properties: { component: 'DatabaseManager', errorClass: opsErrorClass(e) } });
             return { success: false, error: e?.message ?? 'mode_delete_failed' };
         }
     }
@@ -1613,7 +1613,7 @@ export class DatabaseManager {
             });
             return txn();
         } catch (e: any) {
-            console.error('[DatabaseManager] setActiveMode failed:', e);
+            opsLog({ event: 'mode_activation_failed', severity: 'error', properties: { component: 'DatabaseManager', errorClass: opsErrorClass(e) } });
             return { success: false, error: e?.message ?? 'mode_activation_failed' };
         }
     }
