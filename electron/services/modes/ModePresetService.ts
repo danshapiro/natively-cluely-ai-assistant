@@ -122,10 +122,21 @@ export class ModePresetService {
             }
         }
 
+        // Startup factory-mode creation rides the SAME write boundary as
+        // create/import (createModeSeeded): against the real db the mode row
+        // and its note sections land in ONE transaction
+        // (createModeWithNoteSections), so a mid-seed failure leaves NOTHING
+        // behind — a half-seeded built-in can never wedge past the next
+        // startup, which simply retries the still-missing built-in. A failed
+        // seed is VISIBLE but never thrown (startup must still boot): the run
+        // reports complete:false with a mode_seed_failed warning instead of
+        // the historical silent complete:true. Section ids stay stable
+        // (ns_<stableId>_<i>) so re-seeding is identity-stable, as before.
+        let complete = true;
         for (const preset of FACTORY_MODE_PRESETS) {
             const stableId = `mode_builtin_${preset.id.replace(/[^a-z0-9]+/g, '_')}`;
             if (existingBuiltinKinds.has(preset.modeKind) || existingStableIds.has(stableId)) continue;
-            this.db.createMode({
+            const seedFailed = this.createModeSeeded({
                 id: stableId,
                 name: preset.label,
                 templateType: preset.templateType,
@@ -137,19 +148,19 @@ export class ModePresetService {
                 modeKind: preset.modeKind,
                 description: preset.description,
                 icon: preset.icon,
-            });
-            preset.settings.summarySections.forEach((section, i) => {
-                this.db.addNoteSection({
-                    id: `ns_${stableId}_${i}`,
-                    modeId: stableId,
-                    title: section.title,
-                    description: section.description,
-                    sortOrder: i,
-                });
-            });
+            }, preset.settings.summarySections.map((section, i) => ({
+                id: `ns_${stableId}_${i}`,
+                title: section.title,
+                description: section.description,
+                sortOrder: i,
+            })));
+            if (seedFailed) {
+                complete = false;
+                warnings.push({ severity: 'warning', code: 'mode_seed_failed', modeId: stableId });
+            }
         }
 
-        return { complete: true, warnings };
+        return { complete, warnings };
     }
 
     public getPresetLibrary(): ModePreset[] {

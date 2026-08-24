@@ -5,8 +5,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const servicePath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/ModePresetService.js');
+const factoryPath = path.resolve(__dirname, '../../../dist-electron/electron/services/modes/factoryModePresets.js');
 
 const { ModePresetService } = await import(pathToFileURL(servicePath).href);
+const { FACTORY_MODE_PRESETS } = await import(pathToFileURL(factoryPath).href);
 
 function makeDb() {
   const db = {
@@ -567,5 +569,67 @@ describe('ModePresetService regression coverage', () => {
 
     assert.equal(result?.success, false, 'a failed import seed must surface as a structured failure');
     assert.equal(result?.error, 'section_add_boom');
+  });
+
+  // ── Round 17: startup factory-mode seeding is atomic and truthful ──
+  // Pre-fix ensureSeeded called createMode then looped addNoteSection, IGNORED
+  // both structured failure results, and returned complete:true no matter what
+  // landed — a mid-seed failure left a half-seeded built-in that every later
+  // startup skipped silently. Post-fix the seed rides createModeSeeded (the
+  // round-15 boundary: createModeWithNoteSections when the db exposes it), and
+  // a failed seed reads complete:false + a mode_seed_failed warning.
+
+  test('ensureSeeded prefers the transactional create+seed boundary for factory modes and reports its failure instead of silently reporting complete', () => {
+    const db = makeDb();
+    const calls = [];
+    let failing = true;
+    // The double mirrors the REAL atomic writer: mode row + sections land
+    // together or not at all.
+    db.createModeWithNoteSections = (params) => {
+      calls.push(params);
+      if (failing) return { success: false, error: 'tx_boom' };
+      db.createMode(params.mode);
+      for (const section of params.noteSections) db.addNoteSection({ ...section, modeId: params.mode.id });
+      return { success: true };
+    };
+    const service = new ModePresetService(db);
+
+    const first = service.ensureSeeded();
+
+    assert.equal(first.complete, false,
+      'a failed factory-mode seed must not read as complete (pre-fix: always complete:true)');
+    assert.ok(first.warnings.some(w => w.code === 'mode_seed_failed'),
+      'the failure surfaces as a seed warning');
+    assert.ok(calls.length >= 1, 'the atomic creation write boundary is preferred for startup seeding');
+    assert.equal(db.modes.length, 0, 'the legacy create must not run alongside the transactional writer');
+    assert.equal(db.sections.length, 0, 'the legacy seed must not run alongside the transactional writer');
+
+    // The fault clears; the idempotent creation loop retries every missing
+    // built-in and converges to fully seeded.
+    failing = false;
+    const second = service.ensureSeeded();
+
+    assert.equal(second.complete, true, 'the retry converges once the fault clears');
+    assert.equal(second.warnings.length, 0, 'the healed seed carries no leftover warnings');
+    assert.equal(db.modes.filter(row => row.is_builtin === 1).length, FACTORY_MODE_PRESETS.length,
+      'every factory built-in lands on the retry');
+    for (const mode of db.modes.filter(row => row.is_builtin === 1)) {
+      const settings = JSON.parse(mode.settings_json);
+      const sections = db.sections.filter(section => section.modeId === mode.id);
+      assert.deepEqual(sections.map(section => section.title), settings.summarySections.map(section => section.title),
+        `built-in ${mode.id} carries its preset's FULL note-section set (no half-seeded seed)`);
+    }
+  });
+
+  test('ensureSeeded surfaces a legacy note-section seed failure as complete:false — the always-true silence is gone', () => {
+    const db = makeDb(); // no createModeWithNoteSections → legacy fallback arm
+    db.addNoteSection = () => ({ success: false, error: 'section_add_boom' });
+    const service = new ModePresetService(db);
+
+    const result = service.ensureSeeded();
+
+    assert.equal(result.complete, false, 'a failed legacy seed must never silently report complete');
+    assert.ok(result.warnings.some(w => w.code === 'mode_seed_failed'),
+      'the legacy seed failure surfaces as a seed warning');
   });
 });
