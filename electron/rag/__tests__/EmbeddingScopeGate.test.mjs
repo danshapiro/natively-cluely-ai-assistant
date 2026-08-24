@@ -188,12 +188,18 @@ test('settings-change race: no cloud egress while re-resolution is pending; a st
   const onDevice = makeCloudProvider('ollama');  // on-device name: the per-call gate only blocks openai/gemini
   const onDevice2 = makeCloudProvider('ollama');
   const deferreds = [];
-  const logs = [];
-  const origLog = console.log;
-  console.log = (...args) => { logs.push(args.join(' ')); };
-  try {
-    let policy = { embeddings: true };
-    const pipeline = await makePipeline();
+  // The pipeline logs race events through the structured ops log; the compiled
+  // bundle carries its own TelemetryService copy, so observe the JSONL sink
+  // file directly (same seam as ModeRagFallbackTelemetry).
+  const telemetryLogPath = path.join(process.cwd(), 'logs', 'telemetry.jsonl');
+  const telemetryOffset = fs.existsSync(telemetryLogPath) ? fs.statSync(telemetryLogPath).size : 0;
+  const opsEvents = () => {
+    if (!fs.existsSync(telemetryLogPath)) return [];
+    return fs.readFileSync(telemetryLogPath, 'utf8').slice(telemetryOffset)
+      .split('\n').map((l) => { if (!l.trim()) return null; try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  };
+  let policy = { embeddings: true };
+  const pipeline = await makePipeline();
     // Scope transitions are driven through the test seam: the per-call gate
     // reads the CURRENT policy source per call, so flipping `policy` mirrors an
     // acknowledged SettingsManager write exactly.
@@ -245,9 +251,6 @@ test('settings-change race: no cloud egress while re-resolution is pending; a st
     assert.equal(pipeline.getActiveProviderName(), 'ollama',
       'a stale resolution completing late must NOT overwrite the latest scope verdict');
     assert.equal(cloudLate.calls.length, 0, 'the outranked cloud provider is never used');
-    assert.ok(logs.some((l) => l.includes('Discarding stale provider resolution')),
-      'stale-resolution discard must be logged for auditability');
-  } finally {
-    console.log = origLog;
-  }
+    assert.ok(opsEvents().some((e) => e?.name === 'embedding_init_stale_resolution_discarded'),
+      'stale-resolution discard must be logged through the structured ops log for auditability');
 });

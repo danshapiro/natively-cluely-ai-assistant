@@ -10,6 +10,7 @@ import { EmbeddingProviderResolver, AppAPIConfig } from './EmbeddingProviderReso
 import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
 import { LocalEmbeddingProvider } from './providers/LocalEmbeddingProvider';
 import { assertProviderDataScopes, type ProviderDataScope, type ProviderDataScopePolicy } from '../llm/ProviderRouter';
+import { opsLog, opsErrorClass } from '../services/telemetry/opsLog';
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_BASE_MS = 2000;
@@ -183,7 +184,7 @@ export class EmbeddingPipeline {
             // rejected — discard it without touching provider/space state; the
             // newer init applies its own verdict (and flushes the queue).
             if (seq !== this._initSeq) {
-                console.log(`[EmbeddingPipeline] Discarding stale provider resolution (${resolved.name}) — superseded by a newer initialize(); latest scope verdict wins`);
+                opsLog({ event: 'embedding_init_stale_resolution_discarded', severity: 'info', properties: { component: 'EmbeddingPipeline', discardedProvider: resolved.name } });
                 return;
             }
             this.provider = resolved;
@@ -220,7 +221,7 @@ export class EmbeddingPipeline {
             // the provider a newer initialize() is selecting (same latest-wins
             // rule as the success path above).
             if (seq !== this._initSeq) {
-                console.warn('[EmbeddingPipeline] Stale initialization failed; ignoring — a newer initialize() owns provider state:', (err as any)?.message ?? err);
+                opsLog({ event: 'embedding_init_stale_failure_ignored', severity: 'warn', properties: { component: 'EmbeddingPipeline', errorClass: opsErrorClass(err) } });
                 return;
             }
             console.error('[EmbeddingPipeline] Failed to initialize primary provider:', err);
