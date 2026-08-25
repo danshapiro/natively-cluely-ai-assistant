@@ -34,16 +34,14 @@ interface Mode {
 }
 
 interface ConfirmState {
-    kind: 'template' | 'reset' | 'delete';
+    kind: 'reset' | 'delete';
     title: string;
     body: string;
     confirmLabel: string;
     danger?: boolean;
-    /** For kind === 'template': the requested template id. */
-    templateTarget?: string;
 }
 
-type DestructiveAction = 'template' | 'reset' | 'delete' | null;
+type DestructiveAction = 'reset' | 'delete' | null;
 
 /** In-pane confirmation for the three discarding actions (template, reset, delete). */
 const ConfirmDialog: React.FC<{
@@ -734,47 +732,6 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         }
     };
 
-    const handleSaveTemplate = async (template: string) => {
-        if (!selectedMode) return;
-        const modeId = selectedMode.id;
-        // Same flush-first discipline as reset: a template change replaces the
-        // mode's saved settings wholesale (the row-neutral modes:update is the
-        // right channel for the mutation itself per Task 6 — only the flush
-        // discipline was missing). A failed flush aborts the change (banner).
-        try {
-            await saveQueue.quiesceForModeMutation(modeId);
-        } catch (flushErr) {
-            setError(flushErr instanceof Error ? flushErr.message : 'settings_save_failed');
-            return;
-        }
-        // No optimistic selector move: editTemplate only changes after the
-        // mutation succeeds. The reload below feeds the fresh post-mutation
-        // row into loadModeState, which sets editTemplate from the persisted
-        // templateType — on failure the selector stays on the current template.
-        try {
-            const result = await window.electronAPI?.modesUpdate?.(modeId, { templateType: template });
-            if (!result?.success) {
-                // Template-update failures resolve {success:false,error}
-                // (e.g. pro_required) rather than rejecting; surface them on
-                // the inline error banner.
-                setError(result?.error ?? 'mode_template_update_failed');
-                return;
-            }
-            // A template change replaces the mode's saved settings and
-            // note-section rows wholesale; the selection effect never re-fires
-            // for the same selectedModeId, so without this the editor keeps
-            // showing the PREVIOUS template's prompts/triggers/policy/actions/
-            // warnings/sections (and later edits could write them back).
-            // Re-drive the same full editor-state load a mode switch uses —
-            // gated on this mode still being the live selection (a mid-flight
-            // switch already drove the new selection's own load).
-            await reloadSelectedModeAfterMutation(modeId, { refreshModes: fetchModes, loadModeState, isStillSelected: () => selectedModeRef.current?.id === modeId });
-        } catch (e) {
-            console.error('Failed to update template:', e);
-            setError(e instanceof Error ? e.message : 'mode_template_update_failed');
-        }
-    };
-
     const handleUserPromptChange = (value: string) => {
         if (!selectedModeRef.current) return;
         setEditUserPrompt(value);
@@ -784,19 +741,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     // ── Discarding actions: ask first, in plain words ────────────────
     // "Anything that edits autosaves silently; anything that discards asks
-    // first." All three requests share ONE pending confirm and ONE busy lock.
-    const requestTemplateChange = (template: string) => {
-        if (!selectedMode || template === editTemplate || pendingAction || confirmState) return;
-        const label = templateMeta(template).label;
-        setConfirmState({
-            kind: 'template',
-            title: `Switch to ${label}?`,
-            body: `This replaces ${selectedMode.name}’s prompts, jump-in triggers, note sections, and other settings with the ${label} starter content. Its current customizations are discarded.`,
-            confirmLabel: `Switch to ${label}`,
-            templateTarget: template,
-        });
-    };
-
+    // first." Both requests share ONE pending confirm and ONE busy lock.
     const requestReset = () => {
         if (!selectedMode || pendingAction || confirmState) return;
         const label = templateMeta(editTemplate).label;
@@ -804,7 +749,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             kind: 'reset',
             title: `Reset ${selectedMode.name} to its template?`,
             body: `This replaces the mode’s prompts, jump-in triggers, note sections, and other settings with the ${label} starter content. Its current customizations are discarded.`,
-            confirmLabel: 'Reset to template',
+            confirmLabel: 'Reset',
             danger: true,
         });
     };
@@ -825,9 +770,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         const action = confirmState.kind;
         setPendingAction(action);
         try {
-            if (action === 'template') {
-                if (confirmState.templateTarget) await handleSaveTemplate(confirmState.templateTarget);
-            } else if (action === 'reset') {
+            if (action === 'reset') {
                 await handleResetMode();
             } else if (action === 'delete') {
                 if (selectedMode) await handleDeleteMode(selectedMode.id);
@@ -1360,39 +1303,24 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                     <div className="flex-1 overflow-y-auto custom-scrollbar" data-scroll="modes-editor">
                     <div className="p-6 space-y-6">
-                        {/* Template picker — choosing a tile asks first because
-                            it discards the mode's customized content. */}
+                        {/* Template — read-only provenance line. A template is
+                            chosen when a mode is created; there is deliberately
+                            no switcher here (the rail holds the modes; nothing
+                            else in this page should look like it). */}
                         <div>
-                            <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Template</label>
-                            <div className="grid grid-cols-2 gap-1.5">
-                                {templateOptions.map(({ value, label, Icon }) => {
-                                    const isActive = editTemplate === value;
-                                    return (
-                                        <button
-                                            key={value}
-                                            onClick={() => requestTemplateChange(value)}
-                                            disabled={pendingAction !== null}
-                                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors border disabled:opacity-50 ${
-                                                isActive
-                                                    ? 'bg-bg-item-active border-border-muted text-text-primary'
-                                                    : 'bg-bg-card border-border-subtle text-text-secondary hover:bg-bg-item-surface hover:text-text-primary'
-                                            }`}
-                                        >
-                                            <Icon size={14} className="shrink-0 opacity-60" />
-                                            <span className="text-[13px] font-medium truncate">{label}</span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            <div className="flex items-center justify-between gap-3 mt-1.5">
-                                <p className="text-[11px] text-text-tertiary flex items-center gap-1.5">
-                                    {templateMeta(editTemplate).description}
-                                    <InfoTip text="The template is this mode's starting content — its prompts, jump-in triggers, and note sections. Switching it replaces those with the new template's starter content (you'll be asked first)." />
+                            <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                                Template
+                                <InfoTip text="The template is this mode's starting content — its prompts, jump-in triggers, and note sections. You pick one when you create a mode; to start from a different template, create a new mode." />
+                            </label>
+                            <div className="flex items-center justify-between gap-3 rounded-lg bg-bg-card border border-border-subtle px-3 py-2">
+                                <p className="text-[13px] text-text-secondary min-w-0">
+                                    <span className="text-text-primary font-medium">{templateMeta(editTemplate).label}</span>
+                                    <span className="text-text-tertiary"> — {templateMeta(editTemplate).description}</span>
                                 </p>
                                 <button
                                     onClick={requestReset}
                                     disabled={pendingAction !== null}
-                                    className="shrink-0 flex items-center gap-1.5 text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md border border-border-subtle hover:bg-bg-item-surface transition-colors disabled:opacity-50"
+                                    className="shrink-0 flex items-center gap-1.5 text-[12px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md border border-border-subtle hover:bg-bg-item-surface transition-colors disabled:opacity-50"
                                 >
                                     <RotateCcw size={11} />
                                     Reset to template

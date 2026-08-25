@@ -1,7 +1,8 @@
 # Modes page UI overhaul — agreed design and work items
 
 **Date**: 2026-08-24
-**Status**: implemented 2026-08-24 (this branch) — see git history; 21+1 e2e cases updated/green under WSL+xvfb, 356/356 mode service tests, light+dark screenshots verified. Data reset of Dan's live DB performed at implementation time per this file.
+**Status**: implemented 2026-08-24 (this branch) — see git history; e2e cases updated/green under WSL+xvfb, 356/356 mode service tests, light+dark screenshots verified. Data reset of Dan's live DB performed at implementation time per this file.
+**Follow-up same day**: Dan found the top TEMPLATE tile grid confusing (a mode-named list duplicating the rail). The grid was removed outright: the editor now shows a read-only provenance line ("Template: X — what it's for") plus the confirm-gated **Reset to template** button; templates stay a create-time choice only (to re-base a mode: create a new one). The template-switch confirm branch and `handleSaveTemplate` went away with it; the e2e failure case now covers mocked reset failure instead.
 **Code**: branch `modes-profile-unification` (worktree `/home/dan/code/iago/.worktrees/modes-profile-unification`). The page is `src/components/settings/ModesSettings.tsx`, rendered as a centered modal from `src/App.tsx` (currently a fixed 860×620 box). Save path is `src/components/settings/modeSettingsSaveQueue.ts` (revision-checked autosave, ~800ms debounce).
 
 ## Where this came from

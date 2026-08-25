@@ -1020,35 +1020,32 @@ test('a failed activation surfaces the inline error and does not activate or sel
     }
 });
 
-test('a failed template change keeps the selector on the current template and surfaces the inline error', async () => {
-    await mockIpcFailure(app, 'modes:update', 'simulated_template_blocked');
+test('a failed reset keeps the mode as-is and surfaces the inline error', async () => {
+    // The template switcher is gone (the editor shows a read-only provenance
+    // line); Reset-to-template is the remaining wholesale rewrite, behind its
+    // confirm: section button asks, dialog button executes.
+    await mockIpcFailure(app, 'modes:reset-to-preset', 'simulated_reset_blocked');
     try {
         await page.getByText('Curse of Strahd', { exact: true }).first().click();
         await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd', { timeout: 15000 });
 
-        const beforeModes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
-        const templateBefore = beforeModes.find((m: any) => m.id === createdModeId)?.templateType;
-        expect(templateBefore).toBeTruthy();
+        const before = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+        expect(before?.success).toBe(true);
+        const promptBefore = String(before?.settings?.systemPrompt ?? '');
 
-        // Click a DIFFERENT template tile — a discarding action, so it asks
-        // first. The grid tiles share labels with the sidebar mode rows, so
-        // scope to the template grid container.
-        const recruitingTile = page.locator('div.grid.grid-cols-2').getByRole('button', { name: 'Recruiting' });
-        await recruitingTile.click();
-        await page.getByRole('button', { name: 'Switch to Recruiting' }).click();
+        await page.getByRole('button', { name: 'Reset to template' }).click();
+        await page.getByRole('button', { name: 'Reset', exact: true }).click();
 
         // The structured failure must surface on the shared inline error
         // surface; without a result check the UI treats the resolved
-        // {success:false} as success and reloads unchanged state.
-        await expect(page.getByText('simulated_template_blocked').first()).toBeVisible({ timeout: 15000 });
-        // The selector must not optimistically move to Recruiting: the tile
-        // never gains the active styling...
-        await expect(recruitingTile).not.toHaveClass(/bg-bg-item-active/);
-        // ...and the persisted template type is untouched.
-        const afterModes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
-        expect(afterModes.find((m: any) => m.id === createdModeId)?.templateType).toBe(templateBefore);
+        // {success:false} as success and would reload from unchanged state.
+        await expect(page.getByText('simulated_reset_blocked').first()).toBeVisible({ timeout: 15000 });
+
+        // Persisted settings are untouched.
+        const after = await page.evaluate((id) => (window as any).electronAPI.modesGetSettings(id), createdModeId);
+        expect(String(after?.settings?.systemPrompt ?? '')).toBe(promptBefore);
     } finally {
-        await restoreIpcHandler(app, 'modes:update');
+        await restoreIpcHandler(app, 'modes:reset-to-preset');
     }
 });
 
