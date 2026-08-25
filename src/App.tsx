@@ -562,7 +562,7 @@ const App: React.FC = () => {
                             ? '0 30px 80px -20px rgba(0,0,0,0.25), 0 16px 40px -12px rgba(0,0,0,0.18), 0 0 0 1px rgba(0,0,0,0.08)'
                             : '0 30px 80px -20px rgba(0,0,0,0.65), 0 16px 40px -12px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.06)',
                         }}
-                        className={`w-[860px] h-[620px] max-w-[95vw] max-h-[90vh] rounded-2xl overflow-hidden border ${isLight ? 'border-black/10 bg-bg-primary' : 'border-white/10 bg-[#141414]'}`}
+                        className={`w-[960px] h-[780px] max-w-[95vw] max-h-[92vh] rounded-2xl overflow-hidden border ${isLight ? 'border-black/10 bg-bg-primary' : 'border-white/10 bg-[#141414]'}`}
                       >
                         <ModesSettings onClose={() => setIsModesOpen(false)} />
                       </motion.div>

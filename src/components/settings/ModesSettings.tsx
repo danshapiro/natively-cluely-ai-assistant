@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
-    X, Plus, Trash2, Upload, FileText, Check, Settings2,
+    X, Plus, Trash2, Upload, FileText, Check,
     LayoutGrid, Briefcase, ShoppingCart, Users, Presentation,
-    GraduationCap, Code2, Sparkles, ChevronRight, Loader2, FileUp,
-    Zap, Clock, Type, Activity, HelpCircle, Cpu, ToggleLeft, ToggleRight,
-    Castle, RotateCcw, Download, Copy, Pin, PinOff
+    GraduationCap, Code2, Sparkles, Loader2, ChevronDown, ChevronRight,
+    Zap, Cpu, ToggleLeft, ToggleRight,
+    Castle, RotateCcw, Copy, Pin
 } from 'lucide-react';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 import {
@@ -26,10 +26,69 @@ interface Mode {
     createdAt: string;
     documentCount: number;
     modeKind?: string;
+    /** Durable factory-ownership marker (preset_id/is_builtin/stable id) — NOT the display name. */
+    isBuiltin?: boolean;
     description?: string;
     icon?: string;
     settingsRevision?: number;
 }
+
+interface ConfirmState {
+    kind: 'template' | 'reset' | 'delete';
+    title: string;
+    body: string;
+    confirmLabel: string;
+    danger?: boolean;
+    /** For kind === 'template': the requested template id. */
+    templateTarget?: string;
+}
+
+type DestructiveAction = 'template' | 'reset' | 'delete' | null;
+
+/** In-pane confirmation for the three discarding actions (template, reset, delete). */
+const ConfirmDialog: React.FC<{
+    state: ConfirmState;
+    busy: boolean;
+    onConfirm: () => void;
+    onCancel: () => void;
+}> = ({ state, busy, onConfirm, onCancel }) => (
+    <div
+        className="absolute inset-0 z-40 flex items-center justify-center bg-black/45"
+        onClick={() => { if (!busy) onCancel(); }}
+    >
+        <div
+            className="w-[400px] max-w-[90%] rounded-xl border border-border-subtle bg-bg-card p-5 shadow-2xl"
+            onClick={e => e.stopPropagation()}
+        >
+            <h3 className="text-[15px] font-semibold text-text-primary">{state.title}</h3>
+            <p className="text-[13px] text-text-secondary mt-2 leading-relaxed">{state.body}</p>
+            <div className="flex justify-end gap-2 mt-5">
+                <button
+                    onClick={onCancel}
+                    disabled={busy}
+                    className="px-3 py-1.5 rounded-lg text-[13px] text-text-secondary hover:text-text-primary hover:bg-bg-item-surface transition-colors"
+                >
+                    Cancel
+                </button>
+                <button
+                    onClick={onConfirm}
+                    disabled={busy}
+                    className={`px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors flex items-center gap-1.5 ${
+                        state.danger
+                            ? 'bg-red-500 text-white hover:bg-red-600'
+                            : 'bg-bg-item-active text-text-primary hover:bg-bg-item-surface'
+                    } disabled:opacity-50`}
+                >
+                    {busy && <Loader2 size={12} className="animate-spin" />}
+                    {state.confirmLabel}
+                </button>
+            </div>
+        </div>
+    </div>
+);
+
+/** The None-selection right pane: the exact agreed text, no icon, no other chrome. */
+const NONE_MODE_EMPTY_TEXT = 'Choose a mode on the left to activate and edit';
 
 interface ModePreset {
     id: string;
@@ -126,6 +185,84 @@ const TEMPLATE_DESCRIPTIONS: Record<string, string> = {
     'dnd-dm-helper': 'DM-facing advice grounded in campaign docs and table transcript',
 };
 
+/** Humanized durations for slider readouts ("7 min", never "420s"). Sub-minute stays in seconds. */
+const formatDuration = (seconds: number): string => {
+    const s = Math.round(seconds);
+    if (s < 60) return `${s}s`;
+    if (s % 60 === 0) return `${s / 60} min`;
+    const m = Math.floor(s / 60);
+    return `${m} min ${s % 60}s`;
+};
+
+/** Plain file size for document rows ("24 KB", never raw bytes). */
+const formatBytes = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : Math.round(kb * 10) / 10} KB`;
+    return `${Math.round((kb / 1024) * 10) / 10} MB`;
+};
+
+/** Retrieval/index lifecycle → plain words; failures read as failures, not gray text. */
+const DOC_STATUS_PLAIN: Record<string, string> = {
+    pending: 'Waiting to read…',
+    indexing: 'Reading this file…',
+    failed: "Couldn't read this file",
+    lexical_only: 'Searchable by keywords only',
+};
+
+/** Plain explanation shown by each section's "?" affordance. */
+const SECTION_HELP = {
+    systemPrompt: 'The standing instruction that shapes how the assistant behaves whenever this mode is on.',
+    userPrompt: 'Extra instructions pinned into every answer while this mode is on — answer style, things to always do or avoid.',
+    documents: "The assistant only uses these files while this mode is on. Files marked “Always include” are read in full every time; the rest are found when they're relevant to what's being said.",
+    transcript: 'Each slider sets how far back in the live transcript this mode looks for one specific job — answered in the line under each slider.',
+    jumpIn: 'When something matching a pattern below is said, the assistant speaks up on its own with what you described.',
+    priority: 'When several triggers match at the same moment, the higher number goes first.',
+    noteSections: 'Templates for the notes this mode writes during a session — for example "Action items" or "Rulings".',
+    autoSuggestions: 'How eagerly the assistant offers suggestions on its own when no trigger matched.',
+} as const;
+
+/**
+ * Small "?" affordance used per section: hover or focus shows the plain
+ * explanation, click pins it open, Escape/blur closes. Rendered next to the
+ * section label.
+ */
+const InfoTip: React.FC<{ text: string }> = ({ text }) => {
+    const [pinned, setPinned] = useState(false);
+    const [hover, setHover] = useState(false);
+    const shown = pinned || hover;
+    return (
+        <span
+            className="relative inline-flex items-center"
+            onMouseEnter={() => setHover(true)}
+            onMouseLeave={() => setHover(false)}
+        >
+            <button
+                type="button"
+                aria-label="What is this?"
+                aria-expanded={shown}
+                onClick={(e) => { e.stopPropagation(); setPinned(p => !p); }}
+                onBlur={() => setPinned(false)}
+                onKeyDown={(e) => { if (e.key === 'Escape') { setPinned(false); e.currentTarget.blur(); } }}
+                className={`w-4 h-4 rounded-full border border-border-muted text-[10px] leading-none flex items-center justify-center transition-colors ${
+                    shown ? 'text-text-primary bg-bg-item-surface' : 'text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface'
+                }`}
+            >
+                ?
+            </button>
+            {shown && (
+                <span
+                    role="tooltip"
+                    className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-64 rounded-lg border border-border-subtle bg-bg-card px-3 py-2 text-[11px] leading-relaxed text-text-secondary normal-case tracking-normal shadow-xl"
+                >
+                    {text}
+                </span>
+            )}
+        </span>
+    );
+};
+
 interface TriggerCriterion {
     id: string;
     type: 'silence' | 'punctuation' | 'interval' | 'wordCount' | 'confidence' | 'questionSignal';
@@ -159,6 +296,13 @@ const CRITERION_LABELS: Record<string, string> = {
     questionSignal: 'Question signal (what/how/why/...)',
 };
 
+/** Unit suffix shown beside a criterion's raw threshold number. */
+const CRITERION_THRESHOLD_UNITS: Record<string, string> = {
+    silence: 'sec',
+    interval: 'sec',
+    wordCount: 'words',
+};
+
 interface ModesSettingsProps {
     onClose: () => void;
     isPremium?: boolean;
@@ -184,8 +328,6 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     // (the DB conflict check is skipped for undefined revisions → permanent
     // overwrite). 'failed' additionally offers a retry affordance.
     const [settingsLoadState, setSettingsLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
-    const [savingSystemPrompt, setSavingSystemPrompt] = useState(false);
-    const [savingUserPrompt, setSavingUserPrompt] = useState(false);
     const [documents, setDocuments] = useState<ModeDocument[]>([]);
     const [noteSections, setNoteSections] = useState<NoteSection[]>([]);
     const [uploadingFile, setUploadingFile] = useState(false);
@@ -201,12 +343,35 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const [documentErrors, setDocumentErrors] = useState<Record<string, string>>({});
     // Per-trigger-row priority parse rejections — same next-to-the-row surface.
     const [priorityErrors, setPriorityErrors] = useState<Record<string, string>>({});
+    // Rename collisions read as a mistake to fix, not a storage break: the
+    // typed name stays put, this inline message explains why nothing saved.
+    const [nameError, setNameError] = useState<string | null>(null);
+    // Brief acknowledgement that a rename landed (silence-means-saved applies
+    // to every other field; the name field gets the one deliberate nod).
+    const [nameSavedAck, setNameSavedAck] = useState(false);
+    const nameSavedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // One discarding action at a time, gated by an explicit confirm (template
+    // switch, reset-to-template, delete) — they all wipe edits the same way.
+    const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+    const [pendingAction, setPendingAction] = useState<DestructiveAction>(null);
+    // A newly added jump-in trigger stays a DRAFT (local, never persisted)
+    // until its first pattern holds non-empty text — "Add trigger" must never
+    // write an empty stub into the mode's saved settings.
+    const [draftTrigger, setDraftTrigger] = useState<DynamicActionTrigger | null>(null);
+    const draftTriggerLabel = useRef('New jump-in trigger');
+    const [triggerTranscriptOpen, setTriggerTranscriptOpen] = useState(false);
+    const [suggestionAdvancedOpen, setSuggestionAdvancedOpen] = useState(false);
     const [triggerConfig, setTriggerConfig] = useState<TriggerConfig | null>(null);
     const [transcriptPolicy, setTranscriptPolicy] = useState<TranscriptPolicyState>(DEFAULT_TRANSCRIPT_POLICY);
     const [dynamicActions, setDynamicActions] = useState<DynamicActionTrigger[]>([]);
     const [dynamicActionWarnings, setDynamicActionWarnings] = useState<ModeDynamicActionWarning[]>([]);
     const [docIndexStatus, setDocIndexStatus] = useState<Record<string, string>>({});
     const selectedModeRef = useRef<Mode | null>(null);
+    // Selection initialization runs exactly once per opening: the persisted
+    // active mode becomes the selection (selection === activation); with no
+    // active mode the None row is selected and the editor is empty.
+    const selectionInitRef = useRef(false);
+    const persistedActiveIdRef = useRef<string | null | undefined>(undefined);
     const selectOptionClass = resolvedTheme === 'light' ? 'bg-white text-slate-950' : 'bg-[#1a1a1a] text-white';
 
     // The single merged, revision-checked settings-save path for every
@@ -258,9 +423,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 setModePresets(presetsResult.presets as ModePreset[]);
             }
             if (result) {
-                setModes(result as Mode[]);
-                if (!selectedModeId && result.length > 0) {
-                    setSelectedModeId(result[0].id);
+                const rows = result as Mode[];
+                setModes(rows);
+                persistedActiveIdRef.current = rows.find(m => m.isActive)?.id ?? null;
+                // Select the persisted active mode exactly once (selection ===
+                // activation); with nothing persisted-active the None row
+                // stays selected. Later refetches never override the user.
+                if (!selectionInitRef.current) {
+                    selectionInitRef.current = true;
+                    setSelectedModeId(rows.find(m => m.isActive)?.id ?? null);
                 }
             }
             return result as Mode[] | undefined;
@@ -270,7 +441,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         } finally {
             setLoading(false);
         }
-    }, [selectedModeId]);
+    }, []);
 
     useEffect(() => {
         fetchModes();
@@ -325,9 +496,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             setDynamicActions([]);
             setDynamicActionWarnings([]);
             setPriorityErrors({});
+            setNameError(null);
+            setNameSavedAck(false);
+            setDraftTrigger(null);
+            draftTriggerLabel.current = 'New jump-in trigger';
+            setTriggerTranscriptOpen(false);
+            setSuggestionAdvancedOpen(false);
+            setConfirmState(null);
+            setPendingAction(null);
             setSettingsLoadState('loading');
-            setSavingSystemPrompt(false);
-            setSavingUserPrompt(false);
         },
         onDocuments: (_modeId, files) => setDocuments(files as ModeDocument[]),
         onNoteSections: (_modeId, sections) => setNoteSections(sections as NoteSection[]),
@@ -371,6 +548,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         setEditTemplate(mode.templateType);
         setEditUserPrompt(String(mode.userPrompt ?? ''));
         setError(null);
+        setNameError(null);
+        setNameSavedAck(false);
 
         modeStateLoader.load(mode.id);
     }, [modeStateLoader]);
@@ -425,6 +604,18 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 });
             if (savedPresetResult?.success && savedPresetResult.mode) {
                 await fetchModes();
+                // Creating a mode turns it on and opens it — no create-for-later.
+                try {
+                    const activation = await window.electronAPI?.modesSetActive?.(savedPresetResult.mode.id);
+                    if (!activation?.success) {
+                        setError(activation?.error ?? 'mode_activation_failed');
+                        return;
+                    }
+                } catch (e) {
+                    setError(e instanceof Error ? e.message : 'mode_activation_failed');
+                    return;
+                }
+                persistedActiveIdRef.current = savedPresetResult.mode.id;
                 setSelectedModeId(savedPresetResult.mode.id);
                 setShowCreateForm(false);
                 setNewModeName('');
@@ -441,14 +632,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const handleSystemPromptChange = (value: string) => {
         if (!selectedModeRef.current) return;
         setEditSystemPrompt(value);
-        setSavingSystemPrompt(true);
         const modeId = selectedModeRef.current.id;
+        // Silence means saved: failures surface on the sticky banner via onError.
         queueSettingsPatch(modeId, { systemPrompt: value });
-        // The debounced queue settles shortly after; clear the indicator on it.
-        void saveQueue.flushModeSettingsPatch(modeId).then(
-            () => { if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false); },
-            () => { if (selectedModeRef.current?.id === modeId) setSavingSystemPrompt(false); }, // failure already surfaced via onError
-        );
     };
 
     const handleResetMode = async () => {
@@ -494,35 +680,6 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         }
     };
 
-    const handleExportMode = async () => {
-        if (!selectedMode) return;
-        try {
-            const result = await window.electronAPI?.modesExport?.(selectedMode.id);
-            if (result?.success) {
-                console.log('[ModesSettings] mode export', result.export);
-            }
-        } catch (e) {
-            console.error('Failed to export mode:', e);
-        }
-    };
-
-    const handleSetActive = async (id: string | null) => {
-        try {
-            const result = await window.electronAPI?.modesSetActive?.(id);
-            if (!result?.success) {
-                // Activation failures resolve {success:false,error} (e.g.
-                // pro_required) rather than rejecting; surface them on the
-                // inline error banner instead of silently refetching.
-                setError(result?.error ?? 'mode_activation_failed');
-                return;
-            }
-            await fetchModes();
-        } catch (e) {
-            console.error('Failed to set active mode:', e);
-            setError(e instanceof Error ? e.message : 'mode_activation_failed');
-        }
-    };
-
     const handleDeleteMode = async (id: string) => {
         try {
             const result = await window.electronAPI?.modesDelete?.(id);
@@ -537,6 +694,9 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             if (selectedModeId === id) {
                 setSelectedModeId(null);
             }
+            if (persistedActiveIdRef.current === id) {
+                persistedActiveIdRef.current = null;
+            }
         } catch (e) {
             console.error('Failed to delete mode:', e);
             setError(e instanceof Error ? e.message : 'mode_delete_failed');
@@ -545,8 +705,17 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     const handleSaveName = async () => {
         if (!selectedMode || !editName.trim()) return;
+        const trimmed = editName.trim();
+        if (trimmed === selectedMode.name) return;
+        // UI-level friendliness only (not a constraint): claiming another
+        // existing mode's name would show two identical rows on the rail.
+        const collision = modes.some(m => m.id !== selectedMode.id && m.name.trim().toLowerCase() === trimmed.toLowerCase());
+        if (collision) {
+            setNameError(`A mode named "${trimmed}" already exists. Pick a different name.`);
+            return;
+        }
         try {
-            const result = await window.electronAPI?.modesUpdate?.(selectedMode.id, { name: editName.trim() });
+            const result = await window.electronAPI?.modesUpdate?.(selectedMode.id, { name: trimmed });
             if (!result?.success) {
                 // Rename failures resolve {success:false,error} rather than
                 // rejecting; surface them. The typed name stays in place so
@@ -554,6 +723,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 setError(result?.error ?? 'mode_rename_failed');
                 return;
             }
+            // The rename landed: brief acknowledgement, then silence again.
+            setNameSavedAck(true);
+            if (nameSavedTimer.current) clearTimeout(nameSavedTimer.current);
+            nameSavedTimer.current = setTimeout(() => setNameSavedAck(false), 1800);
             await fetchModes();
         } catch (e) {
             console.error('Failed to update mode name:', e);
@@ -605,37 +778,101 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     const handleUserPromptChange = (value: string) => {
         if (!selectedModeRef.current) return;
         setEditUserPrompt(value);
-        setSavingUserPrompt(true);
         const modeId = selectedModeRef.current.id;
         queueSettingsPatch(modeId, { userPrompt: value });
-        void saveQueue.flushModeSettingsPatch(modeId).then(
-            () => { if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false); },
-            () => { if (selectedModeRef.current?.id === modeId) setSavingUserPrompt(false); }, // failure already surfaced via onError
-        );
     };
 
-    /** Flush the pending queue for the previous mode BEFORE switching, so a queued patch for mode A can never land on mode B. */
+    // ── Discarding actions: ask first, in plain words ────────────────
+    // "Anything that edits autosaves silently; anything that discards asks
+    // first." All three requests share ONE pending confirm and ONE busy lock.
+    const requestTemplateChange = (template: string) => {
+        if (!selectedMode || template === editTemplate || pendingAction || confirmState) return;
+        const label = templateMeta(template).label;
+        setConfirmState({
+            kind: 'template',
+            title: `Switch to ${label}?`,
+            body: `This replaces ${selectedMode.name}’s prompts, jump-in triggers, note sections, and other settings with the ${label} starter content. Its current customizations are discarded.`,
+            confirmLabel: `Switch to ${label}`,
+            templateTarget: template,
+        });
+    };
+
+    const requestReset = () => {
+        if (!selectedMode || pendingAction || confirmState) return;
+        const label = templateMeta(editTemplate).label;
+        setConfirmState({
+            kind: 'reset',
+            title: `Reset ${selectedMode.name} to its template?`,
+            body: `This replaces the mode’s prompts, jump-in triggers, note sections, and other settings with the ${label} starter content. Its current customizations are discarded.`,
+            confirmLabel: 'Reset to template',
+            danger: true,
+        });
+    };
+
+    const requestDelete = () => {
+        if (!selectedMode || pendingAction || confirmState) return;
+        setConfirmState({
+            kind: 'delete',
+            title: `Delete ${selectedMode.name}?`,
+            body: 'This permanently removes this mode and its documents and note sections. This can’t be undone.',
+            confirmLabel: 'Delete mode',
+            danger: true,
+        });
+    };
+
+    const executeConfirm = async () => {
+        if (!confirmState || pendingAction) return;
+        const action = confirmState.kind;
+        setPendingAction(action);
+        try {
+            if (action === 'template') {
+                if (confirmState.templateTarget) await handleSaveTemplate(confirmState.templateTarget);
+            } else if (action === 'reset') {
+                await handleResetMode();
+            } else if (action === 'delete') {
+                if (selectedMode) await handleDeleteMode(selectedMode.id);
+            }
+        } finally {
+            setPendingAction(null);
+            setConfirmState(null);
+        }
+    };
+
+    /**
+     * One gesture on the rail: choosing a row flushes the previous mode's
+     * pending edits, ACTIVATES the chosen mode (or None), then selects it. If
+     * the flush or the activation fails, the selection stays put and the
+     * failure surfaces on the banner — selection and activation never diverge.
+     * A permanently failed flush BLOCKS the move — proceeding would navigate
+     * away from unsaved edits that never landed.
+     */
     const handleSelectMode = (nextModeId: string | null) => {
         const previousId = selectedModeRef.current?.id;
-        if (previousId && nextModeId && previousId !== nextModeId) {
-            // Await/serialize the pending flush before reselecting: selection
-            // only changes after mode A's queued patches have been written, so
-            // a later keystroke on mode B can never interleave with mode A's
-            // in-flight flush. A permanently failed flush BLOCKS the switch —
-            // proceeding would navigate away from unsaved edits that never
-            // landed.
-            void (async () => {
+        if (previousId === nextModeId) return;
+        void (async () => {
+            if (previousId) {
                 try {
                     await saveQueue.flushAllModeSettingsPatches(previousId);
                 } catch (e) {
                     setError(e instanceof Error ? e.message : 'settings_save_failed');
                     return;
                 }
-                setSelectedModeId(nextModeId);
-            })();
-            return;
-        }
-        setSelectedModeId(nextModeId);
+            }
+            try {
+                const result = await window.electronAPI?.modesSetActive?.(nextModeId);
+                if (!result?.success) {
+                    setError(result?.error ?? 'mode_activation_failed');
+                    return;
+                }
+            } catch (e) {
+                console.error('Failed to set active mode:', e);
+                setError(e instanceof Error ? e.message : 'mode_activation_failed');
+                return;
+            }
+            persistedActiveIdRef.current = nextModeId;
+            setSelectedModeId(nextModeId);
+            await fetchModes();
+        })();
     };
 
     const handleDuplicateMode = async () => {
@@ -660,10 +897,24 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                 }
             }).catch(() => {});
             await API()?.modesGetDocuments?.(sourceId).catch(() => {});
-            const result = await API()?.modesDuplicate?.(sourceId, `${selectedMode.name} Copy`);
+            const result = await API()?.modesDuplicate?.(sourceId, `${selectedMode.name} (copy)`);
             if (result?.success && result.mode) {
                 await fetchModes();
+                // Duplicating opens AND turns on the copy — one accepted
+                // consequence of selection === activation.
+                try {
+                    const activation = await window.electronAPI?.modesSetActive?.(result.mode.id);
+                    if (!activation?.success) {
+                        setError(activation?.error ?? 'mode_activation_failed');
+                        return;
+                    }
+                } catch (e) {
+                    setError(e instanceof Error ? e.message : 'mode_activation_failed');
+                    return;
+                }
+                persistedActiveIdRef.current = result.mode.id;
                 setSelectedModeId(result.mode.id);
+                await fetchModes();
             } else if (result?.error) {
                 setError(result.error);
             }
@@ -757,6 +1008,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const updateDynamicAction = (actionId: string, updates: Partial<DynamicActionTrigger>) => {
+        if (draftTrigger && draftTrigger.id === actionId) {
+            commitDraftTriggerIfReady({ ...draftTrigger, ...updates });
+            return;
+        }
         updateDynamicActions(dynamicActions.map(a => a.id === actionId ? { ...a, ...updates } : a));
     };
 
@@ -790,6 +1045,13 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const updateDynamicActionPattern = (actionId: string, patternId: string, updates: Partial<DynamicActionPattern>) => {
+        if (draftTrigger && draftTrigger.id === actionId) {
+            commitDraftTriggerIfReady({
+                ...draftTrigger,
+                patterns: draftTrigger.patterns.map(p => p.id === patternId ? { ...p, ...updates } : p),
+            });
+            return;
+        }
         const action = dynamicActions.find(a => a.id === actionId);
         if (!action) return;
         updateDynamicAction(actionId, {
@@ -797,20 +1059,41 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
         });
     };
 
+    // "Add trigger" opens a local DRAFT card; the trigger only lands in saved
+    // settings once one of its patterns holds non-empty text (no empty stubs).
     const addDynamicAction = () => {
+        if (draftTrigger) return;
         const now = Date.now();
-        updateDynamicActions([...dynamicActions, {
+        setDraftTrigger({
             id: `da_${now}`,
             enabled: true,
             type: 'phrase',
-            label: 'New jump-in trigger',
+            label: draftTriggerLabel.current,
             priority: 0,
             promptInstruction: '',
             patterns: [{ id: `dap_${now}`, kind: 'phrase', value: '' }],
-        }]);
+        });
+    };
+
+    /** Persists the draft the moment a pattern has real text; otherwise keeps it local. */
+    const commitDraftTriggerIfReady = (draft: DynamicActionTrigger) => {
+        if (draft.patterns.some(p => p.value.trim() !== '')) {
+            draftTriggerLabel.current = draft.label;
+            setDraftTrigger(null);
+            updateDynamicActions([...dynamicActions, draft]);
+        } else {
+            setDraftTrigger(draft);
+        }
     };
 
     const addDynamicActionPattern = (actionId: string) => {
+        if (draftTrigger && draftTrigger.id === actionId) {
+            setDraftTrigger({
+                ...draftTrigger,
+                patterns: [...draftTrigger.patterns, { id: `dap_${Date.now()}`, kind: 'phrase' as const, value: '' }],
+            });
+            return;
+        }
         const action = dynamicActions.find(a => a.id === actionId);
         if (!action) return;
         updateDynamicAction(actionId, {
@@ -819,6 +1102,13 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
     };
 
     const removeDynamicActionPattern = (actionId: string, patternId: string) => {
+        if (draftTrigger && draftTrigger.id === actionId) {
+            setDraftTrigger({
+                ...draftTrigger,
+                patterns: draftTrigger.patterns.filter(p => p.id !== patternId),
+            });
+            return;
+        }
         const action = dynamicActions.find(a => a.id === actionId);
         if (!action) return;
         updateDynamicAction(actionId, { patterns: action.patterns.filter(p => p.id !== patternId) });
@@ -831,6 +1121,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
             delete next[actionId];
             return next;
         });
+        if (draftTrigger && draftTrigger.id === actionId) {
+            setDraftTrigger(null);
+            return;
+        }
         updateDynamicActions(dynamicActions.filter(a => a.id !== actionId));
     };
 
@@ -890,25 +1184,38 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
     return (
         <div className="w-full h-full flex bg-bg-main text-text-primary relative" data-theme={resolvedTheme}>
-            {/* Close button */}
-            <button
-                onClick={onClose}
-                className="absolute top-4 right-4 z-20 p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors"
-            >
-                <X size={18} />
-            </button>
+            {confirmState && (
+                <ConfirmDialog
+                    state={confirmState}
+                    busy={pendingAction !== null}
+                    onConfirm={() => { void executeConfirm(); }}
+                    onCancel={() => setConfirmState(null)}
+                />
+            )}
 
-            {/* Left sidebar — Mode list */}
-            <div className="w-[260px] h-full border-r border-border-subtle bg-bg-sidebar flex flex-col">
+            {/* Left sidebar — single-choice mode list (picking activates) */}
+            <div className="w-[260px] h-full border-r border-border-subtle bg-bg-sidebar flex flex-col shrink-0">
                 <div className="px-5 pt-5 pb-3">
                     <h2 className="text-[15px] font-semibold text-text-primary flex items-center gap-2">
                         <LayoutGrid size={16} className="text-text-tertiary" />
                         Modes
                     </h2>
-                    <p className="text-[11px] text-text-secondary mt-0.5">AI personas for your sessions</p>
+                    <p className="text-[11px] text-text-secondary mt-0.5">Pick one to turn it on and edit it.</p>
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-2 pb-2 custom-scrollbar">
+                    <button
+                        onClick={() => handleSelectMode(null)}
+                        aria-label="None"
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors ${
+                            selectedModeId === null
+                                ? 'bg-bg-item-active text-text-primary'
+                                : 'text-text-secondary hover:bg-bg-item-surface hover:text-text-primary'
+                        }`}
+                    >
+                        <X size={15} className="shrink-0 opacity-60" />
+                        <span className="flex-1 text-[13px] font-medium italic">None</span>
+                    </button>
                     {modes.map(mode => {
                         const meta = templateMeta(mode.modeKind || mode.templateType);
                         const Icon = meta.Icon;
@@ -924,9 +1231,6 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             >
                                 <Icon size={15} className="shrink-0 opacity-70" />
                                 <span className="flex-1 text-[13px] font-medium truncate">{mode.name}</span>
-                                {mode.isActive && (
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                                )}
                             </button>
                         );
                     })}
@@ -986,97 +1290,114 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
             {/* Right panel — Mode editor */}
             {selectedMode ? (
-                <div className="flex-1 overflow-y-auto custom-scrollbar">
-                    <div className="p-6 space-y-6">
-                        {/* Shared failure surface: save/upload/duplicate errors render
-                            here too — never only inside the (usually closed) create form. */}
+                <div className="flex-1 min-w-0 flex flex-col">
+                    {/* Sticky header: the name field lives here (24px, reads as
+                        editable), along with duplicate and the close ✕ — which
+                        no longer floats over scrolled content. */}
+                    <div className="shrink-0 px-6 pt-4 pb-3 border-b border-border-subtle bg-bg-main z-10">
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        aria-label="Mode name"
+                                        title="Click to rename"
+                                        value={editName}
+                                        onChange={e => { setEditName(e.target.value); setNameError(null); }}
+                                        onBlur={handleSaveName}
+                                        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                        className="text-2xl font-semibold bg-transparent border border-transparent hover:border-border-subtle focus:border-border-muted focus:bg-bg-input rounded-md px-1.5 -mx-1.5 py-0.5 text-text-primary focus:outline-none min-w-0 flex-1"
+                                    />
+                                    {nameSavedAck && (
+                                        <span className="text-[11px] text-emerald-400 flex items-center gap-1 shrink-0">
+                                            <Check size={11} /> Saved
+                                        </span>
+                                    )}
+                                </div>
+                                {nameError && (
+                                    <p className="text-[12px] text-red-400 mt-1">{nameError}</p>
+                                )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 pt-1">
+                                <button
+                                    onClick={handleDuplicateMode}
+                                    disabled={duplicateBusy || pendingAction !== null}
+                                    title="Duplicate mode"
+                                    aria-label="Duplicate mode"
+                                    className="p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors disabled:opacity-40"
+                                >
+                                    {duplicateBusy ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
+                                </button>
+                                <button
+                                    onClick={onClose}
+                                    aria-label="Close"
+                                    className="p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors"
+                                >
+                                    <X size={16} />
+                                </button>
+                            </div>
+                        </div>
+                        {/* Sticky failure surface: every save/upload/mutation
+                            failure renders here, visible from anywhere in the
+                            scroll — silence means saved. */}
                         {error && (
-                            <p className="text-[11px] text-red-400 bg-red-500/10 border border-red-500/20 rounded-md px-3 py-2">{error}</p>
+                            <p className="text-[12px] text-red-400 bg-red-500/10 border border-red-500/20 rounded-md px-3 py-2 mt-2">{error}</p>
                         )}
                         {/* A failed settings load keeps the revision-checked
                             controls inert below and offers a retry here. */}
                         {settingsLoadState === 'failed' && (
-                            <div className="flex items-center gap-3 rounded-md bg-bg-card border border-border-subtle px-3 py-2">
-                                <p className="flex-1 text-[11px] text-text-secondary">Settings unavailable for this mode — editing is disabled until they load.</p>
+                            <div className="flex items-center gap-3 rounded-md bg-bg-card border border-border-subtle px-3 py-2 mt-2">
+                                <p className="flex-1 text-[12px] text-text-secondary">Settings unavailable for this mode — editing is disabled until they load.</p>
                                 <button
                                     onClick={() => { if (selectedMode) loadModeState(selectedMode); }}
-                                    className="text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors"
+                                    className="text-[12px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors"
                                 >
                                     Retry
                                 </button>
                             </div>
                         )}
-                        {/* Header */}
-                        <div className="flex items-start justify-between">
-                            <div className="flex-1">
-                                <div className="flex items-center gap-2 mb-1">
-                                    {selectedMode.isActive && (
-                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                                            Active
-                                        </span>
-                                    )}
-                                </div>
-                                <input
-                                    type="text"
-                                    aria-label="Mode name"
-                                    value={editName}
-                                    onChange={e => setEditName(e.target.value)}
-                                    onBlur={handleSaveName}
-                                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                    className="text-xl font-semibold bg-transparent border-none focus:outline-none focus:bg-bg-input rounded-md px-1 -mx-1 text-text-primary"
-                                />
-                            </div>
-                            <div className="flex gap-2">
-                                <button
-                                    onClick={handleDuplicateMode}
-                                    disabled={duplicateBusy}
-                                    title="Duplicate mode"
-                                    className="p-1.5 rounded-lg text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface transition-colors disabled:opacity-40"
-                                >
-                                    {duplicateBusy ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
-                                </button>
-                                {selectedMode.isActive ? (
-                                    <button
-                                        onClick={() => handleSetActive(null)}
-                                        className="text-[11px] font-medium text-text-secondary hover:text-text-primary px-3 py-1.5 rounded-lg hover:bg-bg-item-surface transition-colors"
-                                    >
-                                        Deactivate
-                                    </button>
-                                ) : (
-                                    <button
-                                        onClick={() => handleSetActive(selectedMode.id)}
-                                        className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg hover:bg-emerald-500/10 transition-colors"
-                                    >
-                                        Set Active
-                                    </button>
-                                )}
-                            </div>
-                        </div>
+                    </div>
 
-                        {/* Template selector */}
+                    <div className="flex-1 overflow-y-auto custom-scrollbar" data-scroll="modes-editor">
+                    <div className="p-6 space-y-6">
+                        {/* Template picker — choosing a tile asks first because
+                            it discards the mode's customized content. */}
                         <div>
-                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Template</label>
+                            <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Template</label>
                             <div className="grid grid-cols-2 gap-1.5">
                                 {templateOptions.map(({ value, label, Icon }) => {
                                     const isActive = editTemplate === value;
                                     return (
                                         <button
                                             key={value}
-                                            onClick={() => handleSaveTemplate(value)}
-                                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors border ${
+                                            onClick={() => requestTemplateChange(value)}
+                                            disabled={pendingAction !== null}
+                                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors border disabled:opacity-50 ${
                                                 isActive
                                                     ? 'bg-bg-item-active border-border-muted text-text-primary'
                                                     : 'bg-bg-card border-border-subtle text-text-secondary hover:bg-bg-item-surface hover:text-text-primary'
                                             }`}
                                         >
                                             <Icon size={14} className="shrink-0 opacity-60" />
-                                            <span className="text-[12px] font-medium truncate">{label}</span>
+                                            <span className="text-[13px] font-medium truncate">{label}</span>
                                         </button>
                                     );
                                 })}
                             </div>
-                            <p className="text-[11px] text-text-tertiary mt-1.5">{templateMeta(editTemplate).description}</p>
+                            <div className="flex items-center justify-between gap-3 mt-1.5">
+                                <p className="text-[11px] text-text-tertiary flex items-center gap-1.5">
+                                    {templateMeta(editTemplate).description}
+                                    <InfoTip text="The template is this mode's starting content — its prompts, jump-in triggers, and note sections. Switching it replaces those with the new template's starter content (you'll be asked first)." />
+                                </p>
+                                <button
+                                    onClick={requestReset}
+                                    disabled={pendingAction !== null}
+                                    className="shrink-0 flex items-center gap-1.5 text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md border border-border-subtle hover:bg-bg-item-surface transition-colors disabled:opacity-50"
+                                >
+                                    <RotateCcw size={11} />
+                                    Reset to template
+                                </button>
+                            </div>
                         </div>
 
                         {/* Revision-checked settings editors: INERT until the
@@ -1086,21 +1407,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         <fieldset disabled={settingsLoadState !== 'ready'} className="space-y-6 min-w-0">
                         {/* System Prompt */}
                         <div>
-                            <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">System Prompt</label>
-                                <div className="flex items-center gap-1.5">
-                                    {savingSystemPrompt && (
-                                        <span className="text-[10px] text-text-tertiary flex items-center gap-1">
-                                            <Loader2 size={10} className="animate-spin" /> saving…
-                                        </span>
-                                    )}
-                                    <button onClick={handleResetMode} className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface" title="Reset to recommended">
-                                        <RotateCcw size={13} />
-                                    </button>
-                                    <button onClick={handleExportMode} className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-bg-item-surface" title="Export mode settings">
-                                        <Download size={13} />
-                                    </button>
-                                </div>
+                            <div className="flex items-center mb-2">
+                                <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                    System Prompt
+                                    <InfoTip text={SECTION_HELP.systemPrompt} />
+                                </label>
                             </div>
                             <textarea
                                 value={editSystemPrompt}
@@ -1108,19 +1419,17 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Mode behavior and answer style..."
                                 rows={6}
                                 maxLength={60000}
-                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-y leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[13px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-y leading-relaxed"
                             />
                         </div>
 
                         {/* User Prompt */}
                         <div>
-                            <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">User Prompt</label>
-                                {savingUserPrompt && (
-                                    <span className="text-[10px] text-text-tertiary flex items-center gap-1">
-                                        <Loader2 size={10} className="animate-spin" /> saving…
-                                    </span>
-                                )}
+                            <div className="flex items-center mb-2">
+                                <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                    User Prompt
+                                    <InfoTip text={SECTION_HELP.userPrompt} />
+                                </label>
                             </div>
                             <textarea
                                 value={editUserPrompt}
@@ -1128,57 +1437,71 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                 placeholder="Instructions pinned into every AI response. e.g. 'You are a Dungeon Master assistant. Suggest vivid descriptions, plot twists, and NPC dialogue based on the campaign setting.'"
                                 rows={4}
                                 maxLength={60000}
-                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-none leading-relaxed"
+                                className="w-full bg-bg-input border border-border-muted rounded-lg px-3 py-2.5 text-[13px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary focus:ring-1 focus:ring-accent-primary resize-none leading-relaxed"
                             />
-                            <p className="text-[10px] text-text-tertiary mt-1">{editUserPrompt.length}/60000 chars · Auto-saved</p>
+                            <p className="text-[11px] text-text-tertiary mt-1">{editUserPrompt.length}/60000 chars · Auto-saved</p>
                         </div>
                         </fieldset>
 
                         {/* Documents */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide">Documents</label>
+                                <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                    Documents
+                                    <InfoTip text={SECTION_HELP.documents} />
+                                </label>
                                 <button
                                     onClick={handleUploadFile}
                                     disabled={uploadingFile}
-                                    className="flex items-center gap-1.5 text-[11px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors disabled:opacity-40"
+                                    className="flex items-center gap-1.5 text-[12px] font-medium text-text-secondary hover:text-text-primary px-2.5 py-1 rounded-md hover:bg-bg-item-surface transition-colors disabled:opacity-40"
                                 >
                                     {uploadingFile ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
                                     Upload
                                 </button>
                             </div>
                             {documents.length === 0 ? (
-                                <p className="text-[12px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
-                                    No documents yet. PDF, DOCX, TXT, MD supported. Pinned documents load in full; unpinned are retrieved as needed.
+                                <p className="text-[13px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
+                                    No documents yet. Add PDF, DOCX, TXT or MD files the assistant should use while this mode is on.
                                 </p>
                             ) : (
                                 <div className="space-y-1">
                                     {documents.map(doc => {
                                         const status = docIndexStatus[doc.id];
+                                        const statusFailed = status === 'failed';
                                         return (
                                             <div key={doc.id} className="rounded-lg bg-bg-card border border-border-subtle group">
                                                 <div className="flex items-center gap-2 px-3 py-2">
                                                 <FileText size={14} className="text-text-tertiary shrink-0" />
-                                                <span className="flex-1 text-[12px] text-text-secondary truncate">{doc.displayName}</span>
+                                                <span className="flex-1 text-[13px] text-text-secondary truncate">{doc.displayName}</span>
+                                                <span className="text-[11px] text-text-tertiary shrink-0">{formatBytes(doc.byteSize)}</span>
                                                 {status && status !== 'ready' && (
-                                                    <span className="text-[10px] text-text-tertiary shrink-0">{status}</span>
+                                                    <span
+                                                        className={`text-[11px] shrink-0 ${statusFailed ? 'text-red-400' : 'text-text-tertiary'}`}
+                                                        title={statusFailed ? `Couldn't read this file (${status})` : status}
+                                                    >
+                                                        {DOC_STATUS_PLAIN[status] ?? status}
+                                                    </span>
                                                 )}
+                                                {/* Row actions are always visible (subdued); hover only intensifies. */}
                                                 <button
                                                     onClick={() => handleToggleDocumentPinned(doc)}
-                                                    title={doc.pinned ? 'Unpin document' : 'Pin document'}
-                                                    className={`transition-all ${doc.pinned ? 'text-accent-primary' : 'opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-text-primary'}`}
+                                                    title={doc.pinned ? 'Include only when relevant' : 'Always include in every answer'}
+                                                    aria-label={doc.pinned ? 'Include only when relevant' : 'Always include in every answer'}
+                                                    className={`transition-colors ${doc.pinned ? 'text-accent-primary' : 'text-text-tertiary hover:text-text-primary'}`}
                                                 >
-                                                    {doc.pinned ? <Pin size={13} /> : <PinOff size={13} />}
+                                                    <Pin size={13} className={doc.pinned ? '' : 'opacity-60'} />
                                                 </button>
                                                 <button
                                                     onClick={() => handleDeleteDocument(doc.id)}
-                                                    className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
+                                                    title="Delete document"
+                                                    aria-label="Delete document"
+                                                    className="text-text-tertiary/70 hover:text-red-400 transition-colors"
                                                 >
                                                     <Trash2 size={13} />
                                                 </button>
                                                 </div>
                                                 {documentErrors[doc.id] && (
-                                                    <p className="px-3 pb-2 -mt-1 text-[10px] text-red-400">{documentErrors[doc.id]}</p>
+                                                    <p className="px-3 pb-2 -mt-1 text-[11px] text-red-400">{documentErrors[doc.id]}</p>
                                                 )}
                                             </div>
                                         );
@@ -1190,14 +1513,18 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         {/* Transcript settings + jump-in triggers: the other
                             revision-checked settings editors — same gate. */}
                         <fieldset disabled={settingsLoadState !== 'ready'} className="space-y-6 min-w-0">
-                        {/* Transcript settings */}
+                        {/* Transcript windows — how far back the mode looks for
+                            each job, in plain words with humanized readouts. */}
                         <div>
-                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Transcript Settings</label>
+                            <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                                How much conversation to use
+                                <InfoTip text={SECTION_HELP.transcript} />
+                            </label>
                             <div className="space-y-3 p-3 rounded-lg bg-bg-card border border-border-subtle">
                                 <div>
                                     <div className="flex items-center justify-between mb-1">
-                                        <span className="text-[11px] font-medium text-text-secondary">Recent transcript</span>
-                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.answerContextWindowSeconds}s</span>
+                                        <span className="text-[12px] font-medium text-text-secondary">Context for answers</span>
+                                        <span className="text-[11px] text-text-tertiary">{formatDuration(transcriptPolicy.answerContextWindowSeconds)}</span>
                                     </div>
                                     <input
                                         type="range"
@@ -1207,12 +1534,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         onChange={e => updateTranscriptPolicy({ answerContextWindowSeconds: parseInt(e.target.value) })}
                                         className="w-full"
                                     />
-                                    <p className="text-[10px] text-text-tertiary mt-0.5">How far back answers consider the conversation.</p>
+                                    <p className="text-[11px] text-text-tertiary mt-0.5">How much of the recent conversation the assistant reads before answering you.</p>
                                 </div>
                                 <div>
                                     <div className="flex items-center justify-between mb-1">
-                                        <span className="text-[11px] font-medium text-text-secondary">Quick check window</span>
-                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.fastGateWindowSeconds}s</span>
+                                        <span className="text-[12px] font-medium text-text-secondary">Lookback for suggestions</span>
+                                        <span className="text-[11px] text-text-tertiary">{formatDuration(transcriptPolicy.fastGateWindowSeconds)}</span>
                                     </div>
                                     <input
                                         type="range"
@@ -1222,12 +1549,12 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         onChange={e => updateTranscriptPolicy({ fastGateWindowSeconds: parseInt(e.target.value) })}
                                         className="w-full"
                                     />
-                                    <p className="text-[10px] text-text-tertiary mt-0.5">Window used by the fast gate before answering.</p>
+                                    <p className="text-[11px] text-text-tertiary mt-0.5">A short window the assistant scans to decide whether it's worth suggesting anything right now — not the same as the context it answers with.</p>
                                 </div>
                                 <div>
                                     <div className="flex items-center justify-between mb-1">
-                                        <span className="text-[11px] font-medium text-text-secondary">Retrieval query window</span>
-                                        <span className="text-[10px] text-text-tertiary">{transcriptPolicy.retrievalQueryWindowSeconds}s</span>
+                                        <span className="text-[12px] font-medium text-text-secondary">Lookback for document search</span>
+                                        <span className="text-[11px] text-text-tertiary">{formatDuration(transcriptPolicy.retrievalQueryWindowSeconds)}</span>
                                     </div>
                                     <input
                                         type="range"
@@ -1237,7 +1564,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         onChange={e => updateTranscriptPolicy({ retrievalQueryWindowSeconds: parseInt(e.target.value) })}
                                         className="w-full"
                                     />
-                                    <p className="text-[10px] text-text-tertiary mt-0.5">How far back document retrieval looks for context.</p>
+                                    <p className="text-[11px] text-text-tertiary mt-0.5">How much of the recent conversation is used to find relevant parts of your documents — separate from the suggestion check above.</p>
                                 </div>
                             </div>
                         </div>
@@ -1245,23 +1572,25 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                         {/* Jump-in triggers */}
                         <div>
                             <div className="flex items-center justify-between mb-2">
-                                <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
                                     <Zap size={12} /> Jump-in triggers
+                                    <InfoTip text={SECTION_HELP.jumpIn} />
                                 </label>
                                 <button
                                     onClick={addDynamicAction}
-                                    className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary transition-colors"
+                                    disabled={!!draftTrigger}
+                                    className="flex items-center gap-1 text-[12px] text-text-secondary hover:text-text-primary transition-colors disabled:opacity-40"
                                 >
                                     <Plus size={11} /> Add trigger
                                 </button>
                             </div>
-                            {dynamicActions.length === 0 ? (
-                                <p className="text-[12px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
-                                    No jump-in triggers. Add one to make the assistant chime in when a phrase or regex matches the transcript.
+                            {dynamicActions.length === 0 && !draftTrigger ? (
+                                <p className="text-[13px] text-text-tertiary px-3 py-4 bg-bg-card rounded-lg border border-dashed border-border-subtle text-center">
+                                    No jump-in triggers. Add one to make the assistant chime in when something you care about gets said.
                                 </p>
                             ) : (
                                 <div className="space-y-2">
-                                    {dynamicActions.map(action => {
+                                    {[...dynamicActions, ...(draftTrigger ? [draftTrigger] : [])].map(action => {
                                         const warnings = dynamicActionWarnings.filter(w => w.actionId === action.id);
                                         return (
                                             <div key={action.id} className="p-2.5 rounded-lg bg-bg-card border border-border-subtle space-y-2">
@@ -1270,6 +1599,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         onClick={() => updateDynamicAction(action.id, { enabled: !action.enabled })}
                                                         className="shrink-0"
                                                         title={action.enabled ? 'Disable trigger' : 'Enable trigger'}
+                                                        aria-label={action.enabled ? 'Disable trigger' : 'Enable trigger'}
                                                     >
                                                         {action.enabled ? (
                                                             <ToggleRight size={18} className="text-emerald-400" />
@@ -1282,32 +1612,41 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         value={action.label}
                                                         onChange={e => updateDynamicAction(action.id, { label: e.target.value })}
                                                         placeholder="Trigger label…"
-                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[12px] text-text-primary focus:outline-none focus:border-accent-primary"
+                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[13px] text-text-primary focus:outline-none focus:border-accent-primary"
                                                     />
-                                                    <input
-                                                        type="text"
-                                                        inputMode="decimal"
-                                                        value={action.priority}
-                                                        onChange={e => handleDynamicActionPriorityChange(action.id, e.target.value)}
-                                                        title="Priority"
-                                                        className={`w-14 bg-bg-input border rounded-md px-1.5 py-1 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary ${priorityErrors[action.id] ? 'border-red-400' : 'border-border-muted'}`}
-                                                    />
+                                                    <span className="flex items-center gap-1 shrink-0">
+                                                        <span className="text-[11px] text-text-tertiary flex items-center gap-1">
+                                                            Priority
+                                                            <InfoTip text={SECTION_HELP.priority} />
+                                                        </span>
+                                                        <input
+                                                            type="text"
+                                                            inputMode="decimal"
+                                                            value={action.priority}
+                                                            onChange={e => handleDynamicActionPriorityChange(action.id, e.target.value)}
+                                                            title="Priority"
+                                                            aria-label="Priority"
+                                                            className={`w-14 bg-bg-input border rounded-md px-1.5 py-1 text-[12px] text-text-secondary text-right focus:outline-none focus:border-accent-primary ${priorityErrors[action.id] ? 'border-red-400' : 'border-border-muted'}`}
+                                                        />
+                                                    </span>
                                                     <button
                                                         onClick={() => removeDynamicAction(action.id)}
-                                                        className="text-text-tertiary hover:text-red-400 transition-all"
+                                                        title="Delete trigger"
+                                                        aria-label="Delete trigger"
+                                                        className="text-text-tertiary hover:text-red-400 transition-colors"
                                                     >
                                                         <Trash2 size={12} />
                                                     </button>
                                                 </div>
                                                 {priorityErrors[action.id] && (
-                                                    <p className="text-[10px] text-red-400">{priorityErrors[action.id]}</p>
+                                                    <p className="text-[11px] text-red-400">{priorityErrors[action.id]}</p>
                                                 )}
                                                 <textarea
                                                     value={action.promptInstruction}
                                                     onChange={e => updateDynamicAction(action.id, { promptInstruction: e.target.value })}
                                                     placeholder="What the assistant should do when this trigger fires…"
                                                     rows={2}
-                                                    className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
+                                                    className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
                                                 />
                                                 <div className="space-y-1">
                                                     {action.patterns.map(pattern => {
@@ -1318,13 +1657,13 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                                     <div className="flex rounded-md overflow-hidden border border-border-muted shrink-0">
                                                                         <button
                                                                             onClick={() => updateDynamicActionPattern(action.id, pattern.id, { kind: 'phrase' })}
-                                                                            className={`px-2 py-0.5 text-[10px] ${pattern.kind === 'phrase' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
+                                                                            className={`px-2 py-0.5 text-[11px] ${pattern.kind === 'phrase' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
                                                                         >
                                                                             Phrase
                                                                         </button>
                                                                         <button
                                                                             onClick={() => updateDynamicActionPattern(action.id, pattern.id, { kind: 'regex' })}
-                                                                            className={`px-2 py-0.5 text-[10px] ${pattern.kind === 'regex' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
+                                                                            className={`px-2 py-0.5 text-[11px] ${pattern.kind === 'regex' ? 'bg-bg-item-active text-text-primary' : 'text-text-tertiary'}`}
                                                                         >
                                                                             Regex
                                                                         </button>
@@ -1334,24 +1673,26 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                                         value={pattern.value}
                                                                         onChange={e => updateDynamicActionPattern(action.id, pattern.id, { value: e.target.value })}
                                                                         placeholder={pattern.kind === 'regex' ? 'regular expression…' : 'exact phrase…'}
-                                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
+                                                                        className="flex-1 bg-bg-input border border-border-muted rounded-md px-2 py-1 text-[12px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                                                     />
                                                                     <button
                                                                         onClick={() => removeDynamicActionPattern(action.id, pattern.id)}
-                                                                        className="text-text-tertiary hover:text-red-400 transition-all"
+                                                                        title="Remove pattern"
+                                                                        aria-label="Remove pattern"
+                                                                        className="text-text-tertiary hover:text-red-400 transition-colors"
                                                                     >
                                                                         <Trash2 size={11} />
                                                                     </button>
                                                                 </div>
                                                                 {patternWarnings.map((w, i) => (
-                                                                    <p key={i} className="text-[10px] text-amber-400 mt-0.5">{w.message}</p>
+                                                                    <p key={i} className="text-[11px] text-amber-400 mt-0.5">{w.message}</p>
                                                                 ))}
                                                             </div>
                                                         );
                                                     })}
                                                     <button
                                                         onClick={() => addDynamicActionPattern(action.id)}
-                                                        className="flex items-center gap-1 text-[10px] text-text-tertiary hover:text-text-primary transition-all"
+                                                        className="flex items-center gap-1 text-[11px] text-text-tertiary hover:text-text-primary transition-colors"
                                                     >
                                                         <Plus size={10} /> Add pattern
                                                     </button>
@@ -1366,20 +1707,25 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
 
                         {/* Note Sections */}
                         <div>
-                            <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide mb-2 block">Note Sections</label>
+                            <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                                Note Sections
+                                <InfoTip text={SECTION_HELP.noteSections} />
+                            </label>
                             {noteSections.length > 0 && (
                                 <div className="space-y-1 mb-2">
                                     {noteSections.map(section => (
-                                        <div key={section.id} className="flex items-start gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle group">
+                                        <div key={section.id} className="flex items-start gap-2 px-3 py-2 rounded-lg bg-bg-card border border-border-subtle">
                                             <div className="flex-1">
-                                                <p className="text-[12px] font-medium text-text-primary">{section.title}</p>
+                                                <p className="text-[13px] font-medium text-text-primary">{section.title}</p>
                                                 {section.description && (
-                                                    <p className="text-[11px] text-text-secondary mt-0.5">{section.description}</p>
+                                                    <p className="text-[12px] text-text-secondary mt-0.5">{section.description}</p>
                                                 )}
                                             </div>
                                             <button
                                                 onClick={() => handleDeleteSection(section.id)}
-                                                className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all mt-0.5"
+                                                title="Delete section"
+                                                aria-label="Delete section"
+                                                className="text-text-tertiary/70 hover:text-red-400 transition-colors mt-0.5"
                                             >
                                                 <Trash2 size={13} />
                                             </button>
@@ -1394,7 +1740,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     onChange={e => setNewSectionTitle(e.target.value)}
                                     placeholder="Section title…"
                                     onKeyDown={e => { if (e.key === 'Enter') handleAddSection(); }}
-                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
+                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[13px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                 />
                                 <input
                                     type="text"
@@ -1402,28 +1748,31 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     onChange={e => setNewSectionDesc(e.target.value)}
                                     placeholder="Description (optional)…"
                                     onKeyDown={e => { if (e.key === 'Enter') handleAddSection(); }}
-                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
+                                    className="bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[13px] text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
                                 />
                                 <button
                                     onClick={handleAddSection}
                                     disabled={!newSectionTitle.trim()}
-                                    className="flex items-center justify-center gap-1 text-[11px] font-medium text-text-secondary hover:text-text-primary disabled:opacity-30 py-1 transition-colors"
+                                    className="flex items-center justify-center gap-1 text-[12px] font-medium text-text-secondary hover:text-text-primary disabled:text-text-tertiary bg-bg-item-surface/40 hover:bg-bg-item-surface disabled:hover:bg-bg-item-surface/40 rounded-md border border-border-subtle py-1.5 transition-colors"
                                 >
                                     <Plus size={12} /> Add Section
                                 </button>
                             </div>
                         </div>
 
-                        {/* Trigger Configuration */}
+                        {/* Auto-Suggestions — how eagerly the assistant chimes
+                            in on its own when no explicit trigger matched. */}
                         {triggerConfig && (
                             <div className="pt-4 border-t border-border-subtle">
                                 <div className="flex items-center justify-between mb-3">
-                                    <label className="text-[11px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
+                                    <label className="text-[12px] font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-1.5">
                                         <Zap size={12} /> Auto-Suggestions
+                                        <InfoTip text={SECTION_HELP.autoSuggestions} />
                                     </label>
                                     <button
                                         onClick={() => updateTriggerConfig({ enabled: !triggerConfig.enabled })}
-                                        className="flex items-center gap-1.5 text-[11px] font-medium"
+                                        className="flex items-center gap-1.5 text-[12px] font-medium"
+                                        aria-label="Toggle auto-suggestions"
                                     >
                                         {triggerConfig.enabled ? (
                                             <ToggleRight size={20} className="text-emerald-400" />
@@ -1437,12 +1786,13 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                     <div className="space-y-4">
                                         {/* Criteria */}
                                         <div>
-                                            <p className="text-[10px] text-text-tertiary mb-1.5">Triggers when ANY criterion matches:</p>
+                                            <p className="text-[11px] text-text-tertiary mb-1.5">Suggest when ANY of these happens:</p>
                                             <div className="space-y-1">
                                                 {triggerConfig.criteria.map(criterion => (
-                                                    <div key={criterion.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-bg-card border border-border-subtle group">
+                                                    <div key={criterion.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-bg-card border border-border-subtle">
                                                         <button
                                                             onClick={() => updateCriterion(criterion.id, { enabled: !criterion.enabled })}
+                                                            aria-label={criterion.enabled ? 'Disable criterion' : 'Enable criterion'}
                                                             className={`w-3.5 h-3.5 rounded ${criterion.enabled ? 'bg-emerald-500' : 'bg-bg-item-surface'} flex items-center justify-center shrink-0`}
                                                         >
                                                             {criterion.enabled && <Check size={9} className="text-white" />}
@@ -1450,25 +1800,33 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         <select
                                                             value={criterion.type}
                                                             onChange={e => updateCriterion(criterion.id, { type: e.target.value as any })}
-                                                            className="flex-1 bg-transparent text-[12px] text-text-secondary focus:outline-none"
+                                                            className="flex-1 bg-transparent text-[13px] text-text-secondary focus:outline-none"
                                                         >
                                                             {Object.entries(CRITERION_LABELS).map(([value, label]) => (
                                                                 <option key={value} value={value} className={selectOptionClass}>{label}</option>
                                                             ))}
                                                         </select>
                                                         {(criterion.type === 'silence' || criterion.type === 'interval' || criterion.type === 'wordCount' || criterion.type === 'confidence') && (
-                                                            <input
-                                                                type="number"
-                                                                value={criterion.threshold}
-                                                                onChange={e => updateCriterion(criterion.id, { threshold: parseFloat(e.target.value) || 0 })}
-                                                                step={criterion.type === 'confidence' ? 0.05 : 1}
-                                                                min={0}
-                                                                className="w-14 bg-bg-input border border-border-muted rounded px-1.5 py-0.5 text-[11px] text-text-secondary text-right focus:outline-none focus:border-accent-primary"
-                                                            />
+                                                            <span className="flex items-center gap-1 shrink-0">
+                                                                <input
+                                                                    type="number"
+                                                                    aria-label={`${CRITERION_LABELS[criterion.type]} threshold`}
+                                                                    value={criterion.threshold}
+                                                                    onChange={e => updateCriterion(criterion.id, { threshold: parseFloat(e.target.value) || 0 })}
+                                                                    step={criterion.type === 'confidence' ? 0.05 : 1}
+                                                                    min={0}
+                                                                    className="w-14 bg-bg-input border border-border-muted rounded px-1.5 py-0.5 text-[12px] text-text-secondary text-right focus:outline-none focus:border-accent-primary"
+                                                                />
+                                                                {CRITERION_THRESHOLD_UNITS[criterion.type] && (
+                                                                    <span className="text-[11px] text-text-tertiary w-8">{CRITERION_THRESHOLD_UNITS[criterion.type]}</span>
+                                                                )}
+                                                            </span>
                                                         )}
                                                         <button
                                                             onClick={() => removeCriterion(criterion.id)}
-                                                            className="opacity-0 group-hover:opacity-100 text-text-tertiary hover:text-red-400 transition-all"
+                                                            title="Remove criterion"
+                                                            aria-label="Remove criterion"
+                                                            className="text-text-tertiary/70 hover:text-red-400 transition-colors"
                                                         >
                                                             <Trash2 size={12} />
                                                         </button>
@@ -1477,7 +1835,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                             </div>
                                             <button
                                                 onClick={addCriterion}
-                                                className="flex items-center gap-1 text-[11px] text-text-secondary hover:text-text-primary mt-1.5"
+                                                className="flex items-center gap-1 text-[12px] text-text-secondary hover:text-text-primary mt-1.5"
                                             >
                                                 <Plus size={11} /> Add criterion
                                             </button>
@@ -1486,8 +1844,8 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                         {/* React to my voice */}
                                         <div className="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-bg-card border border-border-subtle">
                                             <div>
-                                                <p className="text-[11px] font-medium text-text-secondary">React to my voice</p>
-                                                <p className="text-[10px] text-text-tertiary">Let your own microphone speech trigger proactive suggestions (not just the other side's audio).</p>
+                                                <p className="text-[12px] font-medium text-text-secondary">React to my voice</p>
+                                                <p className="text-[11px] text-text-tertiary">Let your own microphone speech trigger proactive suggestions (not just the other side's audio).</p>
                                             </div>
                                             <button
                                                 onClick={() => updateTriggerConfig({
@@ -1496,6 +1854,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                         : ['interviewer', 'user'],
                                                 })}
                                                 className="shrink-0"
+                                                aria-label="Toggle reacting to my voice"
                                             >
                                                 {triggerConfig.triggerSpeakers?.includes('user') ? (
                                                     <ToggleRight size={20} className="text-emerald-400" />
@@ -1505,13 +1864,17 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                             </button>
                                         </div>
 
-                                        {/* Fast-model gate */}
+                                        {/* Fast-model gate: the quick check before composing a suggestion.
+                                            Developer innards (model id, raw gate prompt) hide behind Advanced. */}
                                         <div className="p-2.5 rounded-lg bg-bg-card border border-border-subtle">
-                                            <div className="flex items-center justify-between mb-2">
-                                                <span className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
-                                                    <Cpu size={12} /> Fast-model gate
+                                            <div className="flex items-center justify-between mb-1.5">
+                                                <span className="text-[12px] font-medium text-text-secondary flex items-center gap-1.5">
+                                                    <Cpu size={12} /> Quick check before suggesting
                                                 </span>
-                                                <button onClick={() => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, enabled: !triggerConfig.fastModelGate.enabled } })}>
+                                                <button
+                                                    onClick={() => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, enabled: !triggerConfig.fastModelGate.enabled } })}
+                                                    aria-label="Toggle quick check"
+                                                >
                                                     {triggerConfig.fastModelGate.enabled ? (
                                                         <ToggleRight size={18} className="text-emerald-400" />
                                                     ) : (
@@ -1519,23 +1882,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                     )}
                                                 </button>
                                             </div>
+                                            <p className="text-[11px] text-text-tertiary mb-2">A fast, cheap pass that decides whether it's worth suggesting anything right now.</p>
                                             {triggerConfig.fastModelGate.enabled && (
                                                 <div className="space-y-2">
-                                                    <input
-                                                        type="text"
-                                                        value={triggerConfig.fastModelGate.model}
-                                                        onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, model: e.target.value } })}
-                                                        placeholder="provider/model (e.g. groq/llama-3.1-8b-instant)"
-                                                        className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
-                                                    />
-                                                    <textarea
-                                                        value={triggerConfig.fastModelGate.gatePrompt}
-                                                        onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, gatePrompt: e.target.value } })}
-                                                        rows={2}
-                                                        className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[11px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
-                                                    />
                                                     <div className="flex items-center gap-2">
-                                                        <label className="text-[10px] text-text-tertiary">Transcript window:</label>
+                                                        <label className="text-[11px] text-text-tertiary shrink-0">Lookback:</label>
                                                         <input
                                                             type="range"
                                                             min={10}
@@ -1544,16 +1895,44 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                             onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, transcriptWindow: parseInt(e.target.value) } })}
                                                             className="flex-1"
                                                         />
-                                                        <span className="text-[10px] text-text-secondary w-16 text-right">{triggerConfig.fastModelGate.transcriptWindow}s</span>
+                                                        <span className="text-[11px] text-text-secondary w-16 text-right">{formatDuration(triggerConfig.fastModelGate.transcriptWindow)}</span>
                                                     </div>
+                                                    <button
+                                                        onClick={() => setSuggestionAdvancedOpen(o => !o)}
+                                                        className="flex items-center gap-1 text-[11px] text-text-tertiary hover:text-text-secondary transition-colors"
+                                                        aria-expanded={suggestionAdvancedOpen}
+                                                    >
+                                                        {suggestionAdvancedOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                                                        Advanced
+                                                    </button>
+                                                    {suggestionAdvancedOpen && (
+                                                        <div className="space-y-2 pt-1">
+                                                            <input
+                                                                type="text"
+                                                                aria-label="Quick-check model"
+                                                                value={triggerConfig.fastModelGate.model}
+                                                                onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, model: e.target.value } })}
+                                                                placeholder="provider/model (e.g. groq/llama-3.1-8b-instant)"
+                                                                className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary"
+                                                            />
+                                                            <textarea
+                                                                aria-label="Quick-check instruction"
+                                                                value={triggerConfig.fastModelGate.gatePrompt}
+                                                                onChange={e => updateTriggerConfig({ fastModelGate: { ...triggerConfig.fastModelGate, gatePrompt: e.target.value } })}
+                                                                rows={2}
+                                                                className="w-full bg-bg-input border border-border-muted rounded-md px-2.5 py-1.5 text-[12px] text-text-secondary placeholder-text-tertiary focus:outline-none focus:border-accent-primary resize-none leading-relaxed"
+                                                            />
+                                                        </div>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>
 
-                                        {/* Big model settings */}
-                                        <div className="flex items-center gap-4">
-                                            <div className="flex items-center gap-2 flex-1">
-                                                <label className="text-[10px] text-text-tertiary">Transcript:</label>
+                                        {/* Suggestion composition: how much conversation a suggestion draws
+                                            on, and how long to wait between them. */}
+                                        <div className="space-y-2">
+                                            <div className="flex items-center gap-2">
+                                                <label className="text-[11px] text-text-tertiary shrink-0 w-40">Conversation used:</label>
                                                 <input
                                                     type="range"
                                                     min={30}
@@ -1562,10 +1941,10 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                     onChange={e => updateTriggerConfig({ bigModel: { ...triggerConfig.bigModel, transcriptWindow: parseInt(e.target.value) } })}
                                                     className="flex-1"
                                                 />
-                                                <span className="text-[10px] text-text-secondary w-16 text-right">{triggerConfig.bigModel.transcriptWindow}s</span>
+                                                <span className="text-[11px] text-text-secondary w-16 text-right">{formatDuration(triggerConfig.bigModel.transcriptWindow)}</span>
                                             </div>
-                                            <div className="flex items-center gap-2 flex-1">
-                                                <label className="text-[10px] text-text-tertiary">Cooldown:</label>
+                                            <div className="flex items-center gap-2">
+                                                <label className="text-[11px] text-text-tertiary shrink-0 w-40">Wait between suggestions:</label>
                                                 <input
                                                     type="range"
                                                     min={1000}
@@ -1575,7 +1954,7 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                                                     onChange={e => updateTriggerConfig({ bigModel: { ...triggerConfig.bigModel, cooldown: parseInt(e.target.value) } })}
                                                     className="flex-1"
                                                 />
-                                                <span className="text-[10px] text-text-secondary w-16 text-right">{(triggerConfig.bigModel.cooldown / 1000).toFixed(1)}s</span>
+                                                <span className="text-[11px] text-text-secondary w-16 text-right">{formatDuration(triggerConfig.bigModel.cooldown / 1000)}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -1583,12 +1962,15 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             </div>
                         )}
 
-                        {/* Danger zone */}
-                        {selectedMode.templateType !== 'general' || selectedMode.name !== 'General' ? (
+                        {/* Danger zone — deletion asks first, keys off the
+                            durable builtin marker (renaming General must not
+                            expose a delete affordance for a factory mode). */}
+                        {!selectedMode.isBuiltin ? (
                             <div className="pt-4 border-t border-border-subtle">
                                 <button
-                                    onClick={() => handleDeleteMode(selectedMode.id)}
-                                    className="flex items-center gap-2 text-[12px] font-medium text-red-400/60 hover:text-red-400 transition-colors"
+                                    onClick={requestDelete}
+                                    disabled={pendingAction !== null}
+                                    className="flex items-center gap-2 px-3 py-1.5 text-[13px] font-medium text-red-400 border border-red-500/40 rounded-lg hover:bg-red-500/10 transition-colors disabled:opacity-50"
                                 >
                                     <Trash2 size={13} />
                                     Delete this mode
@@ -1596,13 +1978,11 @@ export const ModesSettings: React.FC<ModesSettingsProps> = ({ onClose }) => {
                             </div>
                         ) : null}
                     </div>
+                    </div>
                 </div>
             ) : (
                 <div className="flex-1 flex items-center justify-center">
-                    <div className="text-center">
-                        <LayoutGrid size={32} className="text-text-tertiary mx-auto mb-3 opacity-40" />
-                        <p className="text-text-tertiary text-sm">Select a mode or create a new one</p>
-                    </div>
+                    <p className="text-text-tertiary text-[13px]">{NONE_MODE_EMPTY_TEXT}</p>
                 </div>
             )}
         </div>

@@ -224,8 +224,16 @@ test('app launches into isolated userData and creates iago.db there', async () =
     expect(bridge).toMatchObject({ bridge: true, create: true, addDoc: true, duplicate: true, pin: true });
 });
 
-test('open Modes settings, create a D&D DM Helper mode, and it selects it', async () => {
+test('open Modes settings, toggle None, create a D&D DM Helper mode, and it activates and selects it', async () => {
     await page.locator('button[title="Modes"]').first().click();
+    // Factory seeding activates General; the page opens with it selected, and
+    // the None row turns it off with an empty editor.
+    await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByLabel('Mode name')).toHaveValue('General');
+    await page.getByRole('button', { name: 'None', exact: true }).click();
+    await expect(page.getByText('Choose a mode on the left to activate and edit')).toBeVisible({ timeout: 15000 });
+    expect(await page.evaluate(() => (window as any).electronAPI.modesGetActive())).toBeNull();
+    await page.getByText('General', { exact: true }).first().click();
     await expect(page.getByText('User Prompt').first()).toBeVisible({ timeout: 15000 });
 
     await page.getByRole('button', { name: /New Mode/ }).click();
@@ -241,9 +249,12 @@ test('open Modes settings, create a D&D DM Helper mode, and it selects it', asyn
     expect(['dnd-dm-helper', 'custom']).toContain(created.modeKind ?? created.templateType);
     createdModeId = created.id;
 
-    // The persisted mode list must reflect the creation through IPC.
+    // The persisted mode list must reflect the creation through IPC, and the
+    // new mode is immediately the persisted active mode (no create-for-later).
     const modesList = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
     expect(modesList.some((m: any) => m.id === createdModeId)).toBe(true);
+    const activeAfterCreate = await page.evaluate(() => (window as any).electronAPI.modesGetActive());
+    expect(activeAfterCreate?.id).toBe(createdModeId);
 });
 
 test('save a User Prompt (past the old 1200-char cap) and it persists with the revision', async () => {
@@ -377,11 +388,9 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
     await page.getByText('Curse of Strahd').first().click();
     await expect(page.getByText('Castle Ravenloft.md')).toBeVisible({ timeout: 10000 });
 
-    // Pin the Castle document through the UI pin toggle.
-    // Flat row: span sits directly in the row div; pin toggle is hover-revealed.
+    // Pin the Castle document through the UI pin toggle (tooltip: plain words).
     const castleRow = page.getByText('Castle Ravenloft.md').locator('..');
-    await castleRow.hover();
-    await castleRow.locator('button[title="Pin document"]').click();
+    await castleRow.locator('button[title="Always include in every answer"]').click();
 
     await expect
         .poll(async () => {
@@ -392,8 +401,7 @@ test('insert two documents via IPC, pin one through the UI, and unpin it', async
 
     // Unpin again to prove round-tripping.
     const pinnedRow = page.getByText('Castle Ravenloft.md').locator('..');
-    await pinnedRow.hover();
-    await pinnedRow.locator('button[title="Unpin document"]').click();
+    await pinnedRow.locator('button[title="Include only when relevant"]').click();
     await expect
         .poll(async () => {
             const ds = await page.evaluate(async (id) => (window as any).electronAPI.modesGetDocuments(id), createdModeId);
@@ -413,7 +421,7 @@ test('duplicate after a pending edit copies latest settings and document links',
     await expect
         .poll(async () => {
             const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
-            const dup = modes.find((m: any) => m.name === 'Curse of Strahd Copy');
+            const dup = modes.find((m: any) => m.name === 'Curse of Strahd (copy)');
             if (!dup) return false;
             duplicateModeId = dup.id;
             return true;
@@ -439,7 +447,7 @@ test('duplicate after a pending edit copies latest settings and document links',
 
 test('switch modes after a pending edit never applies it to the other mode', async () => {
     // Test 9 left the DUPLICATE selected; make the ORIGINAL selected again first
-    // (exact match — 'Curse of Strahd' is a substring of 'Curse of Strahd Copy').
+    // (exact match — 'Curse of Strahd' is a substring of 'Curse of Strahd (copy)').
     await page.getByText('Curse of Strahd', { exact: true }).first().click();
     await page.getByText('User Prompt').first().isVisible();
 
@@ -448,7 +456,7 @@ test('switch modes after a pending edit never applies it to the other mode', asy
     await textarea.fill(`for-source-only. ${marker}`);
 
     // Immediately switch to the duplicate.
-    await page.getByText('Curse of Strahd Copy').first().click();
+    await page.getByText('Curse of Strahd (copy)').first().click();
     await page.waitForTimeout(500);
 
     const dupSettingsAfterSwitch = await page.evaluate(async (id) => (window as any).electronAPI.modesGetSettings(id), duplicateModeId);
@@ -705,7 +713,7 @@ test('a pinned-document refetch held across a mode switch never lands mode-A row
         // REFETCH (modes:get-documents(A)) is parked.
         const aRow = page.getByText('Castle Ravenloft.md').locator('..');
         await aRow.hover();
-        await aRow.locator('button[title="Pin document"]').click();
+        await aRow.locator('button[title="Always include in every answer"]').click();
 
         // Tamper-evidence: the refetch for A was invoked AND is being held —
         // if the injection is ever neutered this poll times out instead of the
@@ -735,7 +743,7 @@ test('a pinned-document refetch held across a mode switch never lands mode-A row
         // through the UI and confirm the persisted pin lands on B.
         const bRow = page.getByText('probe-b-doc.md').locator('..');
         await bRow.hover();
-        await bRow.locator('button[title="Pin document"]').click();
+        await bRow.locator('button[title="Always include in every answer"]').click();
         await expect
             .poll(async () => {
                 const docs = await page.evaluate((id) => (window as any).electronAPI.modesGetDocuments(id), probeB);
@@ -794,7 +802,7 @@ test('a note-section delete refetch held across a mode switch never lands mode-A
         // Delete A's 'Rulings and consequences' section: the delete channel is
         // NOT gated, so the mutation succeeds against A; only the
         // post-mutation REFETCH (modes:get-note-sections(A)) is parked. The
-        // section row holds exactly one button (the hover-revealed delete
+        // section row holds exactly one button (the always-visible delete
         // affordance).
         const aRow = page.getByText('Rulings and consequences', { exact: true }).locator('..').locator('..');
         await aRow.hover();
@@ -875,7 +883,7 @@ test('a pin budget failure renders the error beside the affected document row', 
     // the per-row error area.
     const rowCard = page.getByText('Huge lore dump.md').locator('..').locator('..');
     await rowCard.hover();
-    await rowCard.locator('button[title="Pin document"]').click();
+    await rowCard.locator('button[title="Always include in every answer"]').click();
 
     await expect(rowCard.getByText(/pinned_document_too_large/)).toBeVisible({ timeout: 15000 });
     await expect
@@ -896,9 +904,9 @@ test('a permanently failed settings save surfaces in the panel and blocks the pe
     // that never reaches the app (the real save then succeeds and the switch
     // legitimately proceeds). Swapping the ipcMain handler via app.evaluate is
     // the only seam the isolation boundary cannot bypass. The 500ms delay
-    // keeps the failed save IN FLIGHT at click time (filling the User Prompt
-    // flushes IMMEDIATELY, not just on the 800ms debounce), so
-    // handleSelectMode's awaited flush observes the rejection deterministically.
+    // keeps the failed save IN FLIGHT while the clicked rail row's awaited
+    // flush drains the pending (debounced) edit through the mocked channel,
+    // so handleSelectMode's flush observes the rejection deterministically.
     // The original handler is stashed so the finally below can restore the REAL
     // one — later tests flush the requeued sentinel patch through it when they
     // switch away from 'Curse of Strahd'.
@@ -954,25 +962,28 @@ test('a failed mode deletion keeps the mode selected and surfaces the inline err
         const leftoverPrompt = await page.locator('textarea').nth(1).inputValue();
         await expect
             .poll(async () => {
-                await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
+                await page.getByText('Curse of Strahd (copy)', { exact: true }).first().click();
                 const persisted = await page.evaluate(
                     (id) => (window as any).electronAPI.modesGetSettings(id).then((r: any) => String(r?.settings?.userPrompt ?? '')),
                     createdModeId,
                 );
                 const nameNow = await page.getByLabel('Mode name').inputValue();
-                return persisted === leftoverPrompt && nameNow === 'Curse of Strahd Copy';
+                return persisted === leftoverPrompt && nameNow === 'Curse of Strahd (copy)';
             }, { timeout: 15000 })
             .toBe(true);
 
+        // Deletion asks first: the danger button opens a confirm, and the
+        // confirm's action is what reaches the (mocked, failing) channel.
         await page.getByRole('button', { name: 'Delete this mode' }).click();
+        await page.getByRole('button', { name: 'Delete mode', exact: true }).click();
 
         // The structured failure must surface on the shared inline error
         // surface inside the open editor panel.
         await expect(page.getByText('simulated_delete_blocked').first()).toBeVisible({ timeout: 15000 });
         // The still-existing mode must remain selected in the editor...
-        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy');
+        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd (copy)');
         // ...and in the sidebar list...
-        await expect(page.getByText('Curse of Strahd Copy', { exact: true }).first()).toBeVisible();
+        await expect(page.getByText('Curse of Strahd (copy)', { exact: true }).first()).toBeVisible();
         // ...and must still exist in the persisted mode list.
         const modes = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
         expect(modes.some((m: any) => m.id === duplicateModeId)).toBe(true);
@@ -981,20 +992,28 @@ test('a failed mode deletion keeps the mode selected and surfaces the inline err
     }
 });
 
-test('a failed activation surfaces the inline error and does not activate the mode', async () => {
+test('a failed activation surfaces the inline error and does not activate or select the mode', async () => {
+    // With the unified rail, a row click IS the activation request: choosing a
+    // mode flushes pending edits, calls modes:set-active, and only selects on
+    // success. Move to 'Looking for work' FIRST (channel still genuine), then
+    // install the failure mock, then try to activate the copy: the banner
+    // shows the failure, the selection stays on 'Looking for work', and the
+    // persisted active mode never moves.
+    await page.getByText('Looking for work', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
+    const activeBefore = await page.evaluate(() => (window as any).electronAPI.modesGetActive());
+    expect(activeBefore?.name).toBe('Looking for work');
+
     await mockIpcFailure(app, 'modes:set-active', 'simulated_activation_blocked');
     try {
-        // Cycle the selection through another mode so the panel reloads and any
-        // stale banner from the previous test clears, then re-select the copy.
-        await page.getByText('Looking for work', { exact: true }).first().click();
-        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work', { timeout: 15000 });
-        await page.getByText('Curse of Strahd Copy', { exact: true }).first().click();
-        await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd Copy', { timeout: 15000 });
-
-        await page.getByRole('button', { name: 'Set Active', exact: true }).click();
+        await page.getByText('Curse of Strahd (copy)', { exact: true }).first().click();
 
         await expect(page.getByText('simulated_activation_blocked').first()).toBeVisible({ timeout: 15000 });
+        // The selection must NOT have moved: the editor still shows the mode
+        // that was active before the failed click.
+        await expect(page.getByLabel('Mode name')).toHaveValue('Looking for work');
         const active = await page.evaluate(() => (window as any).electronAPI.modesGetActive());
+        expect(active?.id ?? null).toBe(activeBefore?.id);
         expect(active?.id ?? null).not.toBe(duplicateModeId);
     } finally {
         await restoreIpcHandler(app, 'modes:set-active');
@@ -1011,10 +1030,12 @@ test('a failed template change keeps the selector on the current template and su
         const templateBefore = beforeModes.find((m: any) => m.id === createdModeId)?.templateType;
         expect(templateBefore).toBeTruthy();
 
-        // Click a DIFFERENT template tile. The grid tiles share labels with the
-        // sidebar mode rows, so scope to the template grid container.
+        // Click a DIFFERENT template tile — a discarding action, so it asks
+        // first. The grid tiles share labels with the sidebar mode rows, so
+        // scope to the template grid container.
         const recruitingTile = page.locator('div.grid.grid-cols-2').getByRole('button', { name: 'Recruiting' });
         await recruitingTile.click();
+        await page.getByRole('button', { name: 'Switch to Recruiting' }).click();
 
         // The structured failure must surface on the shared inline error
         // surface; without a result check the UI treats the resolved
@@ -1099,6 +1120,43 @@ test('a failed settings load surfaces the inline error, inerts the settings cont
     expect(after?.settings?.systemPrompt).toBe(before.settings.systemPrompt);
     expect(after?.settings?.userPrompt).toBe(before.settings.userPrompt);
     expect(after?.revision).toBe(before.revision);
+});
+
+test('renaming a mode to an existing name shows an inline error and does not save', async () => {
+    // The collision check is a UI-level quality-of-life aid (not a database
+    // invariant): the typed name stays, a plain message explains why nothing
+    // saved, and the persisted rows are untouched.
+    await page.getByText('Curse of Strahd (copy)', { exact: true }).first().click();
+    await expect(page.getByLabel('Mode name')).toHaveValue('Curse of Strahd (copy)', { timeout: 15000 });
+
+    const nameInput = page.getByLabel('Mode name');
+    await nameInput.fill('Curse of Strahd');
+    await nameInput.blur();
+
+    await expect(page.getByText(/already exists/i).first()).toBeVisible({ timeout: 5000 });
+    const persisted = await page.evaluate(() => (window as any).electronAPI.modesGetAll());
+    expect(persisted.find((m: any) => m.id === duplicateModeId)?.name).toBe('Curse of Strahd (copy)');
+    expect(persisted.filter((m: any) => m.name === 'Curse of Strahd')).toHaveLength(1);
+
+    // Success path: a real rename shows the brief Saved acknowledgement and
+    // persists. (Restoring the typed name to the CURRENT name is a deliberate
+    // no-op — no save, no ack.)
+    await nameInput.fill('Strahd duplicate');
+    await nameInput.blur();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect
+        .poll(async () => (await page.evaluate(() => (window as any).electronAPI.modesGetAll()))
+            .find((m: any) => m.id === duplicateModeId)?.name, { timeout: 15000 })
+        .toBe('Strahd duplicate');
+
+    // Restore the copy's name so later tests keep finding it.
+    await page.getByLabel('Mode name').fill('Curse of Strahd (copy)');
+    await page.getByLabel('Mode name').blur();
+    await expect
+        .poll(async () => (await page.evaluate(() => (window as any).electronAPI.modesGetAll()))
+            .find((m: any) => m.id === duplicateModeId)?.name, { timeout: 15000 })
+        .toBe('Curse of Strahd (copy)');
+    await expect(page.getByText('Curse of Strahd (copy)', { exact: true }).first()).toBeVisible({ timeout: 15000 });
 });
 
 test('jump-in trigger priority keeps fractional 0..1 precision end-to-end and rejects invalid entries visibly', async () => {

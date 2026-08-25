@@ -302,7 +302,7 @@ export interface ElectronAPI {
   onModeSettingsChanged: (callback: (data: { modeId: string; reason?: string }) => void) => () => void
 
   // Modes
-  modesGetAll: () => Promise<Array<{ id: string; name: string; templateType: string; userPrompt: string; isActive: boolean; createdAt: string; documentCount: number }>>
+  modesGetAll: () => Promise<Array<{ id: string; name: string; templateType: string; userPrompt: string; isActive: boolean; createdAt: string; documentCount: number; modeKind?: string; isBuiltin?: boolean }>>
   modesGetActive: () => Promise<{ id: string; name: string; templateType: string; userPrompt: string; isActive: boolean; createdAt: string } | null>
   modesCreate: (params: { name: string; templateType: string }) => Promise<{ success: boolean; mode?: any; error?: string }>
   modesGetPresets: () => Promise<{ success: boolean; presets?: any[]; error?: string }>
