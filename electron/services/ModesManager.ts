@@ -23,7 +23,7 @@ import { ModePresetService } from './modes/ModePresetService';
 import { FACTORY_MODE_PRESETS } from './modes/factoryModePresets';
 import type { ModeRuntimeSnapshot } from './modes/ModeRuntimeAdapter';
 import { compileSavedDynamicActionTriggers, normalizeModeSettings, type DynamicActionCompileWarning, type ModeSettings } from './modes/ModeSettings';
-import { modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
+import { classifyLegacyModeRow, modeKindToTemplateType, normalizeModeKind, type ModeKind } from './modes/ModeKind';
 import type { ModeDocument, ModeDocumentSourceKind } from './modes/ModeDocumentTypes';
 import type { ModeDocumentStore } from './modes/ModeDocumentStore';
 
@@ -78,6 +78,12 @@ export interface Mode {
     isActive: boolean;
     createdAt: string;
     modeKind?: ModeKind;
+    /**
+     * Durable factory-ownership marker (classifyLegacyModeRow: stable id or
+     * preset_id+is_builtin metadata) — the Modes settings page keys its
+     * delete protection on this, NOT on the display name.
+     */
+    isBuiltin?: boolean;
     description?: string;
     icon?: string;
     settingsRevision?: number;
@@ -136,6 +142,7 @@ function rowToMode(row: any): Mode {
         isActive: row.is_active === 1,
         createdAt: row.created_at,
         modeKind,
+        isBuiltin: classifyLegacyModeRow(row).ownership === 'builtin',
         description: row.description ?? '',
         icon: row.icon ?? '',
         settingsRevision: Number(row.settings_revision ?? 0),

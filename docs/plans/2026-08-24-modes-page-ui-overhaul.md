@@ -1,7 +1,7 @@
 # Modes page UI overhaul — agreed design and work items
 
 **Date**: 2026-08-24
-**Status**: agreed with Dan, ready to implement; not started
+**Status**: implemented 2026-08-24 (this branch) — see git history; 21+1 e2e cases updated/green under WSL+xvfb, 356/356 mode service tests, light+dark screenshots verified. Data reset of Dan's live DB performed at implementation time per this file.
 **Code**: branch `modes-profile-unification` (worktree `/home/dan/code/iago/.worktrees/modes-profile-unification`). The page is `src/components/settings/ModesSettings.tsx`, rendered as a centered modal from `src/App.tsx` (currently a fixed 860×620 box). Save path is `src/components/settings/modeSettingsSaveQueue.ts` (revision-checked autosave, ~800ms debounce).
 
 ## Where this came from
