@@ -5,7 +5,7 @@ import type { MeetingDetectionSnapshot, MeetingPromptAction } from '../../types/
 // Launcher banner (design doc §3.4): full-width strip above the START MEETING CTA, amber 2 px
 // left border, visible whenever a prompt is live. This is the guaranteed-visible fallback when
 // toasts are suppressed and the ONLY keyboard-operable prompt surface (§7): in tab order,
-// "Start meeting" first, activates on Enter/Space, role="status".
+// "Yes" first, activates on Enter/Space, role="status".
 // Also renders the §2d.3 escalation offer on launcher focus during a cooldown, and the §2f
 // cooldown quiet line with Undo.
 
@@ -63,13 +63,14 @@ export default function LauncherDetectBanner() {
 
     let content: ReactNode = null;
     if (prompt && state === 'prompting') {
-        const startLabel = prompt.category === 'meeting' ? 'Start meeting' : 'Start recording';
         content = (
             <>
-                <span className="text-[13px] text-text-primary">{prompt.appName} is using your microphone.</span>
+                <span className="text-[13px] text-text-primary">
+                    {prompt.appName} is using your microphone. Start recording this {prompt.category}?
+                </span>
                 <span className="ml-auto flex gap-2">
-                    <BannerButton primary label={startLabel} onClick={() => respond('start', prompt.detectionId)} />
-                    <BannerButton label="Not a meeting" onClick={() => respond('not-a-meeting', prompt.detectionId)} />
+                    <BannerButton primary label="Yes" onClick={() => respond('start', prompt.detectionId)} />
+                    <BannerButton label="No" onClick={() => respond('not-a-meeting', prompt.detectionId)} />
                 </span>
             </>
         );

@@ -53,19 +53,21 @@ ledger that backs "Recent detections" (§3.7).
 
 1. EVALUATING: detector confirms a known app holds the mic. No UI.
 2. PROMPTING: toast T1-T3 fires (§3.1) — title by category, body names
-   the app. Actions: "Start meeting" / "Not a meeting". 30 s lifetime,
-   sound on, per the CalendarManager notification pattern.
-3. "Start meeting" -> shim calls
+   the app and asks "Start recording this {category}?". Actions:
+   "Yes" / "No". 30 s lifetime, sound on, per the CalendarManager
+   notification pattern.
+3. "Yes" -> shim calls
    `AppState.startMeeting({ source: 'auto-detected', detectedApp })`.
    Overlay opens with the provenance badge (§3.5); detector enters
    RECORDING (auto); toast closes.
 4. Toast body click (no action) -> launcher opens and shows the
    detected-but-undecided banner (§3.4); the decision stays pending
    until acted on there or the prompt times out.
-5. Timeout with no interaction -> outcome `expired` -> tier-2 cooldown
-   (§2d). If the launcher opens during that cooldown it shows the quiet
-   muted line with Undo, not the full banner.
-6. "Not a meeting" -> outcome `declined` + cooldown (§2d).
+5. Timeout with no interaction chooses No: outcome `expired` ->
+   tier-2 cooldown (§2d). If the launcher opens during that cooldown
+   it shows the quiet muted line with Undo, not the full banner.
+6. "No" -> outcome `declined` + cooldown (§2d); identical effect to
+   the timeout default.
 
 ### 2b. Auto-start countdown -> cancel (Start automatically mode)
 
@@ -103,10 +105,11 @@ ledger that backs "Recent detections" (§3.7).
 7. ENDING_GRACE while the mic is re-acquired by the same app -> grace
    cancels silently and the session continues (flap protection).
 
-### 2d. "Not a meeting" and "Ignore this app always"
+### 2d. "No" (decline) and "Ignore this app always"
 
-1. Tier 1, session: "Not a meeting" -> outcome `declined`; only this
-   mic session is suppressed. No other state changes.
+1. Tier 1, session: "No" (internal action `not-a-meeting`) -> outcome
+   `declined`; only this mic session is suppressed. No other state
+   changes.
 2. Tier 2, automatic: every dismissal (`declined`, `expired`,
    `cancelled`) starts a 10-minute per-app cooldown. Detections during
    cooldown show no prompt and are logged as `suppressed-cooldown`.
@@ -127,7 +130,8 @@ ledger that backs "Recent detections" (§3.7).
    as live detection, governed by the current mode (Ask shows T1-T3;
    Auto runs the full countdown). Prompt-by-default still applies.
 3. One copy refinement: the body gains "already" (toast T4): "Zoom is
-   already using your microphone." — cold-start truthfulness.
+   already using your microphone. Start recording this meeting?" —
+   cold-start truthfulness.
 4. Mic released while the cold-start prompt is pending -> the prompt
    retracts (outcome `expired`) so the user cannot commit to a dead
    meeting. If the user already clicked Start, the recording stands —
@@ -169,10 +173,10 @@ toasts support at most two action buttons):
 
 | ID | When | Title | Body | Actions |
 |---|---|---|---|---|
-| T1 | Detect, meeting category, Ask mode | Meeting detected | {App} is using your microphone. | Start meeting · Not a meeting |
-| T2 | Detect, call category | Call detected | {App} is using your microphone. | Start recording · Not a meeting |
-| T3 | Detect, huddle category | Huddle detected | {App} is using your microphone. | Start recording · Not a meeting |
-| T4 | Cold start, any category | (per T1–T3) | {App} is already using your microphone. | (per T1–T3) |
+| T1 | Detect, meeting category, Ask mode | Meeting detected | {App} is using your microphone. Start recording this meeting? | Yes · No |
+| T2 | Detect, call category | Call detected | {App} is using your microphone. Start recording this call? | Yes · No |
+| T3 | Detect, huddle category | Huddle detected | {App} is using your microphone. Start recording this huddle? | Yes · No |
+| T4 | Cold start, any category | (per T1–T3) | {App} is already using your microphone. Start recording this {category}? | (per T1–T3) |
 | T5 | Auto mode, COUNTDOWN | Meeting starting | {App} is using your microphone. Recording starts in {n} s. | Start now · Cancel |
 | T6 | Mic released, ENDING_GRACE | Meeting ended | {App} released the microphone. Recording stops in 25 s. | Keep recording · End now |
 | T7 | Silence timeout (15 min) | Meeting quiet | No speech for 15 minutes. Recording stops in 25 s. | Keep recording · End now |
@@ -199,10 +203,12 @@ work under `focusable: false` on Windows 11
 
 Ask variant copy:
 - Title: "Meeting detected" / "Call detected" / "Huddle detected"
-- Body: "{App} is using your microphone."
-- Primary button: "Start meeting" (call/huddle: "Start recording")
-- Ghost button: "Not a meeting"
+- Body: "{App} is using your microphone." / "Start recording this {category}?"
+- Primary button: "Yes"
+- Ghost button: "No"
 - Footer hint (10 px, 50% opacity): "Ignored prompts mute {App} for 10 minutes."
+- The 30 s prompt timeout and the "No" button have the same effect:
+  no recording + dismissal cooldown.
 
 Countdown variant copy:
 - Title: "Meeting starting"
@@ -231,7 +237,8 @@ Inserted above "Quit", after a separator:
 
 Full-width strip at the top of `Launcher.tsx`, above the START MEETING
 CTA; amber 2 px left border; visible whenever a prompt is live. Ask:
-"{App} is using your microphone." + "Start meeting" / "Not a meeting".
+"{App} is using your microphone. Start recording this {category}?" +
+"Yes" / "No".
 Countdown: "Recording starts in {n} s." + "Start now" / "Cancel".
 Grace: "{App} released the mic — keep recording?" + "Keep recording" /
 "End now". Cooldown quiet variant: "{App} prompts muted until 14:32 ·
@@ -294,8 +301,9 @@ Rows in order:
 |--------------------------------------------------|
 |                                                  |
 |  Zoom is using your microphone.                  |
+|  Start recording this meeting?                   |
 |                                                  |
-|  [ Start meeting ]            [ Not a meeting ]  |
+|  [ Yes ]                              [ No ]     |
 |                                                  |
 |  Ignored prompts mute Zoom for 10 minutes        |
 +--------------------------------------------------+
@@ -327,8 +335,8 @@ Rows in order:
 4.4 Launcher banner (ask variant; countdown swaps copy and buttons):
 
 +==================================================+  <- launcher top
-| | Zoom is using your microphone.                 |
-| | [ Start meeting ]           [ Not a meeting ]  |
+| | Zoom is using your microphone. Start recording |
+| | this meeting?  [ Yes ]               [ No ]    |
 +==================================================+
 |                                                  |
 |                  [  START MEETING  ]             |
@@ -410,8 +418,8 @@ Renderer -> main (invoked via `electronAPI`; registered with
 
 ```ts
 type PromptAction =
-  | 'start'           // Start meeting / Start now
-  | 'not-a-meeting'   // tier-1 dismiss
+  | 'start'           // "Yes" — PROMPTING confirm
+  | 'not-a-meeting'   // "No" — tier-1 dismiss; also the timeout default
   | 'ignore-always'   // tier-3, from the escalation toast
   | 'cancel-auto'     // cancel a running countdown
   | 'start-now'       // skip the remainder of a countdown
@@ -557,18 +565,19 @@ converges on it.
 - Keyboard and focus: the v2 window is `focusable: false` and shown
   with `showInactive()`; it never steals focus from the meeting app
   and is intentionally not keyboard-operable (Esc does nothing). The
-  keyboard path is the launcher banner: it is in tab order ("Start
-  meeting" first), activates on Enter/Space, and is reachable within
+  keyboard path is the launcher banner: it is in tab order ("Yes"
+  first), activates on Enter/Space, and is reachable within
   two tabs of launcher open. Tray items work with arrows/Enter. Native
   toasts follow Windows' own keyboard model (notification center via
   Win+Shift+V).
 - Screen reader: the v2 window root has `role="alertdialog"` and
-  `aria-label` "{title}: {App} is using your microphone". The
+  `aria-label` "{title}: {App} is using your microphone. Start
+  recording this {category}?" (ask variant). The
   countdown number is an `aria-live="polite"` region announcing 10,
   5, and the final 3, 2, 1 (no per-second spam). The banner uses
-  `role="status"`. Buttons carry explicit labels, e.g. "Start meeting
-  recording for Zoom", "Not a meeting, mute Zoom for 10 minutes",
-  "Cancel auto-start countdown".
+  `role="status"`. Buttons carry explicit labels, e.g. "Yes — start
+  recording this meeting (Zoom)", "No — don't record; mute Zoom for
+  10 minutes", "Cancel auto-start countdown".
 - Flapping / rapid re-detection: every dismissal implies a 10-minute
   cooldown, so same-app prompt loops are impossible; retraction (mic
   released mid-prompt) sends `resolved`/`expired` and tears the prompt

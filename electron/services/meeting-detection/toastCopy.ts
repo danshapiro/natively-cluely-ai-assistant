@@ -15,18 +15,15 @@ export function categoryTitle(category: MeetingAppCategory): string {
     return 'Meeting detected';
 }
 
-export function primaryStartLabel(category: MeetingAppCategory): string {
-    return category === 'meeting' ? 'Start meeting' : 'Start recording';
-}
-
-// T1–T4
+// T1–T4 — the detection prompt asks a yes/no question: Yes starts recording, No declines
+// (toast lifetime timeout defaults to No: the 30 s prompt-timeout resolves `expired`).
 export function detectionToastSpec(category: MeetingAppCategory, appName: string, coldStart: boolean): ToastSpec {
     return {
         title: categoryTitle(category),
         body: coldStart
-            ? `${appName} is already using your microphone.`
-            : `${appName} is using your microphone.`,
-        buttons: [primaryStartLabel(category), 'Not a meeting'],
+            ? `${appName} is already using your microphone. Start recording this ${category}?`
+            : `${appName} is using your microphone. Start recording this ${category}?`,
+        buttons: ['Yes', 'No'],
     };
 }
 

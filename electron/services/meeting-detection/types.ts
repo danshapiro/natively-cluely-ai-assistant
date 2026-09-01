@@ -13,8 +13,8 @@ export type DetectionOutcome =
     | 'start-failed';
 
 export type PromptAction =
-    | 'start'           // Start meeting / Start recording (PROMPTING confirm)
-    | 'not-a-meeting'   // tier-1 dismiss
+    | 'start'           // "Yes" — PROMPTING confirm (starts recording)
+    | 'not-a-meeting'   // "No" — tier-1 dismiss; also the timeout default
     | 'ignore-always'   // tier-3, from the escalation toast or settings
     | 'cancel-auto'     // cancel a running countdown
     | 'start-now'       // skip the remainder of a countdown

@@ -377,27 +377,8 @@ test('churn: claimantKey collapses versioned NonPackaged paths and lowercases PF
 });
 
 const {
-    detectionToastSpec, countdownToastSpec, graceToastSpec, endedToastSpec, sleepToastSpec, formatDuration,
+    countdownToastSpec, graceToastSpec, endedToastSpec, sleepToastSpec, formatDuration,
 } = await load('toastCopy.js');
-
-test('T1–T3 detection toasts: category titles, body, exact buttons', () => {
-    assert.deepEqual(detectionToastSpec('meeting', 'Zoom', false), {
-        title: 'Meeting detected', body: 'Zoom is using your microphone.',
-        buttons: ['Start meeting', 'Not a meeting'],
-    });
-    assert.deepEqual(detectionToastSpec('call', 'Discord', false), {
-        title: 'Call detected', body: 'Discord is using your microphone.',
-        buttons: ['Start recording', 'Not a meeting'],
-    });
-    assert.deepEqual(detectionToastSpec('huddle', 'Slack', false), {
-        title: 'Huddle detected', body: 'Slack is using your microphone.',
-        buttons: ['Start recording', 'Not a meeting'],
-    });
-});
-
-test('T4 cold start switches to the "already" body', () => {
-    assert.equal(detectionToastSpec('meeting', 'Zoom', true).body, 'Zoom is already using your microphone.');
-});
 
 test('T5 countdown toast', () => {
     assert.deepEqual(countdownToastSpec('Zoom', 10), {

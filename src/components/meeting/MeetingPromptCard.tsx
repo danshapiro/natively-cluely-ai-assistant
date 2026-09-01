@@ -28,10 +28,10 @@ export default function MeetingPromptCard({
     variant, appName, category, coldStart, secondsLeft, totalSeconds, cooldownMin = 10, onAction,
 }: MeetingPromptCardProps) {
     const title = variant === 'countdown' ? 'Meeting starting' : TITLES[category];
-    const primaryLabel = variant === 'countdown'
-        ? 'Start now'
-        : category === 'meeting' ? 'Start meeting' : 'Start recording';
-    const ghostLabel = variant === 'countdown' ? 'Cancel' : 'Not a meeting';
+    // The ask variant poses a yes/no question: Yes starts recording, No declines
+    // (timeout defaults to No — the 30 s prompt-timeout resolves `expired`).
+    const primaryLabel = variant === 'countdown' ? 'Start now' : 'Yes';
+    const ghostLabel = variant === 'countdown' ? 'Cancel' : 'No';
     const primaryAction: MeetingPromptAction = variant === 'countdown' ? 'start-now' : 'start';
     const ghostAction: MeetingPromptAction = variant === 'countdown' ? 'cancel-auto' : 'not-a-meeting';
     const body = coldStart && variant === 'ask'
@@ -49,7 +49,9 @@ export default function MeetingPromptCard({
     return (
         <div
             role="alertdialog"
-            aria-label={`${title}: ${appName} is using your microphone`}
+            aria-label={variant === 'countdown'
+                ? `${title}: ${appName} is using your microphone`
+                : `${title}: ${appName} is using your microphone. Start recording this ${category}?`}
             className="flex h-[192px] w-[348px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#111111]/95 text-white shadow-2xl backdrop-blur-xl"
         >
             {/* Title row (static header — deliberately no drag, electron#42282) */}
@@ -92,6 +94,7 @@ export default function MeetingPromptCard({
                 )}
                 <div className="min-w-0 text-[13px] leading-snug text-white/90">
                     <p>{body}</p>
+                    {variant === 'ask' && <p>Start recording this {category}?</p>}
                     {variant === 'countdown' && <p>Recording starts in {secondsLeft} s.</p>}
                 </div>
             </div>
@@ -99,7 +102,7 @@ export default function MeetingPromptCard({
             <div className="flex items-center justify-between gap-2 px-4 pb-2">
                 <button
                     type="button"
-                    aria-label={variant === 'countdown' ? 'Start recording now' : `Start meeting recording for ${appName}`}
+                    aria-label={variant === 'countdown' ? 'Start recording now' : `Yes — start recording this ${category} (${appName})`}
                     onClick={() => onAction(primaryAction)}
                     className="rounded-full bg-amber-400 px-4 py-1.5 text-[13px] font-semibold text-black hover:brightness-110"
                 >
@@ -107,7 +110,7 @@ export default function MeetingPromptCard({
                 </button>
                 <button
                     type="button"
-                    aria-label={variant === 'countdown' ? 'Cancel auto-start countdown' : `Not a meeting, mute ${appName} for ${cooldownMin} minutes`}
+                    aria-label={variant === 'countdown' ? 'Cancel auto-start countdown' : `No — don't record; mute ${appName} for ${cooldownMin} minutes`}
                     onClick={() => onAction(ghostAction)}
                     className="rounded-full border border-white/20 px-4 py-1.5 text-[13px] text-white/80 hover:bg-white/10"
                 >
