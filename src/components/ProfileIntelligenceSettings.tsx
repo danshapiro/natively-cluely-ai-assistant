@@ -486,6 +486,40 @@ const writePremiumCache = (isPremium: boolean, plan: string) => {
     } catch { /* localStorage disabled — fall back to live check */ }
 };
 
+// Ignore stale replies if the user keeps typing during a save. Pending
+// writes still run when the settings panel closes.
+function useProfileSave() {
+    const [status, setStatus] = useState<'idle' | 'saved' | 'failed'>('idle');
+    const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const reset = React.useCallback(() => {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = null;
+        setStatus('idle');
+    }, []);
+
+    const schedule = (write: () => Promise<{ success: boolean; error?: string }> | undefined, onDenied?: () => void) => {
+        reset();
+        const pending = setTimeout(async () => {
+            try {
+                const result = await write();
+                if (timer.current !== pending) return;
+                if (result?.success) {
+                    setStatus('saved');
+                    timer.current = setTimeout(reset, 2000);
+                } else if (result?.error === 'pro_required' && onDenied) {
+                    onDenied();
+                } else {
+                    setStatus('failed');
+                }
+            } catch {
+                if (timer.current === pending) setStatus('failed');
+            }
+        }, 800);
+        timer.current = pending;
+    };
+    return { status, schedule, reset };
+}
+
 export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }) {
     // Premium Status — seed from cache so the header CTA paints correctly
     // before licenseGetDetails() resolves.
@@ -528,11 +562,9 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     const [negotiationGenerating, setNegotiationGenerating] = useState(false);
     const [negotiationError, setNegotiationError] = useState('');
     const [customNotes, setCustomNotes] = useState('');
-    const [customNotesSaved, setCustomNotesSaved] = useState(false);
-    const customNotesDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const notesSave = useProfileSave();
     const [persona, setPersona] = useState('');
-    const [personaSaved, setPersonaSaved] = useState(false);
-    const personaDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const personaSave = useProfileSave();
 
     useEffect(() => {
         // Fetch premium details — canonical source of truth. Sync the
@@ -574,13 +606,13 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
     useEffect(() => {
         if (!hasProfileAccess) {
             setPersona('');
-            if (personaDebounceRef.current) clearTimeout(personaDebounceRef.current);
+            personaSave.reset();
             return;
         }
         window.electronAPI?.profileGetPersona?.().then((res: any) => {
             if (res?.success) setPersona(res.content ?? '');
         }).catch(() => { });
-    }, [hasProfileAccess]);
+    }, [hasProfileAccess, personaSave.reset]);
 
     const handleRemoveTavilyKey = async () => {
         if (!confirm('Are you sure you want to remove your Tavily API key?')) return;
@@ -991,7 +1023,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex-1 min-w-0">
                                                         <div className="flex items-center gap-2">
                                                             <h4 className="text-sm font-bold text-text-primary">Custom Context</h4>
-                                                            {customNotesSaved && (
+                                                            {notesSave.status === 'saved' && (
                                                                 <span className="text-[9px] font-bold text-emerald-500 px-1.5 py-0.5 bg-emerald-500/10 rounded-full border border-emerald-500/20 uppercase tracking-wide flex items-center gap-1">
                                                                     <Check size={8} /> Saved
                                                                 </span>
@@ -1009,15 +1041,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                             const val = e.target.value;
                                                             if (val.length > 4000) return;
                                                             setCustomNotes(val);
-                                                            setCustomNotesSaved(false);
-                                                            if (customNotesDebounceRef.current) clearTimeout(customNotesDebounceRef.current);
-                                                            customNotesDebounceRef.current = setTimeout(async () => {
-                                                                try {
-                                                                    await window.electronAPI?.profileSaveNotes?.(val);
-                                                                    setCustomNotesSaved(true);
-                                                                    setTimeout(() => setCustomNotesSaved(false), 2000);
-                                                                } catch (_) {}
-                                                            }, 800);
+                                                            notesSave.schedule(() => window.electronAPI?.profileSaveNotes?.(val));
                                                         }}
                                                         placeholder={`Examples:\n• Q4 ARR was $2.1M, grew 40% YoY — use when pitching growth story\n• Solved LRU Cache (LeetCode 146) with O(1) get/put using HashMap + doubly linked list\n• I prefer concise, direct answers without filler phrases\n• My target salary is $180k base — don't go below $160k`}
                                                         rows={6}
@@ -1025,7 +1049,9 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     />
                                                     <div className="flex items-center justify-between px-0.5">
                                                         <p className="text-[10px] text-text-tertiary">
-                                                            Auto-saved · Works with all modes and providers
+                                                            {notesSave.status === 'failed'
+                                                                ? <span role="alert" className="text-red-500">Couldn’t save changes. Edit to retry.</span>
+                                                                : 'Saves automatically · Works with all modes and providers'}
                                                         </p>
                                                         <span className={`text-[10px] tabular-nums ${customNotes.length > 3600 ? 'text-amber-500' : 'text-text-tertiary'}`}>
                                                             {customNotes.length}/4000
@@ -1044,7 +1070,7 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                     <div className="flex-1 min-w-0">
                                                         <div className="flex items-center gap-2">
                                                             <h4 className="text-sm font-bold text-text-primary">AI Persona</h4>
-                                                            {personaSaved && hasProfileAccess && (
+                                                            {personaSave.status === 'saved' && hasProfileAccess && (
                                                                 <span className="text-[9px] font-bold text-emerald-500 px-1.5 py-0.5 bg-emerald-500/10 rounded-full border border-emerald-500/20 uppercase tracking-wide flex items-center gap-1">
                                                                     <Check size={8} /> Updated
                                                                 </span>
@@ -1058,30 +1084,11 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                 <textarea
                                                     value={persona}
                                                     onChange={(e) => {
-                                                        if (!hasProfileAccess) {
-                                                            setPersonaSaved(false);
-                                                            return;
-                                                        }
+                                                        if (!hasProfileAccess) return;
                                                         const val = e.target.value;
                                                         if (val.length > 4000) return;
                                                         setPersona(val);
-                                                        setPersonaSaved(false);
-                                                        if (personaDebounceRef.current) clearTimeout(personaDebounceRef.current);
-                                                        personaDebounceRef.current = setTimeout(async () => {
-                                                            try {
-                                                                const res = await window.electronAPI?.profileSavePersona?.(val);
-                                                                if (res?.success) {
-                                                                    setPersonaSaved(true);
-                                                                    setTimeout(() => setPersonaSaved(false), 2000);
-                                                                } else if (res?.error === 'pro_required') {
-                                                                    setPersona('');
-                                                                    setPersonaSaved(false);
-                                                                }
-                                                            } catch (_) {}
-                                                        }, 800);
-                                                    }}
-                                                    onFocus={() => {
-                                                        if (!hasProfileAccess) setPersonaSaved(false);
+                                                        personaSave.schedule(() => window.electronAPI?.profileSavePersona?.(val), () => setPersona(''));
                                                     }}
                                                     placeholder="Example: You are a senior hiring manager. Keep answers concise and ask one focused follow-up when needed."
                                                     rows={5}
@@ -1090,7 +1097,9 @@ export function ProfileIntelligenceSettings({ onClose }: { onClose: () => void }
                                                 />
                                                 <div className="flex items-center justify-between px-0.5 mt-3">
                                                     <p className="text-[10px] text-text-tertiary">
-                                                        {hasProfileAccess ? 'Auto-saved · Treated as user-provided context' : 'Persona customization is unavailable in this build'}
+                                                        {personaSave.status === 'failed'
+                                                            ? <span role="alert" className="text-red-500">Couldn’t save changes. Edit to retry.</span>
+                                                            : hasProfileAccess ? 'Saves automatically · Treated as user-provided context' : 'Persona customization is unavailable in this build'}
                                                     </p>
                                                     <span className={`text-[10px] tabular-nums ${persona.length > 3600 ? 'text-amber-500' : 'text-text-tertiary'}`}>
                                                         {persona.length}/4000

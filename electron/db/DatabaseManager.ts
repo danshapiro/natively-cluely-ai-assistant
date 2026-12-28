@@ -4,6 +4,7 @@ import path from 'path';
 import { app } from 'electron';
 import fs from 'fs';
 import * as sqliteVec from 'sqlite-vec';
+import { SharedModeReferences } from './SharedModeReferences';
 import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
 import type { ActionItem, DecisionItem, FollowUpDraft, MeetingSummaryGenerationMeta, MeetingSummaryModeMeta, MeetingSummarySectionV3, NoteBlock, PersonMention, QuestionItem, RiskItem, SourceQualityMeta, SpeakerLabelMap, SummaryStatus, TimelineItem } from '../services/meeting/types';
 
@@ -65,10 +66,53 @@ export interface Meeting {
     summaryStatus?: SummaryStatus;
 }
 
+const PROFILE_STORAGE = `
+    CREATE TABLE IF NOT EXISTS user_profile (
+        id INTEGER PRIMARY KEY,
+        structured_json TEXT NOT NULL,
+        compact_persona TEXT NOT NULL,
+        intro_short TEXT,
+        intro_interview TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS resume_nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT,
+        title TEXT,
+        organization TEXT,
+        start_date TEXT,
+        end_date TEXT,
+        duration_months INTEGER,
+        text_content TEXT,
+        tags TEXT,
+        embedding BLOB
+    );
+`;
+
+const PROFILE_NOTES = `
+    CREATE TABLE IF NOT EXISTS profile_custom_notes (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        content TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT OR IGNORE INTO profile_custom_notes (id, content) VALUES (1, '');
+`;
+
+const PROFILE_PERSONA = `
+    CREATE TABLE IF NOT EXISTS profile_persona (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        content TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT OR IGNORE INTO profile_persona (id, content) VALUES (1, '');
+`;
+
 export class DatabaseManager {
     private static instance: DatabaseManager;
     private db: Database.Database | null = null;
     private dbPath: string;
+    private sharedReferences?: SharedModeReferences;
     private resolvedExtPath: string = '';
     private initError: Error | null = null;
 
@@ -281,27 +325,7 @@ export class DatabaseManager {
 
                 CREATE INDEX IF NOT EXISTS idx_chunks_meeting ON chunks(meeting_id);
 
-                CREATE TABLE IF NOT EXISTS user_profile (
-                    id INTEGER PRIMARY KEY,
-                    structured_json TEXT NOT NULL,
-                    compact_persona TEXT NOT NULL,
-                    intro_short TEXT,
-                    intro_interview TEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                );
-
-                CREATE TABLE IF NOT EXISTS resume_nodes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    category TEXT,
-                    title TEXT,
-                    organization TEXT,
-                    start_date TEXT,
-                    end_date TEXT,
-                    duration_months INTEGER,
-                    text_content TEXT,
-                    tags TEXT,
-                    embedding BLOB
-                );
+                ${PROFILE_STORAGE}
             `);
             this.db.pragma('user_version = 1');
         }
@@ -660,28 +684,14 @@ export class DatabaseManager {
         // Version 13 → 14: Add profile_custom_notes table
         if (version < 14) {
             console.log('[DatabaseManager] Applying migration v13 → v14: Add profile_custom_notes table');
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS profile_custom_notes (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    content TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                INSERT OR IGNORE INTO profile_custom_notes (id, content) VALUES (1, '');
-            `);
+            this.db.exec(PROFILE_NOTES);
             this.db.pragma('user_version = 14');
         }
 
         // Version 14 → 15: Add profile_persona table
         if (version < 15) {
             console.log('[DatabaseManager] Applying migration v14 → v15: Add profile_persona table');
-            this.db.exec(`
-                CREATE TABLE IF NOT EXISTS profile_persona (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    content TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                INSERT OR IGNORE INTO profile_persona (id, content) VALUES (1, '');
-            `);
+            this.db.exec(PROFILE_PERSONA);
             this.db.pragma('user_version = 15');
         }
 
@@ -809,6 +819,31 @@ export class DatabaseManager {
             this.db.pragma('user_version = 20');
         }
 
+        // The modes-profile-unification build could remove profile storage
+        // during its one-time port at v20 or its v24 cleanup. Keep the newer
+        // schema version and document ownership intact. Never copy a private
+        // mode document into global profile context.
+        if (version >= 20 && version <= 24) {
+            const db = this.db;
+            const tables = db.prepare(`
+                SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                AND name IN ('user_profile', 'resume_nodes', 'profile_custom_notes', 'profile_persona')
+            `).pluck().get();
+            if (tables !== 4) {
+                db.transaction(() => {
+                    db.exec(PROFILE_STORAGE);
+                    db.exec(PROFILE_NOTES);
+                    db.exec(PROFILE_PERSONA);
+                })();
+                console.log('[DatabaseManager] Restored missing profile tables');
+            }
+        }
+
+        if (version === 23 || version === 24) {
+            this.db.pragma('foreign_keys = ON');
+            this.sharedReferences = new SharedModeReferences(this.db);
+        }
+
         console.log('[DatabaseManager] Migrations completed.');
     }
 
@@ -828,14 +863,11 @@ export class DatabaseManager {
     }
 
     public saveCustomNotes(content: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare(
-                'INSERT INTO profile_custom_notes (id, content, updated_at) VALUES (1, ?, datetime(\'now\')) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at'
-            ).run(content);
-        } catch (e) {
-            console.error('[DatabaseManager] saveCustomNotes failed:', e);
-        }
+        if (!this.db) throw new Error('Database not initialized');
+        this.db.prepare(`
+            INSERT INTO profile_custom_notes (id, content, updated_at) VALUES (1, ?, datetime('now'))
+            ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at
+        `).run(content);
     }
 
     public getPersona(): string {
@@ -850,23 +882,15 @@ export class DatabaseManager {
     }
 
     public savePersona(content: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare(
-                'INSERT INTO profile_persona (id, content, updated_at) VALUES (1, ?, datetime(\'now\')) ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at'
-            ).run(content);
-        } catch (e) {
-            console.error('[DatabaseManager] savePersona failed:', e);
-        }
+        if (!this.db) throw new Error('Database not initialized');
+        this.db.prepare(`
+            INSERT INTO profile_persona (id, content, updated_at) VALUES (1, ?, datetime('now'))
+            ON CONFLICT(id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at
+        `).run(content);
     }
 
     public clearProfilePersona(): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare('UPDATE profile_persona SET content = \'\', updated_at = datetime(\'now\') WHERE id = 1').run();
-        } catch (e) {
-            console.error('[DatabaseManager] clearProfilePersona failed:', e);
-        }
+        this.savePersona('');
     }
 
     // ============================================
@@ -1032,12 +1056,9 @@ export class DatabaseManager {
     }
 
     public deleteMode(id: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare('DELETE FROM modes WHERE id = ?').run(id);
-        } catch (e) {
-            console.error('[DatabaseManager] deleteMode failed:', e);
-        }
+        if (!this.db) throw new Error('Database not initialized');
+        if (this.sharedReferences) return this.sharedReferences.deleteMode(id);
+        this.db.prepare('DELETE FROM modes WHERE id = ?').run(id);
     }
 
     public setActiveMode(id: string | null): void {
@@ -1060,34 +1081,23 @@ export class DatabaseManager {
 
     public getReferenceFiles(modeId: string): any[] {
         if (!this.db) return [];
-        try {
-            return this.db.prepare('SELECT * FROM mode_reference_files WHERE mode_id = ? ORDER BY created_at ASC').all(modeId);
-        } catch (e) {
-            console.error('[DatabaseManager] getReferenceFiles failed:', e);
-            return [];
-        }
+        if (this.sharedReferences) return this.sharedReferences.list(modeId);
+        return this.db.prepare('SELECT * FROM mode_reference_files WHERE mode_id = ? ORDER BY created_at ASC').all(modeId);
     }
 
     public addReferenceFile(file: { id: string; modeId: string; fileName: string; content: string }): void {
         if (!this.db) throw new Error('Database not initialized');
-        try {
-            this.db.prepare(`
-                INSERT INTO mode_reference_files (id, mode_id, file_name, content)
-                VALUES (?, ?, ?, ?)
-            `).run(file.id, file.modeId, file.fileName, file.content);
-        } catch (e) {
-            console.error('[DatabaseManager] addReferenceFile failed:', e);
-            throw e;
-        }
+        if (this.sharedReferences) return this.sharedReferences.add(file);
+        this.db.prepare(`
+            INSERT INTO mode_reference_files (id, mode_id, file_name, content)
+            VALUES (?, ?, ?, ?)
+        `).run(file.id, file.modeId, file.fileName, file.content);
     }
 
     public deleteReferenceFile(id: string): void {
-        if (!this.db) return;
-        try {
-            this.db.prepare('DELETE FROM mode_reference_files WHERE id = ?').run(id);
-        } catch (e) {
-            console.error('[DatabaseManager] deleteReferenceFile failed:', e);
-        }
+        if (!this.db) throw new Error('Database not initialized');
+        if (this.sharedReferences) return this.sharedReferences.remove(id);
+        this.db.prepare('DELETE FROM mode_reference_files WHERE id = ?').run(id);
     }
 
     // ── Note Sections ─────────────────────────────────────────────
