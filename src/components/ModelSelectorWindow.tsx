@@ -12,6 +12,7 @@ interface ModelOption {
 }
 
 
+const localModel = (name: string): ModelOption => ({ id: `ollama-${name}`, name: `${name} (Local)`, type: 'ollama' });
 
 const ModelSelectorWindow = () => {
     const isLight = useResolvedTheme() === 'light';
@@ -23,10 +24,26 @@ const ModelSelectorWindow = () => {
         } catch { return []; }
     });
     const [isLoading, setIsLoading] = useState<boolean>(() => availableModels.length === 0);
+    const [localStatus, setLocalStatus] = useState<'idle' | 'starting' | 'empty' | 'failed'>('idle');
 
-
-
-
+    const startOllama = async () => {
+        setLocalStatus('starting');
+        try {
+            const result = await window.electronAPI.ensureOllamaRunning();
+            if (!result.success) {
+                setLocalStatus('failed');
+                return;
+            }
+            const names = await window.electronAPI.getAvailableOllamaModels();
+            setLocalStatus(names.length ? 'idle' : 'empty');
+            setAvailableModels(prev => [
+                ...prev.filter(m => m.type !== 'ollama'),
+                ...names.map(localModel),
+            ]);
+        } catch {
+            setLocalStatus('failed');
+        }
+    };
 
     // Load Data
     useEffect(() => {
@@ -46,32 +63,8 @@ const ModelSelectorWindow = () => {
                 // 3. Codex CLI
                 const codexCliConfig = await window.electronAPI?.getCodexCliConfig?.();
 
-                // 4. Ollama
-                let ollamaModels: string[] = [];
-                try {
-                    let oModels = await window.electronAPI?.getAvailableOllamaModels?.();
-
-                    // If no models found, try to fix/restart Ollama (server might be down)
-                    if (!oModels || oModels.length === 0) {
-                        try {
-                            // @ts-ignore
-                            if (window.electronAPI?.forceRestartOllama) {
-                                // @ts-ignore
-                                await window.electronAPI.forceRestartOllama();
-                                // Wait a moment for server to come up
-                                await new Promise(resolve => setTimeout(resolve, 1500));
-                                // Retry fetch
-                                oModels = await window.electronAPI?.getAvailableOllamaModels?.();
-                            }
-                        } catch (e) {
-                            console.warn("Retrying Ollama failed", e);
-                        }
-                    }
-
-                    if (oModels) ollamaModels = oModels;
-                } catch (e) {
-                    // Ignore ollama errors here
-                }
+                // This window is preloaded, even for cloud-only users. Discovery must be passive.
+                const ollamaModels = await window.electronAPI?.getAvailableOllamaModels?.().catch(() => []) ?? [];
 
                 // Build the list
                 const models: ModelOption[] = [];
@@ -103,9 +96,7 @@ const ModelSelectorWindow = () => {
                 }
 
                 // Ollama
-                ollamaModels.forEach((m: string) => {
-                    models.push({ id: `ollama-${m}`, name: `${m} (Local)`, type: 'ollama' });
-                });
+                models.push(...ollamaModels.map(localModel));
 
                 // LiteLLM proxy — auto-discovered from the configured proxy's /v1/models.
                 // Wrapped in try/catch so a missing/offline proxy never blocks the list.
@@ -191,6 +182,18 @@ const ModelSelectorWindow = () => {
                                         </button>
                                     );
                                 })
+                            )}
+                            {!availableModels.some(m => m.type === 'ollama') && (
+                                <button
+                                    className="w-full px-3 py-2 text-left text-xs model-selector-row overlay-text-interactive"
+                                    disabled={localStatus === 'starting'}
+                                    onClick={startOllama}
+                                >
+                                    {localStatus === 'starting' ? 'Starting Ollama…'
+                                        : localStatus === 'failed' ? 'Retry Ollama'
+                                        : localStatus === 'empty' ? 'No local models. Refresh'
+                                        : 'Start Ollama'}
+                                </button>
                             )}
                         </div>
                     )}

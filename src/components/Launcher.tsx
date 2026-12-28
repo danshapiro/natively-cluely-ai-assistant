@@ -53,12 +53,10 @@ interface LauncherProps {
 }
 
 // Helper to format date groups
-const getGroupLabel = (dateStr: string) => {
+const getGroupLabel = (dateStr: string, today: Date) => {
     if (dateStr === "Today") return "Today"; // Backward compatibility
 
     const date = new Date(dateStr);
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
 
@@ -82,8 +80,7 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
     const [isDetectable, setIsDetectable] = useState(false);
     const [isMeetingActive, setIsMeetingActive] = useState(false);
     const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
-    const [upcomingEvents, setUpcomingEvents] = useState<any[]>([]);
-    const [isCalendarConnected, setIsCalendarConnected] = useState(false);
+    const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [showNotification, setShowNotification] = useState(false);
 
@@ -103,7 +100,8 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
 
     const fetchEvents = () => {
         if (window.electronAPI && window.electronAPI.getUpcomingEvents) {
-            window.electronAPI.getUpcomingEvents().then(setUpcomingEvents).catch(err => console.error("Failed to fetch events:", err));
+            // Main schedules reminders here. No event data is displayed in the launcher.
+            window.electronAPI.getUpcomingEvents().catch(err => console.error("Failed to fetch events:", err));
         }
     }
 
@@ -208,8 +206,11 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
             fetchMeetings();
         });
 
-        // Simple polling for events every minute
-        const interval = setInterval(fetchEvents, 60000);
+        // Keep reminders current, but only redraw the meeting list when the local day changes.
+        const interval = setInterval(() => {
+            setToday(new Date().setHours(0, 0, 0, 0));
+            fetchEvents();
+        }, 60000);
 
         return () => {
             mounted = false;
@@ -247,15 +248,6 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
         };
     }, [isShortcutPressed]);
 
-    // Upcoming meetings (in-progress up to 5 min ago, or any future event in the API's 7-day
-    // window), sorted soonest-first. Cap at 3 for the right-side calendar card peek stack.
-    const upcomingMeetings = upcomingEvents
-        .filter(e => new Date(e.startTime).getTime() - Date.now() > -5 * 60000)
-        .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-    const visibleMeetings = upcomingMeetings.slice(0, 3);
-    const nextMeeting = visibleMeetings[0];
-    const moreMeetingsCount = Math.max(0, upcomingMeetings.length - visibleMeetings.length);
-
     if (!window.electronAPI) {
         return <div className="text-white p-10">Error: Electron API not initialized. Check preload script.</div>;
     }
@@ -268,8 +260,9 @@ const Launcher: React.FC<LauncherProps> = ({ onStartMeeting, onOpenSettings, onO
     };
 
     // Group meetings
+    const localMidnight = new Date(today);
     const groupedMeetings = meetings.reduce((acc, meeting) => {
-        const label = getGroupLabel(meeting.date);
+        const label = getGroupLabel(meeting.date, localMidnight);
         if (!acc[label]) acc[label] = [];
         acc[label].push(meeting);
         return acc;

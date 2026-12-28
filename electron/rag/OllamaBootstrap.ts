@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { OllamaManager } from '../services/OllamaManager';
 import { DatabaseManager } from '../db/DatabaseManager';
 import { EMBEDDINGS } from '../llm/modelRegistry';
 
@@ -10,51 +10,11 @@ export class OllamaBootstrap {
   }
 
   /**
-   * Check if Ollama daemon is reachable
-   */
-  async isOllamaRunning(): Promise<boolean> {
-    try {
-      const res = await fetch(`${this.baseUrl}/api/tags`, { 
-        signal: AbortSignal.timeout(2000) 
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Attempt to start the Ollama daemon via shell
-   */
-  async ensureOllamaRunning(): Promise<boolean> {
-    if (await this.isOllamaRunning()) return true;
-    
-    // Try to start it
-    try {
-      const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore' });
-      child.on('error', (err) => {
-        console.error('[OllamaBootstrap] Failed to spawn ollama (not installed?):', err);
-      });
-      child.unref();
-    } catch (e) {
-      console.error('[OllamaBootstrap] Synchronous error spawning ollama:', e);
-      return false;
-    }
-    
-    // Wait up to 5 seconds for it to come up
-    for (let i = 0; i < 10; i++) {
-      await new Promise(r => setTimeout(r, 500));
-      if (await this.isOllamaRunning()) return true;
-    }
-    return false;
-  }
-
-  /**
    * Check if a specific model is already pulled
    */
   async isModelPulled(model: string): Promise<boolean> {
     try {
-      const res = await fetch(`${this.baseUrl}/api/tags`);
+      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(5000) });
       const data = await res.json();
       return data.models?.some((m: any) => m.name.startsWith(model)) ?? false;
     } catch {
@@ -130,29 +90,20 @@ export class OllamaBootstrap {
   }
 
   /**
-   * Full bootstrap sequence. Resumes from DB state.
+   * Check the live inventory even if a previous pull completed.
    */
   async bootstrap(
     model = EMBEDDINGS.ollama,
     onProgress: (status: string, percent: number) => void
-  ): Promise<'not_running' | 'already_pulled' | 'pulled' | 'failed' | 'in_progress'> {
+  ): Promise<'not_running' | 'already_pulled' | 'pulled' | 'failed'> {
     
-    const db = DatabaseManager.getInstance();
-    const status = db.getAppState('ollama_pull_status');
-    
-    if (status === 'complete') {
-        // Double check against daemon just in case user deleted it manually
-        const pulled = await this.isModelPulled(model);
-        if (pulled) return 'already_pulled';
-    }
-
-    const running = await this.ensureOllamaRunning();
+    const running = await OllamaManager.getInstance().init(this.baseUrl);
     if (!running) return 'not_running';
 
-    const pulled = await this.isModelPulled(model);
-    if (pulled) {
-        db.setAppState('ollama_pull_status', 'complete');
-        return 'already_pulled';
+    const db = DatabaseManager.getInstance();
+    if (await this.isModelPulled(model)) {
+      db.setAppState('ollama_pull_status', 'complete');
+      return 'already_pulled';
     }
 
     try {

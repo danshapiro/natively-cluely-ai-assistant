@@ -1050,9 +1050,6 @@ export class AppState {
     // Initialize RAGManager (requires database to be ready)
     this.initializeRAGManager()
 
-    // Check and prep Ollama embedding model
-    this.bootstrapOllamaEmbeddings()
-
     // Prime the optional Hindsight long-term-memory server health cache (settings/env
     // config; Noop when unconfigured). Fire-and-forget — never blocks startup.
     try {
@@ -1235,40 +1232,17 @@ export class AppState {
     this.broadcast('meeting-state-changed', { isActive: this.isMeetingActive });
   }
 
-  private async bootstrapOllamaEmbeddings() {
-    this._ollamaBootstrapPromise = (async () => {
-      try {
-        const { OllamaBootstrap } = require('./rag/OllamaBootstrap');
-        const bootstrap = new OllamaBootstrap();
-
-        // Fire and forget — don't await this before showing the window
-        const result = await bootstrap.bootstrap(EMBEDDINGS.ollama, (status: string, percent: number) => {
-          // Send progress to renderer via IPC
-          this.broadcast('ollama:pull-progress', { status, percent });
-        });
-
-        if (result === 'pulled' || result === 'already_pulled') {
-          this.broadcast('ollama:pull-complete');
-          // Re-resolve the embedding provider given that Ollama might now be available
-          if (this.ragManager) {
-             console.log('[AppState] Ollama model ready, re-evaluating RAG pipeline provider');
-             const { CredentialsManager } = require('./services/CredentialsManager');
-             const cm = CredentialsManager.getInstance();
-             const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
-             const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
-             this.ragManager.initializeEmbeddings({
-                openaiKey: cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY
-                  || (OneCLIGatewayService.getInstance().isProviderRouted('openai') ? ONECLI_PLACEHOLDER_KEY : undefined),
-                geminiKey: cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || undefined,
-                ollamaUrl: process.env.OLLAMA_URL || "http://localhost:11434",
-                providerDataScopes: (() => { try { const { SettingsManager } = require('./services/SettingsManager'); return SettingsManager.getInstance().get('providerDataScopes'); } catch { return undefined; } })()
-             });
-          }
-        }
-      } catch (err) {
-         console.error('[AppState] Failed to bootstrap Ollama:', err);
-      }
-    })();
+  // Called only when the resolver actually reaches the local embedding candidate.
+  // Await preparation before selecting the space, so a cold daemon doesn't cause
+  // a temporary switch to MiniLM and a needless re-index.
+  private bootstrapOllamaEmbeddings(): Promise<void> {
+    return this._ollamaBootstrapPromise ??= (async () => {
+      const { OllamaBootstrap } = require('./rag/OllamaBootstrap');
+      const result = await new OllamaBootstrap().bootstrap(EMBEDDINGS.ollama, (status: string, percent: number) => {
+        this.broadcast('ollama:pull-progress', { status, percent });
+      });
+      if (result === 'pulled' || result === 'already_pulled') this.broadcast('ollama:pull-complete');
+    })().finally(() => { this._ollamaBootstrapPromise = null; });
   }
 
   private initializeRAGManager(): void {
@@ -1279,10 +1253,7 @@ export class AppState {
       if (sqliteDb) {
         const { CredentialsManager } = require('./services/CredentialsManager');
         const cm = CredentialsManager.getInstance();
-        const { OneCLIGatewayService } = require('./services/OneCLIGatewayService');
-        const { ONECLI_PLACEHOLDER_KEY } = require('./services/onecliTransport');
-        const openaiKey = cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY
-          || (OneCLIGatewayService.getInstance().isProviderRouted('openai') ? ONECLI_PLACEHOLDER_KEY : undefined);
+        const openaiKey = cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY;
         const geminiKey = cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
 
         const providerDataScopes = (() => { try { const { SettingsManager } = require('./services/SettingsManager'); return SettingsManager.getInstance().get('providerDataScopes'); } catch { return undefined; } })();
@@ -1293,6 +1264,8 @@ export class AppState {
             openaiKey,
             geminiKey,
             ollamaUrl: process.env.OLLAMA_URL || 'http://localhost:11434',
+            openaiGateway: OneCLIGatewayService.getInstance(),
+            prepareOllama: () => this.bootstrapOllamaEmbeddings(),
             providerDataScopes
         });
         this.ragManager.setLLMHelper(this.processingHelper.getLLMHelper());
@@ -8031,9 +8004,6 @@ async function initializeApp() {
 
   // Apply the full disguise payload (names, dock icon, AUMID) early
   appState.applyInitialDisguise();
-
-  // Start the Ollama lifecycle manager
-  OllamaManager.getInstance().init().catch(console.error);
 
   // NOTE: CredentialsManager.init() and loadStoredCredentials() are already called
   // above before this block — do NOT call them again here to avoid double key-load.

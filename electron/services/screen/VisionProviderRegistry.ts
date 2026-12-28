@@ -18,6 +18,7 @@ import type {
   VisionInvocationParams,
   VisionMode,
 } from './VisionProviderFallbackChain';
+import { isDefaultOllamaUrl, OllamaManager } from '../OllamaManager';
 import { CredentialsManager } from '../CredentialsManager';
 import { GEMINI_ROLES, GROQ_VISION_MODEL, MODELS } from '../../llm/modelRegistry';
 
@@ -271,6 +272,8 @@ async function callLLMHelperVision(providerId: string, params: VisionInvocationP
  */
 async function callOllamaVision(baseUrl: string, model: string, params: VisionInvocationParams): Promise<string> {
   const { optimized, systemPrompt, userPrompt, signal } = params;
+  if (isDefaultOllamaUrl(baseUrl)) await OllamaManager.getInstance().init(baseUrl);
+  signal?.throwIfAborted();
   const data = await fs.readFile(optimized.path);
   const dataUrl = `data:${optimized.mimeType};base64,${data.toString('base64')}`;
   const trimmedBase = baseUrl.replace(/\/+$/, '');

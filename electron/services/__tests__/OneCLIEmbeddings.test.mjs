@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EmbeddingProviderResolver } from '../../../dist-electron/electron/rag/EmbeddingProviderResolver.js';
 import { resolveOpenAIDirectFetch } from '../../../dist-electron/electron/services/onecliTransport.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,8 +26,18 @@ test('OpenAIEmbeddingProvider resolves its transport per request and prefers the
   assert.doesNotMatch(source, /await fetch\('https:\/\/api\.openai\.com/);
 });
 
-test('RAG bootstrap key resolution treats an active gateway as an OpenAI key source', () => {
-  const source = read('electron/main.ts');
-  const matches = source.match(/isProviderRouted\('openai'\)\s*\?\s*ONECLI_PLACEHOLDER_KEY/g) || [];
-  assert.ok(matches.length >= 2, `expected both RAG init sites updated, found ${matches.length}`);
+test('gateway-only boot resolves OpenAI before starting a local embedding server', async t => {
+  let covered = false;
+  const openaiGateway = {
+    async awaitCoverage(timeout) {
+      assert.ok(timeout > 0 && Number.isFinite(timeout));
+      covered = true;
+    },
+    isProviderRouted(provider) { return covered && provider === 'openai'; },
+  };
+  const start = t.mock.fn();
+  t.mock.method(EmbeddingProviderResolver, 'probeAvailable', async () => true);
+  const selected = await EmbeddingProviderResolver.resolve({ openaiGateway, prepareOllama: start });
+  assert.equal(selected.name, 'openai');
+  assert.equal(start.mock.callCount(), 0);
 });

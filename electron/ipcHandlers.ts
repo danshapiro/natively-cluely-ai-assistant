@@ -2666,41 +2666,12 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  safeHandle('force-restart-ollama', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      const success = await llmHelper.forceRestartOllama();
-      return { success };
-    } catch (error: any) {
-      console.error('Error force restarting Ollama:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('restart-ollama', async () => {
-    try {
-      // First try to kill it if it's running
-      await appState.processingHelper.getLLMHelper().forceRestartOllama();
-
-      // The forceRestartOllama now calls OllamaManager.getInstance().init() internally
-      // so we don't need to do it again here.
-
-      return true;
-    } catch (error: any) {
-      console.error('[IPC restart-ollama] Failed to restart:', error);
-      return false;
-    }
-  });
-
-  safeHandle('ensure-ollama-running', async () => {
-    try {
-      const { OllamaManager } = require('./services/OllamaManager');
-      await OllamaManager.getInstance().init();
-      return { success: true };
-    } catch (error: any) {
-      return { success: false, message: error.message };
-    }
-  });
+  // Keep legacy channels compatible, but never kill another application's server.
+  const ensureOllama = () => appState.processingHelper.getLLMHelper().ensureOllamaRunning();
+  const ensureResult = async () => ({ success: await ensureOllama() });
+  safeHandle('force-restart-ollama', ensureResult);
+  safeHandle('restart-ollama', ensureOllama);
+  safeHandle('ensure-ollama-running', ensureResult);
 
   safeHandle('switch-to-gemini', async (_, apiKey?: string, modelId?: string) => {
     try {

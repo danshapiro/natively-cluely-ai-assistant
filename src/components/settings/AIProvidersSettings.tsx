@@ -172,7 +172,6 @@ export const AIProvidersSettings: React.FC = () => {
     // --- Local (Ollama) ---
     const [ollamaModels, setOllamaModels] = useState<string[]>([]);
     const [ollamaStatus, setOllamaStatus] = useState<'checking' | 'detected' | 'not-found' | 'fixing'>('checking');
-    const [ollamaRestarted, setOllamaRestarted] = useState(false);
     const [isRefreshingOllama, setIsRefreshingOllama] = useState(false);
 
     // --- OneCLI Credential Gateway ---
@@ -330,16 +329,11 @@ export const AIProvidersSettings: React.FC = () => {
         }
     }, [credentialsLoaded, canUseFastMode, fastResponseMode]);
 
-    // Poll for Ollama status every 3 seconds requesting smart start on mount
+    // Read-only discovery. Opening provider settings must not launch a daemon.
     useEffect(() => {
-        // Immediate "Smart Start" check
-        ensureOllamaStartup();
-
-        // Background polling for maintenance
-        const interval = setInterval(() => {
-            checkOllama(false);
-        }, 3000);
-        return () => clearInterval(interval);
+        const refresh = () => { void checkOllama(); };
+        window.addEventListener('focus', refresh);
+        return () => window.removeEventListener('focus', refresh);
     }, []);
 
     // Load Screen Understanding (vision routing) settings
@@ -383,60 +377,17 @@ export const AIProvidersSettings: React.FC = () => {
         }
     }, []);
 
-    const ensureOllamaStartup = async () => {
-        setOllamaStatus('checking');
+    const checkOllama = async (start = false) => {
+        if (start) setOllamaStatus('fixing');
         try {
-            const result = await window.electronAPI?.ensureOllamaRunning?.();
-            if (result && result.success) {
-                // It's running (or just started), now fetch models
-                checkOllama(true);
-            } else {
+            if (start && !(await window.electronAPI.ensureOllamaRunning()).success) {
                 setOllamaStatus('not-found');
+                return;
             }
-        } catch (e) {
-            console.warn("Ollama ensure startup failed:", e);
-            setOllamaStatus('not-found');
-        }
-    };
-
-    const checkOllama = async (_isInitial = true) => {
-        // Don't override 'checking' if we are already in smart-start mode
-        // if (isInitial) setOllamaStatus('checking'); 
-
-        try {
-            // @ts-ignore
-            const models = await window.electronAPI?.getAvailableOllamaModels?.();
-            if (models && models.length > 0) {
-                setOllamaModels(models);
-                setOllamaStatus('detected');
-            } else {
-                // Silent failure on background checks
-                // Only set not-found if we haven't detected it yet
-                if (ollamaStatus !== 'detected') {
-                    setOllamaStatus('not-found');
-                }
-            }
-        } catch (e) {
-            // console.warn(`Ollama check failed:`, e);
-            if (ollamaStatus !== 'detected') {
-                setOllamaStatus('not-found');
-            }
-        }
-    };
-
-    const handleFixOllama = async () => {
-        setOllamaStatus('fixing');
-        try {
-            const success = await window.electronAPI?.forceRestartOllama?.();
-            if (success) {
-                setOllamaRestarted(true);
-                // Wait for server to be ready
-                setTimeout(() => checkOllama(false), 2000);
-            } else {
-                setOllamaStatus('not-found');
-            }
-        } catch (e) {
-            console.error("Fix failed", e);
+            const models = await window.electronAPI.getAvailableOllamaModels();
+            setOllamaModels(models);
+            setOllamaStatus(models.length || start ? 'detected' : 'not-found');
+        } catch {
             setOllamaStatus('not-found');
         }
     };
@@ -1140,7 +1091,7 @@ export const AIProvidersSettings: React.FC = () => {
                     <button
                         onClick={async () => {
                             setIsRefreshingOllama(true);
-                            await checkOllama(false);
+                            await checkOllama();
                             // Add a small delay for visual feedback if the check is too fast
                             setTimeout(() => setIsRefreshingOllama(false), 500);
                         }}
@@ -1161,7 +1112,7 @@ export const AIProvidersSettings: React.FC = () => {
 
                     {ollamaStatus === 'fixing' && (
                         <div className="flex items-center gap-2 text-xs text-text-secondary">
-                            <span className="animate-spin">🔧</span> Attempting to auto-fix connection...
+                            <span className="animate-spin">🔧</span> Starting Ollama…
                         </div>
                     )}
 
@@ -1169,17 +1120,17 @@ export const AIProvidersSettings: React.FC = () => {
                         <div className="flex flex-col gap-2">
                             <div className="flex items-center gap-2 text-xs text-red-400">
                                 <AlertCircle size={14} />
-                                <span>Ollama not detected</span>
+                                <span>No local models detected</span>
                             </div>
                             <div className="flex items-center gap-2">
                                 <p className="text-xs text-text-secondary">
-                                    Ensure Ollama is running (`ollama serve`).
+                                    Start Ollama to check installed models.
                                 </p>
                                 <button
-                                    onClick={handleFixOllama}
+                                    onClick={() => checkOllama(true)}
                                     className="text-[10px] bg-bg-elevated hover:bg-bg-input px-2 py-1 rounded border border-border-subtle"
                                 >
-                                    Auto-Fix Connection
+                                    Start Ollama
                                 </button>
                             </div>
                         </div>

@@ -12,14 +12,16 @@ import { RAGRetriever } from './RAGRetriever';
 import { LiveRAGIndexer } from './LiveRAGIndexer';
 import { buildRAGPrompt, NO_CONTEXT_FALLBACK, NO_GLOBAL_CONTEXT_FALLBACK } from './prompts';
 import type { ProviderDataScopePolicy } from '../llm/ProviderRouter';
+import type { AppAPIConfig } from './EmbeddingProviderResolver';
 
-export interface RAGManagerConfig {
+type EmbeddingDefaults = Pick<AppAPIConfig, 'ollamaUrl' | 'prepareOllama' | 'openaiGateway'>;
+
+export interface RAGManagerConfig extends EmbeddingDefaults {
     db: Database.Database;
     dbPath: string;       // Passed to VectorStore so worker can open its own read-only connection
     extPath: string;      // Resolved sqlite-vec extension path (no platform suffix)
     openaiKey?: string;
     geminiKey?: string;
-    ollamaUrl?: string;
     providerDataScopes?: ProviderDataScopePolicy;
 }
 
@@ -33,6 +35,7 @@ export interface RAGManagerConfig {
  */
 export class RAGManager {
     private db: Database.Database;
+    private readonly embeddingDefaults: EmbeddingDefaults;
     private vectorStore: VectorStore;
     private embeddingPipeline: EmbeddingPipeline;
     private retriever: RAGRetriever;
@@ -43,6 +46,8 @@ export class RAGManager {
 
     constructor(config: RAGManagerConfig) {
         this.db = config.db;
+        const { ollamaUrl, prepareOllama, openaiGateway } = config;
+        this.embeddingDefaults = { ollamaUrl, prepareOllama, openaiGateway };
         this.vectorStore = new VectorStore(config.db, config.dbPath, config.extPath);
         this.embeddingPipeline = new EmbeddingPipeline(config.db, this.vectorStore);
         this.retriever = new RAGRetriever(this.vectorStore, this.embeddingPipeline);
@@ -51,7 +56,7 @@ export class RAGManager {
         this.embeddingPipeline.initialize({
             openaiKey: config.openaiKey,
             geminiKey: config.geminiKey,
-            ollamaUrl: config.ollamaUrl,
+            ...this.embeddingDefaults,
             providerDataScopes: config.providerDataScopes
         }).then(() => {
             // Backfill provider metadata for meetings that were embedded before the
@@ -75,7 +80,7 @@ export class RAGManager {
     }
 
     initializeEmbeddings(keys: { openaiKey?: string, geminiKey?: string, ollamaUrl?: string, providerDataScopes?: ProviderDataScopePolicy }): void {
-        const initPromise = this.embeddingPipeline.initialize(keys);
+        const initPromise = this.embeddingPipeline.initialize({ ...this.embeddingDefaults, ...keys });
         // After init, backfill embedding_provider on meetings that have embedded chunks
         // but a NULL metadata column (common for meetings embedded before this metadata
         // write was introduced, or where the write silently failed).

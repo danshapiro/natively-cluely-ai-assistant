@@ -61,12 +61,10 @@ import type { TranscriptTurn } from "./llm/transcriptCleaner"
 import { deepVariableReplacer, getByPath, injectImageIntoMessages } from './utils/curlUtils';
 import curl2Json from "@bany/curl-to-json";
 import { CustomProvider, CurlProvider } from './services/CredentialsManager';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { isDefaultOllamaUrl, OllamaManager } from './services/OllamaManager';
 import axios from 'axios';
 import { createProviderRateLimiters, RateLimiter } from './services/RateLimiter';
 import { CodexCliConfig, CodexCliService, DEFAULT_CODEX_CLI_CONFIG } from './services/CodexCliService';
-const execAsync = promisify(exec);
 
 function nowMs(): number {
   try {
@@ -258,7 +256,7 @@ export class LLMHelper {
   private ollamaVisionCache: Map<string, boolean> = new Map();
   // Dedupe concurrent refreshOllamaVisionModel() calls (init + switch + lazy).
   private ollamaVisionRefreshInFlight: Promise<string | null> | null = null;
-  private ollamaStartedByApp: boolean = false;
+  private ollamaStartup: Promise<boolean> | null = null;
   private geminiModel: string = GEMINI_FLASH_MODEL
   private customProvider: CustomProvider | null = null;
   private activeCurlProvider: CurlProvider | null = null;
@@ -880,6 +878,9 @@ export class LLMHelper {
       }
       this.useOllama = true;
       this.ollamaModel = nextOllamaModel;
+      // Includes the saved default restored at launch. Prewarm and the first
+      // request must wait for the same start, without blocking the UI.
+      void this.ensureOllamaRunning();
       this.customProvider = null;
       this.activeCurlProvider = null;
       console.log(`[LLMHelper] Switched to Ollama: ${this.ollamaModel}`);
@@ -996,6 +997,7 @@ export class LLMHelper {
 
   private async callOllama(prompt: string, imagePath?: string | string[], systemPrompt?: string): Promise<string> {
     try {
+      await this.ollamaStartup;
       let images: string[] | undefined;
       const imagePaths = Array.isArray(imagePath) ? imagePath : imagePath ? [imagePath] : [];
       if (imagePaths.length > 0) {
@@ -1067,6 +1069,7 @@ export class LLMHelper {
   }
 
   public async canUseLocalFallback(needsVision = false): Promise<boolean> {
+    if (!this.useOllama && isDefaultOllamaUrl(this.ollamaUrl)) await this.ensureOllamaRunning();
     return this.checkOllamaAvailable(needsVision);
   }
 
@@ -1095,6 +1098,7 @@ export class LLMHelper {
 
   private async initializeOllamaModel(): Promise<void> {
     try {
+      if (isDefaultOllamaUrl(this.ollamaUrl)) await this.ensureOllamaRunning();
       const availableModels = await this.getOllamaModels()
       if (availableModels.length === 0) {
         const msg = `No Ollama models installed. Run "ollama pull <model>" (e.g. ollama pull qwen2.5:4b) and restart.`;
@@ -4676,6 +4680,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // When a screenshot is attached and the primary model is text-only, the
     // caller passes the resolved vision-capable model here so the image is
     // actually understood instead of silently dropped.
+    await this.ollamaStartup;
+    abortSignal?.throwIfAborted();
     const ollamaModel = modelOverride || this.ollamaModel;
     let userContent = context ? `CONTEXT:\n${context}\n\nUSER:\n${message}` : message;
     // Per-request hard guard: trim userContent (never systemPrompt) until total fits the model's max ctx.
@@ -4986,17 +4992,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   public async getOllamaModels(): Promise<string[]> {
+    // Passive discovery can join an explicit start, but cannot initiate one.
+    await this.ollamaStartup;
     const baseUrl = (this.ollamaUrl || "http://127.0.0.1:11434").replace('localhost', '127.0.0.1');
 
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-
       const response = await fetch(`${baseUrl}/api/tags`, {
-        signal: controller.signal
+        signal: AbortSignal.timeout(5000),
       });
-
-      clearTimeout(timeoutId);
 
       if (!response.ok) return [];
 
@@ -5100,41 +5103,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
   }
 
-  public async forceRestartOllama(): Promise<boolean> {
-    try {
-      console.log("[LLMHelper] Attempting to force restart Ollama...");
-
-      // 1. Check for process on port 11434
-      try {
-        const { stdout } = await execAsync(`lsof -t -i:11434`);
-        // SECURITY FIX (P1-1): Validate EACH PID token from lsof before shell interpolation.
-        // lsof -t returns one PID per line when multiple processes are on the port.
-        const pids = stdout.trim().split(/\s+/).filter(p => /^\d+$/.test(p));
-        for (const pid of pids) {
-          console.log(`[LLMHelper] Found blocking PID: ${pid}. Killing...`);
-          await execAsync(`kill -9 ${pid}`);
-        }
-        if (pids.length === 0 && stdout.trim()) {
-          console.warn(`[LLMHelper] Unexpected lsof output (no valid PIDs): "${stdout.trim().substring(0, 50)}". Skipping kill.`);
-        }
-      } catch (e: any) {
-        // lsof returns exit code 1 if no process found — that is expected, swallow it.
-        // Only surface genuinely unexpected errors.
-        if (!e.message?.includes('exit code 1') && e.code !== 1) {
-          console.warn('[LLMHelper] lsof error (non-fatal):', e.message);
-        }
-      }
-
-      // 2. Restart Ollama through the Manager (which handles polling and background spawn)
-      // We don't want to use exec('ollama serve') here directly anymore to avoid duplicate tracking
-      const { OllamaManager } = require('./services/OllamaManager');
-      await OllamaManager.getInstance().init();
-
-      return true;
-    } catch (error) {
-      console.error("[LLMHelper] Failed to restart Ollama:", error);
-      return false;
-    }
+  public ensureOllamaRunning(): Promise<boolean> {
+    const starting = OllamaManager.getInstance().init(this.ollamaUrl);
+    this.ollamaStartup = starting;
+    return starting.finally(() => {
+      if (this.ollamaStartup === starting) this.ollamaStartup = null;
+    });
   }
 
   public getCurrentProvider(): "ollama" | "gemini" | "custom" | "codex-cli" {
@@ -5650,6 +5624,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     if (model) {
       this.ollamaModel = model;
+      if (isDefaultOllamaUrl(this.ollamaUrl)) await this.ensureOllamaRunning();
     } else {
       // Auto-detect first available model
       await this.initializeOllamaModel();

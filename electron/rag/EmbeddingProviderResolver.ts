@@ -1,3 +1,6 @@
+import type { OneCLIGatewayService } from '../services/OneCLIGatewayService';
+import { ONECLI_PLACEHOLDER_KEY } from '../services/onecliTransport';
+import { isDefaultOllamaUrl } from '../services/OllamaManager';
 import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
 import { OpenAIEmbeddingProvider } from './providers/OpenAIEmbeddingProvider';
 import { GeminiEmbeddingProvider } from './providers/GeminiEmbeddingProvider';
@@ -10,6 +13,8 @@ export interface AppAPIConfig {
   geminiKey?: string;
   ollamaUrl?: string; // e.g. 'http://localhost:11434'
   providerDataScopes?: ProviderDataScopePolicy;
+  openaiGateway?: Pick<OneCLIGatewayService, 'isProviderRouted' | 'awaitCoverage'>;
+  prepareOllama?: () => Promise<void>;
   // Optional overrides for the Gemini embedding model/dims (internal escape hatch
   // for a future bump). Default to gemini-embedding-2 @ 768d when omitted.
   geminiEmbeddingModel?: string;
@@ -57,10 +62,20 @@ export class EmbeddingProviderResolver {
 
     let embeddingsDenied = false;
 
-    if (config.openaiKey) {
+    // Gateway detection runs concurrently with boot. Join the existing check
+    // before declaring a keyless machine offline and starting a local daemon.
+    let openaiKey = config.openaiKey;
+    if (!openaiKey && config.openaiGateway && config.providerDataScopes?.embeddings !== false) {
+      if (!config.openaiGateway.isProviderRouted('openai')) {
+        await config.openaiGateway.awaitCoverage(3000);
+      }
+      if (config.openaiGateway.isProviderRouted('openai')) openaiKey = ONECLI_PLACEHOLDER_KEY;
+    }
+
+    if (openaiKey) {
       try {
         assertProviderDataScopes('openai_embeddings', ['embeddings'], config.providerDataScopes);
-        candidates.push(new OpenAIEmbeddingProvider(config.openaiKey));
+        candidates.push(new OpenAIEmbeddingProvider(openaiKey));
       } catch (error) {
         if (error instanceof ProviderScopeError) {
           embeddingsDenied = true;
@@ -93,9 +108,18 @@ export class EmbeddingProviderResolver {
       }
     }
 
-    candidates.push(new OllamaEmbeddingProvider(config.ollamaUrl || 'http://localhost:11434'));
+    const ollamaUrl = config.ollamaUrl || 'http://localhost:11434';
+    candidates.push(new OllamaEmbeddingProvider(ollamaUrl));
 
     for (const provider of candidates) {
+      if (provider.name === 'ollama' && isDefaultOllamaUrl(ollamaUrl) && config.prepareOllama) {
+        try {
+          await config.prepareOllama();
+        } catch {
+          // A failed pull must not prevent discovery or the bundled fallback.
+          console.warn(JSON.stringify({ severity: 'warn', event: 'ollama_embedding_setup_failed' }));
+        }
+      }
       const available = await EmbeddingProviderResolver.probeAvailable(provider);
       if (available) {
         console.log(`[EmbeddingProviderResolver] Selected provider: ${provider.name} (${provider.dimensions}d)`);
